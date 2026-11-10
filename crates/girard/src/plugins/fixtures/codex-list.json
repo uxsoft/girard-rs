@@ -1,0 +1,23 @@
+{
+  "installed": [
+    {
+      "pluginId": "tokeneconomizer@tokeneconomizer",
+      "name": "tokeneconomizer",
+      "marketplaceName": "tokeneconomizer",
+      "version": "0.1.0",
+      "installed": true,
+      "enabled": true,
+      "source": {
+        "source": "local",
+        "path": "/home/me/.codex/.tmp/marketplaces/tokeneconomizer/plugin"
+      },
+      "marketplaceSource": {
+        "sourceType": "git",
+        "source": "https://github.com/microsoft/TokenEconomizer.git"
+      },
+      "installPolicy": "AVAILABLE",
+      "authPolicy": "ON_INSTALL"
+    }
+  ],
+  "available": []
+}

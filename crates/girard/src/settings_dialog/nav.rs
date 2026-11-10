@@ -30,7 +30,7 @@ pub(super) const SECTIONS: [Section; 12] = [
     Section {
         label: "Marketplace",
         icon: Lucide::Store,
-        keywords: "install browse servers skills",
+        keywords: "install browse servers skills plugins hooks",
     },
     Section {
         label: "Skills",

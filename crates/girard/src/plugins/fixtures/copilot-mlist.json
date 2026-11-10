@@ -1,0 +1,12 @@
+[
+  {
+    "name": "tokeneconomizer",
+    "source": "GitHub: microsoft/TokenEconomizer",
+    "isDefault": false
+  },
+  {
+    "name": "awesome-copilot",
+    "source": "GitHub: github/awesome-copilot",
+    "isDefault": true
+  }
+]

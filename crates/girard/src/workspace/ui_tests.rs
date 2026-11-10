@@ -5482,7 +5482,7 @@ fn container_card_preview() {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/marketplace-ui-test"]
 fn marketplace_ui_preview() {
-    use crate::marketplace_settings::Filter;
+    use crate::marketplace_settings::{Filter, PluginFilter};
     use crate::{marketplace, settings_dialog::SettingsDialog, store};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/marketplace-ui-test");
     std::fs::create_dir_all(&output).unwrap();
@@ -5612,7 +5612,117 @@ fn marketplace_ui_preview() {
                 assert_eq!(market.read(cx).shown(cx), ids, "{filter:?}");
             }
         });
+        // The plugins: one installed in Claude Code and Codex, whose Codex
+        // hooks wait for approval; one not installed, its form open.
+        let (plugins, overview) = plugin_fixture(temp.path());
+        cx.update_window(handle.into(), |_, window, cx| {
+            let market = dialog.read(cx).marketplace();
+            market.update(cx, |m, cx| {
+                m.preview_plugins(
+                    plugins.clone(),
+                    overview.clone(),
+                    Some("repo-notes"),
+                    window,
+                    cx,
+                )
+            });
+        })
+        .unwrap();
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("marketplace-plugins-{appearance}.png")))
+            .unwrap();
+        cx.update(|cx| {
+            let market = dialog.read(cx).marketplace();
+            for (filter, ids) in [
+                (PluginFilter::All, vec!["repo-notes", "tokeneconomizer"]),
+                (PluginFilter::Installed, vec!["tokeneconomizer"]),
+                (
+                    PluginFilter::For(agent_core::HarnessKind::Codex),
+                    vec!["tokeneconomizer"],
+                ),
+            ] {
+                market.update(cx, |m, cx| m.set_plugin_filter(filter, cx));
+                assert_eq!(market.read(cx).shown_plugins(cx), ids, "{filter:?}");
+            }
+        });
     }
+}
+
+/// Two plugins in a marketplace under `root`, and what the CLIs say of them.
+fn plugin_fixture(
+    root: &std::path::Path,
+) -> (
+    Vec<crate::marketplace::PluginEntry>,
+    crate::plugins::Overview,
+) {
+    use crate::plugins::{Installed, Overview, PluginHook, Status};
+    use agent_core::HarnessKind::*;
+    let market = root.join("plugin-market");
+    let plugins = [
+        (
+            "tokeneconomizer",
+            r#"{"name":"TokenEconomizer","description":"Cuts agent cost in repositories you work in often: learned repository facts, pruning of unused tools and a guard against failing loops.","homepage":"https://github.com/microsoft/TokenEconomizer","source":"microsoft/TokenEconomizer","harnesses":["claude-code","codex","copilot-cli"],"requires":["python3"],"notes":{"codex":"Approve its hooks; they run from your next session."}}"#,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="96" height="96"><rect width="24" height="24" rx="5.5" fill="#0F8A5F"/><g fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="translate(5 5) scale(0.5833)"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></g></svg>"##,
+        ),
+        (
+            "repo-notes",
+            r#"{"name":"Repo Notes","description":"Keeps a running notes file per repository and reads it back at session start.","source":"example/repo-notes","harnesses":["claude-code","copilot-cli"],"requires":["definitely-missing-tool"]}"#,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5.5" fill="#7C3AED"/><g fill="#fff"><rect x="7" y="6" width="10" height="12" rx="2"/></g></svg>"##,
+        ),
+    ];
+    for (id, json, icon) in plugins {
+        let folder = market.join("plugins").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plugin.json"), json).unwrap();
+        std::fs::write(folder.join("icon.svg"), icon).unwrap();
+    }
+    let entries = crate::marketplace::load_plugins(&market);
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|e| e.icon.is_some()));
+    let installed = |version: &str| {
+        Status::Installed(Installed {
+            version: Some(version.into()),
+            enabled: true,
+        })
+    };
+    let mut overview = Overview::default();
+    overview.status.insert(
+        "tokeneconomizer".into(),
+        vec![
+            (ClaudeCode, installed("0.1.0")),
+            (Codex, installed("0.1.0")),
+            (CopilotCli, Status::NotInstalled),
+        ],
+    );
+    overview.status.insert(
+        "repo-notes".into(),
+        vec![
+            (ClaudeCode, Status::NotInstalled),
+            (CopilotCli, Status::NotInstalled),
+        ],
+    );
+    overview
+        .missing
+        .insert("repo-notes".into(), vec!["definitely-missing-tool".into()]);
+    let hook = |event: &str| PluginHook {
+        key: format!("tokeneconomizer@tokeneconomizer:hooks/codex-hooks.json:{event}:0:0"),
+        event: event.into(),
+        command: r#""${PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/scripts/te-hook" --host codex"#.into(),
+        hash: "sha256:0".into(),
+        trusted: false,
+    };
+    overview.untrusted.insert(
+        "tokeneconomizer".into(),
+        vec![hook("sessionStart"), hook("postToolUse")],
+    );
+    (entries, overview)
 }
 
 #[test]
