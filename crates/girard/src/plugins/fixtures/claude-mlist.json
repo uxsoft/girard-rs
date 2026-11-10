@@ -1,0 +1,8 @@
+[
+  {
+    "name": "tokeneconomizer",
+    "source": "github",
+    "repo": "microsoft/TokenEconomizer",
+    "installLocation": "/home/me/.claude/plugins/marketplaces/tokeneconomizer"
+  }
+]

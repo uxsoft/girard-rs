@@ -1,0 +1,701 @@
+//! Agent CLI plugins from the marketplace, installed with each CLI's own
+//! plugin manager: `<cli> plugin marketplace add <source>`, then the
+//! plugin's install. The plugin lands in the CLI's config folder, so it is
+//! active in Girard's sessions (sandboxed ones too, with the harness folder
+//! mounted) and in the user's terminal alike. Girard keeps no copy; it asks
+//! the CLI what is installed, and records only the marketplaces it added,
+//! so removing a plugin can take its marketplace too.
+//!
+//! Everything here spawns processes: run it on the tokio runtime.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use agent_core::HarnessKind;
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use codex_harness::PluginHook;
+
+use crate::marketplace::PluginEntry;
+use crate::store;
+
+/// How long one CLI command may take; adding a marketplace clones it.
+const TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The marketplaces Girard added, in the data folder.
+const RECORDS: &str = "plugins.json";
+
+/// A plugin as a CLI reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Installed {
+    pub version: Option<String>,
+    pub enabled: bool,
+}
+
+/// Where a plugin stands in one CLI.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    /// The CLI isn't installed.
+    NoCli,
+    NotInstalled,
+    Installed(Installed),
+    /// The CLI couldn't say.
+    Failed(String),
+}
+
+impl Status {
+    pub fn is_installed(&self) -> bool {
+        matches!(self, Self::Installed(_))
+    }
+}
+
+// MARK: Commands
+
+fn args(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|s| s.to_string()).collect()
+}
+
+/// The installed plugins, as JSON.
+fn list_args() -> Vec<String> {
+    args(&["plugin", "list", "--json"])
+}
+
+/// The configured marketplaces, as JSON.
+fn marketplaces_args() -> Vec<String> {
+    args(&["plugin", "marketplace", "list", "--json"])
+}
+
+fn add_marketplace_args(kind: HarnessKind, source: &str) -> Vec<String> {
+    match kind {
+        HarnessKind::CopilotCli => args(&["plugin", "marketplace", "add", source]),
+        _ => args(&["plugin", "marketplace", "add", source, "--json"]),
+    }
+}
+
+fn install_args(kind: HarnessKind, selector: &str) -> Vec<String> {
+    match kind {
+        HarnessKind::ClaudeCode => args(&["plugin", "install", selector, "--json"]),
+        HarnessKind::Codex => args(&["plugin", "add", selector, "--json"]),
+        HarnessKind::CopilotCli => args(&["plugin", "install", selector]),
+    }
+}
+
+/// Fetching the marketplace's latest commit, then moving the plugin to it.
+/// Codex keeps a copy of the plugin, which adding it again refreshes.
+fn update_steps(kind: HarnessKind, marketplace: &str, selector: &str) -> [Vec<String>; 2] {
+    match kind {
+        HarnessKind::ClaudeCode => [
+            args(&["plugin", "marketplace", "update", marketplace, "--json"]),
+            args(&["plugin", "update", selector, "--json"]),
+        ],
+        HarnessKind::Codex => [
+            args(&["plugin", "marketplace", "upgrade", marketplace, "--json"]),
+            install_args(kind, selector),
+        ],
+        HarnessKind::CopilotCli => [
+            args(&["plugin", "marketplace", "update", marketplace]),
+            args(&["plugin", "update", selector]),
+        ],
+    }
+}
+
+fn uninstall_args(kind: HarnessKind, selector: &str) -> Vec<String> {
+    match kind {
+        HarnessKind::ClaudeCode => args(&["plugin", "uninstall", selector, "--json"]),
+        HarnessKind::Codex => args(&["plugin", "remove", selector, "--json"]),
+        HarnessKind::CopilotCli => args(&["plugin", "uninstall", selector]),
+    }
+}
+
+fn remove_marketplace_args(kind: HarnessKind, marketplace: &str) -> Vec<String> {
+    match kind {
+        HarnessKind::CopilotCli => args(&["plugin", "marketplace", "remove", marketplace]),
+        _ => args(&["plugin", "marketplace", "remove", marketplace, "--json"]),
+    }
+}
+
+/// Runs `kind`'s CLI with `args` in the home folder, with no input; its
+/// output, or why it failed.
+async fn run(kind: HarnessKind, args: &[String]) -> Result<String> {
+    let binary = crate::harnesses::binary(kind)
+        .with_context(|| format!("{} isn't installed", kind.label()))?;
+    let mut cmd = tokio::process::Command::new(&binary);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(home) = std::env::home_dir() {
+        cmd.current_dir(home);
+    }
+    let mut cmd = agent_core::process_tree::local(cmd, agent_core::process_tree::Isolation::Shared);
+    tracing::info!("plugins: {} {}", kind.label(), args.join(" "));
+    let out = tokio::time::timeout(TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| anyhow!("{} took longer than 3 minutes", kind.label()))?
+        .with_context(|| format!("Starting {}", kind.label()))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    bail!("{}: {}", kind.label(), failure(&stdout, &stderr))
+}
+
+/// The line that says why a CLI command failed: the `message` of a `--json`
+/// result, else stderr's last line that isn't a warning, else stdout's.
+fn failure(stdout: &str, stderr: &str) -> String {
+    let last = |text: &str| {
+        text.lines()
+            .map(str::trim)
+            .rfind(|l| !l.is_empty() && !l.starts_with("WARNING:"))
+            .map(str::to_string)
+    };
+    let message = stdout.lines().rev().find_map(|line| {
+        let v: Value = serde_json::from_str(line.trim()).ok()?;
+        v["message"].as_str().and_then(last)
+    });
+    message
+        .or_else(|| last(stderr))
+        .or_else(|| last(stdout))
+        .unwrap_or_else(|| "it failed without saying why".into())
+}
+
+/// A CLI's JSON answer; anything printed before it is skipped.
+fn parse_json(out: &str) -> Result<Value> {
+    if let Ok(v) = serde_json::from_str(out.trim()) {
+        return Ok(v);
+    }
+    let start = out
+        .find(['[', '{'])
+        .context("The CLI's answer isn't JSON")?;
+    serde_json::from_str(&out[start..]).context("The CLI's answer isn't JSON")
+}
+
+// MARK: Parsing
+
+/// The installed plugins in `kind`'s `plugin list --json`, by
+/// `plugin@marketplace`. Copilot's built-in plugins have no marketplace and
+/// are left out.
+fn installed_plugins(kind: HarnessKind, list: &Value) -> Vec<(String, Installed)> {
+    let items = match kind {
+        HarnessKind::Codex => &list["installed"],
+        _ => list,
+    };
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let id = match kind {
+                HarnessKind::ClaudeCode => item["id"].as_str()?.to_string(),
+                HarnessKind::Codex => {
+                    if item["installed"].as_bool() == Some(false) {
+                        return None;
+                    }
+                    item["pluginId"].as_str()?.to_string()
+                }
+                HarnessKind::CopilotCli => {
+                    let market = item["marketplace"].as_str().filter(|m| !m.is_empty())?;
+                    format!("{}@{market}", item["name"].as_str()?)
+                }
+            };
+            let installed = Installed {
+                version: item["version"].as_str().map(str::to_string),
+                enabled: item["enabled"].as_bool().unwrap_or(true),
+            };
+            Some((id, installed))
+        })
+        .collect()
+}
+
+/// The marketplace names in `kind`'s `plugin marketplace list --json`.
+fn marketplace_names(kind: HarnessKind, list: &Value) -> Vec<String> {
+    let items = match kind {
+        HarnessKind::Codex => &list["marketplaces"],
+        _ => list,
+    };
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn find(kind: HarnessKind, list: &Value, entry: &PluginEntry) -> Option<Installed> {
+    let selector = entry.selector();
+    installed_plugins(kind, list)
+        .into_iter()
+        .find(|(id, _)| *id == selector)
+        .map(|(_, installed)| installed)
+}
+
+// MARK: Records
+
+#[derive(Default, Serialize, Deserialize)]
+struct Records {
+    /// Per harness id, the marketplaces Girard added.
+    #[serde(default)]
+    added: BTreeMap<String, BTreeSet<String>>,
+}
+
+static RECORDS_LOCK: Mutex<()> = Mutex::new(());
+
+fn records_path() -> PathBuf {
+    store::data_dir().join(RECORDS)
+}
+
+fn update_records(change: impl FnOnce(&mut Records)) -> Result<()> {
+    let _lock = RECORDS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut records: Records = store::read_json(&records_path()).unwrap_or_default();
+    change(&mut records);
+    store::write_json(&records_path(), &records).context("Saving the plugin records")
+}
+
+fn record_added(kind: HarnessKind, marketplace: &str) -> Result<()> {
+    update_records(|r| {
+        r.added
+            .entry(kind.id().to_string())
+            .or_default()
+            .insert(marketplace.to_string());
+    })
+}
+
+fn forget_added(kind: HarnessKind, marketplace: &str) -> Result<()> {
+    update_records(|r| {
+        if let Some(set) = r.added.get_mut(kind.id()) {
+            set.remove(marketplace);
+            if set.is_empty() {
+                r.added.remove(kind.id());
+            }
+        }
+    })
+}
+
+fn girard_added(kind: HarnessKind, marketplace: &str) -> bool {
+    let _lock = RECORDS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    store::read_json::<Records>(&records_path()).is_some_and(|r| {
+        r.added
+            .get(kind.id())
+            .is_some_and(|set| set.contains(marketplace))
+    })
+}
+
+// MARK: Operations
+
+/// Whether `entry` is installed in `kind`'s CLI.
+pub async fn status(kind: HarnessKind, entry: &PluginEntry) -> Status {
+    if crate::harnesses::binary(kind).is_none() {
+        return Status::NoCli;
+    }
+    let listed = async { parse_json(&run(kind, &list_args()).await?) }.await;
+    match listed {
+        Ok(list) => match find(kind, &list, entry) {
+            Some(installed) => Status::Installed(installed),
+            None => Status::NotInstalled,
+        },
+        Err(err) => Status::Failed(format!("{err:#}")),
+    }
+}
+
+async fn marketplaces(kind: HarnessKind) -> Result<Vec<String>> {
+    Ok(marketplace_names(
+        kind,
+        &parse_json(&run(kind, &marketplaces_args()).await?)?,
+    ))
+}
+
+/// Adds `entry`'s marketplace to `kind`'s CLI unless it has it, then
+/// installs the plugin from it. A marketplace added for an install that
+/// fails is removed again.
+pub async fn install(kind: HarnessKind, entry: &PluginEntry) -> Result<()> {
+    let added = if marketplaces(kind).await?.contains(&entry.marketplace) {
+        false
+    } else {
+        run(kind, &add_marketplace_args(kind, &entry.source)).await?;
+        record_added(kind, &entry.marketplace)?;
+        true
+    };
+    if let Err(err) = run(kind, &install_args(kind, &entry.selector())).await {
+        if added
+            && run(kind, &remove_marketplace_args(kind, &entry.marketplace))
+                .await
+                .is_ok()
+        {
+            forget_added(kind, &entry.marketplace).ok();
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Brings the plugin up to its marketplace's latest commit. Codex only
+/// fetches Git marketplaces; a local one is read as it is.
+pub async fn update(kind: HarnessKind, entry: &PluginEntry) -> Result<()> {
+    let [refresh, plugin] = update_steps(kind, &entry.marketplace, &entry.selector());
+    let local = kind == HarnessKind::Codex
+        && codex_local_marketplace(
+            &parse_json(&run(kind, &marketplaces_args()).await?)?,
+            &entry.marketplace,
+        );
+    if !local {
+        run(kind, &refresh).await?;
+    }
+    run(kind, &plugin).await?;
+    Ok(())
+}
+
+/// Whether Codex's `plugin marketplace list --json` has `name` as a folder
+/// rather than a Git repository.
+fn codex_local_marketplace(list: &Value, name: &str) -> bool {
+    list["marketplaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m["name"].as_str() == Some(name))
+        .is_some_and(|m| m["marketplaceSource"]["sourceType"].as_str() != Some("git"))
+}
+
+/// Uninstalls the plugin; its marketplace goes too when Girard added it
+/// and no other installed plugin comes from it.
+pub async fn remove(kind: HarnessKind, entry: &PluginEntry) -> Result<()> {
+    run(kind, &uninstall_args(kind, &entry.selector())).await?;
+    let marketplace = &entry.marketplace;
+    if !girard_added(kind, marketplace) {
+        return Ok(());
+    }
+    let list = parse_json(&run(kind, &list_args()).await?)?;
+    let suffix = format!("@{marketplace}");
+    let selector = entry.selector();
+    // Copilot only disables a plugin it loads from a local folder, and
+    // still lists it; removing the marketplace removes it.
+    if installed_plugins(kind, &list)
+        .iter()
+        .any(|(id, _)| id.ends_with(&suffix) && *id != selector)
+    {
+        return Ok(());
+    }
+    if marketplaces(kind).await?.contains(marketplace) {
+        run(kind, &remove_marketplace_args(kind, marketplace)).await?;
+    }
+    forget_added(kind, marketplace)
+}
+
+/// The plugin's hooks in Codex, which runs only those that are trusted.
+pub async fn codex_hooks(entry: &PluginEntry) -> Result<Vec<PluginHook>> {
+    let server = codex_harness::AppServer::start().await?;
+    // Plugin hooks are the user's, wherever a session runs.
+    let cwd = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    server.plugin_hooks(&entry.selector(), &cwd).await
+}
+
+/// Trusts `hooks` in Codex, as they are now.
+pub async fn trust_codex_hooks(hooks: Vec<PluginHook>) -> Result<()> {
+    let server = codex_harness::AppServer::start().await?;
+    server.trust_hooks(&hooks).await
+}
+
+/// The commands `entry` needs that aren't on `PATH`. Looks at the file
+/// system: run it off the UI thread.
+pub fn missing_requirements(entry: &PluginEntry) -> Vec<String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    entry
+        .requires
+        .iter()
+        .filter(|name| !dirs.iter().any(|dir| is_executable(&dir.join(name))))
+        .cloned()
+        .collect()
+}
+
+fn is_executable(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file() || path.with_extension("exe").is_file()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> PluginEntry {
+        PluginEntry {
+            id: "tokeneconomizer".into(),
+            name: "TokenEconomizer".into(),
+            description: "d".into(),
+            homepage: String::new(),
+            source: "microsoft/TokenEconomizer".into(),
+            marketplace: "tokeneconomizer".into(),
+            plugin: "tokeneconomizer".into(),
+            harnesses: HarnessKind::ALL.to_vec(),
+            requires: vec!["python3".into()],
+            notes: BTreeMap::new(),
+            icon: None,
+        }
+    }
+
+    fn fixture(name: &str) -> Value {
+        let text = match name {
+            "claude-list" => include_str!("plugins/fixtures/claude-list.json"),
+            "claude-mlist" => include_str!("plugins/fixtures/claude-mlist.json"),
+            "codex-list" => include_str!("plugins/fixtures/codex-list.json"),
+            "codex-mlist" => include_str!("plugins/fixtures/codex-mlist.json"),
+            "copilot-list" => include_str!("plugins/fixtures/copilot-list.json"),
+            "copilot-mlist" => include_str!("plugins/fixtures/copilot-mlist.json"),
+            _ => unreachable!(),
+        };
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn builds_each_clis_commands() {
+        use HarnessKind::*;
+        let sel = "p@m";
+        assert_eq!(
+            install_args(ClaudeCode, sel),
+            ["plugin", "install", sel, "--json"]
+        );
+        assert_eq!(install_args(Codex, sel), ["plugin", "add", sel, "--json"]);
+        assert_eq!(install_args(CopilotCli, sel), ["plugin", "install", sel]);
+        assert_eq!(
+            add_marketplace_args(Codex, "o/r"),
+            ["plugin", "marketplace", "add", "o/r", "--json"]
+        );
+        assert_eq!(
+            add_marketplace_args(CopilotCli, "o/r"),
+            ["plugin", "marketplace", "add", "o/r"],
+            "Copilot's add has no --json"
+        );
+        assert_eq!(
+            update_steps(Codex, "m", sel),
+            [
+                args(&["plugin", "marketplace", "upgrade", "m", "--json"]),
+                args(&["plugin", "add", sel, "--json"]),
+            ]
+        );
+        assert_eq!(
+            uninstall_args(Codex, sel),
+            ["plugin", "remove", sel, "--json"]
+        );
+        assert_eq!(
+            uninstall_args(CopilotCli, sel),
+            ["plugin", "uninstall", sel]
+        );
+        assert_eq!(
+            remove_marketplace_args(ClaudeCode, "m"),
+            ["plugin", "marketplace", "remove", "m", "--json"]
+        );
+    }
+
+    #[test]
+    fn reads_what_each_cli_has_installed() {
+        let entry = entry();
+        for (kind, list, mlist) in [
+            (HarnessKind::ClaudeCode, "claude-list", "claude-mlist"),
+            (HarnessKind::Codex, "codex-list", "codex-mlist"),
+            (HarnessKind::CopilotCli, "copilot-list", "copilot-mlist"),
+        ] {
+            assert_eq!(
+                find(kind, &fixture(list), &entry),
+                Some(Installed {
+                    version: Some("0.1.0".into()),
+                    enabled: true
+                }),
+                "{kind:?}"
+            );
+            assert!(
+                marketplace_names(kind, &fixture(mlist)).contains(&"tokeneconomizer".to_string()),
+                "{kind:?}"
+            );
+        }
+        assert!(!codex_local_marketplace(
+            &fixture("codex-mlist"),
+            "tokeneconomizer"
+        ));
+        let local = serde_json::json!({"marketplaces": [
+            {"name": "mine", "marketplaceSource": {"sourceType": "local", "source": "/m"}}
+        ]});
+        assert!(codex_local_marketplace(&local, "mine"));
+        // Copilot's built-in plugins have no marketplace.
+        let copilot = installed_plugins(HarnessKind::CopilotCli, &fixture("copilot-list"));
+        assert_eq!(copilot.len(), 1);
+        let empty = serde_json::json!({"installed": [], "available": []});
+        assert_eq!(find(HarnessKind::Codex, &empty, &entry), None);
+        let disabled =
+            serde_json::json!([{"id": "tokeneconomizer@tokeneconomizer", "enabled": false}]);
+        assert_eq!(
+            find(HarnessKind::ClaudeCode, &disabled, &entry),
+            Some(Installed {
+                version: None,
+                enabled: false
+            })
+        );
+    }
+
+    #[test]
+    fn reads_json_after_warnings_and_names_failures() {
+        let out = "WARNING: proceeding anyway\n{\"installed\": []}\n";
+        assert_eq!(parse_json(out).unwrap()["installed"], serde_json::json!([]));
+        assert!(parse_json("nothing here").is_err());
+        assert_eq!(
+            failure(
+                "{\"outcome\":\"error\",\"message\":\"Cloning…\\nPlugin not found\"}\n",
+                "x"
+            ),
+            "Plugin not found",
+            "a --json result's message"
+        );
+        assert_eq!(
+            failure(
+                "",
+                "Failed to add marketplace: already registered\nWARNING: noise\n"
+            ),
+            "Failed to add marketplace: already registered"
+        );
+        assert_eq!(failure("done\n", ""), "done");
+        assert_eq!(failure("", ""), "it failed without saying why");
+    }
+
+    #[test]
+    fn records_the_marketplaces_girard_added() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().to_path_buf());
+        assert!(!girard_added(HarnessKind::Codex, "m"));
+        record_added(HarnessKind::Codex, "m").unwrap();
+        record_added(HarnessKind::Codex, "n").unwrap();
+        assert!(girard_added(HarnessKind::Codex, "m"));
+        assert!(!girard_added(HarnessKind::ClaudeCode, "m"), "per harness");
+        forget_added(HarnessKind::Codex, "m").unwrap();
+        assert!(!girard_added(HarnessKind::Codex, "m"));
+        assert!(girard_added(HarnessKind::Codex, "n"));
+        forget_added(HarnessKind::Codex, "n").unwrap();
+        let records: Records = store::read_json(&records_path()).unwrap();
+        assert!(records.added.is_empty());
+    }
+
+    #[test]
+    fn finds_missing_requirements_on_path() {
+        let mut entry = entry();
+        entry.requires = vec!["sh".into(), "surely-not-a-command-girard".into()];
+        assert_eq!(
+            missing_requirements(&entry),
+            ["surely-not-a-command-girard"]
+        );
+    }
+
+    /// A marketplace with one plugin, `hello@girard-test`, for all three
+    /// CLIs, with a Codex hook.
+    fn fixture_marketplace(root: &std::path::Path) {
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            ".claude-plugin/marketplace.json",
+            r#"{"name":"girard-test","owner":{"name":"Girard"},
+                "plugins":[{"name":"hello","source":"./hello","description":"A test plugin."}]}"#,
+        );
+        let manifest = r#"{"name":"hello","version":"0.1.0","description":"A test plugin."}"#;
+        write("hello/.claude-plugin/plugin.json", manifest);
+        write("hello/.github/plugin/plugin.json", manifest);
+        write(
+            "hello/.codex-plugin/plugin.json",
+            r#"{"name":"hello","version":"0.1.0","description":"A test plugin.","hooks":"./hooks.json"}"#,
+        );
+        write(
+            "hello/hooks.json",
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true","timeout":5}]}]}}"#,
+        );
+    }
+
+    /// Installs a plugin into all three CLIs, each with a config folder of
+    /// its own in a temporary folder, then updates and removes it. Uses a
+    /// local fixture marketplace, or `PLUGIN_SOURCE` (with `PLUGIN_ID`,
+    /// default `tokeneconomizer`), such as `microsoft/TokenEconomizer`.
+    /// Run it alone: it sets the CLIs' config variables for the process.
+    #[test]
+    #[ignore = "needs the CLIs and, for PLUGIN_SOURCE, the network"]
+    fn installs_updates_and_removes_with_each_cli() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        for (var, dir) in [
+            ("CLAUDE_CONFIG_DIR", "claude"),
+            ("CODEX_HOME", "codex"),
+            ("COPILOT_HOME", "copilot"),
+        ] {
+            let dir = temp.path().join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            // SAFETY: the test runs alone, before it starts any thread.
+            unsafe { std::env::set_var(var, dir) };
+        }
+        let mut entry = entry();
+        match std::env::var("PLUGIN_SOURCE") {
+            Ok(source) => {
+                let id = std::env::var("PLUGIN_ID").unwrap_or_else(|_| "tokeneconomizer".into());
+                entry.source = source;
+                entry.marketplace = id.clone();
+                entry.plugin = id;
+            }
+            Err(_) => {
+                let market = temp.path().join("market");
+                fixture_marketplace(&market);
+                entry.source = market.to_string_lossy().into_owned();
+                entry.marketplace = "girard-test".into();
+                entry.plugin = "hello".into();
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for kind in HarnessKind::ALL {
+                if crate::harnesses::binary(kind).is_none() {
+                    eprintln!("{} isn't installed; skipped", kind.label());
+                    continue;
+                }
+                assert_eq!(status(kind, &entry).await, Status::NotInstalled, "{kind:?}");
+                install(kind, &entry).await.unwrap();
+                assert!(status(kind, &entry).await.is_installed(), "{kind:?}");
+                assert!(girard_added(kind, &entry.marketplace), "{kind:?}");
+                // Installing again finds the marketplace already there.
+                install(kind, &entry).await.unwrap();
+                if kind == HarnessKind::Codex {
+                    let hooks = codex_hooks(&entry).await.unwrap();
+                    assert!(!hooks.is_empty(), "the plugin's hooks are listed");
+                    let untrusted: Vec<_> = hooks.into_iter().filter(|h| !h.trusted).collect();
+                    assert!(!untrusted.is_empty(), "new hooks need trusting");
+                    trust_codex_hooks(untrusted).await.unwrap();
+                    let hooks = codex_hooks(&entry).await.unwrap();
+                    assert!(hooks.iter().all(|h| h.trusted), "{hooks:?}");
+                }
+                update(kind, &entry).await.unwrap();
+                assert!(status(kind, &entry).await.is_installed(), "{kind:?}");
+                remove(kind, &entry).await.unwrap();
+                assert_eq!(status(kind, &entry).await, Status::NotInstalled, "{kind:?}");
+                assert!(
+                    !marketplaces(kind)
+                        .await
+                        .unwrap()
+                        .contains(&entry.marketplace),
+                    "{kind:?} keeps no marketplace Girard added"
+                );
+                assert!(!girard_added(kind, &entry.marketplace));
+            }
+        });
+    }
+}

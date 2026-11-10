@@ -123,6 +123,76 @@ impl AppServer {
         self.rpc.request("account/logout", Value::Null).await?;
         Ok(())
     }
+
+    /// The hooks of the plugin `plugin_id` (`plugin@marketplace`), as Codex
+    /// sees them in `cwd`.
+    pub async fn plugin_hooks(&self, plugin_id: &str, cwd: &Path) -> Result<Vec<PluginHook>> {
+        let v = self
+            .rpc
+            .request("hooks/list", json!({"cwds": [cwd]}))
+            .await?;
+        Ok(parse_plugin_hooks(&v, plugin_id))
+    }
+
+    /// Trusts `hooks` as they are now, the way the TUI's "Hooks need review"
+    /// does: a hook that changes after this needs trusting again.
+    pub async fn trust_hooks(&self, hooks: &[PluginHook]) -> Result<()> {
+        if hooks.is_empty() {
+            return Ok(());
+        }
+        let edits: Vec<Value> = hooks
+            .iter()
+            .map(|hook| {
+                json!({
+                    "keyPath": format!("hooks.state.{}.trusted_hash", Value::from(hook.key.as_str())),
+                    "mergeStrategy": "upsert",
+                    "value": hook.hash,
+                })
+            })
+            .collect();
+        self.rpc
+            .request("config/batchWrite", json!({"edits": edits}))
+            .await?;
+        Ok(())
+    }
+}
+
+/// A hook a plugin gives Codex.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginHook {
+    /// Codex's key for it, under `hooks.state` in `config.toml`.
+    pub key: String,
+    /// When it runs, such as `sessionStart`.
+    pub event: String,
+    /// What it runs; empty for hooks that aren't commands.
+    pub command: String,
+    /// The hash trusting it records.
+    pub hash: String,
+    /// Codex runs it: trusted, or managed by an administrator.
+    pub trusted: bool,
+}
+
+fn parse_plugin_hooks(v: &Value, plugin_id: &str) -> Vec<PluginHook> {
+    let mut hooks: Vec<PluginHook> = v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
+        .filter(|hook| hook["pluginId"].as_str() == Some(plugin_id))
+        .filter_map(|hook| {
+            Some(PluginHook {
+                key: hook["key"].as_str()?.to_string(),
+                event: hook["eventName"].as_str().unwrap_or_default().to_string(),
+                command: hook["command"].as_str().unwrap_or_default().to_string(),
+                hash: hook["currentHash"].as_str()?.to_string(),
+                trusted: matches!(hook["trustStatus"].as_str(), Some("trusted" | "managed")),
+            })
+        })
+        .collect();
+    // The same hook in several cwds is listed once.
+    hooks.sort_by(|a, b| a.key.cmp(&b.key));
+    hooks.dedup_by(|a, b| a.key == b.key);
+    hooks
 }
 
 fn parse_account(v: &Value) -> Option<Account> {
@@ -186,6 +256,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn lists_a_plugins_hooks_once_each() {
+        let hook = |key: &str, plugin: &str, trust: &str| {
+            json!({"key": key, "eventName": "sessionStart", "pluginId": plugin,
+                   "handlerType": "command", "command": "run", "currentHash": "sha256:1",
+                   "trustStatus": trust})
+        };
+        let listed = json!({"data": [
+            {"cwd": "/a", "hooks": [hook("p@m:start", "p@m", "untrusted"), hook("q@m:start", "q@m", "untrusted")]},
+            {"cwd": "/b", "hooks": [hook("p@m:start", "p@m", "untrusted"), hook("p@m:end", "p@m", "managed")]},
+        ]});
+        let hooks = parse_plugin_hooks(&listed, "p@m");
+        let keys: Vec<_> = hooks.iter().map(|h| (h.key.as_str(), h.trusted)).collect();
+        assert_eq!(keys, [("p@m:end", true), ("p@m:start", false)]);
+        assert_eq!(hooks[1].command, "run");
+        assert_eq!(hooks[1].hash, "sha256:1");
+    }
 
     #[test]
     fn parses_accounts_and_models() {
