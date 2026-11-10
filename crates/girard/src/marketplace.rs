@@ -1,12 +1,16 @@
-//! The MCP server marketplace: ready-made setups from
+//! The marketplace: ready-made MCP server setups and agent CLI plugins from
 //! github.com/uxsoft/girard-marketplace, kept as a shallow clone in the data
 //! folder. Each `mcp/<id>/` holds an `mcp.json`, an `icon.svg` and a README;
-//! adding one turns it into an ordinary [`crate::mcp`] server.
+//! adding one turns it into an ordinary [`crate::mcp`] server. Each
+//! `plugins/<id>/` holds a `plugin.json` naming a plugin marketplace, which
+//! [`crate::plugins`] installs with each CLI's own plugin manager.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use agent_core::HarnessKind;
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 
@@ -99,6 +103,61 @@ impl Entry {
     }
 }
 
+/// An agent CLI plugin in the marketplace. Unknown fields are ignored, and
+/// so are harnesses this Girard doesn't know.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginEntry {
+    /// The folder name.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub homepage: String,
+    /// The plugin marketplace each CLI adds: `owner/repo` or a Git URL.
+    pub source: String,
+    /// The marketplace's name in the source.
+    pub marketplace: String,
+    /// The plugin's name in that marketplace.
+    pub plugin: String,
+    /// The CLIs it supports, in Girard's order.
+    pub harnesses: Vec<HarnessKind>,
+    /// Commands it needs on `PATH`.
+    pub requires: Vec<String>,
+    /// What to do after installing it, per CLI.
+    pub notes: BTreeMap<String, String>,
+    /// The icon, rendered to a cached PNG.
+    pub icon: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct RawPlugin {
+    name: String,
+    description: String,
+    #[serde(default)]
+    homepage: String,
+    source: String,
+    #[serde(default)]
+    marketplace: String,
+    #[serde(default)]
+    plugin: String,
+    #[serde(default)]
+    harnesses: Vec<String>,
+    #[serde(default)]
+    requires: Vec<String>,
+    #[serde(default)]
+    notes: BTreeMap<String, String>,
+}
+
+impl PluginEntry {
+    /// `plugin@marketplace`, as the CLIs name an installed plugin.
+    pub fn selector(&self) -> String {
+        format!("{}@{}", self.plugin, self.marketplace)
+    }
+
+    pub fn note(&self, harness: HarnessKind) -> Option<&str> {
+        self.notes.get(harness.id()).map(String::as_str)
+    }
+}
+
 pub fn dir() -> PathBuf {
     store::data_dir().join("marketplace")
 }
@@ -162,40 +221,99 @@ fn sync_from(dir: &Path, url: &str) -> Result<()> {
 
 /// The servers in the clone in `dir`, by name. Broken entries are left out.
 pub fn load(dir: &Path) -> Vec<Entry> {
-    let Ok(folders) = std::fs::read_dir(dir.join("mcp")) else {
-        return Vec::new();
-    };
-    let icons = icon_cache();
-    let mut entries: Vec<Entry> = folders
-        .flatten()
-        .filter(|f| f.path().is_dir())
-        .filter_map(|f| {
-            let id = f.file_name().to_string_lossy().into_owned();
-            load_entry(&f.path(), &id, &icons)
-                .inspect_err(|err| tracing::warn!("Marketplace server {id}: {err:#}"))
-                .ok()
-        })
-        .collect();
+    let mut entries = load_folder(&dir.join("mcp"), "mcp.json", load_entry);
     entries.sort_by_key(|e| e.name.to_lowercase());
     entries
 }
 
-fn load_entry(folder: &Path, id: &str, icons: &Path) -> Result<Entry> {
-    ensure!(valid_id(id), "the folder name isn't a valid id");
-    let json = std::fs::read(folder.join("mcp.json")).context("Reading mcp.json")?;
-    let mut entry: Entry = serde_json::from_slice(&json).context("Reading mcp.json")?;
+/// The plugins in the clone in `dir`, by name. Broken entries are left out,
+/// and a marketplace without plugins has none.
+pub fn load_plugins(dir: &Path) -> Vec<PluginEntry> {
+    let mut entries = load_folder(&dir.join("plugins"), "plugin.json", load_plugin);
+    entries.sort_by_key(|e| e.name.to_lowercase());
+    entries
+}
+
+/// Reads each `<id>/<file>` under `top` with `parse`, given its JSON, id
+/// and icon, logging and leaving out the ones that fail.
+fn load_folder<T>(
+    top: &Path,
+    file: &str,
+    parse: impl Fn(&[u8], &str, Option<PathBuf>) -> Result<T>,
+) -> Vec<T> {
+    let Ok(folders) = std::fs::read_dir(top) else {
+        return Vec::new();
+    };
+    let icons = icon_cache();
+    folders
+        .flatten()
+        .filter(|f| f.path().is_dir())
+        .filter_map(|f| {
+            let id = f.file_name().to_string_lossy().into_owned();
+            let folder = f.path();
+            let read = || -> Result<T> {
+                ensure!(valid_id(&id), "the folder name isn't a valid id");
+                let json =
+                    std::fs::read(folder.join(file)).with_context(|| format!("Reading {file}"))?;
+                let icon = std::fs::read(folder.join("icon.svg")).ok().and_then(|svg| {
+                    crate::agents::icons::cache_icon(&svg, &icons)
+                        .inspect_err(|err| tracing::warn!("Marketplace icon of {id}: {err:#}"))
+                        .ok()
+                });
+                parse(&json, &id, icon).with_context(|| format!("Reading {file}"))
+            };
+            read()
+                .inspect_err(|err| tracing::warn!("Marketplace entry {id}: {err:#}"))
+                .ok()
+        })
+        .collect()
+}
+
+fn load_entry(json: &[u8], id: &str, icon: Option<PathBuf>) -> Result<Entry> {
+    let mut entry: Entry = serde_json::from_slice(json)?;
     entry.id = id.to_string();
     ensure!(!entry.name.trim().is_empty(), "it has no name");
     match entry.kind {
         McpKind::Stdio => ensure!(!entry.command.trim().is_empty(), "it has no command"),
         McpKind::Http => ensure!(crate::text::is_http_url(&entry.url), "it has no HTTP URL"),
     }
-    entry.icon = std::fs::read(folder.join("icon.svg")).ok().and_then(|svg| {
-        crate::agents::icons::cache_icon(&svg, icons)
-            .inspect_err(|err| tracing::warn!("Marketplace icon of {id}: {err:#}"))
-            .ok()
-    });
+    entry.icon = icon;
     Ok(entry)
+}
+
+fn load_plugin(json: &[u8], id: &str, icon: Option<PathBuf>) -> Result<PluginEntry> {
+    let raw: RawPlugin = serde_json::from_slice(json)?;
+    ensure!(!raw.name.trim().is_empty(), "it has no name");
+    ensure!(!raw.source.trim().is_empty(), "it has no source");
+    // Girard's order, whatever the entry's; ones it doesn't know are skipped.
+    let harnesses: Vec<HarnessKind> = HarnessKind::ALL
+        .into_iter()
+        .filter(|h| raw.harnesses.iter().any(|name| name == h.id()))
+        .collect();
+    ensure!(
+        !harnesses.is_empty(),
+        "it supports none of Girard's harnesses"
+    );
+    let or_id = |name: String| {
+        if name.trim().is_empty() {
+            id.to_string()
+        } else {
+            name
+        }
+    };
+    Ok(PluginEntry {
+        id: id.to_string(),
+        name: raw.name,
+        description: raw.description,
+        homepage: raw.homepage,
+        source: raw.source.trim().to_string(),
+        marketplace: or_id(raw.marketplace),
+        plugin: or_id(raw.plugin),
+        harnesses,
+        requires: raw.requires,
+        notes: raw.notes,
+        icon,
+    })
 }
 
 /// The server to add from `entry`, given the values entered for its
@@ -349,6 +467,60 @@ mod tests {
         assert_eq!(ids, ["alpha", "zeta"]);
         assert!(entries[0].icon.is_none());
         assert!(entries[1].icon.as_ref().is_some_and(|p| p.is_file()));
+        assert!(
+            load_plugins(&root).is_empty(),
+            "no plugins folder, no plugins"
+        );
+    }
+
+    #[test]
+    fn load_plugins_reads_defaults_and_skips_unknown_harnesses() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let root = temp.path().join("marketplace");
+        write(
+            &root,
+            "plugins/saver/plugin.json",
+            r#"{"name":"Saver","description":"d","source":"me/saver",
+                "harnesses":["copilot-cli","vim","claude-code"],"requires":["python3"],
+                "notes":{"claude-code":"Run /saver:setup."},"added_later":1}"#,
+        );
+        write(&root, "plugins/saver/icon.svg", ICON);
+        write(
+            &root,
+            "plugins/named/plugin.json",
+            r#"{"name":"Another","description":"d","source":"https://x.test/m.git",
+                "marketplace":"market","plugin":"thing","harnesses":["codex"]}"#,
+        );
+        write(
+            &root,
+            "plugins/nothing-known/plugin.json",
+            r#"{"name":"N","description":"d","source":"a/b","harnesses":["vim"]}"#,
+        );
+        write(
+            &root,
+            "plugins/no-source/plugin.json",
+            r#"{"name":"N","description":"d","source":" ","harnesses":["codex"]}"#,
+        );
+        let plugins = load_plugins(&root);
+        let ids: Vec<_> = plugins.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["named", "saver"], "by name, broken ones left out");
+        let named = &plugins[0];
+        assert_eq!(named.selector(), "thing@market");
+        assert!(named.icon.is_none());
+        let saver = &plugins[1];
+        assert_eq!(saver.selector(), "saver@saver", "names default to the id");
+        assert_eq!(
+            saver.harnesses,
+            [HarnessKind::ClaudeCode, HarnessKind::CopilotCli]
+        );
+        assert_eq!(saver.requires, ["python3"]);
+        assert_eq!(
+            saver.note(HarnessKind::ClaudeCode),
+            Some("Run /saver:setup.")
+        );
+        assert_eq!(saver.note(HarnessKind::CopilotCli), None);
+        assert!(saver.icon.as_ref().is_some_and(|p| p.is_file()));
     }
 
     #[test]
@@ -395,6 +567,14 @@ mod tests {
         assert_eq!(entries.len(), folders, "every server loads");
         for entry in &entries {
             assert!(entry.icon.is_some(), "{} has an icon", entry.id);
+        }
+        let folders = std::fs::read_dir(clone.join("plugins"))
+            .map(|dir| dir.count())
+            .unwrap_or(0);
+        let plugins = load_plugins(&clone);
+        assert_eq!(plugins.len(), folders, "every plugin loads");
+        for plugin in &plugins {
+            assert!(plugin.icon.is_some(), "{} has an icon", plugin.id);
         }
     }
 }

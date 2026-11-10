@@ -1,7 +1,7 @@
 //! Short-lived `codex app-server` sessions for account management and model
 //! discovery (the ChatGPT provider).
 
-use std::{path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use agent_core::{
     ModelInfo, WireApi,
@@ -123,6 +123,86 @@ impl AppServer {
         self.rpc.request("account/logout", Value::Null).await?;
         Ok(())
     }
+
+    /// Every plugin's hooks as Codex sees them in `cwd`, by plugin id
+    /// (`plugin@marketplace`), from one `hooks/list`.
+    pub async fn plugin_hooks(&self, cwd: &Path) -> Result<HashMap<String, Vec<PluginHook>>> {
+        let v = self
+            .rpc
+            .request("hooks/list", json!({"cwds": [cwd]}))
+            .await?;
+        Ok(parse_plugin_hooks(&v))
+    }
+
+    /// Trusts `hooks` as they are now, the way the TUI's "Hooks need review"
+    /// does: a hook that changes after this needs trusting again.
+    pub async fn trust_hooks(&self, hooks: &[PluginHook]) -> Result<()> {
+        if hooks.is_empty() {
+            return Ok(());
+        }
+        let edits: Vec<Value> = hooks
+            .iter()
+            .map(|hook| {
+                json!({
+                    "keyPath": format!("hooks.state.{}.trusted_hash", Value::from(hook.key.as_str())),
+                    "mergeStrategy": "upsert",
+                    "value": hook.hash,
+                })
+            })
+            .collect();
+        self.rpc
+            .request("config/batchWrite", json!({"edits": edits}))
+            .await?;
+        Ok(())
+    }
+}
+
+/// A hook a plugin gives Codex.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginHook {
+    /// Codex's key for it, under `hooks.state` in `config.toml`.
+    pub key: String,
+    /// When it runs, such as `sessionStart`.
+    pub event: String,
+    /// What it runs; empty for hooks that aren't commands.
+    pub command: String,
+    /// The hash trusting it records.
+    pub hash: String,
+    /// Codex runs it: trusted, or managed by an administrator.
+    pub trusted: bool,
+}
+
+fn parse_plugin_hooks(v: &Value) -> HashMap<String, Vec<PluginHook>> {
+    let mut by_plugin: HashMap<String, Vec<PluginHook>> = HashMap::new();
+    let hooks = v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten());
+    for hook in hooks {
+        let Some(plugin) = hook["pluginId"].as_str() else {
+            continue;
+        };
+        let (Some(key), Some(hash)) = (hook["key"].as_str(), hook["currentHash"].as_str()) else {
+            continue;
+        };
+        by_plugin
+            .entry(plugin.to_string())
+            .or_default()
+            .push(PluginHook {
+                key: key.to_string(),
+                event: hook["eventName"].as_str().unwrap_or_default().to_string(),
+                command: hook["command"].as_str().unwrap_or_default().to_string(),
+                hash: hash.to_string(),
+                trusted: matches!(hook["trustStatus"].as_str(), Some("trusted" | "managed")),
+            });
+    }
+    // The same hook in several cwds is listed once.
+    for hooks in by_plugin.values_mut() {
+        hooks.sort_by(|a, b| a.key.cmp(&b.key));
+        hooks.dedup_by(|a, b| a.key == b.key);
+    }
+    by_plugin
 }
 
 fn parse_account(v: &Value) -> Option<Account> {
@@ -186,6 +266,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn lists_a_plugins_hooks_once_each() {
+        let hook = |key: &str, plugin: &str, trust: &str| {
+            json!({"key": key, "eventName": "sessionStart", "pluginId": plugin,
+                   "handlerType": "command", "command": "run", "currentHash": "sha256:1",
+                   "trustStatus": trust})
+        };
+        let listed = json!({"data": [
+            {"cwd": "/a", "hooks": [hook("p@m:start", "p@m", "untrusted"), hook("q@m:start", "q@m", "untrusted")]},
+            {"cwd": "/b", "hooks": [hook("p@m:start", "p@m", "untrusted"), hook("p@m:end", "p@m", "managed")]},
+        ]});
+        let by_plugin = parse_plugin_hooks(&listed);
+        assert_eq!(by_plugin.len(), 2, "grouped by plugin");
+        assert_eq!(by_plugin["q@m"].len(), 1);
+        let hooks = &by_plugin["p@m"];
+        let keys: Vec<_> = hooks.iter().map(|h| (h.key.as_str(), h.trusted)).collect();
+        assert_eq!(keys, [("p@m:end", true), ("p@m:start", false)]);
+        assert_eq!(hooks[1].command, "run");
+        assert_eq!(hooks[1].hash, "sha256:1");
+    }
 
     #[test]
     fn parses_accounts_and_models() {

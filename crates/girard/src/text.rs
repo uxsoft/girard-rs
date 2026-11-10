@@ -150,6 +150,18 @@ pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// "Codex", "Codex and Claude Code", "Codex, Claude Code and Copilot CLI".
+pub(crate) fn join_and(items: &[impl AsRef<str>]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.as_ref().to_string(),
+        [rest @ .., last] => {
+            let rest: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
+            format!("{} and {}", rest.join(", "), last.as_ref())
+        }
+    }
+}
+
 /// `12 KB`, `12 MB`, `1.4 GB`.
 pub(crate) fn human_bytes(bytes: u64) -> String {
     const MB: f64 = 1024. * 1024.;
@@ -176,6 +188,14 @@ pub(crate) fn numbered<'a>(base: &'a str, sep: &'a str) -> impl Iterator<Item = 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joins_lists_with_and() {
+        assert_eq!(join_and(&[] as &[&str]), "");
+        assert_eq!(join_and(&["Codex"]), "Codex");
+        assert_eq!(join_and(&["A", "B"]), "A and B");
+        assert_eq!(join_and(&["A", "B", "C"]), "A, B and C");
+    }
 
     #[test]
     fn prefixes_respect_char_boundaries() {

@@ -1,0 +1,16 @@
+[
+  {
+    "name": "tokeneconomizer",
+    "marketplace": "tokeneconomizer",
+    "version": "0.1.0",
+    "enabled": true,
+    "source": "installed"
+  },
+  {
+    "name": "browser-use",
+    "marketplace": "",
+    "version": "0.1.0",
+    "enabled": false,
+    "source": "builtin"
+  }
+]

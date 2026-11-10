@@ -42,6 +42,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # PKCE code challenges for MCP OAuth sign-in.
 sha2 = "0.10"
 tokio.workspace = true
+# Finding the commands a marketplace plugin needs on PATH.
+which = "8"
 futures.workspace = true
 reqwest.workspace = true
 tracing.workspace = true

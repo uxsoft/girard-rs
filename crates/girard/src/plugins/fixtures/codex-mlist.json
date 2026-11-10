@@ -1,0 +1,12 @@
+{
+  "marketplaces": [
+    {
+      "name": "tokeneconomizer",
+      "root": "/home/me/.codex/.tmp/marketplaces/tokeneconomizer",
+      "marketplaceSource": {
+        "sourceType": "git",
+        "source": "https://github.com/microsoft/TokenEconomizer.git"
+      }
+    }
+  ]
+}

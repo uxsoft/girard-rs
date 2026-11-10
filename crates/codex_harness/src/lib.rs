@@ -18,7 +18,7 @@ use futures::channel::mpsc as fmpsc;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-pub use account::{Account, AppServer};
+pub use account::{Account, AppServer, PluginHook};
 
 /// Env var holding the gateway secret for the custom model provider.
 const GATEWAY_KEY_ENV: &str = "GIRARD_GATEWAY_KEY";

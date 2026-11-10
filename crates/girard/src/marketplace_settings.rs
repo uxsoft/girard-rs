@@ -1,5 +1,9 @@
 //! The "Marketplace" settings tab: ready-made MCP servers from the
-//! marketplace repository, added in a click or after entering their keys.
+//! marketplace repository, added in a click or after entering their keys,
+//! and agent CLI plugins, installed with each CLI's own plugin manager
+//! ([`plugin_rows`]).
+
+mod plugin_rows;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -14,8 +18,11 @@ use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::marketplace::{self, Entry};
+use crate::marketplace::{self, Entry, PluginEntry};
 use crate::mcp::{McpHub, McpKind};
+use crate::plugins;
+pub(crate) use plugin_rows::PluginFilter;
+use plugin_rows::PluginForm;
 
 /// A server was added; Settings shows it under MCP servers.
 pub enum MarketplaceEvent {
@@ -40,6 +47,13 @@ struct AddForm {
     error: Option<String>,
     saving: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What the tab lists.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Servers,
+    Plugins,
 }
 
 /// Which servers the list shows.
@@ -83,6 +97,31 @@ impl Filter {
     }
 }
 
+/// A filter chip: its label and how many entries it keeps, filled when on.
+fn chip(id: SharedString, label: &str, count: usize, on: bool, theme: &Theme) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .h(px(26.))
+        .px_2p5()
+        .gap_1p5()
+        .rounded_full()
+        .border_1()
+        .text_xs()
+        .cursor_pointer()
+        .when(on, |d| {
+            d.bg(theme.foreground)
+                .text_color(theme.background)
+                .border_color(theme.foreground)
+        })
+        .when(!on, |d| {
+            d.border_color(theme.border)
+                .text_color(theme.muted_foreground)
+                .hover(|d| d.bg(theme.muted))
+        })
+        .child(label.to_string())
+        .child(div().opacity(0.7).child(count.to_string()))
+}
+
 /// What adding `entry` asks of you.
 fn takes(entry: &Entry) -> &'static str {
     if entry.needs_form() {
@@ -96,11 +135,23 @@ fn takes(entry: &Entry) -> &'static str {
 
 pub struct MarketplaceSettings {
     hub: Entity<McpHub>,
+    kind: Kind,
     entries: Vec<Entry>,
+    plugins: Vec<PluginEntry>,
+    /// What the CLIs say about the plugins; empty until they answer.
+    overview: plugins::Overview,
+    /// Asking the CLIs.
+    checking: bool,
+    /// Asked to check again while a check was out.
+    recheck: bool,
+    /// The plugin whose Codex hooks are being approved.
+    approving: Option<String>,
     sync: SyncState,
     search: Entity<InputState>,
     filter: Filter,
+    plugin_filter: PluginFilter,
     form: Option<AddForm>,
+    plugin_form: Option<PluginForm>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,13 +169,37 @@ impl MarketplaceSettings {
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
         Self {
             hub,
+            kind: Kind::Servers,
             entries: Vec::new(),
+            plugins: Vec::new(),
+            overview: plugins::Overview::default(),
+            checking: false,
+            recheck: false,
+            approving: None,
             sync: SyncState::Idle,
             search,
             filter: Filter::All,
+            plugin_filter: PluginFilter::All,
             form: None,
+            plugin_form: None,
             _subscriptions: vec![searched, observe],
         }
+    }
+
+    fn set_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == kind {
+            return;
+        }
+        self.kind = kind;
+        let placeholder = match kind {
+            Kind::Servers => "Search servers",
+            Kind::Plugins => "Search plugins",
+        };
+        self.search.update(cx, |search, cx| {
+            search.set_value("", window, cx);
+            search.set_placeholder(placeholder, window, cx);
+        });
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -181,32 +256,37 @@ impl MarketplaceSettings {
         cx.spawn(async move |this, cx| {
             let dir = marketplace::dir();
             if this.read_with(cx, |this, _| this.entries.is_empty())? {
-                let cached = cx
+                let (cached, plugins) = cx
                     .background_executor()
                     .spawn({
                         let dir = dir.clone();
-                        async move { marketplace::load(&dir) }
+                        async move { (marketplace::load(&dir), marketplace::load_plugins(&dir)) }
                     })
                     .await;
                 this.update(cx, |this, cx| {
                     this.entries = cached;
+                    this.plugins = plugins;
                     cx.notify();
                 })?;
             }
             let synced = cx
                 .background_executor()
-                .spawn(
-                    async move { marketplace::sync(&dir, force).map(|_| marketplace::load(&dir)) },
-                )
+                .spawn(async move {
+                    marketplace::sync(&dir, force)
+                        .map(|_| (marketplace::load(&dir), marketplace::load_plugins(&dir)))
+                })
                 .await;
             this.update(cx, |this, cx| {
                 match synced {
-                    Ok(entries) => {
+                    Ok((entries, plugins)) => {
                         this.entries = entries;
+                        this.plugins = plugins;
                         this.sync = SyncState::Synced;
                     }
                     Err(err) => this.sync = SyncState::Failed(format!("{err:#}")),
                 }
+                // Asked even when the sync failed: the cached plugins show.
+                this.check_plugins(cx);
                 cx.notify();
             })
         })
@@ -602,58 +682,39 @@ impl Render for MarketplaceSettings {
         let theme = cx.theme().clone();
         let query = self.search.read(cx).value().trim().to_string();
         let syncing = matches!(self.sync, SyncState::Syncing);
-        let hub = self.hub.read(cx);
-        let counts: Vec<usize> = Filter::ALL
-            .iter()
-            .map(|f| {
-                self.entries
-                    .iter()
-                    .filter(|e| f.keeps(e, hub.server(&e.id).is_some()))
-                    .count()
-            })
-            .collect();
-        let rows = self.rows(cx);
-        let chips = h_flex()
-            .gap_1()
-            .flex_wrap()
-            .children(Filter::ALL.into_iter().zip(counts).map(|(filter, count)| {
-                let on = self.filter == filter;
-                h_flex()
-                    .id(SharedString::from(format!(
-                        "market-filter-{}",
-                        filter.label()
-                    )))
-                    .h(px(26.))
-                    .px_2p5()
-                    .gap_1p5()
-                    .rounded_full()
-                    .border_1()
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(on, |d| {
-                        d.bg(theme.foreground)
-                            .text_color(theme.background)
-                            .border_color(theme.foreground)
-                    })
-                    .when(!on, |d| {
-                        d.border_color(theme.border)
-                            .text_color(theme.muted_foreground)
-                            .hover(|d| d.bg(theme.muted))
-                    })
-                    .child(filter.label())
-                    .child(div().opacity(0.7).child(count.to_string()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.filter = filter;
-                        cx.notify();
-                    }))
-            }));
+        let switch = crate::design::segmented(cx)
+            .child(
+                crate::design::segment("market-kind-servers", self.kind == Kind::Servers, cx)
+                    .label("Servers")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.set_kind(Kind::Servers, window, cx)),
+                    ),
+            )
+            .child(
+                crate::design::segment("market-kind-plugins", self.kind == Kind::Plugins, cx)
+                    .label("Plugins")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.set_kind(Kind::Plugins, window, cx)),
+                    ),
+            );
+        let intro = match self.kind {
+            Kind::Servers => "Ready-made MCP servers. Added ones appear under MCP servers.",
+            Kind::Plugins => {
+                "Plugins add hooks and commands to Claude Code, Codex and Copilot CLI, also outside Girard."
+            }
+        };
+        let busy = syncing || (self.kind == Kind::Plugins && self.checking);
         let mut list = v_flex()
             .gap_3()
             .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Ready-made MCP servers. Added ones appear under MCP servers."),
+                h_flex().gap_3().child(switch).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(intro),
+                ),
             )
             .child(
                 h_flex()
@@ -673,13 +734,55 @@ impl Render for MarketplaceSettings {
                             .icon(IconName::RefreshCw)
                             .xsmall()
                             .ghost()
-                            .tooltip("Check for new servers")
-                            .loading(syncing)
-                            .disabled(syncing)
+                            .tooltip(match self.kind {
+                                Kind::Servers => "Check for new servers",
+                                Kind::Plugins => "Check for new plugins and what is installed",
+                            })
+                            .loading(busy)
+                            .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx))),
                     ),
-            )
-            .child(chips);
+            );
+        if self.kind == Kind::Plugins {
+            if let SyncState::Failed(err) = &self.sync {
+                list = list.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .whitespace_normal()
+                        .child(format!("Couldn't update the marketplace · {err}")),
+                );
+            }
+            return list.child(self.render_plugins(&query, syncing, &theme, window, cx));
+        }
+        let hub = self.hub.read(cx);
+        let counts: Vec<usize> = Filter::ALL
+            .iter()
+            .map(|f| {
+                self.entries
+                    .iter()
+                    .filter(|e| f.keeps(e, hub.server(&e.id).is_some()))
+                    .count()
+            })
+            .collect();
+        let rows = self.rows(cx);
+        let chips = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(Filter::ALL.into_iter().zip(counts).map(|(filter, count)| {
+                chip(
+                    SharedString::from(format!("market-filter-{}", filter.label())),
+                    filter.label(),
+                    count,
+                    self.filter == filter,
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter = filter;
+                    cx.notify();
+                }))
+            }));
+        list = list.child(chips);
         if let SyncState::Failed(err) = &self.sync {
             list = list.child(
                 div()
