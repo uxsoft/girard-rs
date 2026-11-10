@@ -184,8 +184,13 @@ pub struct CodeEditor {
     height: EditorHeight,
     disabled: bool,
     borderless: bool,
+    /// Takes pastes that carry files or pictures; see [`Self::set_paste_handler`].
+    paste_handler: Option<PasteHandler>,
     _subscription: Subscription,
 }
+
+/// Takes a paste before the editor inserts its text; `true` consumes it.
+type PasteHandler = std::rc::Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
 
 impl EventEmitter<CodeEditorEvent> for CodeEditor {}
 
@@ -224,8 +229,18 @@ impl CodeEditor {
             height: options.height,
             disabled: false,
             borderless: options.borderless,
+            paste_handler: None,
             _subscription: subscription,
         }
+    }
+
+    /// Lets `handler` take pastes before the text goes in, such as files or
+    /// pictures to attach; it returns `true` when it took one.
+    pub fn set_paste_handler(
+        &mut self,
+        handler: impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static,
+    ) {
+        self.paste_handler = Some(std::rc::Rc::new(handler));
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -336,6 +351,9 @@ impl Render for CodeEditor {
                 Editor::new(&self.state)
                     .disabled(self.disabled)
                     .appearance(!self.borderless)
+                    .when_some(self.paste_handler.clone(), |editor, handler| {
+                        editor.on_paste(move |item, window, cx| handler(item, window, cx))
+                    })
                     .h(relative(1.)),
             )
     }

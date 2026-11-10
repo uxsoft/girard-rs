@@ -20,7 +20,9 @@ use tokio::{
 
 use agent_core::{
     Attachment, ElicitationAction, Event, McpServer, McpTransport, PermissionDecision,
-    container::ContainerExec, secret_var, unique_keys, with_files_note, write_private_file,
+    container::ContainerExec,
+    process_tree::{Isolation, local},
+    secret_var, unique_keys, with_files_note, write_private_file,
 };
 
 use crate::parse::{Parsed, context_usage, parse_line};
@@ -139,13 +141,20 @@ pub struct ClaudeProcess {
 struct Turn {
     running: bool,
     steered: HashSet<String>,
+    /// Whether the CLI says which messages a turn took in, so a steered
+    /// message's turn can be told apart; known from its `init`.
+    reports_consumed: bool,
 }
+
+/// The first Claude Code known to list `user_message_uuids` on `result`.
+const REPORTS_CONSUMED_SINCE: (u32, u32, u32) = (2, 1, 291);
 
 impl Turn {
     /// A message steered into the running turn: its id, or `None` when no
-    /// turn runs.
+    /// turn runs or the CLI wouldn't say when it took it in (the message
+    /// then waits for the turn to end).
     fn steer(&mut self) -> Option<String> {
-        if !self.running {
+        if !self.running || !self.reports_consumed {
             return None;
         }
         let id = uuid::Uuid::new_v4().to_string();
@@ -153,13 +162,45 @@ impl Turn {
         Some(id)
     }
 
+    /// A message Girard sends to start a turn: its id when a turn Claude
+    /// Code began on its own already runs (Girard may not know yet), so its
+    /// result doesn't end the turn the message runs in after it.
+    fn send(&mut self, slash_command: bool) -> Option<String> {
+        let running = std::mem::replace(&mut self.running, true);
+        if !running || !self.reports_consumed || slash_command {
+            return None;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.steered.insert(id.clone());
+        Some(id)
+    }
+
+    /// A turn began (Claude Code's `init` opens every turn): whether Claude
+    /// Code began it on its own, e.g. to act on a finished background task,
+    /// rather than for a message Girard sent.
+    fn began(&mut self) -> bool {
+        !std::mem::replace(&mut self.running, true)
+    }
+
     /// A turn ended, having taken in messages `consumed`: whether that ends
     /// the turn for Girard. A steered message it didn't take in (it arrived
     /// as the turn ended) runs as a turn of its own right after, which
-    /// continues this one.
-    fn finished(&mut self, consumed: &[String]) -> bool {
-        for id in consumed {
-            self.steered.remove(id);
+    /// continues this one. `None`: the result doesn't say what it took in,
+    /// though steering is only offered on CLIs that do; the turn ends
+    /// rather than waiting for a result that may never come.
+    fn finished(&mut self, consumed: Option<&[String]>) -> bool {
+        match consumed {
+            Some(ids) => {
+                for id in ids {
+                    self.steered.remove(id);
+                }
+            }
+            None => {
+                if !self.steered.is_empty() {
+                    tracing::warn!("Claude Code's result doesn't list the messages it took in");
+                }
+                self.steered.clear();
+            }
         }
         self.running = !self.steered.is_empty();
         !self.running
@@ -308,11 +349,7 @@ impl ClaudeProcess {
                 let (cmd, guard) = container.wrap(cmd, false);
                 (cmd, Some(guard))
             }
-            None => {
-                let mut cmd = cmd;
-                agent_core::process_tree::own_group(&mut cmd);
-                (cmd, None)
-            }
+            None => (local(cmd, Isolation::Agent), None),
         };
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -342,57 +379,84 @@ impl ClaudeProcess {
         let pending_context = context_requests.clone();
         let turn = Arc::new(Mutex::new(Turn::default()));
         let reader_turn = turn.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                tracing::trace!(bytes = line.len(), "received Claude message");
-                match parse_line(&line) {
-                    Some(Parsed::Event(ev @ Event::Result(_))) => {
-                        let ends = reader_turn
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .finished(&consumed_messages(&line));
-                        if ends {
-                            let _ = out_tx.unbounded_send(ev);
-                        } else {
-                            tracing::debug!("steered message runs next; the turn goes on");
-                        }
-                    }
-                    Some(Parsed::Event(ev)) => {
-                        let _ = out_tx.unbounded_send(ev);
-                    }
-                    Some(Parsed::ControlResponse {
-                        request_id,
-                        error,
-                        response,
-                    }) => {
-                        let context = pending_context
-                            .lock()
-                            .is_ok_and(|mut ids| ids.remove(&request_id));
-                        if context {
-                            let _ = out_tx.unbounded_send(context_event(error, &response));
-                        } else if let Some(error) = error {
-                            tracing::warn!("control request {request_id} failed: {error}");
-                            let _ = out_tx.unbounded_send(Event::ControlError { error });
-                        }
-                    }
-                    Some(Parsed::Ignore) => {}
-                    None => tracing::debug!(bytes = line.len(), "unparsed Claude output"),
-                }
+        // Weak, so the reader doesn't keep the writer task alive.
+        let reply_tx = tx.downgrade();
+        tokio::spawn(for_each_line(stdout, "stdout", move |line| {
+            let line = line.as_str();
+            if line.trim().is_empty() {
+                return;
             }
-        });
+            tracing::trace!(bytes = line.len(), "received Claude message");
+            match parse_line(line) {
+                Some(Parsed::Event(ev @ Event::Result(_))) => {
+                    let consumed = consumed_messages(line);
+                    let ends = reader_turn
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .finished(consumed.as_deref());
+                    if ends {
+                        let _ = out_tx.unbounded_send(ev);
+                    } else {
+                        tracing::debug!("steered message runs next; the turn goes on");
+                    }
+                }
+                Some(Parsed::Event(ev @ Event::Init { .. })) => {
+                    let version = cli_version(line);
+                    let began = {
+                        let mut turn = reader_turn.lock().unwrap_or_else(|e| e.into_inner());
+                        turn.reports_consumed =
+                            version.is_some_and(|v| v >= REPORTS_CONSUMED_SINCE);
+                        turn.began()
+                    };
+                    let _ = out_tx.unbounded_send(ev);
+                    if began {
+                        let _ = out_tx.unbounded_send(Event::TurnStarted);
+                    }
+                }
+                Some(Parsed::Event(ev)) => {
+                    let _ = out_tx.unbounded_send(ev);
+                }
+                Some(Parsed::ControlResponse {
+                    request_id,
+                    error,
+                    response,
+                }) => {
+                    let context = pending_context
+                        .lock()
+                        .is_ok_and(|mut ids| ids.remove(&request_id));
+                    if context {
+                        let _ = out_tx.unbounded_send(context_event(error, &response));
+                    } else if let Some(error) = error {
+                        tracing::warn!("control request {request_id} failed: {error}");
+                        let _ = out_tx.unbounded_send(Event::ControlError { error });
+                    }
+                }
+                Some(Parsed::UnsupportedRequest {
+                    request_id,
+                    subtype,
+                }) => {
+                    // Claude Code waits for every control request's reply.
+                    tracing::warn!("unsupported Claude control request {subtype:?}");
+                    if let Some(tx) = reply_tx.upgrade() {
+                        let reply = unsupported_reply(&request_id, &subtype);
+                        let _ = tx.send(Outgoing::Line(reply.to_string()));
+                    }
+                }
+                Some(Parsed::Ignore) => {}
+                // Only its shape: the line may hold the conversation.
+                None => tracing::warn!(
+                    bytes = line.len(),
+                    kind = %line_kind(line),
+                    "unparsed Claude output"
+                ),
+            }
+        }));
 
         let err_tx = events_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!("claude stderr: {line}");
-                let _ = err_tx.unbounded_send(Event::Stderr(line));
-            }
-        });
+        // The session keeps the tail, and logs it at debug.
+        tokio::spawn(for_each_line(stderr, "stderr", move |line| {
+            let _ = err_tx.unbounded_send(Event::Stderr(line));
+        }));
 
         let task_exited = exited.clone();
         tokio::spawn(async move {
@@ -403,11 +467,14 @@ impl ClaudeProcess {
                     msg = rx.recv() => match msg {
                         Some(Outgoing::Line(line)) => {
                             tracing::trace!(bytes = line.len(), "sending Claude message");
-                            let ok = stdin.write_all(line.as_bytes()).await.is_ok()
-                                && stdin.write_all(b"\n").await.is_ok()
-                                && stdin.flush().await.is_ok();
-                            if !ok {
-                                tracing::warn!("failed writing to claude stdin");
+                            let written = async {
+                                stdin.write_all(line.as_bytes()).await?;
+                                stdin.write_all(b"\n").await?;
+                                stdin.flush().await
+                            }
+                            .await;
+                            if let Err(err) = written {
+                                tracing::warn!("failed writing to claude stdin: {err}");
                             }
                         }
                         Some(Outgoing::Kill) | None => {
@@ -427,9 +494,15 @@ impl ClaudeProcess {
             if let Some(path) = &mcp_path {
                 let _ = std::fs::remove_file(path);
             }
-            let code = status.ok().and_then(|s| s.code());
-            tracing::info!("claude exited with {code:?}");
-            let _ = events_tx.unbounded_send(Event::Exited { code });
+            let (code, signal) = match &status {
+                Ok(s) => (s.code(), agent_core::process_tree::exit_signal(s)),
+                Err(err) => {
+                    tracing::warn!("waiting for claude failed: {err}");
+                    (None, None)
+                }
+            };
+            tracing::info!("claude exited: code={code:?} signal={signal:?}");
+            let _ = events_tx.unbounded_send(Event::Exited { code, signal });
         });
 
         let process = Self {
@@ -455,8 +528,14 @@ impl ClaudeProcess {
     }
 
     pub fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
-        self.turn.lock().unwrap_or_else(|e| e.into_inner()).running = true;
-        self.send(user_message(text, attachments));
+        // Held while sending, so the running turn's result can't slip in
+        // between.
+        let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut message = user_message(text, attachments);
+        if let Some(id) = turn.send(text.trim_start().starts_with('/')) {
+            message["uuid"] = json!(id);
+        }
+        self.send(message);
     }
 
     /// Adds a message to the running turn, which takes it in at its next
@@ -531,6 +610,11 @@ impl ClaudeProcess {
         self.control(json!({ "subtype": "interrupt", "cancel_queued": true }));
     }
 
+    /// Stops background task `id`; its `task_notification` follows.
+    pub fn stop_task(&self, id: &str) {
+        self.control(json!({ "subtype": "stop_task", "task_id": id }));
+    }
+
     pub fn set_permission_mode(&self, mode: PermissionMode) {
         self.control(json!({ "subtype": "set_permission_mode", "mode": mode.cli_value() }));
     }
@@ -592,19 +676,86 @@ fn user_message(text: &str, attachments: &[Attachment]) -> Value {
     })
 }
 
-/// The ids of the messages a `result` line says its turn took in.
-fn consumed_messages(line: &str) -> Vec<String> {
-    serde_json::from_str::<Value>(line)
-        .ok()
-        .and_then(|v| {
-            let ids = v["user_message_uuids"].as_array()?;
-            Some(
-                ids.iter()
-                    .filter_map(|id| Some(id.as_str()?.to_string()))
-                    .collect(),
-            )
-        })
-        .unwrap_or_default()
+/// The ids of the messages a `result` line says its turn took in; `None`
+/// when it doesn't say (Claude Code 2.1.291 and later always do).
+fn consumed_messages(line: &str) -> Option<Vec<String>> {
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    let ids = v["user_message_uuids"].as_array()?;
+    Some(
+        ids.iter()
+            .filter_map(|id| Some(id.as_str()?.to_string()))
+            .collect(),
+    )
+}
+
+/// The `claude_code_version` an `init` line reports.
+fn cli_version(line: &str) -> Option<(u32, u32, u32)> {
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    let mut parts = v["claude_code_version"]
+        .as_str()?
+        .split(['.', '-'])
+        .map(str::parse::<u32>);
+    Some((
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    ))
+}
+
+/// The error reply to a control request Girard doesn't handle.
+fn unsupported_reply(request_id: &str, subtype: &str) -> Value {
+    json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "error",
+            "request_id": request_id,
+            "error": format!("Girard doesn't support {subtype}"),
+        },
+    })
+}
+
+/// Calls `each` with every line of Claude Code's `stream` until it ends.
+async fn for_each_line(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    name: &'static str,
+    mut each: impl FnMut(String),
+) {
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) => {
+                tracing::debug!("claude {name} closed");
+                return;
+            }
+            Ok(_) => each(decode_line(&buf)),
+            Err(err) => {
+                tracing::warn!("reading claude {name} failed: {err}");
+                return;
+            }
+        }
+    }
+}
+
+/// One output line without its line ending. Invalid UTF-8 is replaced
+/// rather than ending the stream, so the rest of the line still parses.
+fn decode_line(buf: &[u8]) -> String {
+    String::from_utf8_lossy(buf)
+        .trim_end_matches(['\n', '\r'])
+        .to_string()
+}
+
+/// What a line Girard couldn't parse is, for logs, without its content:
+/// its `type`, or that it isn't JSON.
+fn line_kind(line: &str) -> String {
+    match serde_json::from_str::<Value>(line) {
+        Ok(v) => match v["type"].as_str() {
+            Some(kind) => format!("type {kind:?}"),
+            None => "JSON without a type".into(),
+        },
+        Err(_) => "not JSON".into(),
+    }
 }
 
 /// The event for a `get_context_usage` reply.
@@ -631,24 +782,108 @@ mod tests {
     #[test]
     fn steered_messages_continue_the_turn_until_taken_in() {
         use super::{Turn, consumed_messages};
-        let mut turn = Turn::default();
+        let mut turn = Turn {
+            running: true,
+            ..Default::default()
+        };
+        assert_eq!(turn.steer(), None, "the CLI wouldn't say it took it in");
+        turn.running = false;
+        turn.reports_consumed = true;
         assert_eq!(turn.steer(), None, "no turn to steer into");
         turn.running = true;
         let id = turn.steer().unwrap();
         // Taken into the running turn: its result ends it.
-        assert!(turn.finished(std::slice::from_ref(&id)));
+        assert!(turn.finished(Some(std::slice::from_ref(&id))));
         assert_eq!(turn.steer(), None);
         // Sent as the turn ended: the turn it runs in continues this one.
         turn.running = true;
         let late = turn.steer().unwrap();
-        assert!(!turn.finished(&[]));
+        assert!(!turn.finished(Some(&[])));
         assert!(turn.running);
-        assert!(turn.finished(&[late]));
+        assert!(turn.finished(Some(&[late])));
+        // A result that doesn't say: the turn ends.
+        turn.running = true;
+        turn.steer().unwrap();
+        assert!(turn.finished(None));
+        assert!(turn.steered.is_empty());
         assert_eq!(
-            consumed_messages(r#"{"type":"result","user_message_uuids":["a","b"]}"#),
+            consumed_messages(r#"{"type":"result","user_message_uuids":["a","b"]}"#).unwrap(),
             ["a", "b"]
         );
-        assert!(consumed_messages(r#"{"type":"result"}"#).is_empty());
+        assert_eq!(
+            consumed_messages(r#"{"type":"result","user_message_uuids":[]}"#),
+            Some(vec![])
+        );
+        assert_eq!(consumed_messages(r#"{"type":"result"}"#), None);
+        let version =
+            |line| super::cli_version(line).is_some_and(|v| v >= super::REPORTS_CONSUMED_SINCE);
+        assert!(version(
+            r#"{"type":"system","subtype":"init","claude_code_version":"2.1.291"}"#
+        ));
+        assert!(version(r#"{"claude_code_version":"2.10.0"}"#));
+        assert!(!version(r#"{"claude_code_version":"2.1.290"}"#));
+        assert!(!version(r#"{"claude_code_version":"next"}"#));
+        assert!(!version(r#"{"type":"system","subtype":"init"}"#));
+    }
+
+    #[test]
+    fn turns_claude_code_begins_on_its_own_are_turns() {
+        use super::Turn;
+        let mut turn = Turn {
+            reports_consumed: true,
+            ..Default::default()
+        };
+        // A message Girard sent opens the turn its init begins.
+        turn.running = true;
+        assert!(!turn.began());
+        assert!(turn.finished(Some(&[])));
+        // A background task finished: Claude Code's own turn, which can be
+        // steered into and which its result ends.
+        assert!(turn.began());
+        assert!(turn.running);
+        let id = turn.steer().unwrap();
+        assert!(turn.finished(Some(&[id])));
+        assert!(!turn.running);
+
+        // A message Girard sends as no turn runs starts one.
+        assert_eq!(turn.send(false), None);
+        assert!(!turn.began());
+        assert!(turn.finished(Some(&[])));
+        // Sent as Claude Code's own turn began: that turn's result goes on
+        // into the message's turn, whose result ends it.
+        assert!(turn.began());
+        let sent = turn.send(false).unwrap();
+        assert!(!turn.finished(Some(&[])));
+        assert!(!turn.began(), "the message's turn continues it");
+        assert!(turn.finished(Some(&[sent])));
+        // Slash commands may not report what they took in.
+        assert!(turn.began());
+        assert_eq!(turn.send(true), None);
+        assert!(turn.finished(Some(&[])));
+    }
+
+    #[test]
+    fn unsupported_requests_get_an_error_reply() {
+        let reply = super::unsupported_reply("r7", "hook_callback");
+        assert_eq!(reply["response"]["subtype"], "error");
+        assert_eq!(reply["response"]["request_id"], "r7");
+        assert_eq!(
+            reply["response"]["error"],
+            "Girard doesn't support hook_callback"
+        );
+        assert_eq!(
+            super::line_kind(r#"{"type":"new_thing","x":1}"#),
+            r#"type "new_thing""#
+        );
+        assert_eq!(super::line_kind("secret text"), "not JSON");
+        let line =
+            super::decode_line(b"{\"type\":\"system\",\"subtype\":\"x\",\"text\":\"\xff\"}\r\n");
+        assert!(matches!(
+            crate::parse::parse_line(&line),
+            Some(crate::parse::Parsed::Event(
+                agent_core::Event::System { .. }
+            ))
+        ));
     }
 
     #[test]

@@ -74,13 +74,18 @@ impl Harness for CopilotHarness {
         false
     }
 
+    /// ACP has no question request (as of Copilot CLI 1.0.105).
+    fn asks_questions(&self) -> bool {
+        false
+    }
+
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let binary = match &req.container {
             Some(_) => HarnessKind::CopilotCli.spec().binary.into(),
             None => HarnessKind::CopilotCli.locate()?,
         };
         let (cmd, mcp_file, log_dir) = launch_command(binary, &req)?;
-        let spawned = RpcClient::spawn_in(cmd, req.container.as_ref());
+        let spawned = RpcClient::spawn_agent(cmd, req.container.as_ref());
         if spawned.is_err()
             && let Some(path) = &mcp_file
         {

@@ -273,6 +273,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             design::init(cx);
+            cx.set_reduce_motion(false);
         });
         let mut toolbar = None;
         let (_, cx) = cx.add_window_view(|window, cx| {

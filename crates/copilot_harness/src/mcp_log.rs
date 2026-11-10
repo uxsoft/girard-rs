@@ -6,6 +6,9 @@
 //! ```
 //!
 //! So each process logs to a folder of its own, which is watched for them.
+//! A stdio server whose command doesn't exist isn't logged at all (CLI
+//! 1.0.105); Girard looks for those as it starts the process
+//! (`agent_core::missing_commands`).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -20,7 +23,11 @@ use tokio::sync::mpsc;
 use super::Command;
 
 const FAILED: &str = "MCP server connection failed ";
-const POLL: Duration = Duration::from_millis(500);
+const POLL: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_millis(500)
+};
 
 /// The server and why, from a log line reporting a failed MCP server.
 pub(super) fn failure(line: &str) -> Option<(String, String)> {

@@ -20,9 +20,11 @@ pick this up automatically. The first build after this change recompiles depende
 subsequent application edits retain normal incremental development builds.
 
 Ordering is stored in `board-order/<project-id>.json` beneath Girard's data directory.
-Version 2 contains six ordered ID arrays in `Stage::ALL` order. Version 1 files,
-from before the Code Review stage, have five; they load with an empty Code Review
-column. Ticket metadata
+Version 3 contains seven ordered ID arrays in `Stage::ALL` order, Backlog first.
+Version 2 files, from before the Backlog, have six, and version 1 files, from before
+the Code Review stage too, five. Both load with their To Do order in the Backlog and an
+empty To Do, as `kanban::load` moves this computer's To Do tickets to the Backlog once
+(recorded in `ticket-stages.json`); version 1 also gets an empty Code Review column. Ticket metadata
 continues to determine stage membership. Reconciliation removes stale IDs and
 appends missing tickets. Background workflow tasks never write presentation order.
 Failed ordering writes preserve the previous manual order; successful workflow
@@ -52,7 +54,7 @@ GIRARD_KANBAN_BENCH=1 cargo test -p girard --offline kanban_ui_preview -- --igno
 cargo test -p girard --release --offline review_card_preview -- --ignored --nocapture
 cargo test -p girard --offline code_review_moves_and_findings -- --ignored
 
-# 100 tickets, concentrated in To Do or distributed across the six stages.
+# 100 tickets, concentrated in To Do or distributed across the seven stages.
 GIRARD_KANBAN_BENCH=1 cargo test -p girard --release --offline kanban_ui_preview -- --ignored --nocapture
 GIRARD_KANBAN_BENCH=distributed cargo test -p girard --release --offline kanban_ui_preview -- --ignored --nocapture
 ```
@@ -99,7 +101,7 @@ Using the same 100-ticket headless fixture at both window sizes and appearances:
 | Original unoptimized dependencies | 16.0–18.8 ms |
 | Optimized dependencies + shared permission checks | 2.5–3.7 ms |
 
-With tickets distributed across all five columns and many sidebar sessions, the
+With tickets distributed across all the columns and many sidebar sessions, the
 updated development build measured 8.0–10.2 ms p95. These ranges include runs with
 and without synthetic streaming text updates. The dominant improvement came from
 optimizing dependencies; batching permission checks alone had little effect on the

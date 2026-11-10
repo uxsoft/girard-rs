@@ -60,10 +60,7 @@ impl Workspace {
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
         self.settings.active_board = Some(project_id.to_string());
         self.settings.project_last_session.remove(project_id);
-        self.show_panel(
-            crate::store::SidebarPanel::Project(project_id.to_string()),
-            cx,
-        );
+        self.unfold_project(project_id);
         self.remember_target(crate::palette::Target::Project(project_id.to_string()));
         self.switch_chat_search(None, cx);
         self.active = None;
@@ -167,41 +164,51 @@ impl Workspace {
             });
         if ticket.deletion_pending
             || ticket.remote
-            || ticket.stage != Stage::Todo
+            || !ticket.stage.is_unstarted()
             || self.workflow.ticket_operations.contains(&ticket.id)
         {
             return;
         }
         // An agent may edit the ticket while the dialog is open; saving must
         // not silently undo that.
-        let opened = (ticket.title.clone(), ticket.prompt.clone());
+        let opened = (
+            ticket.title.clone(),
+            ticket.prompt.clone(),
+            ticket.attachments.clone(),
+        );
         let view = cx.new(|cx| TicketDialog::new(ticket, editing, self.hub.clone(), window, cx));
         self._subscriptions.push(cx.subscribe_in(
             &view,
             window,
-            move |this, _, saved: &Saved, window, cx| {
+            move |this, view, saved: &Saved, window, cx| {
                 if editing
                     && !this.workflow.tickets.iter().any(|t| {
                         t.id == saved.0.id
                             && !t.deletion_pending
-                            && t.stage == Stage::Todo
-                            && (&t.title, &t.prompt) == (&opened.0, &opened.1)
+                            && t.stage.is_unstarted()
+                            && (&t.title, &t.prompt, &t.attachments)
+                                == (&opened.0, &opened.1, &opened.2)
                     })
                 {
                     window.push_notification("Ticket changed; reopen it before editing.", cx);
                     return;
                 }
                 let mut ticket = saved.0.clone();
+                let mut before = Vec::new();
                 // Its issue may have been created, or its flag changed, while
                 // the dialog was open.
                 if let Some(t) = this.workflow.tickets.iter().find(|t| t.id == ticket.id) {
                     ticket.issue = t.issue.clone();
                     ticket.flagged = t.flagged;
+                    before = t.attachments.clone();
                 }
                 if let Err(error) = ticket.save() {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);
                     return;
                 }
+                view.update(cx, |dialog, _| dialog.mark_saved(&ticket.attachments));
+                // The files the user took out.
+                kanban::attachments::remove_detached(&before, &ticket.attachments);
                 if !editing {
                     this.settings.last_ticket = Some(ticket.setup.clone());
                     this.save_settings();
@@ -543,7 +550,7 @@ impl Workspace {
         }
         if ticket.remote {
             self.open_remote_ticket(&ticket);
-        } else if ticket.stage == Stage::Todo {
+        } else if ticket.stage.is_unstarted() {
             self.edit_ticket(&ticket.project_id, Some(ticket.id), window, cx);
         } else if let Some(session) = self.ticket_session(&ticket, cx) {
             self.activate(session, window, cx);

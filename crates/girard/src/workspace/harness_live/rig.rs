@@ -224,10 +224,7 @@ impl LiveRig {
         let browser = seeded.browser;
         // A scenario may put the session on another provider.
         let provider = record.setup.provider.clone();
-        let girard = ["release", "debug"]
-            .map(|p| out_dir().join("..").join(p).join("girard"))
-            .into_iter()
-            .find(|p| p.exists());
+        let girard = crate::canvas::browser::test_subprocess_binary();
         if browser && (girard.is_none() || crate::canvas::browser::npx().is_none()) {
             return Err(Outcome::Skipped(
                 "the browser needs npx and a built girard binary (cargo build -p girard)".into(),
@@ -268,21 +265,7 @@ impl LiveRig {
             crate::pinned_models::init(cx);
             crate::canvas::browser::init(cx);
             if browser && let Some(girard) = girard {
-                gpui_web::init(
-                    gpui_web::RuntimeOptions {
-                        root_cache_dir: crate::canvas::browser::cef_dir(),
-                        download_dir: None,
-                        // Tests can't reserve fds 3 and 4.
-                        remote_debugging: gpui_web::RemoteDebugging::Port,
-                        log_level: gpui_web::LogLevel::Warning,
-                        log_file: None,
-                        user_agent_product: None,
-                        system_dns: true,
-                        allow_local_network: true,
-                        subprocess_path: Some(girard),
-                    },
-                    cx,
-                );
+                crate::canvas::browser::init_test_runtime(girard, cx);
             }
         });
         let mut workspace = None;
@@ -445,6 +428,13 @@ impl LiveRig {
     pub fn busy(&mut self) -> bool {
         let session = self.session.clone();
         self.cx.update(|cx| session.read(cx).is_busy())
+    }
+
+    /// Whether the session shows working: in a turn, or running background
+    /// tasks.
+    pub fn working(&mut self) -> bool {
+        let session = self.session.clone();
+        self.cx.update(|cx| session.read(cx).is_working())
     }
 
     /// Waits for the running turn to end.

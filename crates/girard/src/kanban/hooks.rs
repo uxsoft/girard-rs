@@ -21,8 +21,13 @@ pub const TEARDOWN_FAILED: &str = "Worktree teardown failed";
 /// running in the worktree, which "Show processes" links to.
 pub const PROCESSES_RUNNING: &str = "Processes are still running in the worktree";
 /// How long the processes of a session that was just stopped get to exit
-/// before they count as still running.
-const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(2);
+/// before they count as still running. Tests leave theirs running on
+/// purpose, so they wait less.
+const PROCESS_EXIT_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    Duration::from_secs(2)
+};
 /// How many running processes that error names.
 const PROCESSES_NAMED: usize = 5;
 /// How long a teardown may run before it counts as failed.

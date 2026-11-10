@@ -3,6 +3,7 @@ use super::*;
 use gpui_kit::component::button::Button;
 
 /// What the sidebar shows for an automation.
+#[derive(Clone)]
 struct AutomationRow {
     id: String,
     project_id: Option<String>,
@@ -52,14 +53,220 @@ impl AutomationGroups {
 }
 
 /// A project's sessions as its panel lists them; those of a group by most
-/// recently updated.
+/// recently updated. Idle Done tickets aren't listed at all.
 #[derive(Default)]
 struct ProjectGroups {
     orchestrator: Option<Entity<Session>>,
-    needs_you: Vec<Entity<Session>>,
-    working: Vec<Entity<Session>>,
-    idle: Vec<Entity<Session>>,
-    done: Vec<Entity<Session>>,
+    needs_you: Vec<ProjectRow>,
+    working: Vec<ProjectRow>,
+    idle: Vec<ProjectRow>,
+}
+
+/// How much further in a code review's row starts than its ticket's.
+const NESTED_INDENT: f32 = 12.;
+
+/// How wide a row's project name may grow where its age goes, so the
+/// session's own title keeps the room.
+const TAG_MAX_WIDTH: f32 = 88.;
+
+/// The side of a project row's fold button.
+const TREE_FOLD: f32 = 20.;
+
+/// The space before and after a project row's fold button.
+const TREE_GAP: f32 = 4.;
+
+/// How much further an unfolded project's rows start than its own, so their
+/// icons line up with its picture.
+const TREE_INDENT: f32 = TREE_FOLD + 2. * TREE_GAP - 8.;
+
+/// A session the panel lists, with the code review of its ticket nested
+/// under it.
+#[derive(Clone, Debug, PartialEq)]
+struct ProjectRow<S = Entity<Session>> {
+    session: S,
+    reviewer: Option<S>,
+}
+
+/// A row as the panel draws it: `nested` under the row above when it is
+/// that ticket's code review.
+#[derive(Clone, Debug, PartialEq)]
+struct ListedRow<S = Entity<Session>> {
+    session: S,
+    nested: bool,
+}
+
+impl<S: Clone> ProjectRow<S> {
+    fn plain(session: S) -> Self {
+        Self {
+            session,
+            reviewer: None,
+        }
+    }
+
+    /// Its session, then its code review nested under it.
+    fn listed(&self) -> impl Iterator<Item = ListedRow<S>> + '_ {
+        let session = ListedRow {
+            session: self.session.clone(),
+            nested: false,
+        };
+        let reviewer = self.reviewer.iter().map(|r| ListedRow {
+            session: r.clone(),
+            nested: true,
+        });
+        std::iter::once(session).chain(reviewer)
+    }
+
+    /// What a search lists of it: a hit brings its code review along,
+    /// nested; a review that matches alone is listed on its own.
+    fn search(&self, hit: impl Fn(&S) -> bool) -> Vec<ListedRow<S>> {
+        if hit(&self.session) {
+            return self.listed().collect();
+        }
+        self.reviewer
+            .iter()
+            .filter(|r| hit(r))
+            .map(|r| ListedRow {
+                session: r.clone(),
+                nested: false,
+            })
+            .collect()
+    }
+}
+
+/// Every row of `rows`, in order, code reviews under their tickets.
+fn listed<S: Clone>(rows: &[ProjectRow<S>]) -> impl Iterator<Item = ListedRow<S>> + '_ {
+    rows.iter().flat_map(ProjectRow::listed)
+}
+
+/// A row of the Needs you list at the top of the tree.
+enum Waiting {
+    /// A session of the project, by id, with its code review nested.
+    Project(String, ProjectRow),
+    Automation(AutomationRow),
+    SkillsSync(Entity<Session>),
+}
+
+/// What the tree lists without a search, gathered once for a draw.
+struct Tree {
+    /// Every project's id, by name, with its sessions grouped.
+    projects: Vec<(String, ProjectGroups)>,
+    automations: AutomationGroups,
+    skills_sync: Option<Entity<Session>>,
+}
+
+impl Tree {
+    /// What waits for you across every project and automation, newest
+    /// first, as the top of the tree lists it.
+    fn needs_you(&self, cx: &App) -> Vec<Waiting> {
+        let mut rows: Vec<(Option<chrono::DateTime<chrono::Utc>>, Waiting)> = Vec::new();
+        for (project, groups) in &self.projects {
+            let orchestrator = groups
+                .orchestrator
+                .clone()
+                .filter(|o| urgency(o.read(cx).status()) == 2)
+                .map(ProjectRow::plain);
+            for row in orchestrator
+                .into_iter()
+                .chain(groups.needs_you.iter().cloned())
+            {
+                let at = row.session.read(cx).record.updated_at;
+                rows.push((Some(at), Waiting::Project(project.clone(), row)));
+            }
+        }
+        for row in &self.automations.needs_you {
+            let at = row.session.as_ref().map(|s| s.read(cx).record.updated_at);
+            rows.push((at.or(row.last_run), Waiting::Automation(row.clone())));
+        }
+        if let Some(session) = self
+            .skills_sync
+            .clone()
+            .filter(|s| urgency(s.read(cx).status()) == 2)
+        {
+            let at = session.read(cx).record.updated_at;
+            rows.push((Some(at), Waiting::SkillsSync(session)));
+        }
+        rows.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        rows.into_iter().map(|(_, row)| row).collect()
+    }
+}
+
+/// The rows an unfolded project lists under its own: what waits for you is
+/// listed at the top already.
+fn tree_rows(groups: &ProjectGroups, cx: &App) -> Vec<ListedRow> {
+    let orchestrator = groups
+        .orchestrator
+        .clone()
+        .filter(|o| urgency(o.read(cx).status()) < 2)
+        .map(|session| ListedRow {
+            session,
+            nested: false,
+        });
+    orchestrator
+        .into_iter()
+        .chain(listed(&groups.working))
+        .chain(listed(&groups.idle))
+        .collect()
+}
+
+/// What a project's sessions add up to, a ticket and its code review once by
+/// the more urgent of the two; its automations are listed apart, so they
+/// count apart.
+fn sessions_summary(groups: &ProjectGroups, cx: &App) -> Summary {
+    let status = |row: &ProjectRow| {
+        let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
+        row_status(row.session.read(cx).status(), reviewer)
+    };
+    summarize(
+        groups
+            .orchestrator
+            .iter()
+            .map(|o| o.read(cx).status())
+            .chain(
+                groups
+                    .needs_you
+                    .iter()
+                    .chain(&groups.working)
+                    .chain(&groups.idle)
+                    .map(status),
+            ),
+    )
+}
+
+/// The groups of a project's sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    NeedsYou,
+    Working,
+    Idle,
+    Done,
+}
+
+/// How much a status asks of you.
+fn urgency(status: Status) -> u8 {
+    match status {
+        Status::NeedsInput | Status::Error => 2,
+        Status::Working => 1,
+        Status::Idle => 0,
+    }
+}
+
+/// The more urgent of a session's own and its code review's status, which
+/// its row shows and the rail counts.
+fn row_status(own: Status, reviewer: Option<Status>) -> Status {
+    reviewer
+        .filter(|r| urgency(*r) > urgency(own))
+        .unwrap_or(own)
+}
+
+/// Where a session goes, by the more urgent of its own and its code
+/// review's status; a Done ticket is only left out while both are idle.
+fn group_of(own: Status, reviewer: Option<Status>, done: bool) -> Group {
+    match row_status(own, reviewer) {
+        Status::NeedsInput | Status::Error => Group::NeedsYou,
+        Status::Working => Group::Working,
+        Status::Idle if done => Group::Done,
+        Status::Idle => Group::Idle,
+    }
 }
 
 /// What a rail tile says about the sessions behind it.
@@ -110,7 +317,7 @@ impl Render for SidebarResize {
 pub(super) struct SidebarView {
     workspace: WeakEntity<Workspace>,
     /// Turns the spinners while any shows.
-    ticker: Option<Task<()>>,
+    ticker: design::SpinTicker,
     _observe: Subscription,
 }
 
@@ -118,14 +325,14 @@ impl SidebarView {
     pub(super) fn new(workspace: &Entity<Workspace>, cx: &mut Context<Self>) -> Self {
         Self {
             workspace: workspace.downgrade(),
-            ticker: None,
+            ticker: design::SpinTicker::default(),
             _observe: cx.observe(workspace, |_, _, cx| cx.notify()),
         }
     }
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::SidebarRender);
         let _span = crate::perf::span("render_sidebar");
         let Some(workspace) = self.workspace.upgrade() else {
@@ -133,22 +340,37 @@ impl Render for SidebarView {
         };
         let (sidebar, spinning) = workspace.update(cx, |this, cx| {
             this.sidebar_spinning = false;
-            let sidebar = this.render_sidebar(cx);
+            let sidebar = this.render_sidebar(window, cx);
             (sidebar, this.sidebar_spinning)
         });
-        if !spinning {
-            self.ticker = None;
-        } else if self.ticker.is_none() {
-            self.ticker = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(design::SPINNER_STEP).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
+        self.ticker.spin(spinning, cx);
         sidebar
+    }
+}
+
+/// Which of a fold's hidden rows to draw at its progress `t`: none folded,
+/// all unfolded, and while it moves only the first [`Unfolding::ROWS`], as
+/// each frame builds them again; the rest show once it settles.
+struct Unfolding {
+    t: f32,
+    drawn: usize,
+}
+
+impl Unfolding {
+    /// More rows than the panel shows below a fold.
+    const ROWS: usize = 12;
+
+    fn new(t: f32) -> Self {
+        Self { t, drawn: 0 }
+    }
+
+    /// Whether to draw the next hidden row.
+    fn draws(&mut self) -> bool {
+        if self.t >= 1. {
+            return true;
+        }
+        self.drawn += 1;
+        self.t > 0. && self.drawn <= Self::ROWS
     }
 }
 
@@ -412,13 +634,15 @@ fn menu_row(
 }
 
 /// A session's row in a collapsed tile's menu, its status kept live while the
-/// menu stays open. `title` stands in for the session's own.
+/// menu stays open. `title` stands in for the session's own; a `nested` row is
+/// a code review, indented under its ticket's.
 fn session_menu_row(
     session: Entity<Session>,
     title: Option<&'static str>,
     badge: bool,
     flagged: bool,
     mark: RowMark,
+    nested: bool,
     workspace: WeakEntity<Workspace>,
 ) -> PopupMenuItem {
     let opened = session.clone();
@@ -427,6 +651,11 @@ fn session_menu_row(
         let status = s.status();
         let icon = if status != Status::Idle {
             status_mark(status, cx)
+        } else if nested {
+            Icon::new(Lucide::CornerDownRight)
+                .size(px(design::ROW_ICON))
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element()
         } else if s.record.project_orchestrator {
             Icon::new(Lucide::House)
                 .size(px(design::ROW_ICON))
@@ -455,14 +684,20 @@ fn session_menu_row(
             crate::text::ago(s.record.updated_at).into_any_element()
         };
         let flag = flagged.then(|| flags::flag_mark(format!("menu-flag-{}", s.id()), cx));
-        menu_row(
+        let row = menu_row(
             icon,
             title.map_or_else(|| s.record.title.clone(), str::to_string),
             flag,
             vec![trailing],
             mark,
             cx,
-        )
+        );
+        // A marked row already pads its fill.
+        match (nested, mark) {
+            (false, _) => row,
+            (true, RowMark::None) => row.pl(px(NESTED_INDENT)),
+            (true, _) => row.pl(px(6. + NESTED_INDENT)),
+        }
     })
     .on_click(move |_, window, cx| {
         workspace
@@ -577,18 +812,27 @@ fn group_label(label: impl Into<SharedString>, count: usize, hot: bool, cx: &App
 }
 
 impl Workspace {
-    /// What the sessions of a project add up to: those it lists, and its
-    /// automations'.
+    /// What the sessions of a project add up to: its rows as the panel
+    /// lists them, a ticket and its code review counting once by the more
+    /// urgent of the two, and its automations.
     pub(super) fn project_summary(&self, project_id: &str, cx: &App) -> Summary {
+        let rows = self.project_rows(project_id, cx);
+        let automations = self
+            .sessions
+            .iter()
+            .map(|s| s.read(cx))
+            .filter(|s| {
+                s.record.project_id.as_deref() == Some(project_id)
+                    && s.record.automation_id.is_some()
+            })
+            .map(|s| s.status());
         summarize(
-            self.sessions
-                .iter()
-                .map(|s| s.read(cx))
-                .filter(|s| {
-                    s.record.project_id.as_deref() == Some(project_id)
-                        && s.record.review_of.is_none()
+            rows.iter()
+                .map(|row| {
+                    let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
+                    row_status(row.session.read(cx).status(), reviewer)
                 })
-                .map(|s| s.status()),
+                .chain(automations),
         )
     }
 
@@ -603,89 +847,68 @@ impl Workspace {
         )
     }
 
-    /// What the panel shows: the saved choice while it still exists, else the
-    /// project of what is open, else the first project; `None` without any.
-    pub(super) fn sidebar_panel(&self, cx: &App) -> Option<SidebarPanel> {
-        match &self.settings.sidebar_panel {
-            Some(SidebarPanel::Automations) => return Some(SidebarPanel::Automations),
-            Some(SidebarPanel::Project(id)) if self.project(id).is_some() => {
-                return Some(SidebarPanel::Project(id.clone()));
-            }
-            _ => {}
-        }
-        let open = self.settings.active_board.clone().or_else(|| {
+    /// The project of what is open: the board shown, or the open session's.
+    pub(super) fn open_project(&self, cx: &App) -> Option<String> {
+        self.settings.active_board.clone().or_else(|| {
             let record = &self.active.as_ref()?.read(cx).record;
             record.project_id.clone()
-        });
-        open.filter(|id| self.project(id).is_some())
-            .or_else(|| {
-                self.projects
-                    .iter()
-                    .min_by_key(|p| p.name.to_lowercase())
-                    .map(|p| p.id.clone())
+        })
+    }
+
+    /// Whether what is open is an automation or the skills sync chat.
+    pub(super) fn automation_open(&self, cx: &App) -> bool {
+        self.settings.active_board.is_none()
+            && self.active.as_ref().is_some_and(|session| {
+                let record = &session.read(cx).record;
+                record.automation_id.is_some() || record.skills_sync
             })
-            .map(SidebarPanel::Project)
     }
 
-    /// Shows `panel` without changing what is open.
-    pub(super) fn show_panel(&mut self, panel: SidebarPanel, cx: &App) {
-        if self.settings.sidebar_panel.as_ref() == Some(&panel) {
-            return;
-        }
-        // One only followed from what's open is on screen already, so its
-        // search carries on.
-        if self.sidebar_panel(cx).as_ref() != Some(&panel) {
-            self.sidebar_search_stale = true;
-        }
-        if let SidebarPanel::Project(id) = &panel {
-            self.remember_target(crate::palette::Target::Project(id.clone()));
-        }
-        self.settings.sidebar_panel = Some(panel);
+    /// Whether the tree lists `project_id`'s sessions.
+    fn project_unfolded(&self, project_id: &str) -> bool {
+        self.settings
+            .sidebar_unfolded
+            .iter()
+            .any(|id| id == project_id)
     }
 
-    /// What the panel's search field asks for, lower case; empty without a
-    /// search.
+    /// Has the tree list `project_id`'s sessions; the caller saves.
+    pub(super) fn unfold_project(&mut self, project_id: &str) {
+        if !self.project_unfolded(project_id) {
+            self.settings.sidebar_unfolded.push(project_id.to_string());
+        }
+    }
+
+    /// Folds `project_id` away in the tree, or unfolds it, without opening
+    /// anything.
+    fn toggle_project_fold(&mut self, project_id: &str, cx: &mut Context<Self>) {
+        if self.project_unfolded(project_id) {
+            self.settings.sidebar_unfolded.retain(|id| id != project_id);
+        } else {
+            self.unfold_project(project_id);
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// What the search field asks for, lower case; empty without a search.
     pub(super) fn sidebar_query(&self, cx: &App) -> String {
-        if self.sidebar_search_stale {
-            return String::new();
-        }
         self.sidebar_search.read(cx).value().trim().to_lowercase()
-    }
-
-    /// Empties the search field once the panel has changed, and has it name
-    /// what the panel shows.
-    pub(super) fn sync_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.sidebar_search_stale) {
-            self.sidebar_search_all = false;
-            self.sidebar_search
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
-        // Emptied by typing, the scope switch hides, so the next search starts
-        // from the project again.
-        if self.sidebar_search_all && self.sidebar_query(cx).is_empty() {
-            self.sidebar_search_all = false;
-        }
-        let name = match self.sidebar_panel(cx) {
-            Some(SidebarPanel::Project(id)) => self.project(&id).map(|p| p.name.clone()),
-            Some(SidebarPanel::Automations) => Some("automations".to_string()),
-            None => None,
-        };
-        let placeholder: SharedString = format!("Search {}", name.unwrap_or_default()).into();
-        if self.sidebar_search_placeholder != placeholder {
-            self.sidebar_search.update(cx, |input, cx| {
-                input.set_placeholder(placeholder.clone(), window, cx)
-            });
-            self.sidebar_search_placeholder = placeholder;
-        }
     }
 
     /// Ends the search, back to the composer.
     fn clear_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_search_all = false;
-        self.sidebar_search
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.end_sidebar_search(window, cx);
         self.composer.update(cx, |c, cx| c.focus(window, cx));
         cx.notify();
+    }
+
+    /// Empties the search field, so the tree shows again.
+    pub(super) fn end_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sidebar_search.read(cx).value().is_empty() {
+            self.sidebar_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
     }
 
     /// `title`, with what the search found in it marked.
@@ -705,132 +928,176 @@ impl Workspace {
         }
     }
 
-    /// The projects a search covers and what it finds in each, by name:
-    /// the one shown, or all of them.
-    fn sidebar_search_results(
-        &self,
-        shown: &str,
-        query: &str,
-        cx: &App,
-    ) -> Vec<(ProjectRecord, Vec<Entity<Session>>)> {
-        let mut projects: Vec<&ProjectRecord> = self
-            .projects
-            .iter()
-            .filter(|p| self.sidebar_search_all || p.id == shown)
-            .collect();
+    /// The projects, by name.
+    fn sorted_projects(&self) -> Vec<&ProjectRecord> {
+        let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
         projects.sort_by_cached_key(|p| p.name.to_lowercase());
         projects
+    }
+
+    /// What a search finds in each project that has a hit, by project name.
+    fn sidebar_search_results(&self, query: &str, cx: &App) -> Vec<(String, Vec<ListedRow>)> {
+        self.sorted_projects()
             .into_iter()
             .filter_map(|project| {
                 let groups = self.project_groups(&project.id, cx);
+                let hit =
+                    |s: &Entity<Session>| title_match(&s.read(cx).record.title, query).is_some();
                 let found: Vec<_> = groups
                     .orchestrator
+                    .map(ProjectRow::plain)
                     .into_iter()
                     .chain(groups.needs_you)
                     .chain(groups.working)
                     .chain(groups.idle)
-                    .chain(groups.done)
-                    .filter(|s| title_match(&s.read(cx).record.title, query).is_some())
+                    .flat_map(|row| row.search(hit))
                     .collect();
-                (!found.is_empty()).then(|| (project.clone(), found))
+                (!found.is_empty()).then(|| (project.name.clone(), found))
             })
             .collect()
     }
 
-    /// The skills sync chat, while the panel lists it.
+    /// The skills sync chat, while a search doesn't leave it out.
     fn listed_skills_sync(&self, cx: &App) -> Option<Entity<Session>> {
         let query = self.sidebar_query(cx);
         self.skills_sync_session(cx)
             .filter(|_| query.is_empty() || title_match("Skills sync", &query).is_some())
     }
 
-    /// Goes to `panel`, as a rail tile or the command palette does: a project
-    /// reopens what it last showed, or its board. Automations has no screen of
-    /// its own, so the main pane stays and a collapsed sidebar opens to show it.
-    pub(super) fn select_panel(
-        &mut self,
-        panel: SidebarPanel,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SidebarPanel::Project(id) = &panel else {
-            self.show_panel(panel, cx);
-            self.settings.sidebar_collapsed = false;
-            self.save_settings();
-            cx.notify();
-            return;
-        };
-        let id = id.clone();
-        let last = self
-            .settings
-            .project_last_session
-            .get(&id)
-            .and_then(|session| self.session_by_id(session, cx));
-        self.show_panel(panel, cx);
-        match last {
-            Some(session) => self.activate(session, window, cx),
-            None => self.open_board(&id, cx),
+    /// What the tree lists without a search, gathered once for a draw.
+    fn tree(&self, cx: &App) -> Tree {
+        Tree {
+            projects: self
+                .sorted_projects()
+                .into_iter()
+                .map(|p| (p.id.clone(), self.project_groups(&p.id, cx)))
+                .collect(),
+            automations: self.automation_groups(None, cx),
+            skills_sync: self.skills_sync_session(cx),
         }
     }
 
-    /// Brings the panel along when `session` opens, and has its project
-    /// remember it. An automation stays in the fold of the project it was
-    /// opened from; a session with no place in the panel leaves it alone.
-    pub(super) fn follow_session_into_panel(&mut self, session: &Entity<Session>, cx: &App) {
+    /// Goes to `project_id` as the palette does: what it last showed, or its
+    /// board, unfolded in the tree.
+    pub(super) fn go_to_project(
+        &mut self,
+        project_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self
+            .settings
+            .project_last_session
+            .get(project_id)
+            .and_then(|session| self.session_by_id(session, cx));
+        self.unfold_project(project_id);
+        match last {
+            Some(session) => self.activate(session, window, cx),
+            None => self.open_board(project_id, cx),
+        }
+    }
+
+    /// Lists every automation in the tree, opening a collapsed sidebar and
+    /// ending a search to show them; Automations has no screen of its own, so
+    /// the main pane stays.
+    pub(super) fn show_automations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_sidebar_search(window, cx);
+        self.settings.automations_unfolded = true;
+        self.settings.sidebar_collapsed = false;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Unfolds the project of `session`, which opens, in the tree, and has
+    /// the project and the palette remember it. An automation shows in its fold, folded or
+    /// not.
+    pub(super) fn follow_session_into_tree(&mut self, session: &Entity<Session>, cx: &App) {
         let record = &session.read(cx).record;
         if record.automation_id.is_some() || record.skills_sync {
-            let in_fold = matches!(
-                (self.sidebar_panel(cx), &record.project_id),
-                (Some(SidebarPanel::Project(shown)), Some(project)) if shown == *project
-            );
-            if !in_fold {
-                self.show_panel(SidebarPanel::Automations, cx);
-            }
             return;
         }
         let Some(project) = record.project_id.clone() else {
             return;
         };
+        // A code review goes with its ticket, so the ticket is what the
+        // project reopens.
         if record.review_of.is_none() {
             self.settings
                 .project_last_session
                 .insert(project.clone(), record.id.clone());
         }
-        // A search of all projects goes on, for the next thing it found.
-        let searching = self.sidebar_search_all && !self.sidebar_query(cx).is_empty();
-        self.show_panel(SidebarPanel::Project(project), cx);
-        if searching {
-            self.sidebar_search_stale = false;
-        }
+        self.unfold_project(&project);
+        // The palette offers the projects you were last in first.
+        self.remember_target(crate::palette::Target::Project(project));
+    }
+
+    /// The chat to open once automation `id`'s is deleted: the next one the
+    /// sidebar lists, else the one before it.
+    pub(super) fn automation_after(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
+        let rows: Vec<AutomationRow> = self.automation_groups(None, cx).into_rows().collect();
+        let at = rows.iter().position(|row| row.id == id);
+        let (after, before) = match at {
+            Some(ix) => (&rows[ix + 1..], &rows[..ix]),
+            None => (&rows[..], &rows[..0]),
+        };
+        after
+            .iter()
+            .chain(before.iter().rev())
+            .find_map(|row| row.session.clone())
     }
 
     /// Opens something in place of the session just deleted, without taking
-    /// the panel or a project's memory anywhere you didn't go: a project
-    /// reopens what it last showed, Automations the next on its list. Only
-    /// with nothing left there does it go to the project last in view.
-    pub(super) fn open_after_deleting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.sidebar_panel(cx);
-        if panel == Some(SidebarPanel::Automations)
-            && let Some(next) = self.sidebar_sessions(cx).first().cloned()
-        {
-            self.activate(next, window, cx);
+    /// a project's memory anywhere you didn't go: its `project` reopens what
+    /// it last showed; failing that, the project last in view.
+    pub(super) fn open_after_deleting(
+        &mut self,
+        project: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(project) = project.filter(|p| self.project(p).is_some()) {
+            self.go_to_project(&project, window, cx);
             return;
         }
-        let project = match panel {
-            Some(SidebarPanel::Project(id)) => Some(id),
-            _ => self
-                .projects
-                .iter()
-                .min_by_key(|p| {
-                    let key = crate::palette::Target::Project(p.id.clone()).key();
-                    let recent = self.settings.recent_targets.iter().position(|k| *k == key);
-                    (recent.unwrap_or(usize::MAX), p.name.to_lowercase())
-                })
-                .map(|p| p.id.clone()),
-        };
+        let project = self
+            .projects
+            .iter()
+            .min_by_key(|p| {
+                let key = crate::palette::Target::Project(p.id.clone()).key();
+                let recent = self.settings.recent_targets.iter().position(|k| *k == key);
+                (recent.unwrap_or(usize::MAX), p.name.to_lowercase())
+            })
+            .map(|p| p.id.clone());
         if let Some(project) = project {
-            self.select_panel(SidebarPanel::Project(project), window, cx);
+            self.go_to_project(&project, window, cx);
         }
+    }
+
+    /// The width the sidebar takes in the row. It goes to its width at once
+    /// as the sidebar expands, and to the rail once a collapse has slid
+    /// away, so the main pane lays out once per slide rather than each frame.
+    pub(super) fn slot_sidebar(&mut self) -> f32 {
+        self.sidebar_slot = if !self.settings.sidebar_collapsed {
+            self.sidebar_closing_from = None;
+            self.sidebar_width()
+        } else if self.sidebar_reveal > 0. {
+            self.sidebar_closing_from.unwrap_or(self.sidebar_width())
+        } else {
+            self.sidebar_closing_from = None;
+            design::SIDEBAR_RAIL
+        };
+        self.sidebar_slot
+    }
+
+    /// Where the sidebar ends, mid-slide included: the tree's edge as it
+    /// slides over the rail.
+    fn sidebar_edge(&self) -> f32 {
+        (self.tree_width() * self.sidebar_reveal).max(design::SIDEBAR_RAIL)
+    }
+
+    /// The tree's width, which holds while it slides.
+    fn tree_width(&self) -> f32 {
+        self.sidebar_closing_from.unwrap_or(self.sidebar_width())
     }
 
     pub(super) fn sidebar_width(&self) -> f32 {
@@ -887,6 +1154,7 @@ impl Workspace {
         if let Some(drag) = self.panel_drag.take()
             && drag.pending
         {
+            self.sidebar_closing_from = Some(self.sidebar_width());
             self.settings.sidebar_collapsed = true;
             self.settings.sidebar_width = drag.width_before;
         }
@@ -913,11 +1181,8 @@ impl Workspace {
     pub(super) fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
         let collapsed = self.settings.sidebar_collapsed;
-        let width = if collapsed {
-            design::SIDEBAR_RAIL
-        } else {
-            self.sidebar_width()
-        };
+        // It rides the edge as the sidebar slides.
+        let width = self.sidebar_edge();
         resize_band::resize_band(
             "sidebar-resize",
             px(width - 1.),
@@ -1022,76 +1287,153 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
 
-    /// A project's sessions, grouped as its panel lists them. Idle Done
-    /// tickets fold away, so the list doesn't grow with history.
-    fn project_groups(&self, project_id: &str, cx: &App) -> ProjectGroups {
-        let mut groups = ProjectGroups::default();
-        for session in self.project_sessions(project_id, cx) {
-            let s = session.read(cx);
-            if s.record.project_orchestrator && groups.orchestrator.is_none() {
-                groups.orchestrator = Some(session);
+    /// A project's rows, newest first: its sessions but automations, each
+    /// ticket's with its code review nested, and a review whose ticket's
+    /// session isn't listed on its own. One pass over the sessions and the
+    /// project's tickets.
+    fn project_rows(&self, project_id: &str, cx: &App) -> Vec<ProjectRow> {
+        let mut sessions = Vec::new();
+        let mut reviewers = Vec::new();
+        for session in &self.sessions {
+            let r = &session.read(cx).record;
+            if r.project_id.as_deref() != Some(project_id) || r.automation_id.is_some() {
                 continue;
             }
-            // A Done ticket only folds away while nothing's happening in it,
-            // so the list and the rail's badges tell the same story.
-            match s.status() {
-                Status::NeedsInput | Status::Error => groups.needs_you.push(session),
-                Status::Working => groups.working.push(session),
-                Status::Idle if s.record.ticket == Some(crate::session::TicketPhase::Done) => {
-                    groups.done.push(session)
+            match r.review_of {
+                Some(_) => reviewers.push(session.clone()),
+                None => sessions.push(session.clone()),
+            }
+        }
+        let mut nested: HashMap<EntityId, Entity<Session>> = HashMap::new();
+        let mut rows = Vec::new();
+        if !reviewers.is_empty() {
+            // Each review's ticket session, by the reviewer's id.
+            let ticket_of: HashMap<&str, &str> = self
+                .workflow
+                .tickets
+                .iter()
+                .filter(|t| t.project_id == project_id)
+                .filter_map(|t| {
+                    Some((
+                        t.review.as_ref()?.session_id.as_str(),
+                        t.session_id.as_str(),
+                    ))
+                })
+                .collect();
+            let listed: HashMap<&str, EntityId> = sessions
+                .iter()
+                .map(|s| (s.read(cx).id(), s.entity_id()))
+                .collect();
+            for reviewer in reviewers {
+                let ticket = ticket_of
+                    .get(reviewer.read(cx).id())
+                    .and_then(|id| listed.get(id))
+                    .copied();
+                match ticket {
+                    Some(t) if !nested.contains_key(&t) => {
+                        nested.insert(t, reviewer);
+                    }
+                    _ => rows.push(ProjectRow::plain(reviewer)),
                 }
-                Status::Idle => groups.idle.push(session),
+            }
+        }
+        rows.extend(sessions.into_iter().map(|session| ProjectRow {
+            reviewer: nested.remove(&session.entity_id()),
+            session,
+        }));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.session.read(cx).record.updated_at));
+        rows
+    }
+
+    /// A project's sessions, grouped as its panel lists them. Idle Done
+    /// tickets are left out, so the list doesn't grow with history; the
+    /// board and the palette still open them.
+    fn project_groups(&self, project_id: &str, cx: &App) -> ProjectGroups {
+        let mut groups = ProjectGroups::default();
+        for row in self.project_rows(project_id, cx) {
+            let s = row.session.read(cx);
+            if s.record.project_orchestrator && groups.orchestrator.is_none() {
+                groups.orchestrator = Some(row.session);
+                continue;
+            }
+            // A Done ticket is only left out while nothing's happening in it,
+            // so the list and the rail's badges tell the same story. A review
+            // listed on its own goes with its ticket; one whose ticket is gone
+            // stays listed, so it can still be deleted.
+            let done = match s.record.review_of {
+                Some(_) => self
+                    .review_ticket(&s.record)
+                    .is_some_and(|t| t.stage == crate::kanban::Stage::Done),
+                None => s.record.ticket == Some(crate::session::TicketPhase::Done),
+            };
+            let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
+            match group_of(s.status(), reviewer, done) {
+                Group::NeedsYou => groups.needs_you.push(row),
+                Group::Working => groups.working.push(row),
+                Group::Idle => groups.idle.push(row),
+                Group::Done => {}
             }
         }
         groups
     }
 
-    /// Whether the sidebar shows Done `session`: while its project's Done
-    /// tickets are unfolded, or while it is open.
-    fn done_shown(&self, project_id: &str, session: &Entity<Session>) -> bool {
-        self.done_expanded.contains(project_id) || self.active.as_ref() == Some(session)
-    }
-
-    /// Every session the panel lists, top to bottom, which is what keyboard
+    /// Every session the tree lists, top to bottom, which is what keyboard
     /// navigation steps through.
     pub(super) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
         let query = self.sidebar_query(cx);
-        match self.sidebar_panel(cx) {
-            Some(SidebarPanel::Project(id)) if !query.is_empty() => self
-                .sidebar_search_results(&id, &query, cx)
+        if !query.is_empty() {
+            let mut sessions: Vec<_> = self
+                .sidebar_search_results(&query, cx)
                 .into_iter()
-                .flat_map(|(_, sessions)| sessions)
-                .collect(),
-            Some(SidebarPanel::Project(id)) => {
-                let groups = self.project_groups(&id, cx);
-                let mut sessions: Vec<_> = groups
-                    .orchestrator
-                    .into_iter()
-                    .chain(groups.needs_you)
-                    .chain(groups.working)
-                    .chain(groups.idle)
-                    .collect();
-                let expanded = self.automations_expanded.contains(&id);
-                sessions.extend(
-                    self.automation_groups(Some(&id), cx)
-                        .into_rows()
-                        .filter(|row| expanded || row.active)
-                        .filter_map(|row| row.session),
-                );
-                sessions.extend(groups.done.into_iter().filter(|s| self.done_shown(&id, s)));
-                sessions
-            }
-            Some(SidebarPanel::Automations) => {
-                let mut sessions: Vec<_> = self
-                    .automation_groups(None, cx)
+                .flat_map(|(_, rows)| rows)
+                .map(|row| row.session)
+                .collect();
+            sessions.extend(
+                self.automation_groups(None, cx)
                     .into_rows()
-                    .filter_map(|row| row.session)
-                    .collect();
-                sessions.extend(self.listed_skills_sync(cx));
-                sessions
-            }
-            None => Vec::new(),
+                    .filter_map(|row| row.session),
+            );
+            sessions.extend(self.listed_skills_sync(cx));
+            return sessions;
         }
+        let tree = self.tree(cx);
+        let mut sessions = Vec::new();
+        let mut skills_sync_waits = false;
+        for row in tree.needs_you(cx) {
+            match row {
+                Waiting::Project(_, row) => sessions.extend(row.listed().map(|row| row.session)),
+                Waiting::Automation(row) => sessions.extend(row.session),
+                Waiting::SkillsSync(session) => {
+                    skills_sync_waits = true;
+                    sessions.push(session);
+                }
+            }
+        }
+        for (project, groups) in &tree.projects {
+            if !self.project_unfolded(project) {
+                continue;
+            }
+            sessions.extend(tree_rows(groups, cx).into_iter().map(|row| row.session));
+        }
+        let unfolded = self.settings.automations_unfolded;
+        let Tree {
+            automations,
+            skills_sync,
+            ..
+        } = tree;
+        sessions.extend(
+            automations
+                .running
+                .into_iter()
+                .chain(automations.scheduled)
+                .chain(automations.paused)
+                .filter(|row| unfolded || row.active)
+                .filter_map(|row| row.session),
+        );
+        if !skills_sync_waits {
+            sessions.extend(skills_sync.filter(|s| unfolded || self.active.as_ref() == Some(s)));
+        }
+        sessions
     }
 
     /// Moves `delta` sessions down the sidebar (up when negative), wrapping
@@ -1132,16 +1474,49 @@ impl Workspace {
         }
     }
 
-    /// The rail, and beside it the panel unless collapsed.
-    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The rail, and over it the tree unless collapsed.
+    pub(super) fn render_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
-        let panel = (!self.settings.sidebar_collapsed).then(|| self.render_panel(&theme, cx));
-        h_flex()
+        let open = !self.settings.sidebar_collapsed;
+        let policy = if self.panel_drag.is_some() {
+            crate::motion::snap()
+        } else {
+            crate::motion::normal(cx)
+        };
+        let t = crate::motion::progress("sidebar-open", open, policy, window, cx);
+        // The workspace lays out the row and the edge from this; it drew
+        // first, so it draws once more after each change.
+        if t != self.sidebar_reveal {
+            self.sidebar_reveal = t;
+            window.request_animation_frame();
+        }
+        // The tree slides in over the rail at its own width, so it never
+        // rewraps, and stays until the slide is over.
+        let width = self.tree_width();
+        let tree = (open || t > 0.).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(-width * (1. - t)))
+                .w(px(width))
+                .bg(theme.sidebar)
+                .child(self.render_tree(&theme, window, cx))
+        });
+        let rail = (!open || t < 1.).then(|| self.render_rail(&theme, cx));
+        // Only the rail and the tree are filled: where the tree has slid
+        // away, the main pane's surface shows until the row catches up.
+        div()
+            .relative()
             .size_full()
-            .bg(theme.sidebar)
+            .overflow_hidden()
             .text_color(theme.sidebar_foreground)
-            .child(self.render_rail(&theme, cx))
-            .children(panel)
+            .children(rail)
+            .children(tree)
             .into_any_element()
     }
 
@@ -1182,30 +1557,11 @@ impl Workspace {
         }
     }
 
-    /// The rail: every project and Automations as tiles, names in tooltips,
-    /// and the appearance and Settings buttons.
+    /// The collapsed sidebar: Search, then every project and Automations as
+    /// tiles that open their menus, names in tooltips, and the appearance and
+    /// Settings buttons.
     fn render_rail(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let brand = design::brand(cx);
-        let tile = |id: SharedString, tooltip: String, active: bool| {
-            div()
-                .id(id)
-                .relative()
-                .size(px(design::CONTROL + 4.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-                })
-                .when(active, |d| d.bg(theme.sidebar_accent))
-                .when(!active, |d| {
-                    d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-                })
-        };
-
         // A corner badge for a tile's status: a filled dot while working, a
         // ring while waiting for you, a danger dot on error.
         let badge = |status: Status| {
@@ -1232,30 +1588,36 @@ impl Workspace {
                 .flex_shrink_0()
                 .bg(theme.sidebar_border)
         };
-        let shown = self.sidebar_panel(cx);
-        let mut list = v_flex().items_center().gap_1().py_2();
-        if self.settings.sidebar_collapsed {
-            list = list
+        let automation_open = self.automation_open(cx);
+        let open_project = self.open_project(cx).filter(|_| !automation_open);
+        let mut list = v_flex().items_center().gap_1().py_2().child(
+            div()
+                .id("rail-search")
+                .size(px(design::CONTROL + 4.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Search").build(window, cx)
+                })
                 .child(
-                    tile("rail-search".into(), "Search".into(), false)
-                        .child(
-                            Icon::new(Lucide::Search)
-                                .size(px(18.))
-                                .text_color(theme.muted_foreground),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_sidebar(cx);
-                            this.sidebar_search
-                                .update(cx, |input, cx| input.focus(window, cx));
-                        })),
+                    Icon::new(Lucide::Search)
+                        .size(px(18.))
+                        .text_color(theme.muted_foreground),
                 )
-                .child(divider());
-        }
-        let mut projects: Vec<ProjectRecord> = self.projects.clone();
-        projects.sort_by_cached_key(|p| p.name.to_lowercase());
-        for project in &projects {
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_sidebar(cx);
+                    this.sidebar_search
+                        .update(cx, |input, cx| input.focus(window, cx));
+                })),
+        );
+        list = list.child(divider());
+        for project in &self.sorted_projects() {
             let id = project.id.clone();
-            let panel = SidebarPanel::Project(id.clone());
             let summary = self.project_summary(&id, cx);
             let picture = project_picture(
                 self.project_icon(&id),
@@ -1266,10 +1628,8 @@ impl Workspace {
             );
             let tile_id = SharedString::from(format!("rail-project-{id}"));
             let tooltip = summary.tooltip(&project.name);
-            let active = shown.as_ref() == Some(&panel);
-            // Collapsed, a tile offers the project's views rather than
-            // switching to the last one.
-            list = list.child(if self.settings.sidebar_collapsed {
+            let active = open_project.as_deref() == Some(id.as_str());
+            list = list.child(
                 div()
                     .id(SharedString::from(format!("rail-tile-{id}")))
                     .child(
@@ -1289,18 +1649,8 @@ impl Workspace {
                                 self.project_views_menu(id.clone(), cx),
                             ),
                     )
-                    .context_menu(self.project_menu(project, cx))
-                    .into_any_element()
-            } else {
-                tile(tile_id, tooltip, active)
-                    .child(picture)
-                    .children(badge(summary.status))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_panel(panel.clone(), window, cx)
-                    }))
-                    .context_menu(self.project_menu(project, cx))
-                    .into_any_element()
-            });
+                    .context_menu(self.project_menu(project, cx)),
+            );
         }
         list = list
             .child(
@@ -1315,16 +1665,12 @@ impl Workspace {
             )
             .child(divider());
         let automations = self.automations_summary(cx);
-        let automations_icon = Icon::new(Lucide::CalendarClock)
-            .size(px(18.))
-            .text_color(theme.muted_foreground);
-        let automations_shown = shown == Some(SidebarPanel::Automations);
-        list = list.child(if self.settings.sidebar_collapsed {
+        list = list.child(
             rail_menu_button(
                 "rail-automations".into(),
                 "Automations".into(),
                 automations.tooltip("Automations"),
-                automations_shown,
+                automation_open,
                 theme,
             )
             .child(
@@ -1334,39 +1680,28 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(automations_icon)
+                    .child(
+                        Icon::new(Lucide::CalendarClock)
+                            .size(px(18.))
+                            .text_color(theme.muted_foreground),
+                    )
                     .children(badge(automations.status)),
             )
-            .dropdown_menu_with_anchor(Anchor::LeftCenter, self.automations_menu(cx))
-            .into_any_element()
-        } else {
-            tile(
-                "rail-automations".into(),
-                automations.tooltip("Automations"),
-                automations_shown,
-            )
-            .child(automations_icon)
-            .children(badge(automations.status))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.select_panel(SidebarPanel::Automations, window, cx)
-            }))
-            .into_any_element()
-        });
+            .dropdown_menu_with_anchor(Anchor::LeftCenter, self.automations_menu(cx)),
+        );
 
-        let collapsed = self.settings.sidebar_collapsed;
         v_flex()
             .w(px(design::SIDEBAR_RAIL))
             .h_full()
+            .bg(theme.sidebar)
             .flex_shrink_0()
             .items_center()
-            .child(design::header_bar(cx).w_full().justify_center().map(|bar| {
-                match collapsed {
-                    true => bar.child(self.sidebar_toggle(cx)).into_any_element(),
-                    false => bar
-                        .child(app_logo(px(design::HEADER_LOGO)))
-                        .into_any_element(),
-                }
-            }))
+            .child(
+                design::header_bar(cx)
+                    .w_full()
+                    .justify_center()
+                    .child(self.sidebar_toggle(cx)),
+            )
             .child(
                 div()
                     .id("session-rail")
@@ -1390,94 +1725,43 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The panel beside the rail: one project, or Automations.
-    fn render_panel(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.sidebar_panel(cx);
-        let project = match &shown {
-            Some(SidebarPanel::Project(id)) => self.project(id).cloned(),
-            _ => None,
-        };
-        let title: SharedString = match (&shown, &project) {
-            (Some(SidebarPanel::Automations), _) => "Automations".into(),
-            (_, Some(project)) => project.name.clone().into(),
-            _ => "Projects".into(),
-        };
-        let renaming = project.as_ref().and_then(|project| {
-            self.renaming_project
-                .as_ref()
-                .filter(|(renamed, _, _)| *renamed == project.id)
-                .map(|(_, name, _)| name.clone())
-        });
-        let actions = match (&shown, &project) {
-            (Some(SidebarPanel::Automations), _) => Some(
-                crate::design::compact_button("add-automation")
-                    .icon(IconName::Plus)
-                    .small()
-                    .ghost()
-                    .tooltip("New automation")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_automation_dialog(None, window, cx)
-                    }))
-                    .into_any_element(),
-            ),
-            (_, Some(project)) => Some(
-                crate::design::compact_button("project-actions")
-                    .icon(IconName::Ellipsis)
-                    .small()
-                    .ghost()
-                    .tooltip("Project actions")
-                    .dropdown_menu(self.project_menu(project, cx))
-                    .into_any_element(),
-            ),
-            _ => None,
-        };
+    /// The expanded sidebar: what waits for you across projects, then every
+    /// project's tree and the automations.
+    fn render_tree(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = self.sidebar_query(cx);
-        let list = match (&shown, &project) {
-            (Some(SidebarPanel::Automations), _) => self.render_automations_list(theme, cx),
-            (_, Some(project)) if !query.is_empty() => {
-                self.render_search_results(project, &query, theme, cx)
-            }
-            (_, Some(project)) => self.render_project_list(&project.id, theme, cx),
-            _ => self.render_first_run(theme, cx),
+        let list = if query.is_empty() {
+            self.render_tree_list(theme, window, cx)
+        } else {
+            self.render_search_results(&query, theme, cx)
         };
-        let search = shown
-            .is_some()
-            .then(|| self.render_search_field(&query, project.is_some(), theme, cx));
         v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .border_l_1()
-            .border_color(theme.sidebar_border)
-            .when(self.sidebar_collapse_pending(), |d| {
-                d.opacity(resize_band::PENDING_OPACITY)
-            })
+            .size_full()
+            .when(
+                self.sidebar_collapse_pending() || self.sidebar_closing_from.is_some(),
+                |d| d.opacity(resize_band::PENDING_OPACITY),
+            )
             .child(
                 design::header_bar(cx)
                     .pl_3()
                     .pr_2()
                     .gap_2()
-                    .map(|bar| match renaming {
-                        Some(name) => bar.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(design::COMPACT_CONTROL))
-                                .child(name),
-                        ),
-                        None => bar.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_semibold()
-                                .child(title),
-                        ),
-                    })
-                    .children(actions)
+                    .child(app_logo(px(design::HEADER_LOGO)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_semibold()
+                            .child("Girard"),
+                    )
                     .child(self.sidebar_toggle(cx)),
             )
-            .children(search)
+            .child(self.render_search_field(&query, theme, cx))
             .child(
                 div()
                     .id("session-list")
@@ -1491,34 +1775,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The search field, and while a search is on in a project the switch of
-    /// what it covers.
-    fn render_search_field(
-        &self,
-        query: &str,
-        in_project: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let scope = |id: &'static str, label: &'static str, all: bool| {
-            crate::design::compact_button(id)
-                .label(label)
-                .ghost()
-                .small()
-                .flex_1()
-                .when(self.sidebar_search_all == all, |b| {
-                    b.bg(theme.sidebar_accent)
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.sidebar_search_all = all;
-                    cx.notify();
-                }))
-        };
+    /// The search field, which covers every project.
+    fn render_search_field(&self, query: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         v_flex()
             .flex_shrink_0()
             .px_2()
             .pt_2()
-            .gap_1()
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.clear_sidebar_search(window, cx);
                 cx.stop_propagation();
@@ -1555,24 +1817,10 @@ impl Workspace {
                         )
                     }),
             )
-            .when(in_project && !query.is_empty(), |d| {
-                d.child(
-                    h_flex()
-                        .gap_1()
-                        .child(scope("sidebar-search-project", "This project", false))
-                        .child(scope("sidebar-search-all", "All projects", true)),
-                )
-            })
     }
 
-    /// What a search finds, by project when it covers several.
-    fn render_search_results(
-        &mut self,
-        project: &ProjectRecord,
-        query: &str,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// What a search finds, by project, then among the automations.
+    fn render_search_results(&mut self, query: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let hint = |text: String| {
             div()
                 .px_2()
@@ -1581,93 +1829,307 @@ impl Workspace {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let results = self.sidebar_search_results(&project.id, query, cx);
+        let results = self.sidebar_search_results(query, cx);
+        let automations: Vec<AutomationRow> =
+            self.automation_groups(None, cx).into_rows().collect();
+        let skills_sync = self.listed_skills_sync(cx);
         let mut list = v_flex().gap_0p5().p_2();
-        if results.is_empty() {
-            return if self.sidebar_search_all {
-                list.child(hint("No matches".into()))
-            } else {
-                list.child(hint(format!("No matches in {}", project.name)))
-                    .child(
-                        panel_action(
-                            "sidebar-search-everywhere",
-                            "Search all projects",
-                            Lucide::Search,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar_search_all = true;
-                            cx.notify();
-                        })),
-                    )
-            };
+        if results.is_empty() && automations.is_empty() && skills_sync.is_none() {
+            return list.child(hint("No matches".into()));
         }
         let mut count = 0;
-        for (found_in, sessions) in &results {
-            count += sessions.len();
-            if self.sidebar_search_all {
-                list = list.child(group_label(
-                    found_in.name.clone(),
-                    sessions.len(),
-                    false,
-                    cx,
-                ));
+        for (found_in, rows) in &results {
+            count += rows.len();
+            list = list.child(group_label(found_in.clone(), rows.len(), false, cx));
+            for row in rows {
+                list = list.child(self.render_listed_row(row, true, None, theme, cx));
             }
-            for session in sessions {
+        }
+        let background = usize::from(skills_sync.is_some());
+        if automations.len() + background > 0 {
+            count += automations.len() + background;
+            list = list.child(group_label(
+                "Automations",
+                automations.len() + background,
+                false,
+                cx,
+            ));
+            for row in automations {
+                self.sidebar_spinning |= row.status == Status::Working;
+                list = list.child(self.render_automation_row(row, true, theme, cx));
+            }
+            if let Some(session) = skills_sync {
                 self.sidebar_spinning |= session.read(cx).status() == Status::Working;
-                list = list.child(self.render_session_row(session, true, theme, cx));
+                list = list.child(self.render_skills_sync_row(session, theme, cx));
             }
         }
         list.child(hint(format!(
-            "{}, including Done. Esc clears.",
+            "{}. Esc clears.",
             crate::text::count(count, "session", "sessions")
         )))
     }
 
-    /// A project's board, its sessions by what they need from you, then its
-    /// automations and Done tickets folded away.
-    fn render_project_list(
+    /// The tree: what waits for you, newest first and named by project, then
+    /// every project, unfolded ones with their sessions, then the automations.
+    fn render_tree_list(
         &mut self,
-        project_id: &str,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let rule = || {
+            div()
+                .h(px(1.))
+                .flex_shrink_0()
+                .my_1p5()
+                .mx(px(-8.))
+                .bg(theme.sidebar_border)
+        };
+        let mut list = v_flex().gap_0p5().p_2();
+        let tree = self.tree(cx);
+        let waiting = tree.needs_you(cx);
+        if !waiting.is_empty() {
+            list = list.child(group_label("Needs you", waiting.len(), true, cx).mt_0());
+            for row in waiting {
+                match row {
+                    Waiting::Project(project, row) => {
+                        let tag = self
+                            .project(&project)
+                            .map(|p| SharedString::from(p.name.clone()));
+                        for listed in row.listed() {
+                            let tag = tag.clone().filter(|_| !listed.nested);
+                            list =
+                                list.child(self.render_listed_row(&listed, false, tag, theme, cx));
+                        }
+                    }
+                    Waiting::Automation(row) => {
+                        list = list.child(self.render_automation_row(row, true, theme, cx));
+                    }
+                    Waiting::SkillsSync(session) => {
+                        list = list.child(self.render_skills_sync_row(session, theme, cx));
+                    }
+                }
+            }
+            list = list.child(rule());
+        }
+        list = list.child(
+            h_flex()
+                .h(px(design::COMPACT_CONTROL))
+                .flex_shrink_0()
+                .pl_2()
+                .justify_between()
+                .items_center()
+                .text_xs()
+                .font_medium()
+                .text_color(theme.muted_foreground)
+                .child("Projects")
+                .child(
+                    crate::design::compact_button("tree-add-project")
+                        .icon(IconName::Plus)
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Add project")
+                        .dropdown_menu(self.add_project_menu(cx)),
+                ),
+        );
+        if self.projects.is_empty() {
+            list = list.child(self.render_first_run(theme, cx));
+        }
+        let Tree {
+            projects,
+            automations,
+            skills_sync,
+        } = tree;
+        for (project, groups) in &projects {
+            list = list.child(self.render_project_row(project, groups, theme, window, cx));
+            let t = crate::motion::progress(
+                SharedString::from(format!("project-unfold-{project}")),
+                self.project_unfolded(project),
+                crate::motion::normal(cx),
+                window,
+                cx,
+            );
+            if t > 0. {
+                let rows = self.render_project_rows(groups, theme, cx);
+                list = list.child(crate::motion::unfold(
+                    SharedString::from(format!("project-rows-{project}")),
+                    t,
+                    rows.into_any_element(),
+                ));
+            }
+        }
+        list.child(rule()).child(self.render_automations_fold(
+            automations,
+            skills_sync,
+            theme,
+            window,
+            cx,
+        ))
+    }
+
+    /// A project's row in the tree, which opens its board and unfolds it; its
+    /// chevron only folds. It says what its sessions (`groups`) are up to, and
+    /// offers the project's actions on hover.
+    fn render_project_row(
+        &mut self,
+        id: &str,
+        groups: &ProjectGroups,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let summary = sessions_summary(groups, cx);
+        self.sidebar_spinning |= summary.working > 0;
+        let Some(project) = self.project(id) else {
+            return Empty.into_any_element();
+        };
+        let id = id.to_string();
+        let selected = self.settings.active_board.as_deref() == Some(id.as_str());
+        let open = self.project_unfolded(&id);
+        let renaming = self
+            .renaming_project
+            .as_ref()
+            .filter(|(renamed, _, _)| *renamed == id)
+            .map(|(_, name, _)| name.clone());
+        let group = SharedString::from(format!("project-{id}"));
+        let chevron = crate::motion::chevron(
+            SharedString::from(format!("project-chevron-{id}")),
+            open,
+            window,
+            cx,
+        );
+        let fold = {
+            let id = id.clone();
+            crate::design::compact_button(SharedString::from(format!("project-fold-{id}")))
+                .child(chevron.size(px(12.)).text_color(theme.muted_foreground))
+                .xsmall()
+                .ghost()
+                .w(px(TREE_FOLD))
+                .h(px(TREE_FOLD))
+                .min_w(px(TREE_FOLD))
+                .p_0()
+                .accessibility_label(format!(
+                    "{} {}",
+                    if open { "Fold" } else { "Unfold" },
+                    project.name
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_project_fold(&id, cx);
+                }))
+        };
+        let waiting = summary.waiting + summary.failed;
+        let brand = design::brand(cx);
+        let status = h_flex()
+            .gap_1p5()
+            .items_center()
+            .group_hover(group.clone(), |d| d.invisible())
+            .when(summary.working > 0, |d| {
+                d.child(design::stepped_spinner(brand.accent).size(px(12.)))
+            })
+            .when(waiting > 0, |d| {
+                d.child(review_badge(waiting.to_string(), cx))
+            });
+        // Its menu opens from the button without the row opening the board.
+        let actions = div()
+            .absolute()
+            .right_0()
+            .invisible()
+            .group_hover(group.clone(), |d| d.visible())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                crate::design::compact_button(SharedString::from(format!("project-actions-{id}")))
+                    .icon(IconName::Ellipsis)
+                    .xsmall()
+                    .ghost()
+                    .tooltip("Project actions")
+                    .dropdown_menu(self.project_menu(project, cx)),
+            );
+        let name = match renaming {
+            // Clicks in the field place the caret, not open the board.
+            Some(name) => div()
+                .flex_1()
+                .min_w_0()
+                .h(px(design::COMPACT_CONTROL))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(name),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_semibold()
+                .child(project.name.clone()),
+        };
+        let row = h_flex()
+            .id(group.clone())
+            .group(group)
+            .h(px(design::CONTROL))
+            .flex_shrink_0()
+            .w_full()
+            .gap(px(TREE_GAP))
+            .pl(px(TREE_GAP))
+            .pr_1()
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .when(selected, |d| {
+                d.bg(theme.sidebar_accent)
+                    .text_color(theme.sidebar_accent_foreground)
+            })
+            .when(!selected, |d| {
+                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+            })
+            .child(fold)
+            .child(project_picture(
+                self.project_icon(&id),
+                &project.name,
+                design::ROW_ICON,
+                px(4.),
+                cx,
+            ))
+            .child(name)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .min_w(px(design::COMPACT_CONTROL))
+                    .flex_shrink_0()
+                    .child(status)
+                    .child(actions),
+            )
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| this.open_board(&id, cx)
+            }))
+            .test_support();
+        div()
+            .id(SharedString::from(format!("project-row-{id}")))
+            .child(row)
+            .context_menu(self.project_menu(project, cx))
+            .into_any_element()
+    }
+
+    /// What an unfolded project lists under its row: its Orchestrator and
+    /// what's working or idle. What waits for you is at the top of the tree.
+    fn render_project_rows(
+        &mut self,
+        groups: &ProjectGroups,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let board_id = project_id.to_string();
-        let mut list = v_flex().gap_0p5().p_2().child(
-            crate::design::button(SharedString::from(format!("board-{project_id}")))
-                .ghost()
-                .small()
-                .w_full()
-                .justify_start()
-                .accessibility_label("Kanban")
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(Icon::new(Lucide::Columns3).size(px(design::ROW_ICON)))
-                        .child("Kanban"),
-                )
-                .when(
-                    self.settings.active_board.as_deref() == Some(project_id),
-                    |b| b.bg(theme.sidebar_accent),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.open_board(&board_id, cx))),
+        let rows = tree_rows(groups, cx);
+        let mut list = v_flex().relative().gap_0p5().pl(px(TREE_INDENT)).child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(TREE_GAP + TREE_FOLD / 2.))
+                .w(px(1.))
+                .bg(theme.sidebar_border),
         );
-        // The same rows, in the same order, as keyboard navigation steps
-        // through (`sidebar_sessions`).
-        let groups = self.project_groups(project_id, cx);
-        self.sidebar_spinning |= !groups.working.is_empty()
-            || groups
-                .orchestrator
-                .as_ref()
-                .is_some_and(|s| s.read(cx).status() == Status::Working);
-        if let Some(orchestrator) = &groups.orchestrator {
-            list = list.child(self.render_session_row(orchestrator, true, theme, cx));
-        }
-        if groups.needs_you.is_empty()
-            && groups.working.is_empty()
-            && groups.idle.is_empty()
-            && groups.done.is_empty()
-        {
+        if rows.is_empty() {
             list = list.child(
                 div()
                     .px_2()
@@ -1677,73 +2139,74 @@ impl Workspace {
                     .child("No sessions"),
             );
         }
-        for (label, hot, sessions) in [
-            ("Needs you", true, &groups.needs_you),
-            ("Working", false, &groups.working),
-            ("Idle", false, &groups.idle),
-        ] {
-            if sessions.is_empty() {
-                continue;
-            }
-            list = list.child(group_label(label, sessions.len(), hot, cx));
-            for session in sessions {
-                list = list.child(self.render_session_row(session, !hot, theme, cx));
-            }
-        }
-        let rows: Vec<AutomationRow> = self
-            .automation_groups(Some(project_id), cx)
-            .into_rows()
-            .collect();
-        if !rows.is_empty() {
-            let open = self.automations_expanded.contains(project_id);
-            let waiting = rows
-                .iter()
-                .filter(|row| row.status == Status::NeedsInput)
-                .count();
-            list = list
-                .child(div().h_1())
-                .child(self.render_automations_toggle(project_id, rows.len(), waiting, open, cx));
-            // Folded, it still shows the one that's open, as Done does.
-            for row in rows.into_iter().filter(|row| open || row.active) {
-                self.sidebar_spinning |= row.status == Status::Working;
-                list = list.child(self.render_automation_row(row, false, theme, cx));
-            }
-        }
-        if !groups.done.is_empty() {
-            let open = self.done_expanded.contains(project_id);
-            list = list.child(self.render_done_toggle(project_id, groups.done.len(), open, cx));
-            for session in groups
-                .done
-                .iter()
-                .filter(|s| self.done_shown(project_id, s))
-            {
-                list = list.child(self.render_session_row(session, true, theme, cx));
-            }
+        for row in &rows {
+            list = list.child(self.render_listed_row(row, true, None, theme, cx));
         }
         list
     }
 
-    /// Every automation by what it's up to, and the skills sync chat.
-    fn render_automations_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let mut list = v_flex().gap_0p5().p_2();
-        let groups = self.automation_groups(None, cx);
-        let skills_sync = self.listed_skills_sync(cx);
-        let empty = groups.needs_you.is_empty()
-            && groups.running.is_empty()
-            && groups.scheduled.is_empty()
-            && groups.paused.is_empty()
-            && skills_sync.is_none();
-        if empty && !self.sidebar_query(cx).is_empty() {
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("No matches"),
-            );
-        } else if empty {
-            list = list
+    /// Every automation that isn't waiting for you, and the skills sync chat,
+    /// folded away at the foot of the tree. Folded, it still shows the one
+    /// that's open.
+    fn render_automations_fold(
+        &mut self,
+        groups: AutomationGroups,
+        skills_sync: Option<Entity<Session>>,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.settings.automations_unfolded;
+        let none = groups.needs_you.is_empty();
+        let skills_sync = skills_sync.filter(|s| urgency(s.read(cx).status()) < 2);
+        let rows: Vec<AutomationRow> = groups
+            .running
+            .into_iter()
+            .chain(groups.scheduled)
+            .chain(groups.paused)
+            .collect();
+        let count = rows.len() + usize::from(skills_sync.is_some());
+        let toggle = self
+            .fold_row(
+                "tree-automations".into(),
+                "Automations",
+                open,
+                div().text_xs().child(count.to_string()).into_any_element(),
+                window,
+                cx,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings.automations_unfolded = !this.settings.automations_unfolded;
+                this.save_settings();
+                cx.notify();
+            }));
+        let mut fold = v_flex().gap_0p5().child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(toggle))
+                .child(
+                    crate::design::compact_button("tree-add-automation")
+                        .icon(IconName::Plus)
+                        .xsmall()
+                        .ghost()
+                        .tooltip("New automation")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_automation_dialog(None, window, cx)
+                        })),
+                ),
+        );
+        let t = crate::motion::progress(
+            "automations-unfold",
+            open,
+            crate::motion::normal(cx),
+            window,
+            cx,
+        );
+        if count == 0 && none && t > 0. {
+            let empty = v_flex()
+                .gap_1()
+                .pl(px(TREE_INDENT))
                 .child(
                     div()
                         .px_2()
@@ -1758,32 +2221,49 @@ impl Workspace {
                             this.open_automation_dialog(None, window, cx)
                         })),
                 );
+            return fold.child(crate::motion::unfold(
+                "automations-empty",
+                t,
+                empty.into_any_element(),
+            ));
         }
-        self.sidebar_spinning |= !groups.running.is_empty();
-        for (label, hot, rows) in [
-            ("Needs you", true, groups.needs_you),
-            ("Running", false, groups.running),
-            ("Scheduled", false, groups.scheduled),
-            ("Paused", false, groups.paused),
-        ] {
-            if rows.is_empty() {
-                continue;
-            }
-            list = list.child(group_label(label, rows.len(), hot, cx));
-            for row in rows {
-                list = list.child(self.render_automation_row(row, true, theme, cx));
-            }
+        let mut unfolding = Unfolding::new(t);
+        for row in rows
+            .into_iter()
+            .filter(|row| row.active || unfolding.draws())
+        {
+            self.sidebar_spinning |= row.status == Status::Working;
+            let folds = !row.active;
+            let id = SharedString::from(format!("automation-unfold-{}", row.id));
+            let row = div()
+                .pl(px(TREE_INDENT))
+                .child(self.render_automation_row(row, true, theme, cx))
+                .into_any_element();
+            fold = fold.child(if folds {
+                crate::motion::unfold(id, t, row)
+            } else {
+                row
+            });
         }
         if let Some(session) = skills_sync {
-            self.sidebar_spinning |= session.read(cx).status() == Status::Working;
-            list = list
-                .child(group_label("Background", 1, false, cx))
-                .child(self.render_skills_sync_row(session, theme, cx));
+            let active = self.active.as_ref() == Some(&session);
+            if active || unfolding.draws() {
+                self.sidebar_spinning |= session.read(cx).status() == Status::Working;
+                let row = div()
+                    .pl(px(TREE_INDENT))
+                    .child(self.render_skills_sync_row(session, theme, cx))
+                    .into_any_element();
+                fold = fold.child(if active {
+                    row
+                } else {
+                    crate::motion::unfold("skills-sync-unfold", t, row)
+                });
+            }
         }
-        list
+        fold
     }
 
-    /// What the panel shows before there's any project: the ways to add one.
+    /// What the tree shows before there's any project: the ways to add one.
     fn render_first_run(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         v_flex()
             .gap_1()
@@ -1835,7 +2315,7 @@ impl Workspace {
                 .into_rows()
                 .collect();
             let on_board = w.settings.active_board.as_deref() == Some(project_id.as_str());
-            let in_view = w.sidebar_panel(cx) == Some(SidebarPanel::Project(project_id.clone()));
+            let in_view = w.open_project(cx).as_deref() == Some(project_id.as_str());
             let last = w.settings.project_last_session.get(&project_id).cloned();
             let active = w.active.clone().filter(|_| !on_board);
             // What the menu marks: what's on screen, or what the project
@@ -1849,16 +2329,16 @@ impl Workspace {
                     RowMark::None
                 }
             };
-            let rows = |w: &Workspace, sessions: &[Entity<Session>], badge: bool, cx: &App| {
-                sessions
-                    .iter()
-                    .map(|session| {
+            let rows = |w: &Workspace, rows: &[ProjectRow], badge: bool, cx: &App| {
+                listed(rows)
+                    .map(|row| {
                         session_menu_row(
-                            session.clone(),
-                            None,
+                            row.session.clone(),
+                            row.nested.then_some("Code review"),
                             badge,
-                            w.session_flagged(session.read(cx)),
-                            mark(session, cx),
+                            w.session_flagged(row.session.read(cx)),
+                            mark(&row.session, cx),
+                            row.nested,
                             this.clone(),
                         )
                     })
@@ -1890,36 +2370,50 @@ impl Workspace {
             let top = groups
                 .orchestrator
                 .as_ref()
-                .map(|o| rows(w, std::slice::from_ref(o), true, cx))
+                .map(|o| rows(w, &[ProjectRow::plain(o.clone())], true, cx))
                 .unwrap_or_default();
+            // A section counts tickets, their code reviews with them.
             let sections = [
-                ("Needs you", true, rows(w, &groups.needs_you, false, cx)),
-                ("Working", false, rows(w, &groups.working, true, cx)),
-                ("Idle", false, rows(w, &groups.idle, true, cx)),
+                (
+                    "Needs you",
+                    true,
+                    groups.needs_you.len(),
+                    rows(w, &groups.needs_you, false, cx),
+                ),
+                (
+                    "Working",
+                    false,
+                    groups.working.len(),
+                    rows(w, &groups.working, true, cx),
+                ),
+                (
+                    "Idle",
+                    false,
+                    groups.idle.len(),
+                    rows(w, &groups.idle, true, cx),
+                ),
             ];
-            let done = rows(w, &groups.done, true, cx);
             let review = automations
                 .iter()
                 .filter(|row| row.status == Status::NeedsInput)
                 .count();
             let automation_count = automations.len();
-            let done_len = done.len();
             let mut menu = rail_menu(menu, window, cx)
                 .item(menu_heading(name))
                 .item(board);
             for row in top {
                 menu = menu.item(row);
             }
-            for (label, hot, rows) in sections {
+            for (label, hot, count, rows) in sections {
                 if rows.is_empty() {
                     continue;
                 }
-                menu = menu.item(menu_group(label, rows.len(), hot));
+                menu = menu.item(menu_group(label, count, hot));
                 for row in rows {
                     menu = menu.item(row);
                 }
             }
-            if automation_count > 0 || done_len > 0 {
+            if automation_count > 0 {
                 menu = menu.separator();
             }
             if automation_count > 0 {
@@ -1939,37 +2433,6 @@ impl Workspace {
                         menu.item(automation_menu_row(row, None, this.clone()))
                     })
                 });
-            }
-            if done_len > 0 {
-                let this = this.clone();
-                let id = project_id.clone();
-                menu = menu.submenu(
-                    format!("Done ({done_len})"),
-                    window,
-                    cx,
-                    move |menu, _, cx| {
-                        let Some(workspace) = this.upgrade() else {
-                            return menu;
-                        };
-                        let w = workspace.read(cx);
-                        let done = w.project_groups(&id, cx).done;
-                        let flagged: Vec<bool> =
-                            done.iter().map(|s| w.session_flagged(s.read(cx))).collect();
-                        let menu = menu.min_w(px(RAIL_MENU_WIDTH)).max_w(px(RAIL_MENU_WIDTH));
-                        done.into_iter()
-                            .zip(flagged)
-                            .fold(menu, |menu, (session, flagged)| {
-                                menu.item(session_menu_row(
-                                    session,
-                                    None,
-                                    true,
-                                    flagged,
-                                    RowMark::None,
-                                    this.clone(),
-                                ))
-                            })
-                    },
-                );
             }
             menu
         }
@@ -2017,6 +2480,7 @@ impl Workspace {
                     true,
                     flagged,
                     RowMark::None,
+                    false,
                     this.clone(),
                 )
             });
@@ -2354,8 +2818,11 @@ impl Workspace {
         label: &'static str,
         open: bool,
         trailing: AnyElement,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Button {
+        let chevron =
+            crate::motion::chevron(SharedString::from(format!("{id}-fold")), open, window, cx);
         crate::design::button(SharedString::from(id))
             .ghost()
             .small()
@@ -2367,81 +2834,36 @@ impl Workspace {
                     .w_full()
                     .gap_2()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(px(design::ROW_ICON)),
-                    )
+                    .child(chevron.size(px(design::ROW_ICON)))
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .child(trailing),
             )
     }
 
-    /// The row that shows or hides a project's Done tickets.
-    fn render_done_toggle(
-        &self,
-        project_id: &str,
-        count: usize,
-        open: bool,
+    /// A row of the tree, keeping the spinner turning while its session
+    /// works.
+    fn render_listed_row(
+        &mut self,
+        row: &ListedRow,
+        badge: bool,
+        tag: Option<SharedString>,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = project_id.to_owned();
-        self.fold_row(
-            format!("done-{project_id}"),
-            "Done",
-            open,
-            div().text_xs().child(count.to_string()).into_any_element(),
-            cx,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.done_expanded.remove(&id) {
-                this.done_expanded.insert(id.clone());
-            }
-            cx.notify();
-        }))
-        .into_any_element()
-    }
-
-    /// The row that shows or hides a project's automations, saying how many
-    /// wait for you while they're folded away.
-    fn render_automations_toggle(
-        &self,
-        project_id: &str,
-        count: usize,
-        waiting: usize,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = project_id.to_owned();
-        let trailing = match waiting {
-            n if n > 0 && !open => review_badge(format!("{n} Review"), cx).into_any_element(),
-            _ => div().text_xs().child(count.to_string()).into_any_element(),
-        };
-        self.fold_row(
-            format!("project-automations-{project_id}"),
-            "Automations",
-            open,
-            trailing,
-            cx,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.automations_expanded.remove(&id) {
-                this.automations_expanded.insert(id.clone());
-            }
-            cx.notify();
-        }))
-        .into_any_element()
+        self.sidebar_spinning |= row.session.read(cx).status() == Status::Working;
+        self.render_session_row(&row.session, badge, row.nested, tag, theme, cx)
     }
 
     /// A session's row. `badge` says it waits for you with a Review badge in
-    /// place of its age, for a row outside the group that says so already.
+    /// place of its age, for a row outside the group that says so already. A
+    /// `nested` row is a code review, indented under its ticket's. A `tag`
+    /// names its project in place of its age, for the list that mixes them.
     pub(super) fn render_session_row(
         &self,
         session: &Entity<Session>,
         badge: bool,
+        nested: bool,
+        tag: Option<SharedString>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2469,7 +2891,14 @@ impl Workspace {
         let flag = self
             .session_flagged(s)
             .then(|| flags::flag_mark(format!("flag-{id}"), cx));
-        let title = s.record.title.clone();
+        let title = if nested {
+            "Code review".to_string()
+        } else {
+            s.record.title.clone()
+        };
+        // A code review goes with its ticket, and the Orchestrator is reset
+        // rather than deleted.
+        let deletable = !self.session_is_orchestrator(s) && self.review_ticket(&s.record).is_none();
         // A search lists Done tickets among the rest, so it says which they are.
         let age = if s.record.ticket == Some(crate::session::TicketPhase::Done)
             && !self.sidebar_query(cx).is_empty()
@@ -2496,7 +2925,7 @@ impl Workspace {
             .flex_shrink_0()
             .w_full()
             .gap_2()
-            .pl_2()
+            .pl(px(if nested { 8. + NESTED_INDENT } else { 8. }))
             .pr_1()
             .rounded(theme.radius)
             .cursor_pointer()
@@ -2514,6 +2943,12 @@ impl Workspace {
                     .flex()
                     .justify_center()
                     .child(indicator)
+                    .into_any_element()
+            } else if nested {
+                Icon::new(Lucide::CornerDownRight)
+                    .size(px(design::ROW_ICON))
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground)
                     .into_any_element()
             } else if s.record.project_orchestrator {
                 Icon::new(Lucide::House)
@@ -2560,18 +2995,22 @@ impl Workspace {
                     .flex_shrink_0()
                     .child(
                         div()
-                            .when(!self.session_is_orchestrator(s), |d| {
+                            .when(deletable, |d| {
                                 d.group_hover(group.clone(), |d| d.invisible())
                             })
                             .map(|d| {
                                 if needs_input {
                                     d.child(review_badge("Review".into(), cx))
                                 } else {
-                                    d.text_xs().text_color(theme.muted_foreground).child(age)
+                                    d.text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .max_w(px(TAG_MAX_WIDTH))
+                                        .truncate()
+                                        .child(tag.unwrap_or_else(|| age.into()))
                                 }
                             }),
                     )
-                    .when(!self.session_is_orchestrator(s), |d| {
+                    .when(deletable, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -2617,7 +3056,8 @@ impl Workspace {
 
     /// A project session's context menu: Flag or Unflag, then Delete for
     /// all but the Orchestrator, disabled for `delete_reason`, and Reset for
-    /// the Orchestrator, disabled while the project merges.
+    /// the Orchestrator, disabled while the project merges. A code review,
+    /// which goes with its ticket, leads to the ticket in place of Delete.
     fn session_menu(
         &self,
         session: &Entity<Session>,
@@ -2637,10 +3077,39 @@ impl Workspace {
                 .project_id
                 .as_deref()
                 .is_some_and(|p| self.other_merge_running(p, None));
+        let review = self.review_ticket(&s.record).map(|ticket| {
+            let open = self.ticket_session(ticket, cx).is_some();
+            (ticket.id.clone(), open, s.record.project_id.clone())
+        });
         let this = cx.entity().downgrade();
         let session = session.clone();
         move |menu, _, _| {
             let menu = menu.item(flags::flag_menu_item(flagged, toggle.clone()));
+            if let Some((ticket, open, project)) = &review {
+                let (this, ticket) = (this.clone(), ticket.clone());
+                let board = this.clone();
+                let menu = menu.separator().item(
+                    PopupMenuItem::new("Open ticket conversation")
+                        .icon(Icon::new(Lucide::MessageSquare))
+                        .disabled(!open)
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.open_ticket(&ticket, window, cx))
+                                .ok();
+                        }),
+                );
+                let Some(project) = project.clone() else {
+                    return menu;
+                };
+                return menu.item(
+                    PopupMenuItem::new("Show on Kanban")
+                        .icon(Icon::new(Lucide::Columns3))
+                        .on_click(move |_, _, cx| {
+                            board
+                                .update(cx, |this, cx| this.open_board(&project, cx))
+                                .ok();
+                        }),
+                );
+            }
             let (this, session) = (this.clone(), session.clone());
             let Some(label) = delete else {
                 return menu.separator().item(
@@ -2725,8 +3194,27 @@ impl Workspace {
 }
 
 #[cfg(test)]
+impl Workspace {
+    /// What `project_id`'s row in the tree says about its sessions.
+    pub(super) fn tree_row_summary(&self, project_id: &str, cx: &App) -> Summary {
+        sessions_summary(&self.project_groups(project_id, cx), cx)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn a_moving_fold_draws_only_its_first_rows() {
+        let drawn = |t: f32| {
+            let mut unfolding = Unfolding::new(t);
+            (0..100).filter(|_| unfolding.draws()).count()
+        };
+        assert_eq!(drawn(0.), 0, "folded");
+        assert_eq!(drawn(0.5), Unfolding::ROWS, "moving");
+        assert_eq!(drawn(1.), 100, "unfolded");
+    }
 
     #[::core::prelude::v1::test]
     fn summary_puts_waiting_first_and_counts_it() {
@@ -2777,5 +3265,69 @@ mod tests {
             sidebar_landing(900.).width(),
             Some(design::SIDEBAR_MAX_WIDTH)
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_ticket_groups_by_the_more_urgent_of_it_and_its_review() {
+        use Status::*;
+        for (own, reviewer, done, group) in [
+            (Idle, None, false, Group::Idle),
+            (Idle, None, true, Group::Done),
+            (Idle, Some(Working), false, Group::Working),
+            (Idle, Some(Working), true, Group::Working),
+            (Idle, Some(NeedsInput), false, Group::NeedsYou),
+            (Idle, Some(Error), true, Group::NeedsYou),
+            (Idle, Some(Idle), true, Group::Done),
+            (NeedsInput, Some(Working), false, Group::NeedsYou),
+            (Working, Some(Idle), false, Group::Working),
+            (Error, Some(Working), false, Group::NeedsYou),
+        ] {
+            assert_eq!(
+                group_of(own, reviewer, done),
+                group,
+                "{own:?} with a {reviewer:?} review, done {done}"
+            );
+        }
+    }
+
+    fn row(session: &'static str, reviewer: Option<&'static str>) -> ProjectRow<&'static str> {
+        ProjectRow { session, reviewer }
+    }
+
+    fn at(session: &'static str, nested: bool) -> ListedRow<&'static str> {
+        ListedRow { session, nested }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_review_is_listed_right_after_its_ticket() {
+        let rows = [
+            row("Fix login", Some("Review: Fix login")),
+            row("Chat", None),
+        ];
+        assert_eq!(
+            listed(&rows).collect::<Vec<_>>(),
+            [
+                at("Fix login", false),
+                at("Review: Fix login", true),
+                at("Chat", false),
+            ]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_search_brings_a_tickets_review_along() {
+        let ticket = row("Fix login", Some("Review: Fix login"));
+        let hit = |query: &'static str| move |s: &&'static str| title_match(s, query).is_some();
+        assert_eq!(
+            ticket.search(hit("login")),
+            [at("Fix login", false), at("Review: Fix login", true)]
+        );
+        // Found alone, the review is listed on its own.
+        assert_eq!(
+            ticket.search(hit("review:")),
+            [at("Review: Fix login", false)]
+        );
+        assert!(ticket.search(hit("nothing")).is_empty());
+        assert_eq!(row("Chat", None).search(hit("chat")), [at("Chat", false)]);
     }
 }

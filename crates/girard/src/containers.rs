@@ -170,7 +170,8 @@ pub enum MountKind {
     Git,
     /// Girard's per-process files: harness settings and the gateway secret.
     Runtime,
-    /// Images Girard saved for the model to see.
+    /// Images Girard saved for the model to see, and the files attached to
+    /// tickets.
     Images,
     /// The global skills the agent may use, one folder each.
     Skills,
@@ -202,7 +203,7 @@ impl MountKind {
             Self::Session => "Session folder",
             Self::Git => "Git repository",
             Self::Runtime => "Girard runtime files",
-            Self::Images => "Saved images",
+            Self::Images => "Saved images and ticket files",
             Self::Skills => "Global skills",
             Self::GitConfig => "Git config",
             Self::Harness => "Harness sign-in folder",
@@ -230,7 +231,7 @@ impl MountKind {
         match self {
             Self::Git => "git fails in ticket worktrees, whose history lives in the main checkout",
             Self::GitConfig => "commits lack your name and email",
-            Self::Images => "the agent can't open attached or saved images",
+            Self::Images => "the agent can't open attached files or saved images",
             Self::Skills => "the agent can't use global skills",
             Self::Harness => {
                 "the agent signs in inside the sandbox; the sign-in is kept in its home volume"
@@ -246,7 +247,7 @@ impl MountKind {
             Self::Session => "the session's folder",
             Self::Git => "its git repository",
             Self::Runtime => "Girard's runtime files",
-            Self::Images => "saved images",
+            Self::Images => "saved images and ticket files",
             Self::Skills => "the agent's global skills",
             Self::GitConfig => "your git config",
             Self::Harness => "the harness's sign-in folder",
@@ -414,6 +415,97 @@ pub fn container_name(session_id: &str) -> String {
     format!("girard-{session_id}")
 }
 
+/// What a session's container uses, as podman reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContainerStats {
+    pub session: String,
+    /// Memory as podman writes it: `12.5MB / 8.2GB`.
+    pub memory_text: String,
+    /// Memory in use, in bytes, when podman's text could be read.
+    pub memory: Option<u64>,
+    /// CPU time used since the container started, in nanoseconds; `None` when
+    /// this podman can't report it.
+    pub cpu_nanos: Option<u64>,
+}
+
+/// The use of each running session container: they run outside Girard's
+/// process tree. Blocking; runs podman two or three times.
+pub fn session_stats() -> Vec<ContainerStats> {
+    let Some(podman) = podman_path() else {
+        return Vec::new();
+    };
+    let filter = format!("label={SESSION_LABEL}");
+    let Ok(names) = std::process::Command::new(&podman)
+        .args(["ps", "--filter", &filter, "--format", "{{.Names}}"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let names: Vec<String> = String::from_utf8_lossy(&names.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let stats = |format: &str| {
+        let output = std::process::Command::new(&podman)
+            .args(["stats", "--no-stream", "--format", format])
+            .args(&names)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())?;
+        Some(parse_stats(&String::from_utf8_lossy(&output.stdout)))
+    };
+    // A podman too old to know `.CPUNano` refuses the whole template.
+    stats("{{.Name}}\t{{.MemUsage}}\t{{.CPUNano}}")
+        .or_else(|| stats("{{.Name}}\t{{.MemUsage}}"))
+        .unwrap_or_default()
+}
+
+/// `podman stats` lines of name, `used / limit` memory and, when asked,
+/// CPU nanoseconds.
+fn parse_stats(text: &str) -> Vec<ContainerStats> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next()?.trim();
+            let memory_text = fields.next()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(ContainerStats {
+                session: name.strip_prefix("girard-").unwrap_or(name).to_string(),
+                memory: memory_text.split('/').next().and_then(parse_size),
+                memory_text: memory_text.to_string(),
+                cpu_nanos: fields.next().and_then(|cpu| cpu.trim().parse().ok()),
+            })
+        })
+        .collect()
+}
+
+/// A size as podman prints it, in bytes: `512kB`, `12.5MB`, `1.2GiB`, or
+/// with an exponent near a unit's limit, `1e+03MB`.
+fn parse_size(text: &str) -> Option<u64> {
+    const UNITS: [(&str, f64); 10] = [
+        ("KiB", 1024.),
+        ("MiB", 1048576.),
+        ("GiB", 1073741824.),
+        ("TiB", 1099511627776.),
+        ("kB", 1e3),
+        ("KB", 1e3),
+        ("MB", 1e6),
+        ("GB", 1e9),
+        ("TB", 1e12),
+        ("B", 1.),
+    ];
+    let text = text.trim();
+    UNITS.iter().find_map(|&(unit, scale)| {
+        let number: f64 = text.strip_suffix(unit)?.trim().parse().ok()?;
+        (number.is_finite() && number >= 0.).then_some((number * scale) as u64)
+    })
+}
+
 /// Where a container keeps the copies of the host's `gh` sign-ins: a
 /// tmpfs, so the tokens are gone with the container.
 pub const GH_CONFIG_DIR: &str = "/run/girard/gh";
@@ -446,6 +538,7 @@ pub fn mounts(
     mounts.push(Mount::ro(crate::store::runtime_dir()));
     if on(MountKind::Images) {
         mounts.push(Mount::ro(crate::store::images_dir()));
+        mounts.push(Mount::ro(crate::kanban::attachments::files_dir()));
     }
     if on(MountKind::Skills) {
         // Podman can't bind a folder that isn't there.

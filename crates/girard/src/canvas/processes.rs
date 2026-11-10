@@ -739,6 +739,7 @@ mod tests {
                 exe: None,
                 started: 0,
                 memory: 0,
+                cpu: 0.,
                 session: None,
                 ticket: None,
                 girard_child: true,

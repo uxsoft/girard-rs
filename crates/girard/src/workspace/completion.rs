@@ -202,7 +202,7 @@ impl Workspace {
                 .collect(),
         };
         let is_commands = matches!(completion, Completion::Commands(_));
-        div()
+        let popup = div()
             .id("slash-completion")
             .absolute()
             .bottom_full()
@@ -257,7 +257,7 @@ impl Workspace {
                                 this.accept_completion(false, window, cx);
                             }))
                     }),
-            )
-            .into_any_element()
+            );
+        crate::motion::enter(popup, "slash-completion-enter").into_any_element()
     }
 }

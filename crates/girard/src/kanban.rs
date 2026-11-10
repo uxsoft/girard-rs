@@ -113,17 +113,24 @@ pub fn merge_prompt(project: &ProjectRecord, ticket: &Ticket) -> Result<String> 
 
 /// The message that starts implementing `ticket`; the approved plan follows it.
 pub fn implement_prefix(project: &ProjectRecord, ticket: &Ticket) -> String {
+    // The ticket's files, to reopen even in a fresh conversation.
+    let files = attachments::files_note(ticket)
+        .map(|note| format!("{note}\n\n"))
+        .unwrap_or_default();
     if !via_pull_request(project, ticket) {
-        return IMPLEMENT_PREFIX.into();
+        return format!("{files}{IMPLEMENT_PREFIX}");
     }
-    format!(
-        "The ticket is now In Progress in Girard. It merges through a GitHub pull request from branch {:?} on remote {:?}. Commit each finished piece of work with a descriptive message and push it with `git push {} HEAD:{}`. Never force-push, rebase pushed commits, or push to any other branch. Implement the approved plan:\n",
-        ticket.branch, project.remote, project.remote, ticket.branch
-    )
+    files
+        + &format!(
+            "The ticket is now In Progress in Girard. It merges through a GitHub pull request from branch {:?} on remote {:?}. Commit each finished piece of work with a descriptive message and push it with `git push {} HEAD:{}`. Never force-push, rebase pushed commits, or push to any other branch. Implement the approved plan:\n",
+            ticket.branch, project.remote, project.remote, ticket.branch
+        )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
+    /// Not queued yet; new tickets start here.
+    Backlog,
     #[default]
     Todo,
     Planning,
@@ -133,7 +140,8 @@ pub enum Stage {
     Done,
 }
 impl Stage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::Backlog,
         Self::Todo,
         Self::Planning,
         Self::InProgress,
@@ -146,6 +154,7 @@ impl Stage {
     }
     pub fn label(self) -> &'static str {
         match self {
+            Self::Backlog => "Backlog",
             Self::Todo => "To Do",
             Self::Planning => "Planning",
             Self::InProgress => "In Progress",
@@ -157,6 +166,7 @@ impl Stage {
     /// The stage's name in Girard's agent tools.
     pub fn id(self) -> &'static str {
         match self {
+            Self::Backlog => "backlog",
             Self::Todo => "todo",
             Self::Planning => "planning",
             Self::InProgress => "in_progress",
@@ -170,6 +180,7 @@ impl Stage {
     }
     pub fn next(self) -> Option<Self> {
         match self {
+            Self::Backlog => Some(Self::Todo),
             Self::Todo => Some(Self::Planning),
             Self::Planning => Some(Self::InProgress),
             Self::InProgress => Some(Self::CodeReview),
@@ -177,10 +188,26 @@ impl Stage {
             _ => None,
         }
     }
-    /// Stages are forward-only; Code Review is optional, so In Progress may
-    /// skip it.
+    /// Where a ticket may go past [`Self::next`]: a Backlog ticket may start
+    /// without queueing, and Code Review is optional, so In Progress may skip
+    /// it.
+    pub fn skip(self) -> Option<Self> {
+        match self {
+            Self::Backlog => Some(Self::Planning),
+            Self::InProgress => Some(Self::Merge),
+            _ => None,
+        }
+    }
+    /// Stages are forward-only, except for [`Self::skip`] and that a queued
+    /// ticket may go back to the Backlog.
     pub fn can_move_to(self, destination: Self) -> bool {
-        self.next() == Some(destination) || (self == Self::InProgress && destination == Self::Merge)
+        self.next() == Some(destination)
+            || self.skip() == Some(destination)
+            || (self, destination) == (Self::Todo, Self::Backlog)
+    }
+    /// Whether the ticket hasn't started: no worktree, session or branch yet.
+    pub fn is_unstarted(self) -> bool {
+        matches!(self, Self::Backlog | Self::Todo)
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +277,10 @@ pub struct Ticket {
     /// The user chose to remove the worktree without its teardown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_teardown: bool,
+    /// Files and pictures for its agent, sent with the first planning
+    /// message; kept on this computer only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<TicketAttachment>,
 }
 /// The ticket entered `stage` at `at`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +314,10 @@ pub struct Review {
     /// they join its chat, with the reviewer's name.
     #[serde(default)]
     pub held: Option<(String, Vec<store::ReviewItem>)>,
+    /// Its reviewer's turns by day and model, kept once the ticket is Done
+    /// and the reviewer's conversation is deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<crate::archive::Day>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewStatus {
@@ -302,6 +337,7 @@ impl Review {
             status: ReviewStatus::Running,
             error: None,
             held: None,
+            days: Vec::new(),
         }
     }
 }
@@ -374,7 +410,7 @@ impl Stage {
     pub fn phase(self) -> TicketPhase {
         match self {
             // A ticket has no session before it is planned.
-            Self::Todo | Self::Planning => TicketPhase::Planning,
+            Self::Backlog | Self::Todo | Self::Planning => TicketPhase::Planning,
             // The ticket's agent fixes review findings in the same chat.
             Self::InProgress | Self::CodeReview => TicketPhase::Implementing,
             Self::Merge => TicketPhase::Merging,
@@ -397,7 +433,7 @@ impl Ticket {
             title,
             prompt,
             setup,
-            stage: Stage::Todo,
+            stage: Stage::Backlog,
             session_id: uuid::Uuid::new_v4().to_string(),
             deletion_pending: false,
             base: None,
@@ -416,8 +452,9 @@ impl Ticket {
             usage: BTreeMap::new(),
             worktree_setup: None,
             skip_teardown: false,
+            attachments: Vec::new(),
             stages: vec![StageEntry {
-                stage: Stage::Todo,
+                stage: Stage::Backlog,
                 at: Utc::now(),
             }],
         }
@@ -548,21 +585,92 @@ pub fn load() -> Result<Loaded> {
     }
     out.tickets.sort_by(|a, b| a.id.cmp(&b.id));
     out.skipped.sort();
+    // Tests set their tickets up in the stages they mean.
+    #[cfg(not(test))]
+    migrate_to_backlog(&mut out.tickets, &store::data_dir().join(STAGES_MARKER));
     Ok(out)
+}
+
+/// Written once To Do tickets from before the Backlog column have moved
+/// there, so To Do starts empty as autopilot's queue.
+const STAGES_MARKER: &str = "ticket-stages.json";
+const STAGES_VERSION: u32 = 2;
+
+#[derive(Serialize, Deserialize)]
+struct StagesMarker {
+    version: u32,
+    /// Tickets whose move couldn't be saved, to move on the next load; only
+    /// they, so tickets queued since stay queued.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<String>,
+}
+
+/// Moves this computer's To Do tickets to the Backlog, once.
+fn migrate_to_backlog(tickets: &mut [Ticket], marker: &Path) {
+    let recorded = std::fs::read(marker)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<StagesMarker>(&bytes).ok())
+        .filter(|m| m.version >= STAGES_VERSION);
+    if recorded.as_ref().is_some_and(|m| m.pending.is_empty()) {
+        return;
+    }
+    let due = |ticket: &Ticket| {
+        ticket.stage == Stage::Todo
+            && !ticket.remote
+            && recorded
+                .as_ref()
+                .is_none_or(|m| m.pending.contains(&ticket.id))
+    };
+    let mut pending = Vec::new();
+    for ticket in tickets.iter_mut().filter(|t| due(t)) {
+        ticket.set_stage(Stage::Backlog);
+        if let Err(error) = ticket.save() {
+            tracing::warn!("Cannot move ticket {} to the Backlog: {error:#}", ticket.id);
+            pending.push(ticket.id.clone());
+        }
+    }
+    let marker_value = StagesMarker {
+        version: STAGES_VERSION,
+        pending,
+    };
+    if let Err(error) = store::write_json(marker, &marker_value) {
+        tracing::warn!("Cannot record the Backlog migration: {error:#}");
+    }
 }
 pub fn remove(id: &str) -> Result<()> {
     match std::fs::remove_file(ticket_path(id)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result.context("Removing ticket metadata"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        result => result.context("Removing ticket metadata")?,
     }
+    // Its files go with it when they can; any left over are swept at the
+    // next start, as no ticket owns them then.
+    if let Err(error) = attachments::remove_all(id) {
+        tracing::warn!("removing a deleted ticket's files: {error:#}");
+    }
+    Ok(())
 }
-pub const PLAN_INSTRUCTIONS: &str = concat!(
-    "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside ",
-    crate::plan_text::plan_open!(),
-    " and ",
-    crate::plan_text::plan_close!(),
-    " tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Girard; then implement the approved plan immediately. While implementing, track the plan's steps with your native to-do tool (TodoWrite, or TaskCreate/TaskUpdate, in Claude Code; the plan tool in Codex; the `todos` table of the sql tool in Copilot CLI), keeping exactly one step in progress and marking each completed as you finish it; Girard shows that list to the user. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan."
-);
+/// The planning instructions, asking questions as `$ask` says.
+macro_rules! plan_instructions {
+    ($ask:literal) => {
+        concat!(
+            "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. ",
+            $ask,
+            " Once all questions are resolved, return the complete final plan inside ",
+            crate::plan_text::plan_open!(),
+            " and ",
+            crate::plan_text::plan_close!(),
+            " tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Girard; then implement the approved plan immediately. While implementing, track the plan's steps with your native to-do tool (TodoWrite, or TaskCreate/TaskUpdate, in Claude Code; the plan tool in Codex; the `todos` table of the sql tool in Copilot CLI), keeping exactly one step in progress and marking each completed as you finish it; Girard shows that list to the user. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan."
+        )
+    };
+}
+/// The instructions of a planning session whose harness has a question tool
+/// of its own.
+pub const PLAN_INSTRUCTIONS: &str =
+    plan_instructions!("Ask questions through the harness question tool.");
+/// The instructions of a planning session offered Girard's `ask_user` tool,
+/// because its harness has no question tool of its own.
+pub const PLAN_INSTRUCTIONS_ASK_USER: &str =
+    plan_instructions!("Ask questions through the girard MCP server's `ask_user` tool.");
 /// What a merge preparation reply ends with once the ticket is ready to
 /// merge; the instructions ask for it.
 pub const MERGE_READY: &str = merge_ready!();
@@ -573,10 +681,21 @@ pub fn strip_merge_ready(text: &str) -> Option<&str> {
     text.strip_suffix(MERGE_READY)
 }
 
+/// A ticket's message to its agent: `text` with the ticket's attachments.
+pub fn ticket_message(ticket: &Ticket, text: String) -> crate::session::QueuedMessage {
+    crate::session::QueuedMessage {
+        text,
+        presentation: None,
+        attachments: ticket.attachments.iter().map(|a| a.file.clone()).collect(),
+    }
+}
+
 /// Starts the implementation message sent when a ticket moves to In Progress.
 pub const IMPLEMENT_PREFIX: &str =
     "The ticket is now In Progress in Girard. Implement the approved plan:\n";
 
+pub mod attachments;
+pub use attachments::TicketAttachment;
 mod deletion;
 pub mod review;
 pub use deletion::{delete_ticket, issue_to_close, uncommitted_files};

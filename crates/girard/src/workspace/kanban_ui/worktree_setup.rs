@@ -361,7 +361,8 @@ impl Workspace {
                     window.push_notification(format!("Cannot save send intent: {error:#}"), cx);
                     return;
                 }
-                session.update(cx, |s, cx| s.send(prompt, &ctx, cx));
+                let message = kanban::ticket_message(t, prompt);
+                session.update(cx, |s, cx| s.send(message, &ctx, cx));
                 self.activate_workflow_session(session, window, cx);
             }
             Err(error) => window.push_notification(error, cx),

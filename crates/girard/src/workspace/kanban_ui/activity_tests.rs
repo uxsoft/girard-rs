@@ -59,6 +59,27 @@ fn ticket_activity_tracks_session_requests(cx: &mut TestAppContext) {
         assert_eq!(activity(s), TicketActivity::Idle);
         s.queue.clear();
         assert_eq!(activity(s), TicketActivity::Ready);
+        // Background work between turns isn't done yet.
+        let implementing = |s: &Session| {
+            resolve_activity(
+                Stage::InProgress,
+                true,
+                &ActivitySignals::from_session(Some(s)),
+            )
+        };
+        assert_eq!(implementing(s), TicketActivity::Ready);
+        s.preview_background_tasks(vec![agent_core::BackgroundTask {
+            id: "t".into(),
+            kind: "local_agent".into(),
+            description: "Review the diff".into(),
+        }]);
+        assert_eq!(implementing(s), TicketActivity::Working);
+        // A failed turn shows, though the background work goes on.
+        s.preview_status(crate::session::Status::Error);
+        assert_eq!(implementing(s), TicketActivity::Error);
+        s.preview_status(crate::session::Status::Idle);
+        s.preview_background_tasks(Vec::new());
+        assert_eq!(implementing(s), TicketActivity::Ready);
     });
 }
 
@@ -252,7 +273,20 @@ fn every_stage_offers_its_moves_after_delete() {
     let delete = (Delete, false);
     assert_eq!(
         card_actions(&signals(Stage::Todo)),
-        [delete.clone(), (Move(Stage::Planning), false)]
+        [
+            delete.clone(),
+            (Move(Stage::Planning), false),
+            (Move(Stage::Backlog), false)
+        ]
+    );
+    // A Backlog ticket may start without queueing.
+    assert_eq!(
+        card_actions(&signals(Stage::Backlog)),
+        [
+            delete.clone(),
+            (Move(Stage::Todo), false),
+            (Move(Stage::Planning), false)
+        ]
     );
     assert_eq!(
         card_actions(&signals(Stage::Planning)),
@@ -287,12 +321,14 @@ fn every_stage_offers_its_moves_after_delete() {
         card_actions(&signals(Stage::Done)),
         std::slice::from_ref(&delete)
     );
+    // The reviewer goes when the ticket is Done; until then there's nothing
+    // to open.
     assert_eq!(
         card_actions(&ActionSignals {
             reviewer: true,
             ..signals(Stage::Done)
         }),
-        [delete, (OpenReview, false)]
+        [delete]
     );
 }
 

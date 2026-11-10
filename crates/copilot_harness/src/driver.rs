@@ -1,5 +1,19 @@
 use super::*;
 
+/// Whether `error`, from starting a process launched with an `effort` or
+/// not, is Copilot refusing that effort. It checks `--reasoning-effort` when
+/// the session opens ("Model 'x' does not support reasoning effort
+/// configuration", CLI 1.0.105), so any failure to open the session that
+/// speaks of effort counts, whatever its wording.
+pub(super) fn refused_effort(error: &str, effort: bool) -> bool {
+    let error = error.to_lowercase();
+    effort
+        && ["session/new failed", "session/load failed"]
+            .iter()
+            .any(|step| error.contains(step))
+        && error.contains("effort")
+}
+
 impl agent_core::rpc::Driver for Driver {
     type Command = Command;
 
@@ -37,7 +51,12 @@ impl Driver {
             std::fs::remove_file(path).ok();
         }
         if let Err(e) = started {
-            self.emit(Event::Stderr(format!("{e:#}")));
+            let e = format!("{e:#}");
+            let effort = req.effort.is_some() || req.default_effort.is_some();
+            if refused_effort(&e, effort) {
+                self.emit(Event::EffortRefused(e.clone()));
+            }
+            self.emit(Event::Stderr(e));
             self.rpc.kill();
         }
         agent_core::rpc::drive(self, incoming, commands).await;
@@ -173,13 +192,12 @@ impl Driver {
             });
             return;
         }
-        let rpc = self.rpc.clone();
         let tx = self.commands.clone();
         // MCP servers are passed on the command line; see `launch_command`.
         let params = json!({"cwd": self.cwd, "mcpServers": []});
+        let reply = self.rpc.start_request("session/new", params);
         tokio::spawn(async move {
-            let r = rpc.request("session/new", params).await;
-            let _ = tx.send(Command::Cleared(r));
+            let _ = tx.send(Command::Cleared(reply.await));
         });
     }
 
@@ -239,15 +257,17 @@ impl Driver {
                 self.turn_started = Some(Instant::now());
                 self.last_text.clear();
                 self.in_message = false;
-                let rpc = self.rpc.clone();
                 let tx = self.commands.clone();
                 let params = json!({
                     "sessionId": self.session_id,
                     "prompt": prompt_blocks(&text, &attachments, self.prompt_images),
                 });
+                // Sent now: a Stop right behind it must reach Copilot after
+                // the prompt, which ignores a `session/cancel` that comes
+                // first (CLI 1.0.105).
+                let reply = self.rpc.start_request("session/prompt", params);
                 tokio::spawn(async move {
-                    let r = rpc.request("session/prompt", params).await;
-                    let _ = tx.send(Command::PromptDone(r));
+                    let _ = tx.send(Command::PromptDone(reply.await));
                 });
             }
             ProcessCommand::Permission(id, decision) => self.respond(&id, decision),

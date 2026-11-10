@@ -116,8 +116,8 @@ async fn main() -> Result<()> {
                 println!("text deltas: {deltas}");
                 proc.kill();
             }
-            Event::Exited { code } => {
-                println!("EXITED {code:?}");
+            Event::Exited { code, signal } => {
+                println!("EXITED {code:?} signal {signal:?}");
                 break;
             }
             other => println!("{other:?}"),

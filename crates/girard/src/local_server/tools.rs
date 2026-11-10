@@ -55,8 +55,17 @@ impl ToolGroup {
 pub const BROWSER_GROUP: &str = "browser";
 /// The web search group, whose settings also pick the search provider.
 pub const SEARCH_GROUP: &str = "search";
+/// The group offered only to sessions whose harness has no question tool of
+/// its own.
+pub const QUESTIONS_GROUP: &str = "questions";
 
-pub const TOOL_GROUPS: [ToolGroup; 8] = [
+/// Most questions `ask_user` takes in one call, and options per question.
+const MAX_QUESTIONS: usize = 4;
+const MAX_OPTIONS: usize = 4;
+/// Longest option preview `ask_user` takes, in characters.
+const MAX_PREVIEW_CHARS: usize = 4000;
+
+pub const TOOL_GROUPS: [ToolGroup; 9] = [
     ToolGroup {
         id: "intercom",
         project_only: true,
@@ -86,14 +95,14 @@ pub const TOOL_GROUPS: [ToolGroup; 8] = [
         id: "tickets",
         project_only: true,
         name: "Kanban Tickets",
-        description: "Let agents see their project's Kanban board and add or edit To Do tickets. \
-Moving tickets stays with you.",
+        description: "Let agents see their project's Kanban board and add or edit tickets that \
+haven't started. Moving tickets stays with you.",
         tools: &[
             Tool {
                 name: "list_tickets",
-                description: "List this project's Kanban tickets in board order: their id, title, stage (todo, \
-    planning, in_progress, merge, done), whether you may edit them, and their description. \
-    Tickets past To Do also show their session id and branch. Tickets synced with GitHub show \
+                description: "List this project's Kanban tickets in board order: their id, title, stage (backlog, \
+    todo, planning, in_progress, code_review, merge, done), whether you may edit them, and their \
+    description. Tickets past To Do also show their session id and branch. Tickets synced with GitHub show \
     their issue number; those started on another computer are read-only.",
                 schema: || {
                     json!({
@@ -111,9 +120,10 @@ Moving tickets stays with you.",
             },
             Tool {
                 name: "create_ticket",
-                description: "Add a ticket to the bottom of this project's To Do column, with a title and a \
-    description written as the prompt for the agent that will work on it. The user decides when \
-    it moves on.",
+                description: "Add a ticket to the bottom of this project's Backlog column, with a title and a \
+    description written as the prompt for the agent that will work on it, and optionally files to \
+    attach (copied into Girard and sent with the ticket's first planning message). The user \
+    decides when it moves on.",
                 schema: || {
                     json!({
                         "type": "object",
@@ -123,6 +133,11 @@ Moving tickets stays with you.",
                                 "type": "string",
                                 "description": "What should be done, written as the prompt for \
                     the agent that will plan and implement the ticket.",
+                            },
+                            "attachments": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": ATTACHMENT_PATHS,
                             },
                         },
                         "required": ["title", "description"],
@@ -134,13 +149,15 @@ Moving tickets stays with you.",
                             .ok_or("`title` is required.")?,
                         description: text_arg(args, "description", MAX_DESCRIPTION_CHARS)?
                             .ok_or("`description` is required.")?,
+                        attachments: list_arg(args, "attachments")?,
                     })
                 },
             },
             Tool {
                 name: "edit_ticket",
-                description: "Change the title or description of a ticket that is still in To Do. Tickets in \
-    later stages cannot be edited; moving tickets through the board is up to the user.",
+                description: "Change the title, description or attached files of a ticket that is still in \
+    Backlog or To Do. Tickets in later stages cannot be edited; moving tickets through the board is \
+    up to the user.",
                 schema: || {
                     json!({
                         "type": "object",
@@ -148,6 +165,16 @@ Moving tickets stays with you.",
                             "id": { "type": "string", "description": "A ticket id from list_tickets." },
                             "title": { "type": "string", "description": "The new title." },
                             "description": { "type": "string", "description": "The new description." },
+                            "add_attachments": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": ATTACHMENT_PATHS,
+                            },
+                            "remove_attachments": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Attached files to remove, by the name or path list_tickets shows.",
+                            },
                         },
                         "required": ["id"],
                     })
@@ -163,10 +190,10 @@ Moving tickets stays with you.",
                         "list_tickets",
                         "list_tickets to see this project's Kanban board",
                     ),
-                    ("create_ticket", "create_ticket to add To Do tickets"),
+                    ("create_ticket", "create_ticket to add Backlog tickets"),
                     (
                         "edit_ticket",
-                        "edit_ticket to change tickets still in To Do",
+                        "edit_ticket to change tickets still in Backlog or To Do",
                     ),
                 ],
             )?;
@@ -209,6 +236,29 @@ viewer.",
             tools.contains(&"open_markdown").then(|| {
                 "Use open_markdown to show the user a Markdown file you wrote, such as a report, \
 plan or document, in Girard's canvas next to the conversation."
+                    .into()
+            })
+        },
+    },
+    ToolGroup {
+        id: QUESTIONS_GROUP,
+        project_only: false,
+        name: "Questions",
+        description: "Let agents whose harness has no question tool of its own \
+(GitHub Copilot CLI) ask you multiple-choice questions in a card.",
+        tools: &[Tool {
+            name: "ask_user",
+            description: "Ask the user 1 to 4 multiple-choice questions, shown as a card in the \
+    conversation. The user picks options or types an answer of their own. Waits for the answer and \
+    returns it keyed by question: the chosen option labels, comma-separated when several are \
+    picked, or the user's own text.",
+            schema: ask_user_schema,
+            parse: parse_ask_user,
+        }],
+        instructions: |tools| {
+            tools.contains(&"ask_user").then(|| {
+                "Use ask_user to ask the user questions with choices instead of asking in plain \
+text: Girard shows them in a card and waits for the answer."
                     .into()
             })
         },
@@ -557,6 +607,167 @@ fn parse_send(args: &Value) -> Result<ToolCall, String> {
     Ok(ToolCall::Send { to, message })
 }
 
+fn ask_user_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_QUESTIONS,
+                "description": "The questions, asked one after another.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "question": {
+                            "type": "string",
+                            "description": "The complete question, ending with a question mark.",
+                        },
+                        "header": {
+                            "type": "string",
+                            "description": "A very short label shown above it, like \"Auth method\".",
+                        },
+                        "options": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": MAX_OPTIONS,
+                            "description": "The choices. The user can also type an answer of their own.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": {
+                                        "type": "string",
+                                        "description": "The choice, in 1 to 5 words.",
+                                    },
+                                    "description": {
+                                        "type": "string",
+                                        "description": "What choosing it means.",
+                                    },
+                                    "preview": {
+                                        "type": "string",
+                                        "description": "Optional: what the option would look \
+                                            like, such as an ASCII mockup or a code snippet, shown \
+                                            in monospace beside the options.",
+                                    },
+                                },
+                                "required": ["label"],
+                            },
+                        },
+                        "multiSelect": {
+                            "type": "boolean",
+                            "description": "Whether the user may pick several options.",
+                        },
+                    },
+                    "required": ["question", "options"],
+                },
+            },
+        },
+        "required": ["questions"],
+    })
+}
+
+/// The questions as the question card reads them, with only the keys it
+/// knows.
+fn parse_ask_user(args: &Value) -> Result<ToolCall, String> {
+    let questions = match args.get("questions") {
+        Some(Value::Array(questions)) if !questions.is_empty() => questions,
+        Some(Value::Array(_)) | None | Some(Value::Null) => {
+            return Err("`questions` needs at least one question.".into());
+        }
+        Some(_) => return Err("`questions` must be a list of questions.".into()),
+    };
+    if questions.len() > MAX_QUESTIONS {
+        return Err(format!("Ask at most {MAX_QUESTIONS} questions at a time."));
+    }
+    // Answers are keyed by question text, so no two may share it.
+    let mut texts: Vec<String> = Vec::new();
+    let questions = questions
+        .iter()
+        .enumerate()
+        .map(|(q, question)| {
+            let at = |key: &str| format!("questions[{q}].{key}");
+            if !question.is_object() {
+                return Err(format!("`questions[{q}]` must be an object."));
+            }
+            let text = text_arg(question, "question", 1000)
+                .map_err(|e| e.replace("`question`", &format!("`{}`", at("question"))))?
+                .ok_or_else(|| format!("`{}` is required.", at("question")))?;
+            if texts.contains(&text) {
+                return Err(format!(
+                    "`questions[{q}]` repeats the question \"{text}\"; give each question its own text."
+                ));
+            }
+            texts.push(text.clone());
+            let header = text_arg(question, "header", 50)
+                .map_err(|e| e.replace("`header`", &format!("`{}`", at("header"))))?
+                .unwrap_or_default();
+            let multi = match question.get("multiSelect") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(multi)) => *multi,
+                Some(_) => return Err(format!("`{}` must be true or false.", at("multiSelect"))),
+            };
+            let options = match question.get("options") {
+                Some(Value::Array(options)) => options,
+                _ => return Err(format!("`{}` must be a list of options.", at("options"))),
+            };
+            if !(2..=MAX_OPTIONS).contains(&options.len()) {
+                return Err(format!(
+                    "`{}` needs 2 to {MAX_OPTIONS} options.",
+                    at("options")
+                ));
+            }
+            let mut labels: Vec<String> = Vec::new();
+            let options = options
+                .iter()
+                .enumerate()
+                .map(|(o, option)| {
+                    let at = |key: &str| format!("questions[{q}].options[{o}].{key}");
+                    let label = text_arg(option, "label", 200)
+                        .map_err(|e| e.replace("`label`", &format!("`{}`", at("label"))))?
+                        .ok_or_else(|| format!("`{}` is required.", at("label")))?;
+                    if labels.contains(&label) {
+                        return Err(format!(
+                            "`questions[{q}]` has two options labelled \"{label}\"."
+                        ));
+                    }
+                    labels.push(label.clone());
+                    let description = text_arg(option, "description", 1000)
+                        .map_err(|e| {
+                            e.replace("`description`", &format!("`{}`", at("description")))
+                        })?
+                        .unwrap_or_default();
+                    let mut parsed = json!({ "label": label, "description": description });
+                    // Kept as written: a mockup's leading spaces matter.
+                    match option.get("preview") {
+                        None | Some(Value::Null) => {}
+                        Some(Value::String(preview)) if preview.trim().is_empty() => {}
+                        Some(Value::String(preview)) => {
+                            if preview.chars().count() > MAX_PREVIEW_CHARS {
+                                return Err(format!(
+                                    "`{}` is longer than {MAX_PREVIEW_CHARS} characters.",
+                                    at("preview")
+                                ));
+                            }
+                            parsed["preview"] = preview.trim_end().into();
+                        }
+                        Some(_) => return Err(format!("`{}` must be text.", at("preview"))),
+                    }
+                    Ok(parsed)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(json!({
+                "question": text,
+                "header": header,
+                "options": options,
+                "multiSelect": multi,
+            }))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(ToolCall::AskUser {
+        questions: json!({ "questions": questions }),
+    })
+}
+
 fn parse_list_tickets(args: &Value) -> Result<ToolCall, String> {
     let stages = match args.get("stages") {
         None | Some(Value::Null) => Vec::new(),
@@ -586,14 +797,47 @@ fn parse_edit_ticket(args: &Value) -> Result<ToolCall, String> {
         .to_string();
     let title = text_arg(args, "title", MAX_TITLE_CHARS)?;
     let description = text_arg(args, "description", MAX_DESCRIPTION_CHARS)?;
-    if title.is_none() && description.is_none() {
-        return Err("Give a new `title`, `description`, or both.".into());
+    let add_attachments = list_arg(args, "add_attachments")?;
+    let remove_attachments = list_arg(args, "remove_attachments")?;
+    if title.is_none()
+        && description.is_none()
+        && add_attachments.is_empty()
+        && remove_attachments.is_empty()
+    {
+        return Err("Give a new `title` or `description`, or attachments to add or remove.".into());
     }
     Ok(ToolCall::EditTicket {
         id,
         title,
         description,
+        add_attachments,
+        remove_attachments,
     })
+}
+
+/// How the ticket tools describe the files they attach.
+const ATTACHMENT_PATHS: &str = "Paths of files in your working directory to attach, absolute or \
+    relative to it. Girard keeps copies; pictures are sent for the agent to see.";
+
+/// The list of texts `key`, at most a ticket's worth of attachments; empty
+/// when left out.
+fn list_arg(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    let items = match args.get(key) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err(format!("`{key}` must be a list of texts.")),
+    };
+    let max = crate::kanban::attachments::MAX_ATTACHMENTS;
+    if items.len() > max {
+        return Err(format!("`{key}` holds more than {max} entries."));
+    }
+    items
+        .iter()
+        .map(|item| match item.as_str().map(str::trim) {
+            Some(text) if !text.is_empty() && text.len() <= 4096 => Ok(text.to_string()),
+            _ => Err(format!("`{key}` must hold non-empty texts.")),
+        })
+        .collect()
 }
 
 fn parse_save_skill(args: &Value) -> Result<ToolCall, String> {

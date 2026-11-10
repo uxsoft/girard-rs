@@ -1,5 +1,12 @@
 use super::*;
 
+/// How many ended background tasks are kept for a late `task_notification`.
+const ENDED_KEPT: usize = 16;
+
+/// How long the end of the last background task waits for the turn the
+/// harness begins on it before the session's work counts as finished.
+pub(super) const BACKGROUND_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Clone, Copy)]
 enum StreamKind {
     Text,
@@ -114,6 +121,21 @@ impl Session {
                 self.recovery = recovery::Recovery::Idle;
                 return self.conversation_reset(cx);
             }
+            Event::TurnStarted => self.harness_turn_started(cx),
+            Event::BackgroundTasks(tasks) => self.background_tasks_changed(tasks, cx),
+            Event::System { subtype, raw } if subtype == "task_notification" => {
+                let id = raw["task_id"].as_str().unwrap_or_default();
+                // It may come before or after the list without the task.
+                let task = match self.ended_background.iter().rposition(|t| t.id == id) {
+                    Some(ix) => Some(self.ended_background.remove(ix)),
+                    None => self.background_tasks.iter().find(|t| t.id == id).cloned(),
+                };
+                let Some(text) = cli_notices::task_notice(task.as_ref(), &raw) else {
+                    return;
+                };
+                self.notice(NoticeKind::Info, text);
+                self.save();
+            }
             Event::System { subtype, .. } if subtype == "compact_boundary" => {
                 self.compacted = true;
                 return;
@@ -127,6 +149,10 @@ impl Session {
             Event::Result(info) => {
                 return self.turn_finished(info, cx);
             }
+            Event::EffortRefused(why) => {
+                self.effort_refused = Some(why);
+                return;
+            }
             Event::Stderr(line) => {
                 tracing::debug!("{} stderr: {line}", self.record.setup.harness.id());
                 if self.stderr_tail.len() >= 12 {
@@ -136,8 +162,8 @@ impl Session {
                 // Only shown if the process fails.
                 return;
             }
-            Event::Exited { code } => {
-                return self.process_exited(code, cx);
+            Event::Exited { code, signal } => {
+                return self.process_exited(code, signal, cx);
             }
             // Sub-agents' streaming and other status messages show nothing.
             _ => return,
@@ -227,7 +253,7 @@ impl Session {
     /// Reports MCP servers the harness couldn't use. Harnesses connect to
     /// them once per process and may repeat a failure (init repeats every
     /// turn), so each is reported once.
-    fn report_mcp_problems(&mut self, problems: Vec<(String, String)>) {
+    pub(super) fn report_mcp_problems(&mut self, problems: Vec<(String, String)>) {
         for (name, why) in problems {
             if !self.mcp_reported.insert(name.clone()) {
                 continue;
@@ -426,8 +452,7 @@ in again; the session restarts to load it."
                 p.respond_permission(
                     &req.request_id,
                     PermissionDecision::Deny {
-                        message: "This is a code review: report your findings and stop. Don't propose a plan or ask questions; nobody answers them."
-                            .into(),
+                        message: super::decisions::REVIEW_ASKS.into(),
                         interrupt: false,
                     },
                 );
@@ -567,6 +592,56 @@ in again; the session restarts to load it."
         self.changed(cx);
     }
 
+    fn background_tasks_changed(
+        &mut self,
+        tasks: Vec<agent_core::BackgroundTask>,
+        cx: &mut Context<Self>,
+    ) {
+        let all_ended = !self.background_tasks.is_empty() && tasks.is_empty();
+        let ended = std::mem::take(&mut self.background_tasks)
+            .into_iter()
+            .filter(|t| !tasks.iter().any(|now| now.id == t.id));
+        self.ended_background.extend(ended);
+        let over = self.ended_background.len().saturating_sub(ENDED_KEPT);
+        self.ended_background.drain(..over);
+        self.background_tasks = tasks;
+        if all_ended && !self.busy {
+            // The harness usually acts on what finished in a turn of its
+            // own, which begins moments later; a stopped task gets none.
+            // Until then the session keeps working, so it doesn't flicker
+            // idle (and alert) in between.
+            self.background_settling = true;
+            self._background_settle = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BACKGROUND_SETTLE).await;
+                this.update(cx, |s, cx| {
+                    if !std::mem::take(&mut s.background_settling) {
+                        return;
+                    }
+                    s.stop_next_turn = false;
+                    // The turn that ended while the work ran is done now.
+                    if !s.is_working() && std::mem::take(&mut s.finish_pending) {
+                        cx.emit(SessionEvent::TurnFinished);
+                    }
+                    s.changed(cx);
+                })
+                .ok();
+            }));
+        }
+    }
+
+    /// A turn the harness began on its own, e.g. on a finished background
+    /// task: the session works until its result, as for a sent message.
+    fn harness_turn_started(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let stop = self.stop_next_turn;
+        self.begin_turn(self.record.items.len(), cx);
+        if stop {
+            self.request_stop(cx);
+        }
+    }
+
     fn turn_finished(&mut self, info: agent_core::ResultInfo, cx: &mut Context<Self>) {
         if !info.is_error && info.subtype != "interrupted" {
             self.capture_plan();
@@ -582,7 +657,12 @@ in again; the session restarts to load it."
         // decide on; steering stopped it on purpose.
         let steering = std::mem::take(&mut self.steering);
         self.queue_ready = steering || !info.is_error && info.subtype != "interrupted";
-        cx.emit(SessionEvent::TurnFinished);
+        // Background work goes on: the turn is finished once it ends.
+        if self.is_working() {
+            self.finish_pending = true;
+        } else {
+            cx.emit(SessionEvent::TurnFinished);
+        }
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.cancel_pending();
@@ -636,12 +716,75 @@ in again; the session restarts to load it."
         self.changed(cx);
     }
 
-    fn process_exited(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
+    /// The harness refused the effort it was started with for this model:
+    /// back to Default, launched with no effort at all from now on, and the
+    /// turn's message sent again (once; no effort can't be refused). A start
+    /// without a message (a prestart) has nothing to send.
+    fn effort_refused_retry(&mut self, turn_start: Option<usize>, cx: &mut Context<Self>) {
+        let chosen = self.record.setup.effort.take().is_some();
+        self.record.no_effort = Some(self.effort_key());
+        // Taken out of the transcript: sending it again shows it again.
+        let message = turn_start
+            .filter(|&ix| {
+                matches!(
+                    self.record.items.get(ix),
+                    Some(ChatItem::User { .. } | ChatItem::ImplementationRequest { .. })
+                )
+            })
+            .map(|ix| match self.record.items.remove(ix) {
+                ChatItem::User {
+                    text,
+                    presentation,
+                    attachments,
+                } => (
+                    QueuedMessage {
+                        text,
+                        presentation,
+                        attachments,
+                    },
+                    false,
+                ),
+                ChatItem::ImplementationRequest { text } => (text.into(), true),
+                _ => unreachable!("filtered above"),
+            });
+        let model = self
+            .record
+            .setup
+            .model
+            .clone()
+            .unwrap_or_else(|| "this model".into());
+        let what = if chosen {
+            "effort is back to Default and it starts without one"
+        } else {
+            "it starts without one, not even the model's default"
+        };
+        let resent = if message.is_some() {
+            " The message was sent again."
+        } else {
+            ""
+        };
+        self.notice(
+            NoticeKind::Info,
+            format!(
+                "{} doesn't accept a reasoning effort for {model}, so {what}.{resent}",
+                self.harness_label()
+            ),
+        );
+        if let Some(message) = message {
+            self.resend = Some(message);
+            self.queue_ready = true;
+            cx.emit(SessionEvent::SendQueued);
+        }
+    }
+
+    fn process_exited(&mut self, code: Option<i32>, signal: Option<i32>, cx: &mut Context<Self>) {
         tracing::info!(
-            "session {} {} exited: {code:?}",
+            "session {} {} exited: code={code:?} signal={signal:?}",
             self.record.id,
             self.record.setup.harness.id()
         );
+        let in_container = self.process_in_container;
+        let turn_start = self.turn_start;
         self.process = None;
         self.turn_start = None;
         self._events = None;
@@ -656,11 +799,32 @@ in again; the session restarts to load it."
         }
         let was_busy = self.busy;
         self.end_busy();
+        if self.end_background() {
+            // What the finished turn waited for ended with the process.
+            cx.emit(SessionEvent::TurnFinished);
+        }
         self._stop_timer = None;
         self.steering = false;
         self.recovery = recovery::Recovery::Idle;
         self.cancel_pending();
-        if !self.killing && (was_busy || code.is_some_and(|c| c != 0)) {
+        // SIGKILL that Girard didn't send: almost always the system ending
+        // the process for memory (`podman exec` reports it as 137).
+        let killed = !self.killing && killed_by_system(code, signal, in_container);
+        if killed {
+            tracing::warn!(
+                "session {} {} was killed by the system, likely out of memory",
+                self.record.id,
+                self.record.setup.harness.id()
+            );
+        }
+        // Launched with an effort: the retry without one can't be refused.
+        if self.effort_refused.take().is_some()
+            && !self.killing
+            && !self.got_init
+            && self.process_effort != (None, None)
+        {
+            self.effort_refused_retry(turn_start, cx);
+        } else if !self.killing && (was_busy || killed || code.is_some_and(|c| c != 0)) {
             let tail = self
                 .stderr_tail
                 .iter()
@@ -668,7 +832,15 @@ in again; the session restarts to load it."
                 .collect::<Vec<_>>()
                 .join("\n");
             let label = self.harness_label();
-            if !self.got_init && self.record.harness_session_id.is_some() {
+            if killed {
+                // The conversation is intact: keep it to resume.
+                let msg = format!(
+                    "{label} was killed by the system (SIGKILL) — most likely it ran out of memory. Send a message to resume.\n\n{tail}"
+                );
+                self.last_error = Some(msg.clone());
+                self.notice(NoticeKind::Error, msg);
+            } else if !self.got_init && signal.is_none() && self.record.harness_session_id.is_some()
+            {
                 // Usually: the conversation to resume no longer exists.
                 self.record.harness_session_id = None;
                 self.notice(
@@ -678,10 +850,12 @@ in again; the session restarts to load it."
                     ),
                 );
             } else {
-                let msg = format!(
-                    "{label} exited unexpectedly (code {}).\n\n{tail}",
-                    code.map_or("?".into(), |c| c.to_string())
-                );
+                let how = match (code, signal) {
+                    (Some(code), _) => format!("code {code}"),
+                    (None, Some(signal)) => format!("signal {signal}"),
+                    (None, None) => "code ?".into(),
+                };
+                let msg = format!("{label} exited unexpectedly ({how}).\n\n{tail}");
                 self.last_error = Some(msg.clone());
                 self.notice(NoticeKind::Error, msg);
             }
@@ -720,4 +894,12 @@ in again; the session restarts to load it."
         }
         self.touch(ix);
     }
+}
+
+/// Whether an agent process was SIGKILLed by someone other than Girard,
+/// as the kernel's or systemd-oomd's out-of-memory killer does. In a
+/// container `podman exec` reports the signal as exit code 137.
+pub(crate) fn killed_by_system(code: Option<i32>, signal: Option<i32>, in_container: bool) -> bool {
+    const SIGKILL: i32 = 9;
+    signal == Some(SIGKILL) || (in_container && code == Some(128 + SIGKILL))
 }
