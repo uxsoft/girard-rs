@@ -142,6 +142,10 @@ pub struct MarketplaceSettings {
     overview: plugins::Overview,
     /// Asking the CLIs.
     checking: bool,
+    /// Asked to check again while a check was out.
+    recheck: bool,
+    /// The plugin whose Codex hooks are being approved.
+    approving: Option<String>,
     sync: SyncState,
     search: Entity<InputState>,
     filter: Filter,
@@ -170,6 +174,8 @@ impl MarketplaceSettings {
             plugins: Vec::new(),
             overview: plugins::Overview::default(),
             checking: false,
+            recheck: false,
+            approving: None,
             sync: SyncState::Idle,
             search,
             filter: Filter::All,

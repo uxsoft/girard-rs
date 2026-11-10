@@ -161,21 +161,33 @@ impl MarketplaceSettings {
             .collect()
     }
 
-    /// Asks the CLIs what they have installed.
+    /// Asks the CLIs what they have installed, looking for the CLIs again
+    /// first (one may have been installed since Girard started). Asked while
+    /// a check is out, it checks again once that one ends, and the earlier
+    /// answer, which may predate a change, is dropped.
     pub(super) fn check_plugins(&mut self, cx: &mut Context<Self>) {
-        if self.checking || self.plugins.is_empty() {
+        if self.plugins.is_empty() {
+            return;
+        }
+        if self.checking {
+            self.recheck = true;
             return;
         }
         self.checking = true;
+        self.recheck = false;
         let entries = self.plugins.clone();
         cx.spawn(async move |this, cx| {
-            let overview =
-                crate::runtime::on_tokio(
-                    async move { Ok(crate::plugins::overview(entries).await) },
-                )
-                .await;
+            let overview = crate::runtime::on_tokio(async move {
+                crate::harnesses::rescan();
+                Ok(crate::plugins::overview(entries).await)
+            })
+            .await;
             this.update(cx, |this, cx| {
                 this.checking = false;
+                if this.recheck {
+                    this.check_plugins(cx);
+                    return;
+                }
                 match overview {
                     Ok(overview) => this.overview = overview,
                     Err(err) => tracing::warn!("Checking plugins: {err:#}"),
@@ -187,7 +199,16 @@ impl MarketplaceSettings {
         cx.notify();
     }
 
+    /// An install, update or removal is running, for any plugin.
+    pub(super) fn plugin_busy(&self) -> bool {
+        self.plugin_form.as_ref().is_some_and(|f| f.running)
+    }
+
     fn open_install(&mut self, id: String, cx: &mut Context<Self>) {
+        // A running action keeps its form until it ends.
+        if self.plugin_busy() {
+            return;
+        }
         let Some(entry) = self.plugins.iter().find(|e| e.id == id) else {
             return;
         };
@@ -203,7 +224,7 @@ impl MarketplaceSettings {
     }
 
     fn toggle_choice(&mut self, kind: HarnessKind, on: bool, cx: &mut Context<Self>) {
-        if let Some(form) = &mut self.plugin_form {
+        if let Some(form) = self.plugin_form.as_mut().filter(|f| !f.running) {
             form.chosen.retain(|k| *k != kind);
             if on {
                 form.chosen.push(kind);
@@ -226,16 +247,17 @@ impl MarketplaceSettings {
         let Some(entry) = self.plugins.iter().find(|e| e.id == id).cloned() else {
             return;
         };
-        if self.plugin_form.as_ref().is_some_and(|f| f.running) || kinds.is_empty() {
+        if self.plugin_busy() || kinds.is_empty() {
             return;
         }
         self.plugin_form = Some(PluginForm {
-            id,
+            id: id.clone(),
             action,
             chosen: kinds.clone(),
             running: true,
             results: None,
         });
+        let chosen = kinds.clone();
         cx.spawn(async move |this, cx| {
             let results = crate::runtime::on_tokio(async move {
                 let mut results = Vec::new();
@@ -250,9 +272,19 @@ impl MarketplaceSettings {
                 Ok(results)
             })
             .await
-            .unwrap_or_else(|err| vec![(HarnessKind::ClaudeCode, Err(format!("{err:#}")))]);
+            .unwrap_or_else(|err| {
+                let err = format!("{err:#}");
+                chosen
+                    .into_iter()
+                    .map(|kind| (kind, Err(err.clone())))
+                    .collect()
+            });
             this.update(cx, |this, cx| {
-                if let Some(form) = &mut this.plugin_form {
+                if let Some(form) = this
+                    .plugin_form
+                    .as_mut()
+                    .filter(|f| f.id == id && f.running && f.action == action)
+                {
                     form.running = false;
                     form.results = Some(results);
                 }
@@ -293,17 +325,21 @@ impl MarketplaceSettings {
         let Some(hooks) = self.overview.untrusted.get(&id).cloned() else {
             return;
         };
-        if self.checking {
+        if self.approving.is_some() {
             return;
         }
-        self.checking = true;
+        self.approving = Some(id.clone());
         cx.spawn(async move |this, cx| {
             let trusted = crate::runtime::on_tokio(crate::plugins::trust_codex_hooks(hooks)).await;
             this.update(cx, |this, cx| {
-                this.checking = false;
+                this.approving = None;
                 match trusted {
                     Ok(()) => {
                         this.overview.untrusted.remove(&id);
+                    }
+                    // A running action's form stays; the failure is logged.
+                    Err(err) if this.plugin_busy() => {
+                        tracing::warn!("Trusting Codex hooks of {id}: {err:#}");
                     }
                     Err(err) => {
                         tracing::warn!("Trusting Codex hooks of {id}: {err:#}");
@@ -435,6 +471,8 @@ impl MarketplaceSettings {
         let btn = |suffix: &str| SharedString::from(format!("plugin-{suffix}-{}", entry.id));
         let form = self.plugin_form.as_ref().filter(|f| f.id == entry.id);
         let running = form.is_some_and(|f| f.running);
+        // One action at a time, across plugins.
+        let busy = self.plugin_busy();
         let installed = self.installed_in(&entry.id);
         let installable = self.installable_in(entry);
         let missing = self.overview.missing.get(&entry.id);
@@ -503,7 +541,7 @@ impl MarketplaceSettings {
                     .xsmall()
                     .secondary()
                     .loading(running)
-                    .disabled(running || installable.is_empty())
+                    .disabled(busy || installable.is_empty())
                     .when(installable.is_empty(), |b| {
                         b.tooltip("None of the CLIs it supports is installed")
                     })
@@ -518,7 +556,7 @@ impl MarketplaceSettings {
                         .icon(IconName::Plus)
                         .xsmall()
                         .ghost()
-                        .disabled(running)
+                        .disabled(busy)
                         .tooltip(format!("Add to {}", crate::text::join_and(&more)))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.open_install(id.clone(), cx)),
@@ -536,7 +574,7 @@ impl MarketplaceSettings {
                         .xsmall()
                         .ghost()
                         .loading(updating)
-                        .disabled(running)
+                        .disabled(busy)
                         .tooltip("Bring it up to its latest version")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run_action(
@@ -553,7 +591,7 @@ impl MarketplaceSettings {
                         .xsmall()
                         .secondary()
                         .loading(running && form.is_some_and(|f| f.action == Action::Remove))
-                        .disabled(running)
+                        .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.confirm_remove(id.clone(), window, cx)
                         })),
@@ -743,8 +781,8 @@ impl MarketplaceSettings {
                                 .label("Approve hooks")
                                 .xsmall()
                                 .primary()
-                                .loading(self.checking)
-                                .disabled(self.checking)
+                                .loading(self.approving.as_deref() == Some(entry.id.as_str()))
+                                .disabled(self.approving.is_some())
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         this.approve_hooks(id.clone(), cx)

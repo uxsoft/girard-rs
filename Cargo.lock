@@ -3481,6 +3481,7 @@ dependencies = [
  "tree-sitter-containerfile",
  "uuid",
  "web_search",
+ "which",
  "winresource",
 ]
 
