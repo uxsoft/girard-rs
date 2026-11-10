@@ -17,20 +17,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "question",
         area: AREA,
         feature: "Question card",
-        mechanism: "`AskUserQuestion` (native for Claude, `requestUserInput` for Codex) → \
-                    `submit_answers`",
-        expected: &[
-            (
-                HarnessKind::Codex,
-                Expect::Fail,
-                "`request_user_input` is refused outside plan mode (\"unavailable in Default mode\"): Girard doesn't turn on Codex's `default_mode_request_user_input` feature (codex_harness/src/launch.rs)",
-            ),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                "Copilot's ACP server has no question request: it sends only `session/update` and `session/request_permission` (CLI 1.0.104); `ask_user` is in its SDK protocol only",
-            ),
-        ],
+        mechanism: "`AskUserQuestion` (native for Claude, `requestUserInput` for Codex, \
+                    Girard's `ask_user` MCP tool for Copilot) → `submit_answers`",
+        // Codex's `request_user_input` works outside plan mode with its
+        // `default_mode_request_user_input` feature, which Girard turns on.
+        expected: &[],
         run: question,
     },
     Scenario {
@@ -235,11 +226,15 @@ fn subagents(h: HarnessKind) -> Outcome {
             // result then has to come back on its own.
             let ended = rig.items().len();
             let mut later = false;
+            // Whether the session showed idle while the subagent still ran.
+            let mut idle = false;
             rig.wait_until(Duration::from_secs(120), |r| {
                 later = r.items()[ended.min(r.items().len())..].iter().any(
                     |i| matches!(i, ChatItem::Assistant { text, .. } if text.contains("README")),
                 );
-                later || r.assistant_text().contains("README")
+                let done = later || r.assistant_text().contains("README");
+                idle |= !done && !r.working();
+                done
             });
             rig.wait_idle(Duration::from_secs(120))?;
             let tools = rig.tools();
@@ -258,6 +253,10 @@ fn subagents(h: HarnessKind) -> Outcome {
                     ""
                 },
                 tools.iter().map(|t| t.0.clone()).collect::<Vec<_>>()
+            );
+            ensure!(
+                !(background && idle),
+                "the session showed idle while its background subagent ran"
             );
             if !nested {
                 return Ok(Outcome::Partial(format!(

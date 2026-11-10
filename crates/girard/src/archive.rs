@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result, bail};
 use chrono::{DateTime, NaiveDate, Utc};
 use providers::api_cost::{Tally, TokenCount};
 use rusqlite::{Connection, Transaction, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     kanban::{Stage, StageEntry, Ticket},
@@ -132,13 +133,32 @@ impl Role {
 
 /// One day's turns of a model; `model` is `None` for turns that reported no
 /// tokens.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Day {
     pub day: NaiveDate,
     pub model: Option<String>,
     pub tokens: TokenCount,
     pub turns: u32,
     pub time: TimeTotal,
+}
+
+impl Day {
+    /// Adds `other`'s turns, of the same day and model.
+    fn add(&mut self, other: &Day) {
+        self.turns += other.turns;
+        self.time.add(&other.time);
+        self.tokens.add(other.tokens);
+    }
+
+    /// It as turns for the analytics' daily chart.
+    pub fn turn(&self) -> DayTurn {
+        DayTurn {
+            day: self.day,
+            tokens: self.model.clone().map(|m| (m, self.tokens)),
+            time: self.time.clone(),
+            turns: self.turns,
+        }
+    }
 }
 
 /// A finished ticket, chat or automation run as the archive keeps it.
@@ -165,7 +185,8 @@ pub struct ArchiveEntry {
 
 impl ArchiveEntry {
     /// `ticket` with its usage by role and the turns of `sessions` (its own
-    /// and its reviewer's) by day.
+    /// and its reviewer's) by day. Once the reviewer's conversation is gone,
+    /// its turns come from the days the ticket kept of them.
     pub fn ticket(ticket: &Ticket, project_name: &str, sessions: &[&SessionRecord]) -> Self {
         let mut usage: BTreeMap<Role, UsageTotal> = BTreeMap::new();
         for entry in ticket.usage.values() {
@@ -176,6 +197,10 @@ impl ArchiveEntry {
             usage.entry(role).or_default().add(&entry.usage);
         }
         let own = sessions.iter().find(|s| s.id == ticket.session_id);
+        let reviewer_here = ticket
+            .review
+            .as_ref()
+            .is_some_and(|r| sessions.iter().any(|s| s.id == r.session_id));
         let created_at = ticket
             .stages
             .first()
@@ -199,7 +224,7 @@ impl ArchiveEntry {
             created_at,
             finished_at,
             usage,
-            days: days_of(sessions),
+            days: days_of(sessions, kept_review_days(ticket, reviewer_here)),
             stage: Some(ticket.stage),
             stages: ticket.stages.clone(),
         }
@@ -224,7 +249,7 @@ impl ArchiveEntry {
             created_at: record.created_at,
             finished_at: record.updated_at,
             usage,
-            days: days_of(&[record]),
+            days: session_days(record),
             stage: None,
             stages: Vec::new(),
         }
@@ -241,15 +266,7 @@ impl ArchiveEntry {
 
     /// Its days as turns for the analytics' daily chart.
     pub fn day_turns(&self) -> Vec<DayTurn> {
-        self.days
-            .iter()
-            .map(|d| DayTurn {
-                day: d.day,
-                tokens: d.model.clone().map(|m| (m, d.tokens)),
-                time: d.time.clone(),
-                turns: d.turns,
-            })
-            .collect()
+        self.days.iter().map(Day::turn).collect()
     }
 
     /// What the project analytics read of it: a ticket, and its turns as a
@@ -308,9 +325,32 @@ impl ArchiveEntry {
     }
 }
 
-/// `sessions`' turn footers, summed by day and model.
-fn days_of(sessions: &[&SessionRecord]) -> Vec<Day> {
+/// `record`'s turn footers, summed by day and model.
+pub fn session_days(record: &SessionRecord) -> Vec<Day> {
+    days_of(&[record], &[])
+}
+
+/// The days `ticket` keeps of its reviewer's turns, once the reviewer's
+/// conversation is gone; none while it is still `here` to count.
+pub fn kept_review_days(ticket: &Ticket, here: bool) -> &[Day] {
+    match &ticket.review {
+        Some(review) if !here => &review.days,
+        _ => &[],
+    }
+}
+
+/// `sessions`' turn footers and the `kept` days, summed by day and model.
+fn days_of(sessions: &[&SessionRecord], kept: &[Day]) -> Vec<Day> {
     let mut days: BTreeMap<(NaiveDate, Option<String>), Day> = BTreeMap::new();
+    for day in kept {
+        days.entry((day.day, day.model.clone()))
+            .or_insert_with(|| Day {
+                day: day.day,
+                model: day.model.clone(),
+                ..Default::default()
+            })
+            .add(day);
+    }
     for session in sessions {
         for turn in project_analytics::turns_of(session, NaiveDate::MIN) {
             let model = turn.tokens.as_ref().map(|(m, _)| m.clone());
@@ -789,5 +829,79 @@ mod tests {
         assert!(none.is_none());
         assert_eq!(chat.source, Some(Source::Automations));
         assert_eq!(chat.usage.unwrap().turns, 4);
+    }
+
+    /// A turn footer at `at`.
+    fn footer(at: DateTime<Utc>) -> crate::store::ChatItem {
+        crate::store::ChatItem::Result {
+            is_error: false,
+            duration_ms: 1000,
+            num_turns: 1,
+            input_tokens: 10,
+            output_tokens: 5,
+            cached_tokens: 0,
+            at: Some(at),
+            model: Some("m".into()),
+            harness: None,
+            timing: None,
+        }
+    }
+
+    #[test]
+    fn a_deleted_reviewers_days_stay_with_its_ticket() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().to_path_buf());
+        let project = store::ProjectRecord::new("P".into(), "/tmp/p".into());
+        let mut ticket = Ticket::new(&project, "T".into(), "".into(), Default::default());
+        ticket.set_stage(Stage::Done);
+        let at = Utc.with_ymd_and_hms(2026, 11, 2, 12, 0, 0).unwrap();
+        let mut own = SessionRecord::new(&project, Default::default());
+        own.id = ticket.session_id.clone();
+        own.items = crate::transcript::Transcript::from(vec![footer(at)]);
+        let mut reviewer = SessionRecord::new(&project, Default::default());
+        reviewer.review_of = Some(ticket.id.clone());
+        reviewer.items = crate::transcript::Transcript::from(vec![footer(at), footer(at)]);
+        ticket.review = Some(crate::kanban::Review::running(reviewer.id.clone()));
+
+        let alive = ArchiveEntry::ticket(&ticket, "P", &[&own, &reviewer]);
+        assert_eq!(alive.days.len(), 1, "one day of one model");
+        assert_eq!(alive.days[0].turns, 3);
+        // Saved while the reviewer is still there, they aren't counted twice.
+        ticket.review.as_mut().unwrap().days = session_days(&reviewer);
+        assert_eq!(
+            ArchiveEntry::ticket(&ticket, "P", &[&own, &reviewer]),
+            alive
+        );
+        // Gone, its turns come from the ticket.
+        let gone = ArchiveEntry::ticket(&ticket, "P", &[&own]);
+        assert_eq!(gone.days, alive.days);
+
+        // Archiving again keeps them, with no clash of rows.
+        upsert(&[alive]).unwrap();
+        upsert(std::slice::from_ref(&gone)).unwrap();
+        assert_eq!(load().unwrap(), vec![gone]);
+    }
+
+    #[test]
+    fn review_days_round_trip_in_the_ticket_file() {
+        let mut review = crate::kanban::Review::running("r".into());
+        let old = serde_json::to_value(&review).unwrap();
+        assert!(old.get("days").is_none(), "no days, no field");
+        assert_eq!(
+            serde_json::from_value::<crate::kanban::Review>(old).unwrap(),
+            review
+        );
+        review.days = vec![Day {
+            day: NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(),
+            model: Some("m".into()),
+            tokens: count(10, 5),
+            turns: 2,
+            time: TimeTotal::default(),
+        }];
+        let json = serde_json::to_string(&review).unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::kanban::Review>(&json).unwrap(),
+            review
+        );
     }
 }

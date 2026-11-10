@@ -13,6 +13,7 @@ use agent_core::{
 use anyhow::Result;
 use chrono::Utc;
 use futures::StreamExt as _;
+use futures::channel::oneshot;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 use serde_json::Value;
@@ -236,6 +237,20 @@ impl From<&str> for QueuedMessage {
     }
 }
 
+/// How an `ask_user` call gets the user's answer, or why there is none.
+type ToolQuestionReply = oneshot::Sender<Result<Value, String>>;
+
+/// A transcript row that just arrived, as it settles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fresh {
+    pub born: std::time::Instant,
+    /// A new row, which opens to its height and slides in. A card that gave
+    /// way to its summary only fades in where it was.
+    pub opens: bool,
+    /// Your message, sent from the composer: it rises from there, further.
+    pub sent: bool,
+}
+
 pub struct Session {
     pub record: SessionRecord,
     /// Slash commands reported by this session's harness process.
@@ -250,10 +265,31 @@ pub struct Session {
     /// process ends.
     process_harness: agent_core::HarnessKind,
     process_effort: (Option<String>, Option<String>),
+    /// The harness refused the effort the running process was started with
+    /// (why), which it exits on.
+    effort_refused: Option<String>,
+    /// The turn's message to send again, before the queue, and whether it
+    /// was an implementation request: its turn never reached the harness.
+    resend: Option<(QueuedMessage, bool)>,
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
     busy: bool,
+    /// What the harness runs in the background, which keeps the session
+    /// working between turns; it ends with the process.
+    background_tasks: Vec<agent_core::BackgroundTask>,
+    /// The last background task just ended: the session still works while
+    /// the turn the harness begins on it has yet to arrive.
+    background_settling: bool,
+    /// Background tasks that just ended, whose `task_notification` may
+    /// come after the list that no longer has them; the newest last.
+    ended_background: Vec<agent_core::BackgroundTask>,
+    /// A turn ended while background work ran: its `TurnFinished` waits
+    /// until that work is done too.
+    finish_pending: bool,
+    /// Stop was pressed as the last background task ended: it stops the
+    /// turn the harness begins on it.
+    stop_next_turn: bool,
     /// The running turn's clock and output tokens.
     progress: Option<progress::TurnProgress>,
     /// Redraws the working row while busy.
@@ -280,6 +316,9 @@ pub struct Session {
     /// What the user allowed for the rest of the session, kept across
     /// restarts of its process: see [`decisions::allow_key`].
     always_allowed: HashSet<String>,
+    /// The `ask_user` calls waiting for the user's answer in a question
+    /// card, by its request id.
+    tool_questions: HashMap<String, ToolQuestionReply>,
     last_error: Option<String>,
     /// Recovery from a conversation too large to send.
     recovery: recovery::Recovery,
@@ -302,6 +341,21 @@ pub struct Session {
     stderr_tail: VecDeque<String>,
     /// Indices of expanded transcript disclosures.
     pub expanded: HashSet<usize>,
+    /// Rows that just appeared live, or turned into their summary, and when:
+    /// they fade in.
+    pub(crate) fresh: HashMap<usize, Fresh>,
+    /// When the working indicator appeared, as it settles. It isn't an item,
+    /// so its index passes to the next one, and it has its own.
+    pub(crate) indicator_fresh: Option<Fresh>,
+    /// Rows whose growth glides: those streaming in (`None`), and, until it
+    /// settles, any that stopped (when), whose last growth may still be on
+    /// its way.
+    gliding: HashMap<usize, Option<std::time::Instant>>,
+    /// Set while you send from the composer, so the message slides in from
+    /// there and the transcript scrolls to it. Nothing else sets it: queued
+    /// messages going out at a turn's end, and messages from other sessions,
+    /// leave you where you are.
+    yours: bool,
     pub scroller: Entity<MessageScrollerState>,
     /// Text views of messages, thinking and tool calls, which search reads.
     pub(crate) text_views: search::TextViews,
@@ -320,6 +374,9 @@ pub struct Session {
     turn_serial: u64,
     /// Ends the process if it ignores an interrupt; dropped when the turn ends.
     _stop_timer: Option<Task<()>>,
+    /// Ends the session's work once its last background task ended, unless
+    /// the harness takes it up in a turn.
+    _background_settle: Option<Task<()>>,
     _scroller_subscription: Subscription,
     /// Accept chat messages while Girard finishes Git synchronization, but do not
     /// run a harness concurrently with changes to its checkout.
@@ -393,8 +450,15 @@ impl Session {
             process_provider: String::new(),
             process_harness,
             process_effort: (None, None),
+            effort_refused: None,
+            resend: None,
             restart_after_turn: false,
             busy: false,
+            background_tasks: Vec::new(),
+            background_settling: false,
+            ended_background: Vec::new(),
+            finish_pending: false,
+            stop_next_turn: false,
             progress: None,
             _clock: None,
             indicator_shown: false,
@@ -408,6 +472,7 @@ impl Session {
             mcp_oauth: HashMap::new(),
             mcp_servers: HashMap::new(),
             always_allowed: HashSet::new(),
+            tool_questions: HashMap::new(),
             last_error: None,
             recovery: recovery::Recovery::Idle,
             compacted: false,
@@ -421,6 +486,10 @@ impl Session {
             open_tools: HashSet::new(),
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
+            fresh: HashMap::new(),
+            indicator_fresh: None,
+            gliding: HashMap::new(),
+            yours: false,
             scroller,
             text_views: HashMap::new(),
             part_markdown: HashMap::new(),
@@ -432,6 +501,7 @@ impl Session {
             _events: None,
             turn_serial: 0,
             _stop_timer: None,
+            _background_settle: None,
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
             todos,
@@ -494,10 +564,36 @@ impl Session {
         } else if self.busy {
             Status::Working
         } else if self.last_error.is_some() {
+            // A failed turn shows, even with background tasks still running.
             Status::Error
+        } else if self.is_working() {
+            Status::Working
         } else {
             Status::Idle
         }
+    }
+
+    /// Adds `item` live, as you would from the composer, with the agent at
+    /// work.
+    #[cfg(test)]
+    pub(crate) fn preview_arrive(&mut self, item: store::ChatItem, cx: &mut Context<Self>) {
+        self.as_yours(cx, |s, cx| {
+            s.start_busy(cx);
+            s.push(item);
+            s.changed(cx);
+        });
+    }
+
+    /// Streams `text` onto the reply, as the agent would.
+    #[cfg(test)]
+    pub(crate) fn preview_stream(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.handle_event(
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: text.into(),
+            },
+            cx,
+        );
     }
 
     /// Makes the session report `status`, for checks of what shows it. Idle
@@ -518,9 +614,16 @@ impl Session {
             }),
             Status::Idle => {
                 self.busy = false;
+                self.end_background();
                 self.last_error = None;
             }
         }
+    }
+
+    /// Makes the session report `tasks` running in the background.
+    #[cfg(test)]
+    pub(crate) fn preview_background_tasks(&mut self, tasks: Vec<agent_core::BackgroundTask>) {
+        self.background_tasks = tasks;
     }
 
     /// Asks the harness for its context breakdown. Harnesses that report
@@ -644,8 +747,30 @@ impl Session {
         complete
     }
 
+    /// Whether a turn runs.
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    /// Whether the agent is at work: in a turn, or running tasks in the
+    /// background whose results it will act on. Messages still go out right
+    /// away while only background tasks run.
+    pub fn is_working(&self) -> bool {
+        self.busy || !self.background_tasks.is_empty() || self.background_settling
+    }
+
+    /// Forgets the background tasks, which ended with the process; whether
+    /// a finished turn was waiting for them.
+    pub(super) fn end_background(&mut self) -> bool {
+        self.background_tasks.clear();
+        self.ended_background.clear();
+        self.background_settling = false;
+        self.stop_next_turn = false;
+        std::mem::take(&mut self.finish_pending)
+    }
+
+    pub fn background_tasks(&self) -> &[agent_core::BackgroundTask] {
+        &self.background_tasks
     }
 
     /// The harness's pid while it runs on this computer.
@@ -803,6 +928,11 @@ impl Session {
     }
 
     fn cancel_pending(&mut self) {
+        // Stop answers its own; what is left ended with the turn or the
+        // process, the user's card untouched.
+        self.dismiss_tool_questions(
+            "The question closed without an answer: the turn or the agent process ended.",
+        );
         if let Some(ix) = self.record.items.cancel_pending() {
             self.touch(ix);
         }
@@ -850,6 +980,100 @@ impl Session {
             .or_else(|| self.record.approved_plan_item.map(|ix| (ix, false, true)))
     }
 
+    /// Runs `send` as your own send from the composer: the message it adds
+    /// rises in from the composer, and the transcript scrolls to show it.
+    /// One it only queues goes out later as any other.
+    pub fn as_yours<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        send: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
+    ) -> R {
+        self.yours = true;
+        let result = send(self, cx);
+        self.yours = false;
+        result
+    }
+
+    /// Notes the rows from `listed` to `count` as just arrived, and the
+    /// working indicator when it `appeared`. A batch too large to be live,
+    /// such as a replay, arrives as it is. Returns whether it holds a
+    /// message you sent.
+    fn note_fresh(
+        &mut self,
+        listed: usize,
+        count: usize,
+        reset: bool,
+        appeared: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        /// More rows than a turn adds at once.
+        const LIVE_BATCH: usize = 8;
+        if reset {
+            self.fresh.clear();
+            self.indicator_fresh = None;
+            return false;
+        }
+        let now = crate::motion::now(cx);
+        let slow = crate::motion::slow(cx);
+        let settled = |fresh: &Fresh| crate::motion::settled_over(fresh.born, slow, cx);
+        self.fresh.retain(|_, fresh| !settled(fresh));
+        self.indicator_fresh = self.indicator_fresh.filter(|fresh| !settled(fresh));
+        let mut sent = false;
+        if count > listed && count - listed <= LIVE_BATCH {
+            for ix in listed..count {
+                let yours =
+                    self.yours && matches!(self.record.items.get(ix), Some(ChatItem::User { .. }));
+                sent |= yours;
+                let fresh = Fresh {
+                    born: now,
+                    opens: true,
+                    sent: yours,
+                };
+                self.fresh.insert(ix, fresh);
+            }
+        }
+        if appeared {
+            // It opens with the message that started the turn, as they
+            // arrive together, so the two glide up as one.
+            self.indicator_fresh = Some(Fresh {
+                born: now,
+                opens: true,
+                sent: false,
+            });
+        }
+        sent
+    }
+
+    /// Notes which rows stream in now, keeping one that stopped until its
+    /// last growth has settled.
+    fn note_gliding(&mut self, reset: bool, cx: &mut Context<Self>) {
+        if reset {
+            self.gliding.clear();
+        }
+        let now = crate::motion::now(cx);
+        let slow = crate::motion::slow(cx);
+        let live = [self.streaming_text, self.streaming_thinking];
+        for (ix, ended) in &mut self.gliding {
+            if ended.is_none() && !live.contains(&Some(*ix)) {
+                *ended = Some(now);
+            }
+        }
+        self.gliding
+            .retain(|_, ended| ended.is_none_or(|e| !crate::motion::settled_over(e, slow, cx)));
+        for ix in live.into_iter().flatten() {
+            self.gliding.insert(ix, None);
+        }
+    }
+
+    /// Whether row `ix`'s growth glides: it streams in, or only just
+    /// stopped.
+    pub(crate) fn glides(&self, ix: usize, cx: &App) -> bool {
+        let slow = crate::motion::slow(cx);
+        self.gliding
+            .get(&ix)
+            .is_some_and(|ended| ended.is_none_or(|e| !crate::motion::settled_over(e, slow, cx)))
+    }
+
     /// Syncs the virtual list with the transcript and re-renders.
     fn changed(&mut self, cx: &mut Context<Self>) {
         crate::perf::count(crate::perf::Counter::SessionChanged);
@@ -883,6 +1107,8 @@ impl Session {
             touched.map_or(listed, |t| t.min(listed))
         };
         self.search_items_changed(from..count, reset, cx);
+        let sent = self.note_fresh(listed, count, reset, shown && !was_shown, cx);
+        self.note_gliding(reset, cx);
         self.scroller.update(cx, |s, cx| {
             let total = s.item_count();
             let current = total.saturating_sub(was_shown as usize);
@@ -897,6 +1123,10 @@ impl Session {
             }
             if count > current || shown != was_shown {
                 s.splice(current..total, count - current + shown as usize, cx);
+            }
+            // Your message slides in where you can see it.
+            if sent {
+                s.scroll_to_end(cx);
             }
         });
         cx.notify();

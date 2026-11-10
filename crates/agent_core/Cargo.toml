@@ -4,6 +4,11 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[lib]
+# Its doc comments hold no examples to test; `cargo test` skips the
+# empty doctest pass (see docs/testing.md).
+doctest = false
+
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22"
@@ -15,6 +20,8 @@ tokio.workspace = true
 tracing.workspace = true
 shlex = "1.3"
 uuid.workspace = true
+# Finds the commands of stdio MCP servers (mcp::missing_commands).
+which = "8"
 
 [target.'cfg(unix)'.dependencies]
 # Ends a harness's process group and tree (process_tree).

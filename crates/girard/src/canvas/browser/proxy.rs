@@ -155,8 +155,15 @@ impl ProxyState {
             FromClient::Reply(reply)
         };
         let mut message = message.clone();
-        if let Some(object) = message.as_object_mut() {
-            object.remove("id");
+        let Some(object) = message.as_object_mut() else {
+            return reply_error("Invalid message: expected a JSON object".into());
+        };
+        object.remove("id");
+        if object
+            .get("params")
+            .is_some_and(|params| !params.is_object() && !params.is_null())
+        {
+            return reply_error("Invalid parameters: expected a JSON object".into());
         }
         if let Some(session) = &session {
             if !self.sessions.contains(session) {
@@ -627,6 +634,30 @@ mod tests {
                 json!({ "id": 7, "result": { "product": "X" } })
             )]
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn malformed_messages_are_refused_rather_than_panicking() {
+        let (mut state, owners) = state();
+        for message in [
+            json!([1, 2]),
+            json!("Browser.getVersion"),
+            json!(3),
+            json!({ "id": 1, "method": "Target.setAutoAttach", "params": [] }),
+            json!({ "id": 1, "method": "Target.setAutoAttach", "params": "x" }),
+        ] {
+            let outcome = state.client_message(message.clone(), &owners);
+            assert!(
+                matches!(&outcome, FromClient::Reply(r) if r["error"].is_object()),
+                "{message}"
+            );
+        }
+        // No params at all is fine.
+        let outcome = state.client_message(
+            json!({ "id": 2, "method": "Target.setAutoAttach" }),
+            &owners,
+        );
+        assert_eq!(outcome, FromClient::Reply(json!({ "id": 2, "result": {} })));
     }
 
     #[::core::prelude::v1::test]

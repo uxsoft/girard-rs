@@ -3,16 +3,23 @@ rust = { version = "1.99", components = "clippy,rustfmt" }
 claude = "latest"
 "npm:@openai/codex" = "latest"
 "npm:@github/copilot" = "latest"
+# `mise run test`'s runner (docs/testing.md).
+"aqua:nextest-rs/nextest/cargo-nextest" = "latest"
+# Shares compiled dependencies between worktrees (docs/testing.md).
+sccache = "latest"
 
 [env]
-RUST_LOG = "girard=info,gateway=info,claude_harness=info"
+RUST_LOG = "warn,girard=info,gateway=info,claude_harness=info,gpui_web=info"
+# sccache and the shared CEF download for local builds.
+_.source = "scripts/dev-env.sh"
 
 [tasks.run]
 run = "cargo run -p girard"
 [tasks.check]
 run = "cargo clippy --workspace --all-targets"
 [tasks.test]
-run = "cargo test --workspace"
+description = "The workspace's tests, with cargo-nextest (see docs/testing.md)"
+run = "cargo nextest run --workspace --tests"
 [tasks.bundle]
 description = "Build target/release/Girard.app (macOS)"
 run = "scripts/bundle-macos.sh release"

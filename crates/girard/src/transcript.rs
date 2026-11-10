@@ -33,6 +33,9 @@ pub struct DigestFlags {
     /// The user wrote at least once.
     #[serde(default)]
     pub has_user: bool,
+    /// Review findings wait for the user to send or dismiss them.
+    #[serde(default)]
+    pub pending_review: bool,
 }
 
 impl DigestFlags {
@@ -60,6 +63,9 @@ impl DigestFlags {
                 }
                 ChatItem::Plan { decision, .. } if *decision == Decision::Pending => {
                     flags.pending_plan = true;
+                }
+                ChatItem::ReviewFindings { decision, .. } if *decision == Decision::Pending => {
+                    flags.pending_review = true;
                 }
                 ChatItem::McpRequest { decision, .. } | ChatItem::Elicitation { decision, .. }
                     if *decision == Decision::Pending =>
@@ -331,6 +337,10 @@ impl Transcript {
 
     pub fn set(&mut self, ix: usize, item: ChatItem) {
         self.changed()[ix] = Arc::new(item);
+    }
+
+    pub fn remove(&mut self, ix: usize) -> ChatItem {
+        Arc::unwrap_or_clone(self.changed().remove(ix))
     }
 
     pub fn pop(&mut self) -> Option<ChatItem> {

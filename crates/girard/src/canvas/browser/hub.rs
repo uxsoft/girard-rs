@@ -111,6 +111,9 @@ impl BrowserHub {
     ) -> Entity<WebView> {
         let profile = self.profile(scope);
         let page = cx.new(|cx| WebView::new(&profile, url, cx));
+        // The first page starts the engine, which mustn't have replaced the
+        // crash handlers.
+        crate::crash::reinstall_native();
         self.adopt(scope.to_string(), page.clone(), owner, cx);
         page
     }
@@ -122,6 +125,13 @@ impl BrowserHub {
         owner: Owner,
         cx: &mut Context<Self>,
     ) {
+        // Agents drive their pages over DevTools; the user's pages aren't
+        // automated, and bot checks would turn the user away if they said so.
+        // The page keeps the flag until its browser exists and holds its
+        // navigations until Chromium has it; popups take their opener's
+        // before they open (browser_automation_flag checks all of it).
+        page.read(cx)
+            .set_automated(matches!(owner, Owner::Session(_)));
         let events = cx.subscribe(&page, Self::page_event);
         self.pages.push(Entry {
             page,
@@ -220,16 +230,54 @@ impl BrowserHub {
         })
     }
 
+    /// Closes `page`. One that never opened goes at once: it has no browser
+    /// to report it closed.
+    pub fn close(&mut self, page: &Entity<WebView>, cx: &mut Context<Self>) {
+        page.read(cx).close();
+        if page.read(cx).error().is_some() {
+            let id = page.entity_id();
+            self.pages.retain(|e| e.page.entity_id() != id);
+            cx.notify();
+        }
+    }
+
+    /// Lets the browser engine start again after it failed, and reopens
+    /// every page that couldn't open. False when only restarting Girard can
+    /// help: Chromium's own start failed.
+    pub fn retry(&mut self, cx: &mut Context<Self>) -> bool {
+        if !gpui_web::retry_engine() {
+            return false;
+        }
+        let failed: Vec<_> = self
+            .pages
+            .iter()
+            .filter(|e| e.page.read(cx).error().is_some())
+            .map(|e| e.page.clone())
+            .collect();
+        for page in failed {
+            page.update(cx, |page, cx| page.retry(cx));
+        }
+        cx.notify();
+        true
+    }
+
     /// The DevTools connection to the browser, made on first use. The
-    /// browser engine answers once the first page has started it.
+    /// browser engine answers once the first page has started it. A failed
+    /// connection is made again on the next call.
     pub fn host(&mut self, cx: &mut Context<Self>) -> HostTask {
-        if let Some(host) = &self.host {
+        if let Some(host) = &self.host
+            && !matches!(host.peek(), Some(Err(_)))
+        {
             return host.clone();
         }
         let owners = self.owners.clone();
         let open_tx = self.open_tx.clone();
         let task = cx
             .spawn(async move |_, cx| {
+                // The pipe would wait forever for a Chromium that never ran.
+                if let Some(error) = gpui_web::engine_error() {
+                    return Err(format!("The browser couldn't start: {error}"));
+                }
                 let cdp = connect(cx).await?;
                 let host = Arc::new(BrowserHost::new(cdp, owners, open_tx));
                 Ok(host)
@@ -241,8 +289,14 @@ impl BrowserHub {
 
     /// Closes a removed scope's pages and deletes its profile.
     pub fn forget(&mut self, scope: &str, cx: &mut Context<Self>) {
-        for entry in self.pages.iter().filter(|e| e.scope == scope) {
-            entry.page.read(cx).close();
+        let pages: Vec<_> = self
+            .pages
+            .iter()
+            .filter(|e| e.scope == scope)
+            .map(|e| e.page.clone())
+            .collect();
+        for page in &pages {
+            self.close(page, cx);
         }
         self.profiles.remove(scope);
         let dir = profile_dir(scope);
@@ -258,7 +312,10 @@ impl BrowserHub {
     /// browser engine; blocks for up to `timeout`.
     pub fn shutdown(&mut self, timeout: Duration) {
         self.pages.clear();
+        self.host = None;
         gpui_web::shutdown(timeout);
+        // Profiles hold Chromium objects; they mustn't outlive it.
+        self.profiles.clear();
     }
 }
 
@@ -309,7 +366,7 @@ pub fn remove_forgotten_profiles() {
 /// Chromium writes into its directory once it runs.
 async fn connect(cx: &mut AsyncApp) -> Result<Cdp, String> {
     if let Some((read, write)) = gpui_web::take_devtools_pipe() {
-        return Ok(Cdp::from_pipes(read, write));
+        return Cdp::from_pipes(read, write).map_err(|err| format!("{err:#}"));
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let url = loop {
@@ -326,4 +383,30 @@ async fn connect(cx: &mut AsyncApp) -> Result<Cdp, String> {
     crate::runtime::on_tokio(async move { Cdp::connect_websocket(&url).await })
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Owner, hub};
+    use gpui_kit::TestAppContext;
+
+    /// Without `gpui_web::init` no page opens, as when the engine fails.
+    #[gpui_kit::test]
+    fn pages_that_never_opened_leave_with_their_tab_or_scope(cx: &mut TestAppContext) {
+        let hub = cx.update(hub);
+        let (a1, _a2, b) = hub.update(cx, |hub, cx| {
+            (
+                hub.open("a", "about:blank", Owner::User, cx),
+                hub.open("a", "about:blank", Owner::User, cx),
+                hub.open("b", "about:blank", Owner::User, cx),
+            )
+        });
+        hub.read_with(cx, |hub, cx| {
+            assert!(a1.read(cx).error().is_some());
+            assert_eq!(hub.pages.len(), 3);
+        });
+        hub.update(cx, |hub, cx| hub.close(&b, cx));
+        hub.update(cx, |hub, cx| hub.forget("a", cx));
+        hub.read_with(cx, |hub, _| assert!(hub.pages.is_empty()));
+    }
 }

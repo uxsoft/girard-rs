@@ -1,6 +1,7 @@
 use agent_core::{
-    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, ElicitationRequest,
-    Event, ImageData, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
+    BackgroundTask, ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage,
+    ElicitationRequest, Event, ImageData, PermissionRequest, ResultInfo, SlashCommand, ToolResult,
+    Usage,
 };
 use serde_json::Value;
 
@@ -66,6 +67,12 @@ pub(crate) enum Parsed {
         error: Option<String>,
         response: Value,
     },
+    /// A control request Girard has no answer for; Claude Code waits for
+    /// a reply, so it gets an error.
+    UnsupportedRequest {
+        request_id: String,
+        subtype: String,
+    },
     Ignore,
 }
 
@@ -102,23 +109,49 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
     let v: Value = serde_json::from_str(line).ok()?;
     let parent = s(&v["parent_tool_use_id"]);
     let parsed = match v["type"].as_str()? {
-        "system" if v["subtype"] == "init" => Parsed::Event(Event::Init {
-            session_id: s(&v["session_id"]).unwrap_or_default(),
-            model: s(&v["model"]).unwrap_or_default(),
-            cwd: s(&v["cwd"]).unwrap_or_default(),
-            // Claude Code reports Manual as "default".
-            permission_mode: s(&v["permissionMode"])
-                .map(|m| match crate::PermissionMode::from_cli(&m) {
-                    Some(mode) => mode.cli_value().to_string(),
-                    None => m,
-                })
-                .unwrap_or_default(),
-            tools: v["tools"]
-                .as_array()
-                .map(|t| t.iter().filter_map(s).collect())
-                .unwrap_or_default(),
-            mcp_problems: mcp_problems(&v["mcp_servers"]),
-        }),
+        "system" if v["subtype"] == "init" => {
+            // Which CLI a session ran on, for reading its logs.
+            tracing::info!(
+                version = v["claude_code_version"].as_str().unwrap_or("unknown"),
+                "Claude Code initialized"
+            );
+            Parsed::Event(Event::Init {
+                session_id: s(&v["session_id"]).unwrap_or_default(),
+                model: s(&v["model"]).unwrap_or_default(),
+                cwd: s(&v["cwd"]).unwrap_or_default(),
+                // Claude Code reports Manual as "default".
+                permission_mode: s(&v["permissionMode"])
+                    .map(|m| match crate::PermissionMode::from_cli(&m) {
+                        Some(mode) => mode.cli_value().to_string(),
+                        None => m,
+                    })
+                    .unwrap_or_default(),
+                tools: v["tools"]
+                    .as_array()
+                    .map(|t| t.iter().filter_map(s).collect())
+                    .unwrap_or_default(),
+                mcp_problems: mcp_problems(&v["mcp_servers"]),
+            })
+        }
+        "system" if v["subtype"] == "background_tasks_changed" => {
+            Parsed::Event(Event::BackgroundTasks(
+                v["tasks"]
+                    .as_array()
+                    .map(|tasks| {
+                        tasks
+                            .iter()
+                            .filter_map(|t| {
+                                Some(BackgroundTask {
+                                    id: s(&t["task_id"])?,
+                                    kind: s(&t["task_type"]).unwrap_or_default(),
+                                    description: s(&t["description"]).unwrap_or_default(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ))
+        }
         "system" => Parsed::Event(Event::System {
             subtype: s(&v["subtype"]).unwrap_or_default(),
             raw: v,
@@ -250,11 +283,10 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                     title: s(&req["title"]),
                 }))
             } else {
-                tracing::debug!(
-                    subtype = req["subtype"].as_str(),
-                    "unhandled control_request"
-                );
-                Parsed::Ignore
+                Parsed::UnsupportedRequest {
+                    request_id: s(&v["request_id"]).unwrap_or_default(),
+                    subtype: s(&req["subtype"]).unwrap_or_default(),
+                }
             }
         }
         "control_cancel_request" => Parsed::Event(Event::PermissionCancelled {
@@ -394,6 +426,23 @@ mod tests {
     }
 
     #[test]
+    fn unknown_control_requests_need_a_reply() {
+        let Some(Parsed::UnsupportedRequest {
+            request_id,
+            subtype,
+        }) = parse_line(
+            r#"{"type":"control_request","request_id":"r5","request":{"subtype":"hook_callback","callback_id":"x"}}"#,
+        )
+        else {
+            panic!("expected an unsupported request");
+        };
+        assert_eq!(
+            (request_id.as_str(), subtype.as_str()),
+            ("r5", "hook_callback")
+        );
+    }
+
+    #[test]
     fn parses_message_output_tokens() {
         let e = event(
             r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}}"#,
@@ -440,6 +489,24 @@ mod tests {
             event(r#"{"type":"system","subtype":"api_retry","attempt":1}"#),
             Event::System { subtype, .. } if subtype == "api_retry"
         ));
+    }
+
+    #[test]
+    fn parses_the_background_tasks() {
+        assert_eq!(
+            event(
+                r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b008","run_id":"r","task_type":"local_bash","description":"Wait 8 seconds"},{"run_id":"no id"}]}"#
+            ),
+            Event::BackgroundTasks(vec![BackgroundTask {
+                id: "b008".into(),
+                kind: "local_bash".into(),
+                description: "Wait 8 seconds".into(),
+            }])
+        );
+        assert_eq!(
+            event(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#),
+            Event::BackgroundTasks(Vec::new())
+        );
     }
 
     #[test]

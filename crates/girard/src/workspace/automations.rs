@@ -30,7 +30,7 @@ impl Workspace {
     /// another run can't start.
     fn automation_busy(session: &Entity<Session>, cx: &App) -> bool {
         let s = session.read(cx);
-        s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+        s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty()
     }
 
     /// Starts a run of `automation` in a fresh harness conversation.
@@ -413,6 +413,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let session = self.automation_session(id, cx);
+        // Picked while it's still listed.
+        let next = self.automation_after(id, cx);
         // Removed first: a saved removal can be undone if the chat stays.
         let automation = match self.automations.update(cx, |a, cx| a.remove(id, cx)) {
             Ok(automation) => automation,
@@ -456,7 +458,13 @@ impl Workspace {
         if self.active.as_ref() == Some(&session) {
             self.switch_chat_search(None, cx);
             self.active = None;
-            self.open_after_deleting(window, cx);
+            match next {
+                Some(next) => self.activate(next, window, cx),
+                None => {
+                    let project = automation.and_then(|a| a.project_id);
+                    self.open_after_deleting(project, window, cx);
+                }
+            }
         }
         self.save_settings();
         cx.notify();
@@ -582,7 +590,8 @@ mod tests {
                         .automation_id
                         .is_none())
                 );
-                w.show_panel(SidebarPanel::Automations, cx);
+                w.settings.sidebar_unfolded.clear();
+                w.settings.automations_unfolded = true;
                 let titles: Vec<String> = w
                     .sidebar_sessions(cx)
                     .iter()

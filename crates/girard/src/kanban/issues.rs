@@ -18,10 +18,12 @@ const LABELS: [(&str, &str); 6] = [
     ("girard:merge", "0e8a16"),
 ];
 
-/// A stage's label; Done closes the issue instead.
+/// A stage's label; Done closes the issue instead. Whether a ticket waits
+/// in the Backlog or To Do is each computer's own queue, so both are
+/// `girard:todo`: not started.
 pub fn stage_label(stage: Stage) -> Option<&'static str> {
     Some(match stage {
-        Stage::Todo => "girard:todo",
+        Stage::Backlog | Stage::Todo => "girard:todo",
         Stage::Planning => "girard:planning",
         Stage::InProgress => "girard:in-progress",
         Stage::CodeReview => "girard:code-review",
@@ -30,7 +32,8 @@ pub fn stage_label(stage: Stage) -> Option<&'static str> {
     })
 }
 
-/// The furthest stage `labels` name; To Do without one.
+/// The furthest stage `labels` name; the Backlog when it hasn't started,
+/// as nobody queued it here.
 pub fn stage_of(labels: &[String]) -> Stage {
     labels
         .iter()
@@ -40,7 +43,7 @@ pub fn stage_of(labels: &[String]) -> Stage {
                 .find(|s| stage_label(*s) == Some(label.as_str()))
         })
         .max_by_key(|stage| stage.index())
-        .unwrap_or(Stage::Todo)
+        .unwrap_or(Stage::Backlog)
 }
 
 /// `existing` with its stage label set to `stage`'s, and [`LABEL`].
@@ -229,7 +232,7 @@ pub fn claim(project: &ProjectRecord, number: u64) -> Claim {
         let Some(issue) = repo.get(number)? else {
             bail!("Issue #{number} no longer exists");
         };
-        if issue.closed || !issue.labelled() || issue.stage() != Stage::Todo {
+        if issue.closed || !issue.labelled() || !issue.stage().is_unstarted() {
             return Ok(Claim::Taken(issue));
         }
         let change = Change {
@@ -264,7 +267,12 @@ mod tests {
 
     #[test]
     fn stages_come_from_labels() {
-        assert_eq!(stage_of(&labels(&["bug", "girard"])), Stage::Todo);
+        assert_eq!(stage_of(&labels(&["bug", "girard"])), Stage::Backlog);
+        assert_eq!(
+            stage_of(&labels(&["girard", "girard:todo"])),
+            Stage::Backlog
+        );
+        assert_eq!(stage_label(Stage::Backlog), stage_label(Stage::Todo));
         assert_eq!(
             stage_of(&labels(&["girard", "girard:planning"])),
             Stage::Planning
@@ -280,7 +288,12 @@ mod tests {
         );
         for stage in Stage::ALL {
             if let Some(label) = stage_label(stage) {
-                assert_eq!(stage_of(&labels(&[label])), stage);
+                let expected = if stage.is_unstarted() {
+                    Stage::Backlog
+                } else {
+                    stage
+                };
+                assert_eq!(stage_of(&labels(&[label])), expected);
             }
         }
     }

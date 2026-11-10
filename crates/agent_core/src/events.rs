@@ -87,6 +87,16 @@ pub struct ResultInfo {
     pub usage: Usage,
 }
 
+/// Work the harness runs in the background, between or alongside turns
+/// (a backgrounded shell command, a background sub-agent, a monitor).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundTask {
+    pub id: String,
+    /// The harness's kind of task, e.g. Claude Code's `local_bash`.
+    pub kind: String,
+    pub description: String,
+}
+
 /// A slash command the harness accepts in this session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlashCommand {
@@ -218,6 +228,11 @@ pub enum Event {
     },
     /// The conversation was cleared (`/clear`); a new `Init` follows.
     ConversationReset,
+    /// The harness began a turn on its own, e.g. to act on a finished
+    /// background task; its [`Event::Result`] ends it.
+    TurnStarted,
+    /// Everything the harness now runs in the background.
+    BackgroundTasks(Vec<BackgroundTask>),
     Result(ResultInfo),
     /// How full the context window is.
     ContextUsage(ContextUsage),
@@ -231,8 +246,13 @@ pub enum Event {
         raw: Value,
     },
     Stderr(String),
+    /// The harness refused the reasoning effort it was started with, and
+    /// exits next: why, in its words.
+    EffortRefused(String),
+    /// The process ended: with `code`, or killed by `signal` (Unix).
     Exited {
         code: Option<i32>,
+        signal: Option<i32>,
     },
 }
 

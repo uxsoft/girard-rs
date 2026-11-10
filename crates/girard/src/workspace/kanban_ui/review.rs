@@ -18,6 +18,15 @@ impl Workspace {
         self.session_by_id(&ticket.review.as_ref()?.session_id, cx)
     }
 
+    /// The ticket whose code review `record` is, while it still is.
+    pub(in crate::workspace) fn review_ticket(&self, record: &SessionRecord) -> Option<&Ticket> {
+        let id = record.review_of.as_ref()?;
+        self.workflow
+            .tickets
+            .iter()
+            .find(|t| &t.id == id && t.review.as_ref().is_some_and(|r| r.session_id == record.id))
+    }
+
     /// A running review whose reviewer stopped without returning findings,
     /// such as after its process failed: it may be retried or skipped.
     pub(in crate::workspace) fn review_stalled(&self, ticket: &Ticket, cx: &App) -> bool {
@@ -227,7 +236,7 @@ impl Workspace {
         };
         session.update(cx, |s, cx| s.ensure_transcript(cx));
         let s = session.read(cx);
-        if s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty() {
+        if s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty() {
             return;
         }
         let Some(findings) = s.review_findings() else {
@@ -275,6 +284,7 @@ impl Workspace {
             window.push_notification(format!("Cannot save the code review: {error:#}"), cx);
         }
         self.deliver_review(&ticket.id, cx);
+        self.schedule_autopilot(&ticket.project_id, window, cx);
         window.push_notification(
             match count {
                 0 => format!("Code review of “{}” found no problems.", ticket.title),
@@ -458,27 +468,123 @@ impl Workspace {
         }
     }
 
-    /// Stops a finished ticket's reviewer, keeping its conversation
-    /// read-only.
-    pub(in crate::workspace) fn close_review_session(
+    /// Deletes Done ticket `ticket_id`'s reviewer once its final count is on
+    /// the ticket, keeping its turns by day there for the usage archive.
+    pub(in crate::workspace) fn retire_reviewer(
         &mut self,
-        ticket: &Ticket,
+        ticket_id: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(review) = &ticket.review else {
+        let Some(reviewer) = self
+            .workflow
+            .tickets
+            .iter()
+            .find(|t| t.id == ticket_id)
+            .and_then(|t| self.reviewer_session(t, cx))
+        else {
             return;
         };
-        self.final_ticket_usage(&review.session_id, cx);
-        if let Some(session) = self.session_by_id(&review.session_id, cx) {
-            session.update(cx, |s, cx| {
-                s.stop(cx);
-                s.record.review_done = true;
-                s.save();
-                cx.notify();
-            });
-            self.forget_wakeups(&review.session_id, cx);
-            self.forget_draft(&review.session_id);
+        let reviewer_id = reviewer.read(cx).id().to_string();
+        // Stopped and read-only, as a finished review was kept before, until
+        // it is deleted: what stops that leaves it so, still working.
+        let counting = self.final_usage(&reviewer, cx);
+        reviewer.update(cx, |s, cx| {
+            s.stop(cx);
+            s.record.review_done = true;
+            s.save();
+            cx.notify();
+        });
+        self.forget_wakeups(&reviewer_id, cx);
+        self.forget_draft(&reviewer_id);
+        let ticket_id = ticket_id.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let usage = match counting {
+                Some(counting) => Some(counting.await),
+                None => None,
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.delete_retired_reviewer(&ticket_id, &reviewer_id, usage, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn delete_retired_reviewer(
+        &mut self,
+        ticket_id: &str,
+        reviewer_id: &str,
+        usage: Option<crate::token_usage::UsageTotal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session_by_id(reviewer_id, cx) else {
+            return;
+        };
+        // A ticket being deleted takes its reviewer along, and saving it here
+        // would bring its file back.
+        let done = self
+            .workflow
+            .tickets
+            .iter()
+            .any(|t| t.id == ticket_id && t.stage == Stage::Done && !t.deletion_pending);
+        if !done {
+            return;
         }
+        // Its final count and its turns go on the ticket in one save, then
+        // into the archive once.
+        let counted = usage.is_some_and(|usage| {
+            super::usage::apply_usage(
+                &mut self.workflow.tickets,
+                reviewer_id,
+                Some(ticket_id),
+                &usage,
+            )
+            .is_some()
+        });
+        let days = crate::archive::session_days(&session.read(cx).record);
+        let Some(ticket) = self.ticket_mut(ticket_id) else {
+            return;
+        };
+        if let Some(review) = ticket
+            .review
+            .as_mut()
+            .filter(|r| r.session_id == reviewer_id)
+        {
+            review.days = days;
+        }
+        if let Err(e) = ticket.save() {
+            // The reviewer stays read-only, and goes on the next start.
+            tracing::warn!("Cannot keep the code review's turns: {e:#}");
+            return;
+        }
+        let ticket = ticket.clone();
+        if counted && let Some(ticket_session) = self.ticket_session(&ticket, cx) {
+            ticket_session.update(cx, |s, cx| s.update_ticket_summary(&ticket.usage, cx));
+        }
+        session.update(cx, |s, cx| s.detach_for_deletion(cx));
+        let project = session.read(cx).record.project_id.clone();
+        let active = self.forget_session(&session, reviewer_id, cx);
+        self.archive_done_ticket(ticket_id, cx);
+        if let Err(e) = store::delete_session(reviewer_id) {
+            // Its turns are on the ticket: the next start deletes it.
+            tracing::warn!("Cannot delete reviewer {reviewer_id}: {e:#}");
+        }
+        if active {
+            let ticket_session = self
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == ticket_id)
+                .and_then(|t| self.ticket_session(t, cx));
+            match ticket_session {
+                Some(session) => self.activate(session, window, cx),
+                None => self.open_after_deleting(project, window, cx),
+            }
+        }
+        self.save_settings();
+        cx.notify();
     }
 }
 
@@ -486,7 +592,7 @@ impl Workspace {
 /// for its session's container.
 pub(super) fn reviewer_idle(reviewer: Option<&Session>) -> bool {
     reviewer.is_none_or(|s| {
-        !s.is_busy()
+        !s.is_working()
             && s.status() != Status::NeedsInput
             && s.queue.is_empty()
             && !s.preparing_container()

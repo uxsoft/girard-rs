@@ -114,6 +114,9 @@ struct Observed {
     allowed_inputs: Vec<serde_json::Value>,
     /// The content each answered elicitation carried.
     elicitation_content: Vec<Option<serde_json::Value>>,
+    /// The background tasks Stop ended.
+    stopped_tasks: Vec<String>,
+    interrupts: usize,
 }
 struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
 struct FakeProcess(
@@ -158,7 +161,12 @@ impl AgentProcess for FakeProcess {
             .push(format!("elicit-{}:{request_id}", action.as_str()));
         observed.elicitation_content.push(content);
     }
-    fn interrupt(&self) {}
+    fn interrupt(&self) {
+        self.0.lock().unwrap().interrupts += 1;
+    }
+    fn stop_background_tasks(&self, ids: &[String]) {
+        self.0.lock().unwrap().stopped_tasks.extend_from_slice(ids);
+    }
     fn set_mode(&self, mode: &str) {
         self.0.lock().unwrap().controls.push(format!("mode:{mode}"));
     }
@@ -892,6 +900,268 @@ fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn a_stdio_server_whose_command_is_missing_is_reported_at_launch(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let server = agent_core::McpServer {
+        name: "broken".into(),
+        transport: agent_core::McpTransport::Stdio {
+            command: "/nonexistent/live-mcp-server".into(),
+            args: vec![],
+            env: vec![],
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    };
+    let spawn = |kind| SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(kind, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![server.clone()],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+    };
+    let notices = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(i,
+                ChatItem::Notice { kind: store::NoticeKind::Error, text, .. }
+                if text.contains("MCP server broken is unavailable"))
+            })
+            .count()
+    };
+    let session_for = |kind, cx: &mut TestAppContext| {
+        let mut record = SessionRecord::new(&project, AgentSetup::default());
+        record.setup.harness = kind;
+        cx.new(|cx| Session::new(record, cx))
+    };
+
+    // Copilot CLI says nothing about it: Girard looks, off the UI thread.
+    let session = session_for(HarnessKind::CopilotCli, cx);
+    let copilot = spawn(HarnessKind::CopilotCli);
+    session.update(cx, |s, cx| s.send("Work", &copilot, cx));
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        assert_eq!(notices(s), 1, "reported before the harness says anything");
+        assert!(s.record.items.iter().any(|i| matches!(i,
+            ChatItem::Notice { text, .. }
+            if text.contains("`/nonexistent/live-mcp-server` doesn't exist"))));
+        // The harness's own report of it isn't shown again.
+        s.handle_event(
+            Event::Init {
+                session_id: "session".into(),
+                model: String::new(),
+                cwd: String::new(),
+                permission_mode: "test".into(),
+                tools: vec![],
+                mcp_problems: vec![("broken".into(), "failed to spawn".into())],
+            },
+            cx,
+        );
+        assert_eq!(notices(s), 1);
+    });
+    // The server still goes to the harness.
+    assert_eq!(observed.lock().unwrap().requests[0].mcp_servers.len(), 1);
+
+    // Codex reports it itself.
+    let session = session_for(HarnessKind::Codex, cx);
+    let codex = spawn(HarnessKind::Codex);
+    session.update(cx, |s, cx| s.send("Work", &codex, cx));
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| assert_eq!(notices(s), 0));
+}
+
+#[gpui_kit::test]
+fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn_for = |kind| SpawnContext {
+        effort: Some(agent_core::EffortCapabilities::new(
+            &["medium", "high"],
+            Some("medium"),
+        )),
+        harness: Arc::new(FakeHarness(kind, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+    };
+    let spawn = spawn_for(HarnessKind::CopilotCli);
+    let new_session = |effort: Option<&str>, cx: &mut TestAppContext| {
+        let mut record = SessionRecord::new(&project, AgentSetup::default());
+        record.setup.harness = HarnessKind::CopilotCli;
+        record.setup.model = Some("claude-sonnet-4.5".into());
+        record.setup.effort = effort.map(str::to_string);
+        cx.new(|cx| Session::new(record, cx))
+    };
+    let why = "session/new failed: Model 'claude-sonnet-4.5' does not support reasoning effort configuration.";
+    let refuse = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+        s.handle_event(Event::EffortRefused(why.into()), cx);
+        s.handle_event(Event::Stderr(why.into()), cx);
+        s.handle_event(
+            Event::Exited {
+                code: None,
+                signal: Some(9),
+            },
+            cx,
+        );
+    };
+    let info = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::Notice {
+                    kind: store::NoticeKind::Info,
+                    text,
+                    ..
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let errors = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    ChatItem::Notice {
+                        kind: store::NoticeKind::Error,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+
+    let session = new_session(Some("high"), cx);
+    let resend = Arc::new(Mutex::new(0));
+    let count = resend.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::SendQueued) {
+                *count.lock().unwrap() += 1;
+            }
+        })
+    });
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        refuse(s, cx);
+        assert_eq!(s.record.setup.effort, None);
+        assert!(s.record.no_effort.is_some(), "kept with the session");
+        assert!(!s.is_busy());
+        assert!(matches!(&s.resend, Some((m, false)) if m.text == "Work"));
+        assert!(s.can_continue_queue(), "the message goes again at once");
+        assert!(
+            !s.record
+                .items
+                .iter()
+                .any(|i| matches!(i, ChatItem::User { .. })),
+            "shown again once sent"
+        );
+        assert_eq!(errors(s), 0);
+        assert!(
+            info(s)
+                .iter()
+                .any(|t| t.contains("effort is back to Default")
+                    && t.ends_with("The message was sent again."))
+        );
+        s.send_queued(&spawn, cx);
+        assert!(s.is_busy());
+        assert!(s.resend.is_none());
+        assert!(
+            matches!(s.record.items.last(), Some(ChatItem::User { text, .. }) if text == "Work")
+        );
+    });
+    assert_eq!(*resend.lock().unwrap(), 1);
+    {
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.requests.len(), 2);
+        assert_eq!(observed.requests[0].effort.as_deref(), Some("high"));
+        // Not even the model's default.
+        assert_eq!(observed.requests[1].effort, None);
+        assert_eq!(observed.requests[1].default_effort, None);
+    }
+    session.update(cx, |s, cx| {
+        // No restart while it runs without one.
+        s.handle_event(result(false), cx);
+        s.send("More", &spawn, cx);
+        assert!(s.has_process());
+        s.handle_event(result(false), cx);
+        // Picking an effort again passes it again.
+        s.set_effort(Some("high".into()), cx);
+        assert!(s.record.no_effort.is_none());
+        s.send("Harder", &spawn, cx);
+        s.handle_event(result(false), cx);
+    });
+    assert_eq!(
+        observed.lock().unwrap().requests[2].effort.as_deref(),
+        Some("high")
+    );
+
+    // Another harness takes its model's default effort again.
+    session.update(cx, |s, cx| {
+        refuse(s, cx);
+        s.record.no_effort = Some(s.effort_key());
+        s.set_harness(HarnessKind::ClaudeCode, "test".into(), cx);
+        s.ensure_started(&spawn_for(HarnessKind::ClaudeCode), cx)
+            .unwrap();
+    });
+    assert_eq!(
+        observed
+            .lock()
+            .unwrap()
+            .requests
+            .last()
+            .unwrap()
+            .default_effort
+            .as_deref(),
+        Some("medium")
+    );
+
+    // A refused implementation request is sent again as one.
+    let session = new_session(Some("high"), cx);
+    session.update(cx, |s, cx| {
+        s.dispatch_message("Implement it".to_string().into(), true, &spawn, cx);
+        refuse(s, cx);
+        assert!(matches!(&s.resend, Some((m, true)) if m.text == "Implement it"));
+        s.send_queued(&spawn, cx);
+        assert!(matches!(s.record.items.last(),
+            Some(ChatItem::ImplementationRequest { text }) if text == "Implement it"));
+    });
+
+    // Refused at a prestart (typing `/`): nothing was sent, so nothing is
+    // sent again, and the user's Default stays as it was.
+    let session = new_session(None, cx);
+    session.update(cx, |s, cx| {
+        s.ensure_started(&spawn, cx).unwrap();
+        refuse(s, cx);
+        assert!(s.resend.is_none());
+        assert!(!s.can_continue_queue());
+        let notes = info(s);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].ends_with("it starts without one, not even the model's default."));
+        assert!(s.record.no_effort.is_some());
+    });
+}
+
+#[gpui_kit::test]
 fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
@@ -962,6 +1232,164 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
         s.request_stop(cx);
         assert!(!s.is_busy());
     });
+}
+
+#[gpui_kit::test]
+fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
+    use super::Status;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::ClaudeCode, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+    };
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    let finished = Arc::new(Mutex::new(0));
+    let count = finished.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::TurnFinished) {
+                *count.lock().unwrap() += 1;
+            }
+        })
+    });
+    let task = |id: &str| agent_core::BackgroundTask {
+        id: id.into(),
+        kind: "local_bash".into(),
+        description: "Run the tests".into(),
+    };
+    let settle = super::events::BACKGROUND_SETTLE + std::time::Duration::from_millis(100);
+
+    let notification = |id: &str, status: &str| Event::System {
+        subtype: "task_notification".into(),
+        raw: serde_json::json!({
+            "task_id": id,
+            "status": status,
+            "summary": format!("Background command \"Run the tests\" {status} (exit code 0)"),
+        }),
+    };
+    let finished_now = || *finished.lock().unwrap();
+
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t1")]), cx);
+        s.handle_event(result(false), cx);
+        // The turn ended, but the test run goes on.
+        assert!(!s.is_busy());
+        assert!(s.is_working());
+        assert_eq!(s.status(), Status::Working);
+        // Messages still go out at once.
+        s.send("More", &spawn, cx);
+        assert!(s.queue.is_empty());
+        assert!(s.is_busy());
+        s.handle_event(result(false), cx);
+        assert_eq!(s.status(), Status::Working);
+        // Stop between turns stops the background tasks.
+        s.request_stop(cx);
+
+        // The task finishes and Claude Code acts on it in a turn of its own.
+        s.handle_event(notification("t1", "completed"), cx);
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Notice { text, .. }) if text.contains("completed (exit code 0)")
+        ));
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        assert_eq!(s.status(), Status::Working, "its turn is about to begin");
+        s.handle_event(Event::TurnStarted, cx);
+        assert!(s.is_busy());
+        // Its turn takes messages like any other.
+        s.send("Queued", &spawn, cx);
+        assert_eq!(s.queue.len(), 1);
+        s.handle_event(Event::TurnStarted, cx);
+        assert!(s.is_busy());
+        s.handle_event(result(false), cx);
+        assert_eq!(s.status(), Status::Idle);
+        s.queue.clear();
+    });
+    cx.executor().advance_clock(settle);
+    cx.run_until_parked();
+    assert_eq!(finished_now(), 1, "once, when all the work is done");
+    {
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.stopped_tasks, ["t1"]);
+        assert_eq!(observed.messages.len(), 2);
+    }
+
+    // The list may drop a task before its notification, and may still
+    // hold it at the end of the turn on it: one notice, one finish.
+    session.update(cx, |s, cx| {
+        s.send("Again", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t2")]), cx);
+        s.handle_event(result(false), cx);
+        s.handle_event(Event::TurnStarted, cx);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        s.handle_event(notification("t2", "completed"), cx);
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Notice { text, .. }) if text.contains("completed (exit code 0)")
+        ));
+        s.handle_event(Event::BackgroundTasks(vec![task("t3")]), cx);
+        s.handle_event(result(false), cx);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        assert_eq!(s.status(), Status::Working, "a turn may still follow");
+    });
+    assert_eq!(finished_now(), 1);
+    cx.executor().advance_clock(settle);
+    cx.run_until_parked();
+    assert_eq!(
+        finished_now(),
+        2,
+        "a stopped task gets no turn: its end finishes the work"
+    );
+    session.update(cx, |s, _| assert_eq!(s.status(), Status::Idle));
+
+    // Stop as the last task ends stops the turn Claude Code begins on it.
+    session.update(cx, |s, cx| {
+        s.send("Once more", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t4")]), cx);
+        s.handle_event(result(false), cx);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        s.request_stop(cx);
+        assert_eq!(observed.lock().unwrap().interrupts, 0);
+        s.handle_event(Event::TurnStarted, cx);
+        assert_eq!(observed.lock().unwrap().interrupts, 1);
+        s.handle_event(result(false), cx);
+    });
+    assert_eq!(finished_now(), 3);
+
+    // A failed turn shows as one, background work or not.
+    session.update(cx, |s, cx| {
+        s.send("Fail", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t5")]), cx);
+        s.handle_event(result(true), cx);
+        assert!(s.is_working());
+        assert_eq!(s.status(), Status::Error);
+    });
+
+    // An ended process takes its background tasks with it, and finishes
+    // the turn that waited for them.
+    session.update(cx, |s, cx| {
+        s.handle_event(
+            Event::Exited {
+                code: Some(0),
+                signal: None,
+            },
+            cx,
+        );
+        assert!(!s.is_working());
+    });
+    assert_eq!(finished_now(), 4);
 }
 
 #[gpui_kit::test]
@@ -1040,7 +1468,13 @@ fn context_usage_follows_harness_reports(cx: &mut TestAppContext) {
         );
         assert_eq!(s.context, ContextState::Failed("nope".into()));
         s.context = ContextState::Loading;
-        s.handle_event(Event::Exited { code: Some(0) }, cx);
+        s.handle_event(
+            Event::Exited {
+                code: Some(0),
+                signal: None,
+            },
+            cx,
+        );
         assert_eq!(s.context, ContextState::Unavailable);
         s.handle_event(Event::ContextUsage(Default::default()), cx);
         s.handle_event(Event::ConversationReset, cx);
@@ -2580,5 +3014,309 @@ fn elicitations_and_question_previews_answer_the_harness(cx: &mut TestAppContext
     assert_eq!(
         answered["annotations"],
         json!({"Which layout?": {"preview": "[A]"}})
+    );
+}
+
+#[gpui_kit::test]
+fn system_kills_keep_the_conversation_to_resume(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let claude = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.harness_session_id = Some("existing-session".into());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        // SIGKILLed while resuming, as the out-of-memory killer does.
+        s.send("Hello", &claude, cx);
+        s.handle_event(
+            Event::Exited {
+                code: None,
+                signal: Some(9),
+            },
+            cx,
+        );
+        assert_eq!(
+            s.record.harness_session_id.as_deref(),
+            Some("existing-session")
+        );
+        assert!(s.record.items.iter().any(|i| matches!(
+            i,
+            ChatItem::Notice { text, .. } if text.contains("ran out of memory")
+        )));
+        // A resume that fails on its own still starts over.
+        s.send("Again", &claude, cx);
+        s.handle_event(
+            Event::Exited {
+                code: Some(1),
+                signal: None,
+            },
+            cx,
+        );
+        assert!(s.record.harness_session_id.is_none());
+    });
+    assert!(crate::session::events::killed_by_system(
+        Some(137),
+        None,
+        true
+    ));
+    assert!(!crate::session::events::killed_by_system(
+        Some(137),
+        None,
+        false
+    ));
+    assert!(!crate::session::events::killed_by_system(
+        None,
+        Some(15),
+        false
+    ));
+}
+
+/// Only a send from the composer brings a scrolled-up transcript back to the
+/// end and rises from the composer: a queued message going out at the turn's
+/// end, or one from another session, leaves you reading where you were.
+#[gpui_kit::test]
+fn only_your_sends_scroll_a_scrolled_up_transcript(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        let following = |s: &Session, cx: &gpui_kit::App| s.scroller.read(cx).is_following_tail();
+        let scroll_up = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+            s.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx));
+            assert!(!following(s, cx));
+        };
+        let last_user = |s: &Session| {
+            s.record
+                .items
+                .iter()
+                .rposition(|i| matches!(i, ChatItem::User { .. }))
+                .unwrap()
+        };
+        s.send("First", &spawn, cx);
+        s.handle_event(result(false), cx);
+
+        scroll_up(s, cx);
+        s.as_yours(cx, |s, cx| s.send("Go", &spawn, cx));
+        assert!(following(s, cx), "your message slides in where you see it");
+        assert!(s.fresh[&last_user(s)].sent);
+        // The working row has its own arrival, not the next item's.
+        let indicator = s.record.items.len();
+        assert!(s.indicator_fresh.is_some());
+        assert!(!s.fresh.contains_key(&indicator));
+
+        // Written while it works, it waits for the turn's end.
+        s.as_yours(cx, |s, cx| s.send("Then this", &spawn, cx));
+        assert_eq!(s.queue.len(), 1);
+        scroll_up(s, cx);
+        s.handle_event(result(false), cx);
+        s.send_queued(&spawn, cx);
+        assert!(matches!(
+            &s.record.items[last_user(s)],
+            ChatItem::User { text, .. } if text == "Then this"
+        ));
+        assert!(
+            !following(s, cx),
+            "a queued message leaves you where you are"
+        );
+        assert!(!s.fresh[&last_user(s)].sent);
+
+        s.handle_event(result(false), cx);
+        scroll_up(s, cx);
+        s.deliver("From another session".into(), Some(&spawn), cx)
+            .unwrap();
+        assert!(
+            !following(s, cx),
+            "a delivered message leaves you where you are"
+        );
+        assert!(!s.fresh[&last_user(s)].sent);
+    });
+}
+
+/// A streaming reply glides as it grows, and keeps gliding a moment after it
+/// stops, so the growth that came with its end eases in too.
+#[gpui_kit::test]
+fn a_reply_glides_until_its_last_growth_settles(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    let reply = session.update(cx, |s, cx| {
+        s.send("Go", &spawn, cx);
+        s.handle_events(
+            vec![Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "Hello".into(),
+            }],
+            cx,
+        );
+        let reply = s.record.items.len() - 1;
+        assert!(s.glides(reply, cx));
+        assert!(!s.glides(0, cx), "your message doesn't stream");
+        // The last delta and the turn's end, together.
+        s.handle_events(
+            vec![
+                Event::TextDelta {
+                    parent_tool_use_id: None,
+                    text: " there, and three more lines".into(),
+                },
+                result(false),
+            ],
+            cx,
+        );
+        assert!(!s.is_busy());
+        assert!(s.glides(reply, cx), "its last growth still glides");
+        reply
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    session.update(cx, |s, cx| assert!(!s.glides(reply, cx)));
+}
+
+#[gpui_kit::test]
+fn ask_user_questions_answer_the_tool_call(cx: &mut TestAppContext) {
+    use crate::store::Decision;
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::CopilotCli, &observed);
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::CopilotCli;
+    let session = cx.new(|cx| Session::new(record, cx));
+    let input = json!({"questions": [{
+        "question": "Which color do you prefer?",
+        "header": "Color",
+        "multiSelect": false,
+        "options": [
+            {"label": "Red", "description": "The color red."},
+            {"label": "Blue", "description": "The color blue."}
+        ]
+    }]});
+    let last_question = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .rposition(|i| matches!(i, ChatItem::Question { .. }))
+            .unwrap()
+    };
+    let decision = |s: &Session, ix: usize| match &s.record.items[ix] {
+        ChatItem::Question { decision, .. } => *decision,
+        _ => panic!(),
+    };
+    let mut answered = session.update(cx, |s, cx| {
+        s.send("Ask me", &spawn, cx);
+        let rx = s
+            .ask_tool_question("ask-1".into(), input.clone(), cx)
+            .unwrap();
+        assert!(s.has_pending_action());
+        let ix = last_question(s);
+        s.submit_answers(ix, vec!["Blue".into()], cx);
+        assert_eq!(decision(s, ix), Decision::Allowed);
+        rx
+    });
+    assert_eq!(
+        answered.try_recv().unwrap(),
+        Some(Ok(
+            json!({"answers": {"Which color do you prefer?": "Blue"}})
+        ))
+    );
+
+    // Stop answers the call at once, before the harness ends the turn.
+    let mut stopped = session.update(cx, |s, cx| {
+        let rx = s
+            .ask_tool_question("ask-2".into(), input.clone(), cx)
+            .unwrap();
+        s.request_stop(cx);
+        assert_eq!(decision(s, last_question(s)), Decision::Cancelled);
+        s.handle_event(result(false), cx);
+        rx
+    });
+    assert_eq!(
+        stopped.try_recv().unwrap(),
+        Some(Err("The user stopped the turn instead of answering.".into()))
+    );
+
+    // Waiting too long, or the harness giving up, ends the card.
+    let (mut expired, mut abandoned) = session.update(cx, |s, cx| {
+        s.send("Again", &spawn, cx);
+        let expired = s
+            .ask_tool_question("ask-3".into(), input.clone(), cx)
+            .unwrap();
+        s.end_tool_question("ask-3", true, cx);
+        assert_eq!(decision(s, last_question(s)), Decision::Cancelled);
+        let abandoned = s
+            .ask_tool_question("ask-4".into(), input.clone(), cx)
+            .unwrap();
+        s.end_tool_question("ask-4", false, cx);
+        assert_eq!(decision(s, last_question(s)), Decision::Cancelled);
+        // Ending an answered question changes nothing.
+        s.end_tool_question("ask-1", true, cx);
+        (expired, abandoned)
+    });
+    assert!(matches!(expired.try_recv(), Ok(Some(Err(e))) if e.contains("didn't answer in time")));
+    assert!(abandoned.try_recv().is_err(), "nobody waits for it");
+
+    // The process ending closes the card.
+    let mut dismissed = session.update(cx, |s, cx| {
+        let rx = s
+            .ask_tool_question("ask-5".into(), input.clone(), cx)
+            .unwrap();
+        s.stop(cx);
+        assert_eq!(decision(s, last_question(s)), Decision::Cancelled);
+        rx
+    });
+    assert_eq!(
+        dismissed.try_recv().unwrap(),
+        Some(Err(
+            "The question closed without an answer: the turn or the agent process ended.".into()
+        ))
+    );
+    // None of it went to the harness's own permission requests.
+    assert!(observed.lock().unwrap().allowed_inputs.is_empty());
+
+    // As with a harness's own questions, an automation run asks and a code
+    // review doesn't.
+    session.update(cx, |s, cx| {
+        s.record.automation_id = Some("nightly".into());
+        assert!(
+            s.ask_tool_question("ask-6".into(), input.clone(), cx)
+                .is_ok()
+        );
+        assert_eq!(decision(s, last_question(s)), Decision::Pending);
+        s.record.review_of = Some("ticket".into());
+        let items = s.record.items.len();
+        assert_eq!(
+            s.ask_tool_question("ask-7".into(), input.clone(), cx)
+                .err()
+                .as_deref(),
+            Some(super::decisions::REVIEW_ASKS)
+        );
+        assert_eq!(s.record.items.len(), items);
+    });
+    // The picked option's preview goes back with the answer.
+    let mut previewed = session.update(cx, |s, cx| {
+        s.record.review_of = None;
+        let mut input = input.clone();
+        input["questions"][0]["options"][1]["preview"] = "[blue]".into();
+        let rx = s.ask_tool_question("ask-8".into(), input, cx).unwrap();
+        s.submit_answers(last_question(s), vec!["Blue".into()], cx);
+        rx
+    });
+    assert_eq!(
+        previewed.try_recv().unwrap(),
+        Some(Ok(json!({
+            "answers": {"Which color do you prefer?": "Blue"},
+            "annotations": {"Which color do you prefer?": {"preview": "[blue]"}},
+        })))
     );
 }

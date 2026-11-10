@@ -73,16 +73,21 @@ impl Session {
         !self.busy
             && !self.workflow_running
             && !self.preparing_container()
-            && !self.queue.is_empty()
+            && (self.resend.is_some() || !self.queue.is_empty())
     }
 
-    /// Sends the next queued message.
+    /// Sends the next queued message: first a message whose turn never
+    /// reached the harness.
     pub fn send_queued(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
         self.ensure_transcript(cx);
-        if self.can_send_queued() {
-            let text = self.queue.remove(0);
-            self.dispatch(text, spawn, cx);
+        if !self.can_send_queued() {
+            return;
         }
+        if let Some((message, implementation)) = self.resend.take() {
+            return self.dispatch_message(message, implementation, spawn, cx);
+        }
+        let text = self.queue.remove(0);
+        self.dispatch(text, spawn, cx);
     }
 
     /// Sends queued message `ix` now: into the running turn when the harness
@@ -324,7 +329,7 @@ impl Session {
             let attachments: Vec<_> = attachments.iter().map(|a| a.to_agent()).collect();
             p.send_user_message(&message, &attachments);
         }
-        self.turn_start = Some(self.record.items.len());
+        let start = self.record.items.len();
         self.push(if implementation {
             ChatItem::ImplementationRequest { text }
         } else {
@@ -334,7 +339,16 @@ impl Session {
                 attachments,
             }
         });
-        // Every dispatched turn restarts the clock.
+        self.begin_turn(start, cx);
+        self.changed(cx);
+        self.save();
+    }
+
+    /// A turn begins, its items from `start`: for a dispatched message, or
+    /// one the harness began on its own.
+    pub(super) fn begin_turn(&mut self, start: usize, cx: &mut Context<Self>) {
+        self.turn_start = Some(start);
+        // Every turn restarts the clock.
         self.progress = None;
         self.start_busy(cx);
         self.turn_serial += 1;
@@ -342,7 +356,5 @@ impl Session {
         self.queue_ready = false;
         self.last_error = None;
         self.compacted = false;
-        self.changed(cx);
-        self.save();
     }
 }

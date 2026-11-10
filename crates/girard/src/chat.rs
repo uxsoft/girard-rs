@@ -49,15 +49,7 @@ impl Render for Session {
         // Read back if it was let go; large ones show this meanwhile.
         self.request_transcript(cx);
         if !self.transcript_loaded() {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Loading conversation…")
-                .into_any_element();
+            return loading_skeleton(cx);
         }
         if self.record.items.is_failed() {
             return div()
@@ -109,6 +101,9 @@ impl Render for Session {
             },
         )
         .with_row_style(StyleRefinement::default().pb_0())
+        .with_jump_button_style(jump_button_style(cx))
+        .with_jump_button_renderer(design::control_size)
+        .with_jump_button_transition(JUMP_TRANSITION)
         // Room above the first row for the search box floating over it.
         .when(self.is_searching(), |scroller| {
             scroller.with_list_style(StyleRefinement::default().pt(SEARCH_CLEARANCE))
@@ -119,6 +114,22 @@ impl Render for Session {
 }
 
 pub(crate) const MAX_BLOCK_CHARS: usize = 6000;
+
+/// How long the jump-to-latest button takes to fade in or out.
+pub(crate) const JUMP_TRANSITION: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The jump-to-latest button floats over the text. The kit builds it as a
+/// secondary button but then fills it with the transcript's own background,
+/// so it vanished; this puts the secondary fill back and lifts it off the
+/// text with a border and a shadow.
+pub(crate) fn jump_button_style(cx: &App) -> StyleRefinement {
+    let theme = cx.theme();
+    StyleRefinement::default()
+        .bg(theme.secondary)
+        .text_color(theme.foreground)
+        .border_color(theme.input)
+        .shadow_md()
+}
 
 /// Height the transcript's search box takes from the top of the transcript.
 const SEARCH_CLEARANCE: Pixels = px(52.);
@@ -167,6 +178,24 @@ pub fn attachment_card(
     attachment: &SavedAttachment,
     tile: bool,
 ) -> gpui_kit::component::attachment::Attachment {
+    let description = match attachment {
+        SavedAttachment::Image(image) => format!("{} × {}", image.width, image.height),
+        SavedAttachment::File { path } => path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+    };
+    attachment_card_named(id, attachment, attachment.name(), description, tile)
+}
+
+/// [`attachment_card`] titled `name` over `description`.
+pub fn attachment_card_named(
+    id: ElementId,
+    attachment: &SavedAttachment,
+    name: String,
+    description: String,
+    tile: bool,
+) -> gpui_kit::component::attachment::Attachment {
     use gpui_kit::component::attachment::{
         Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle,
     };
@@ -179,29 +208,24 @@ pub fn attachment_card(
             let path = path.clone();
             move |_, _, _| crate::launch::open_url(&path)
         });
-    let title = AttachmentContent::new().title(AttachmentTitle::new(attachment.name()));
+    let content = AttachmentContent::new()
+        .title(AttachmentTitle::new(name))
+        .description(AttachmentDescription::new(description));
     match attachment {
         SavedAttachment::Image(image) if tile => card
             .axis(Axis::Vertical)
             .media(AttachmentMedia::new().src(image.path.clone())),
         SavedAttachment::Image(image) => card
             .media(AttachmentMedia::new().src(image.path.clone()))
-            .content(title.description(AttachmentDescription::new(format!(
-                "{} × {}",
-                image.width, image.height
-            )))),
+            .content(content),
         SavedAttachment::File { path } => {
             let icon = if path.is_dir() {
                 gpui_kit::assets::IconName::Folder
             } else {
                 gpui_kit::assets::IconName::File
             };
-            let folder = path
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
             card.media(AttachmentMedia::new().child(Icon::new(icon)))
-                .content(title.description(AttachmentDescription::new(folder)))
+                .content(content)
         }
     }
 }
@@ -311,6 +335,96 @@ pub fn render_item(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    use crate::motion::{self, Grow};
+    let s = session.read(cx);
+    // The working indicator isn't an item: its index passes to the next one,
+    // so it keeps its own arrival and its own element state.
+    let indicator = ix == s.record.items.len();
+    let (fresh, id) = if indicator {
+        (s.indicator_fresh, ElementId::from("working-grow"))
+    } else {
+        (s.fresh.get(&ix).copied(), ("transcript-grow", ix).into())
+    };
+    // One id for arriving and gliding, so a reply's measurements carry from
+    // its arrival into its glide.
+    let glides = s.glides(ix, cx);
+    let row = render_row(session, ix, window, cx);
+    match fresh {
+        Some(fresh) if fresh.opens => {
+            let t = motion::arrival_over(fresh.born, motion::slow(cx), window, cx);
+            if t < 1. {
+                let rise = if fresh.sent {
+                    motion::SEND_SLIDE
+                } else {
+                    motion::SLIDE
+                };
+                let slid = motion::arrive_by(div().w_full(), t, rise).child(row);
+                return Grow::new(id, slid).open(t).glide(glides).into_any_element();
+            }
+        }
+        Some(fresh) => {
+            let t = motion::arrival(fresh.born, window, cx);
+            if t < 1. {
+                return motion::arrive(div().w_full(), t)
+                    .child(row)
+                    .into_any_element();
+            }
+        }
+        None => {}
+    }
+    if glides {
+        Grow::new(id, row).glide(true).into_any_element()
+    } else {
+        row
+    }
+}
+
+/// A conversation still being read back: the shape of one, pulsing.
+fn loading_skeleton(cx: &App) -> AnyElement {
+    use gpui_kit::component::skeleton::Skeleton;
+    let theme = cx.theme();
+    // Each in a row of its own id, as each pulses by its own state.
+    let block = |ix: usize, width: f32, height: f32, radius: Pixels| {
+        div()
+            .id(("transcript-skeleton", ix))
+            .w(relative(width))
+            .child(Skeleton::new().h(px(height)).rounded(radius))
+    };
+    let line = |ix: usize, width: f32| block(ix, width, 12., theme.radius);
+    div()
+        .size_full()
+        .flex()
+        .justify_center()
+        .px_4()
+        .pt(px(36.))
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(px(design::CONTENT_WIDTH))
+                .gap_2()
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .child(block(0, 0.42, 44., theme.radius_lg)),
+                )
+                .child(div().h(px(18.)))
+                .child(line(1, 0.94))
+                .child(line(2, 0.86))
+                .child(line(3, 0.6))
+                .child(div().h(px(10.)))
+                .child(block(4, 0.5, 24., theme.radius))
+                .child(block(5, 0.38, 24., theme.radius)),
+        )
+        .into_any_element()
+}
+
+/// Row `ix` as it settles.
+fn render_row(
+    session: &Entity<Session>,
+    ix: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     session.update(cx, |s, _| s.laid_out.insert(ix));
     let s = session.read(cx);
     // Rows draw on every frame the transcript does; copy only what they show,
@@ -342,7 +456,7 @@ pub fn render_item(
             nested: *nested,
         };
         let nested = *nested;
-        let row = tool::render(session, ix, row, cx);
+        let row = tool::render(session, ix, row, window, cx);
         let card = match (link, findings) {
             (Some(link), _) => artifact::render(session, ix, link, nested, cx),
             (None, Some(findings)) => findings::render(session, ix, findings, nested, cx),
@@ -596,9 +710,36 @@ pub fn render_item(
         }
 
         ChatItem::ImplementationRequest { text } => {
-            let body = expanded
-                .then(|| part_view(session, ix, TextPart::Body, cx))
-                .flatten();
+            let body = crate::motion::reveal(
+                ("implementation-body", ix),
+                expanded,
+                window,
+                cx,
+                |_, cx| {
+                    // Nothing to show without text, as before it unfolded.
+                    let Some(body) = part_view(session, ix, TextPart::Body, cx) else {
+                        return Empty.into_any_element();
+                    };
+                    v_flex()
+                        .w_full()
+                        .p_3()
+                        .gap_2()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .text_sm()
+                        .child(TextView::new(&body).selectable(true))
+                        .child(
+                            h_flex().child(
+                                Clipboard::new(SharedString::from(format!(
+                                    "implementation-copy-{sid}-{ix}"
+                                )))
+                                .tooltip("Copy message")
+                                .value(text),
+                            ),
+                        )
+                        .into_any_element()
+                },
+            );
             v_flex()
                 .w_full()
                 .gap_2()
@@ -607,43 +748,36 @@ pub fn render_item(
                         crate::design::button(("implementation-request", ix))
                             .ghost()
                             .small()
-                            .icon(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
+                            .icon(crate::motion::chevron(
+                                ("implementation-request", ix),
+                                expanded,
+                                window,
+                                cx,
+                            ))
                             .label("Implementation requested")
                             .on_click(toggle),
                     ),
                 )
-                .when_some(body, |row, body| {
-                    row.child(
-                        v_flex()
-                            .w_full()
-                            .p_3()
-                            .gap_2()
-                            .rounded(theme.radius)
-                            .bg(theme.muted)
-                            .text_sm()
-                            .child(TextView::new(&body).selectable(true))
-                            .child(
-                                h_flex().child(
-                                    Clipboard::new(SharedString::from(format!(
-                                        "implementation-copy-{sid}-{ix}"
-                                    )))
-                                    .tooltip("Copy message")
-                                    .value(text),
-                                ),
-                            ),
-                    )
-                })
+                .children(body)
                 .into_any_element()
         }
 
         ChatItem::Thinking { text } => {
-            let body = expanded
-                .then(|| part_view(session, ix, TextPart::Body, cx))
-                .flatten();
+            let body = crate::motion::reveal(("think-body", ix), expanded, window, cx, |_, cx| {
+                let Some(body) = part_view(session, ix, TextPart::Body, cx) else {
+                    return Empty.into_any_element();
+                };
+                div()
+                    .pl_4()
+                    .text_xs()
+                    .italic()
+                    .text_color(theme.muted_foreground)
+                    .child(TextView::new(&body).selectable(true))
+                    .into_any_element()
+            });
+            // The one-line preview comes back once the body has folded away,
+            // so the text never shows twice.
+            let folded = body.is_none();
             v_flex()
                 .w_full()
                 .gap_1()
@@ -654,29 +788,13 @@ pub fn render_item(
                         .cursor_pointer()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .xsmall(),
-                        )
+                        .child(crate::motion::chevron(("think", ix), expanded, window, cx).xsmall())
                         .child("Thinking")
                         // `row_copy` keeps only this line.
-                        .when(!expanded, |d| d.child(div().italic().child(text)))
+                        .when(folded, |d| d.child(div().italic().child(text)))
                         .on_click(toggle),
                 )
-                .when_some(body, |d, body| {
-                    d.child(
-                        div()
-                            .pl_4()
-                            .text_xs()
-                            .italic()
-                            .text_color(theme.muted_foreground)
-                            .child(TextView::new(&body).selectable(true)),
-                    )
-                })
+                .children(body)
                 .into_any_element()
         }
 
@@ -1048,13 +1166,27 @@ fn turn_status_row(sid: &str, indicator: &TurnIndicator, cx: &App) -> AnyElement
         .text_xs()
         .text_color(theme.muted_foreground)
         .child(div().w(px(14.)).flex().justify_center().child(lead))
-        .child(
-            div()
+        .child(match indicator.activity {
+            Activity::WaitingForYou => div()
                 .min_w_0()
                 .truncate()
                 .text_color(theme.foreground)
-                .child(indicator.activity.label()),
-        )
+                .child(indicator.activity.label())
+                .into_any_element(),
+            // A highlight sweeps the label while the agent works, stepped
+            // with the spinner rather than redrawing the transcript every
+            // frame.
+            _ => div()
+                .min_w_0()
+                .truncate()
+                .child(crate::design::stepped_shimmer(
+                    indicator.activity.label(),
+                    theme.muted_foreground,
+                    theme.foreground,
+                    cx,
+                ))
+                .into_any_element(),
+        })
         .child("·")
         .child(stat(format_elapsed(indicator.elapsed)))
         .when(indicator.tokens > 0, |row| {
