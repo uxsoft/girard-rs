@@ -172,6 +172,11 @@ pub(super) fn command(
             PROVIDER_ID.to_string()
         }
     };
+    // Since CLI 0.167, `turn/start` and `thread/resume` refuse a thread whose
+    // `modelProvider` isn't the global `model_provider` ("This chat uses
+    // girard, but your current provider is openai"), which defaults to
+    // `openai` and may be another one in the user's config.toml.
+    config.push(format!("model_provider={}", toml_str(&model_provider)));
     let (mcp_config, mcp_env) = mcp_overrides(&req.mcp_servers);
     config.extend(mcp_config);
     cmd_env.extend(mcp_env);
@@ -240,6 +245,20 @@ mod launch_tests {
         assert!(!sets_effort_in_place(&request(gateway(), None)));
         assert!(sets_effort_in_place(&request(gateway(), Some("high"))));
         assert!(sets_effort_in_place(&request(Binding::Native, None)));
+    }
+
+    #[test]
+    fn the_global_provider_matches_the_threads() {
+        for (binding, provider) in [(gateway(), "girard"), (Binding::Native, "openai")] {
+            let (cmd, thread_provider) =
+                command(PathBuf::from("codex"), &request(binding, None)).unwrap();
+            assert_eq!(thread_provider, provider);
+            let set = format!("model_provider=\"{provider}\"");
+            assert!(
+                cmd.as_std().get_args().any(|a| a.to_string_lossy() == set),
+                "{set} missing"
+            );
+        }
     }
 
     #[test]
