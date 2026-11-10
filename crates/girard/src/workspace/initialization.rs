@@ -38,6 +38,13 @@ pub(super) fn restore() -> Restored {
             Some(format!("Cannot load Kanban records: {error:#}")),
         ),
     };
+    // Files copied for a ticket that was never saved, as when Girard quit
+    // with a new ticket's dialog open.
+    if workflow_error.is_none() {
+        crate::kanban::attachments::sweep_orphans(|id| {
+            tickets.iter().any(|t| t.id == id) || skipped.iter().any(|s| s == id)
+        });
+    }
     add_missing_orchestrators(&mut projects, &mut records, settings.fallback_setup());
     // Tickets keep their sessions' token use, including that of the
     // sessions dropped below.

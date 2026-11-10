@@ -346,11 +346,19 @@ mod native {
     /// `=== <unix time> native crash: <signal> in thread '<name>' (girard
     /// <version>)`, with system calls only.
     fn crash_line(line: &mut Line, signal: libc::c_int) {
-        // SAFETY: time and prctl(PR_GET_NAME) are plain system calls; the
-        // name buffer is the 16 bytes PR_GET_NAME needs.
+        // SAFETY: time and the thread-name lookup are plain system calls; the
+        // name buffer is the 16 bytes PR_GET_NAME needs, and the macOS/BSD
+        // call is told one byte less so the name stays NUL-terminated.
         let (now, name) = unsafe {
             let mut name = [0u8; 16];
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            libc::pthread_getname_np(
+                libc::pthread_self(),
+                name.as_mut_ptr().cast(),
+                name.len() - 1,
+            );
             (libc::time(std::ptr::null_mut()), name)
         };
         let name_len = name.iter().position(|b| *b == 0).unwrap_or(name.len());

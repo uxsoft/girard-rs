@@ -199,10 +199,11 @@ impl Workspace {
             }
         };
         if ticket.stage == Stage::Planning {
+            // The ticket's files go with its first message.
             let text = if session.read(cx).record.items.flags().has_user {
                 "Continue planning. Resolve remaining questions and produce the complete final plan.".into()
             } else {
-                ticket.prompt.clone()
+                kanban::ticket_message(&ticket, ticket.prompt.clone())
             };
             let Some(t) = self.ticket_mut(id) else {
                 return;

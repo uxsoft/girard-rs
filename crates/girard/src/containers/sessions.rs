@@ -334,7 +334,11 @@ fn start(podman: &Path, spec: &ContainerSpec) -> Result<(ContainerExec, Vec<Stri
         .mounts
         .enabled(super::MountKind::Harness)
         .then(|| super::harness_config_dir(spec.harness, &home, |name| std::env::var(name).ok()));
-    let mut dirs = vec![crate::store::runtime_dir(), crate::store::images_dir()];
+    let mut dirs = vec![
+        crate::store::runtime_dir(),
+        crate::store::images_dir(),
+        crate::kanban::attachments::files_dir(),
+    ];
     dirs.extend(harness.as_ref().map(|(dir, _)| dir.clone()));
     for dir in dirs {
         std::fs::create_dir_all(&dir).with_context(|| format!("Creating {}", dir.display()))?;

@@ -121,8 +121,9 @@ haven't started. Moving tickets stays with you.",
             Tool {
                 name: "create_ticket",
                 description: "Add a ticket to the bottom of this project's Backlog column, with a title and a \
-    description written as the prompt for the agent that will work on it. The user decides when \
-    it moves on.",
+    description written as the prompt for the agent that will work on it, and optionally files to \
+    attach (copied into Girard and sent with the ticket's first planning message). The user \
+    decides when it moves on.",
                 schema: || {
                     json!({
                         "type": "object",
@@ -132,6 +133,11 @@ haven't started. Moving tickets stays with you.",
                                 "type": "string",
                                 "description": "What should be done, written as the prompt for \
                     the agent that will plan and implement the ticket.",
+                            },
+                            "attachments": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": ATTACHMENT_PATHS,
                             },
                         },
                         "required": ["title", "description"],
@@ -143,13 +149,15 @@ haven't started. Moving tickets stays with you.",
                             .ok_or("`title` is required.")?,
                         description: text_arg(args, "description", MAX_DESCRIPTION_CHARS)?
                             .ok_or("`description` is required.")?,
+                        attachments: list_arg(args, "attachments")?,
                     })
                 },
             },
             Tool {
                 name: "edit_ticket",
-                description: "Change the title or description of a ticket that is still in Backlog or To Do. \
-    Tickets in later stages cannot be edited; moving tickets through the board is up to the user.",
+                description: "Change the title, description or attached files of a ticket that is still in \
+    Backlog or To Do. Tickets in later stages cannot be edited; moving tickets through the board is \
+    up to the user.",
                 schema: || {
                     json!({
                         "type": "object",
@@ -157,6 +165,16 @@ haven't started. Moving tickets stays with you.",
                             "id": { "type": "string", "description": "A ticket id from list_tickets." },
                             "title": { "type": "string", "description": "The new title." },
                             "description": { "type": "string", "description": "The new description." },
+                            "add_attachments": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": ATTACHMENT_PATHS,
+                            },
+                            "remove_attachments": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Attached files to remove, by the name or path list_tickets shows.",
+                            },
                         },
                         "required": ["id"],
                     })
@@ -779,14 +797,47 @@ fn parse_edit_ticket(args: &Value) -> Result<ToolCall, String> {
         .to_string();
     let title = text_arg(args, "title", MAX_TITLE_CHARS)?;
     let description = text_arg(args, "description", MAX_DESCRIPTION_CHARS)?;
-    if title.is_none() && description.is_none() {
-        return Err("Give a new `title`, `description`, or both.".into());
+    let add_attachments = list_arg(args, "add_attachments")?;
+    let remove_attachments = list_arg(args, "remove_attachments")?;
+    if title.is_none()
+        && description.is_none()
+        && add_attachments.is_empty()
+        && remove_attachments.is_empty()
+    {
+        return Err("Give a new `title` or `description`, or attachments to add or remove.".into());
     }
     Ok(ToolCall::EditTicket {
         id,
         title,
         description,
+        add_attachments,
+        remove_attachments,
     })
+}
+
+/// How the ticket tools describe the files they attach.
+const ATTACHMENT_PATHS: &str = "Paths of files in your working directory to attach, absolute or \
+    relative to it. Girard keeps copies; pictures are sent for the agent to see.";
+
+/// The list of texts `key`, at most a ticket's worth of attachments; empty
+/// when left out.
+fn list_arg(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    let items = match args.get(key) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err(format!("`{key}` must be a list of texts.")),
+    };
+    let max = crate::kanban::attachments::MAX_ATTACHMENTS;
+    if items.len() > max {
+        return Err(format!("`{key}` holds more than {max} entries."));
+    }
+    items
+        .iter()
+        .map(|item| match item.as_str().map(str::trim) {
+            Some(text) if !text.is_empty() && text.len() <= 4096 => Ok(text.to_string()),
+            _ => Err(format!("`{key}` must hold non-empty texts.")),
+        })
+        .collect()
 }
 
 fn parse_save_skill(args: &Value) -> Result<ToolCall, String> {

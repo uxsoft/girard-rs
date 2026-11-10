@@ -53,14 +53,13 @@ impl AutomationGroups {
 }
 
 /// A project's sessions as its panel lists them; those of a group by most
-/// recently updated.
+/// recently updated. Idle Done tickets aren't listed at all.
 #[derive(Default)]
 struct ProjectGroups {
     orchestrator: Option<Entity<Session>>,
     needs_you: Vec<ProjectRow>,
     working: Vec<ProjectRow>,
     idle: Vec<ProjectRow>,
-    done: Vec<ProjectRow>,
 }
 
 /// How much further in a code review's row starts than its ticket's.
@@ -191,8 +190,8 @@ impl Tree {
     }
 }
 
-/// The rows an unfolded project lists under its own, but its Done tickets:
-/// what waits for you is listed at the top already.
+/// The rows an unfolded project lists under its own: what waits for you is
+/// listed at the top already.
 fn tree_rows(groups: &ProjectGroups, cx: &App) -> Vec<ListedRow> {
     let orchestrator = groups
         .orchestrator
@@ -228,7 +227,6 @@ fn sessions_summary(groups: &ProjectGroups, cx: &App) -> Summary {
                     .iter()
                     .chain(&groups.working)
                     .chain(&groups.idle)
-                    .chain(&groups.done)
                     .map(status),
             ),
     )
@@ -261,7 +259,7 @@ fn row_status(own: Status, reviewer: Option<Status>) -> Status {
 }
 
 /// Where a session goes, by the more urgent of its own and its code
-/// review's status; a Done ticket only folds away while both are idle.
+/// review's status; a Done ticket is only left out while both are idle.
 fn group_of(own: Status, reviewer: Option<Status>, done: bool) -> Group {
     match row_status(own, reviewer) {
         Status::NeedsInput | Status::Error => Group::NeedsYou,
@@ -952,7 +950,6 @@ impl Workspace {
                     .chain(groups.needs_you)
                     .chain(groups.working)
                     .chain(groups.idle)
-                    .chain(groups.done)
                     .flat_map(|row| row.search(hit))
                     .collect();
                 (!found.is_empty()).then(|| (project.name.clone(), found))
@@ -1013,7 +1010,7 @@ impl Workspace {
 
     /// Unfolds the project of `session`, which opens, in the tree, and has
     /// the project and the palette remember it. An automation shows in its fold, folded or
-    /// not, as Done does.
+    /// not.
     pub(super) fn follow_session_into_tree(&mut self, session: &Entity<Session>, cx: &App) {
         let record = &session.read(cx).record;
         if record.automation_id.is_some() || record.skills_sync {
@@ -1022,8 +1019,8 @@ impl Workspace {
         let Some(project) = record.project_id.clone() else {
             return;
         };
-        // A code review goes with its ticket at Done, so the ticket is what
-        // the project reopens.
+        // A code review goes with its ticket, so the ticket is what the
+        // project reopens.
         if record.review_of.is_none() {
             self.settings
                 .project_last_session
@@ -1290,8 +1287,6 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
 
-    /// A project's sessions, grouped as its panel lists them. Idle Done
-    /// tickets fold away, so the list doesn't grow with history.
     /// A project's rows, newest first: its sessions but automations, each
     /// ticket's with its code review nested, and a review whose ticket's
     /// session isn't listed on its own. One pass over the sessions and the
@@ -1350,6 +1345,9 @@ impl Workspace {
         rows
     }
 
+    /// A project's sessions, grouped as its panel lists them. Idle Done
+    /// tickets are left out, so the list doesn't grow with history; the
+    /// board and the palette still open them.
     fn project_groups(&self, project_id: &str, cx: &App) -> ProjectGroups {
         let mut groups = ProjectGroups::default();
         for row in self.project_rows(project_id, cx) {
@@ -1358,13 +1356,14 @@ impl Workspace {
                 groups.orchestrator = Some(row.session);
                 continue;
             }
-            // A Done ticket only folds away while nothing's happening in it,
+            // A Done ticket is only left out while nothing's happening in it,
             // so the list and the rail's badges tell the same story. A review
-            // listed on its own folds with its ticket, or once that is gone.
+            // listed on its own goes with its ticket; one whose ticket is gone
+            // stays listed, so it can still be deleted.
             let done = match s.record.review_of {
                 Some(_) => self
                     .review_ticket(&s.record)
-                    .is_none_or(|t| t.stage == crate::kanban::Stage::Done),
+                    .is_some_and(|t| t.stage == crate::kanban::Stage::Done),
                 None => s.record.ticket == Some(crate::session::TicketPhase::Done),
             };
             let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
@@ -1372,22 +1371,10 @@ impl Workspace {
                 Group::NeedsYou => groups.needs_you.push(row),
                 Group::Working => groups.working.push(row),
                 Group::Idle => groups.idle.push(row),
-                Group::Done => groups.done.push(row),
+                Group::Done => {}
             }
         }
         groups
-    }
-
-    /// Whether the sidebar shows Done `row`: while its project's Done
-    /// tickets are unfolded, or while it or its code review is open.
-    fn done_shown(&self, project_id: &str, row: &ProjectRow) -> bool {
-        self.done_expanded.contains(project_id) || self.done_shown_folded(row)
-    }
-
-    /// Whether Done `row` shows while its project's Done tickets are folded.
-    fn done_shown_folded(&self, row: &ProjectRow) -> bool {
-        row.listed()
-            .any(|listed| self.active.as_ref() == Some(&listed.session))
     }
 
     /// Every session the tree lists, top to bottom, which is what keyboard
@@ -1427,14 +1414,6 @@ impl Workspace {
                 continue;
             }
             sessions.extend(tree_rows(groups, cx).into_iter().map(|row| row.session));
-            sessions.extend(
-                groups
-                    .done
-                    .iter()
-                    .filter(|row| self.done_shown(project, row))
-                    .flat_map(ProjectRow::listed)
-                    .map(|row| row.session),
-            );
         }
         let unfolded = self.settings.automations_unfolded;
         let Tree {
@@ -1885,7 +1864,7 @@ impl Workspace {
             }
         }
         list.child(hint(format!(
-            "{}, including Done. Esc clears.",
+            "{}. Esc clears.",
             crate::text::count(count, "session", "sessions")
         )))
     }
@@ -1971,7 +1950,7 @@ impl Workspace {
                 cx,
             );
             if t > 0. {
-                let rows = self.render_project_rows(project, groups, theme, window, cx);
+                let rows = self.render_project_rows(groups, theme, cx);
                 list = list.child(crate::motion::unfold(
                     SharedString::from(format!("project-rows-{project}")),
                     t,
@@ -2133,18 +2112,14 @@ impl Workspace {
     }
 
     /// What an unfolded project lists under its row: its Orchestrator and
-    /// what's working or idle, then its Done tickets folded away. What waits
-    /// for you is at the top of the tree.
+    /// what's working or idle. What waits for you is at the top of the tree.
     fn render_project_rows(
         &mut self,
-        project_id: &str,
         groups: &ProjectGroups,
         theme: &Theme,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let rows = tree_rows(groups, cx);
-        let done = &groups.done;
         let mut list = v_flex().relative().gap_0p5().pl(px(TREE_INDENT)).child(
             div()
                 .absolute()
@@ -2154,7 +2129,7 @@ impl Workspace {
                 .w(px(1.))
                 .bg(theme.sidebar_border),
         );
-        if rows.is_empty() && done.is_empty() {
+        if rows.is_empty() {
             list = list.child(
                 div()
                     .px_2()
@@ -2167,43 +2142,12 @@ impl Workspace {
         for row in &rows {
             list = list.child(self.render_listed_row(row, true, None, theme, cx));
         }
-        if !done.is_empty() {
-            let open = self.done_expanded.contains(project_id);
-            list = list.child(self.render_done_toggle(project_id, done.len(), open, window, cx));
-            let t = crate::motion::progress(
-                SharedString::from(format!("done-fold-{project_id}")),
-                open,
-                crate::motion::normal(cx),
-                window,
-                cx,
-            );
-            // What shows folded stays put; the rest unfolds.
-            let mut unfolding = Unfolding::new(t);
-            let shown: Vec<(ListedRow, bool)> = done
-                .iter()
-                .filter_map(|row| {
-                    let stays = self.done_shown_folded(row);
-                    (stays || unfolding.draws())
-                        .then(|| row.listed().map(move |listed| (listed, !stays)))
-                })
-                .flatten()
-                .collect();
-            for (row, folds) in &shown {
-                let id = ("done-unfold", row.session.entity_id().as_u64() as usize);
-                let element = self.render_listed_row(row, true, None, theme, cx);
-                list = list.child(if *folds {
-                    crate::motion::unfold(id, t, element)
-                } else {
-                    element
-                });
-            }
-        }
         list
     }
 
     /// Every automation that isn't waiting for you, and the skills sync chat,
     /// folded away at the foot of the tree. Folded, it still shows the one
-    /// that's open, as Done does.
+    /// that's open.
     fn render_automations_fold(
         &mut self,
         groups: AutomationGroups,
@@ -2454,7 +2398,6 @@ impl Workspace {
                 .filter(|row| row.status == Status::NeedsInput)
                 .count();
             let automation_count = automations.len();
-            let done_len = groups.done.len();
             let mut menu = rail_menu(menu, window, cx)
                 .item(menu_heading(name))
                 .item(board);
@@ -2470,7 +2413,7 @@ impl Workspace {
                     menu = menu.item(row);
                 }
             }
-            if automation_count > 0 || done_len > 0 {
+            if automation_count > 0 {
                 menu = menu.separator();
             }
             if automation_count > 0 {
@@ -2490,40 +2433,6 @@ impl Workspace {
                         menu.item(automation_menu_row(row, None, this.clone()))
                     })
                 });
-            }
-            if done_len > 0 {
-                let this = this.clone();
-                let id = project_id.clone();
-                menu = menu.submenu(
-                    format!("Done ({done_len})"),
-                    window,
-                    cx,
-                    move |menu, _, cx| {
-                        let Some(workspace) = this.upgrade() else {
-                            return menu;
-                        };
-                        let w = workspace.read(cx);
-                        let done = w.project_groups(&id, cx).done;
-                        let rows: Vec<(ListedRow, bool)> = listed(&done)
-                            .map(|row| {
-                                let flagged = w.session_flagged(row.session.read(cx));
-                                (row, flagged)
-                            })
-                            .collect();
-                        let menu = menu.min_w(px(RAIL_MENU_WIDTH)).max_w(px(RAIL_MENU_WIDTH));
-                        rows.into_iter().fold(menu, |menu, (row, flagged)| {
-                            menu.item(session_menu_row(
-                                row.session,
-                                row.nested.then_some("Code review"),
-                                true,
-                                flagged,
-                                RowMark::None,
-                                row.nested,
-                                this.clone(),
-                            ))
-                        })
-                    },
-                );
             }
             menu
         }
@@ -2929,33 +2838,6 @@ impl Workspace {
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .child(trailing),
             )
-    }
-
-    /// The row that shows or hides a project's Done tickets.
-    fn render_done_toggle(
-        &self,
-        project_id: &str,
-        count: usize,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = project_id.to_owned();
-        self.fold_row(
-            format!("done-{project_id}"),
-            "Done",
-            open,
-            div().text_xs().child(count.to_string()).into_any_element(),
-            window,
-            cx,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.done_expanded.remove(&id) {
-                this.done_expanded.insert(id.clone());
-            }
-            cx.notify();
-        }))
-        .into_any_element()
     }
 
     /// A row of the tree, keeping the spinner turning while its session
