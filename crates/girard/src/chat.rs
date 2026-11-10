@@ -178,6 +178,24 @@ pub fn attachment_card(
     attachment: &SavedAttachment,
     tile: bool,
 ) -> gpui_kit::component::attachment::Attachment {
+    let description = match attachment {
+        SavedAttachment::Image(image) => format!("{} × {}", image.width, image.height),
+        SavedAttachment::File { path } => path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+    };
+    attachment_card_named(id, attachment, attachment.name(), description, tile)
+}
+
+/// [`attachment_card`] titled `name` over `description`.
+pub fn attachment_card_named(
+    id: ElementId,
+    attachment: &SavedAttachment,
+    name: String,
+    description: String,
+    tile: bool,
+) -> gpui_kit::component::attachment::Attachment {
     use gpui_kit::component::attachment::{
         Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle,
     };
@@ -190,29 +208,24 @@ pub fn attachment_card(
             let path = path.clone();
             move |_, _, _| crate::launch::open_url(&path)
         });
-    let title = AttachmentContent::new().title(AttachmentTitle::new(attachment.name()));
+    let content = AttachmentContent::new()
+        .title(AttachmentTitle::new(name))
+        .description(AttachmentDescription::new(description));
     match attachment {
         SavedAttachment::Image(image) if tile => card
             .axis(Axis::Vertical)
             .media(AttachmentMedia::new().src(image.path.clone())),
         SavedAttachment::Image(image) => card
             .media(AttachmentMedia::new().src(image.path.clone()))
-            .content(title.description(AttachmentDescription::new(format!(
-                "{} × {}",
-                image.width, image.height
-            )))),
+            .content(content),
         SavedAttachment::File { path } => {
             let icon = if path.is_dir() {
                 gpui_kit::assets::IconName::Folder
             } else {
                 gpui_kit::assets::IconName::File
             };
-            let folder = path
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
             card.media(AttachmentMedia::new().child(Icon::new(icon)))
-                .content(title.description(AttachmentDescription::new(folder)))
+                .content(content)
         }
     }
 }

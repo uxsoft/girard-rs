@@ -28,6 +28,9 @@ https://claude.ai/artifact/SPwEfz9iVaedLUvmhoX1nY
 The ticket strip in a conversation was chosen from header options (variant D · stage strip):
 https://claude.ai/artifact/H5oLYj2Ss9dMuecMfCULD9
 
+Ticket attachments were chosen from four directions (variant A · tray under the description):
+https://claude.ai/artifact/EzYGgPzoPbxHQFvvjSUifR
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -386,8 +389,9 @@ tint, is too faint to tell on from off.
     Each cleanup asks once with an irreversible confirmation that lists what goes.
 - **Ticket dialog.** The title and prompt are one borderless Markdown code editor (no line
   numbers): a required `# ` line is the title (bold peach), the rest is the prompt, and what's
-  missing shows in `danger` under it. A new ticket starts as `# ` with the cursor after it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
-  chips beside Cancel (ghost) and Add ticket/Save (primary).
+  missing shows in `danger` under it. A new ticket starts as `# ` with the cursor after it. Under a hairline, a ghost **Attach** chip (paperclip) and a 1px divider lead the agent, effort and "Then <mode>" pickers, all ghost
+  chips beside Cancel (ghost) and Add ticket/Save (primary, Cmd/Ctrl+Enter in its tooltip; the shortcut saves from anywhere in the form, the document included). No hint line follows.
+  - **Attachments.** Files picked with Attach, pasted into the document or dropped anywhere on the form sit in a tray of small attachment cards between the document and the hairline: a picture shows its thumbnail and size in pixels, a file its icon and size in bytes, and each removes on hover. While files hover the form it shows the composer's overlay, a `brand.accent` border and "Drop to attach" in `accent_text` with a paperclip. A ticket card counts them after its metadata: `·`, a paperclip and the number (tooltip "3 attachments"). Pictures go to the agent with the first planning message; other files by path, copied into `~/.girard/ticket-files/<ticket>`.
 - **Automation dialog.** The same document, the "# " line naming it (a new one starts as `# `). The chips are the project,
   the schedule (by its preset's name; "Custom cron…" shows a cron field above them) and an
   On/Paused switch, with Run now and Delete in `⋯`. The hint line gives the next runs.

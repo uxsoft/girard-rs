@@ -121,6 +121,9 @@ fn instructions(ticket: &Ticket, base: &str, untracked: &[String], plan: Option<
         ticket.worktree.display(),
         ticket.prompt.trim()
     );
+    if let Some(files) = super::attachments::files_note(ticket) {
+        out.push_str(&format!("\n{files}\n"));
+    }
     if let Some(plan) = plan.map(str::trim).filter(|p| !p.is_empty()) {
         out.push_str(&format!("\nApproved plan:\n{plan}\n"));
     }

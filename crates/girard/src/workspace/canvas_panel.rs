@@ -1116,8 +1116,12 @@ impl Workspace {
             }
             keep
         });
-        for page in closing {
-            page.read(cx).close();
+        if !closing.is_empty() {
+            crate::canvas::browser::hub::hub(cx).update(cx, |hub, cx| {
+                for page in &closing {
+                    hub.close(page, cx);
+                }
+            });
         }
     }
 

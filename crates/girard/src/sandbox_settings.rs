@@ -722,7 +722,11 @@ fn mount_source(kind: MountKind) -> String {
         MountKind::Session => "Each session's folder".into(),
         MountKind::Git => "The main checkout's .git, for ticket worktrees".into(),
         MountKind::Runtime => display_path(&crate::store::runtime_dir()),
-        MountKind::Images => display_path(&crate::store::images_dir()),
+        MountKind::Images => format!(
+            "{} and {}",
+            display_path(&crate::store::images_dir()),
+            display_path(&crate::kanban::attachments::files_dir())
+        ),
         MountKind::Skills => format!(
             "The skills the agent may use, each its own folder in {}",
             display_path(&crate::skills::dir())
