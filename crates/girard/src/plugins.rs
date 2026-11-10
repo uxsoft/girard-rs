@@ -8,7 +8,7 @@
 //!
 //! Everything here spawns processes: run it on the tokio runtime.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Mutex, PoisonError};
@@ -290,18 +290,82 @@ fn girard_added(kind: HarnessKind, marketplace: &str) -> bool {
 // MARK: Operations
 
 /// Whether `entry` is installed in `kind`'s CLI.
-pub async fn status(kind: HarnessKind, entry: &PluginEntry) -> Status {
+#[cfg(test)]
+async fn status(kind: HarnessKind, entry: &PluginEntry) -> Status {
+    statuses(kind, std::slice::from_ref(entry)).await.remove(0)
+}
+
+/// [`status`] of each of `entries`, from one listing.
+pub async fn statuses(kind: HarnessKind, entries: &[PluginEntry]) -> Vec<Status> {
     if crate::harnesses::binary(kind).is_none() {
-        return Status::NoCli;
+        return vec![Status::NoCli; entries.len()];
     }
     let listed = async { parse_json(&run(kind, &list_args()).await?) }.await;
-    match listed {
-        Ok(list) => match find(kind, &list, entry) {
-            Some(installed) => Status::Installed(installed),
-            None => Status::NotInstalled,
-        },
-        Err(err) => Status::Failed(format!("{err:#}")),
+    entries
+        .iter()
+        .map(|entry| match &listed {
+            Ok(list) => match find(kind, list, entry) {
+                Some(installed) => Status::Installed(installed),
+                None => Status::NotInstalled,
+            },
+            Err(err) => Status::Failed(format!("{err:#}")),
+        })
+        .collect()
+}
+
+/// Where each plugin stands, by id: per supported CLI, what it needs that
+/// is missing, and the Codex hooks still waiting to be trusted.
+#[derive(Clone, Debug, Default)]
+pub struct Overview {
+    pub status: HashMap<String, Vec<(HarnessKind, Status)>>,
+    pub missing: HashMap<String, Vec<String>>,
+    pub untrusted: HashMap<String, Vec<PluginHook>>,
+}
+
+/// Asks each CLI what it has installed, all at once.
+pub async fn overview(entries: Vec<PluginEntry>) -> Overview {
+    let (claude, codex, copilot) = tokio::join!(
+        statuses(HarnessKind::ClaudeCode, &entries),
+        statuses(HarnessKind::Codex, &entries),
+        statuses(HarnessKind::CopilotCli, &entries),
+    );
+    let mut overview = Overview::default();
+    let mut in_codex = Vec::new();
+    for (ix, entry) in entries.iter().enumerate() {
+        let all = [
+            (HarnessKind::ClaudeCode, &claude[ix]),
+            (HarnessKind::Codex, &codex[ix]),
+            (HarnessKind::CopilotCli, &copilot[ix]),
+        ];
+        let status: Vec<_> = all
+            .into_iter()
+            .filter(|(kind, _)| entry.harnesses.contains(kind))
+            .map(|(kind, status)| (kind, status.clone()))
+            .collect();
+        if status
+            .iter()
+            .any(|(kind, s)| *kind == HarnessKind::Codex && s.is_installed())
+        {
+            in_codex.push(entry);
+        }
+        overview.status.insert(entry.id.clone(), status);
+        let missing = missing_requirements(entry);
+        if !missing.is_empty() {
+            overview.missing.insert(entry.id.clone(), missing);
+        }
     }
+    for entry in in_codex {
+        match codex_hooks(entry).await {
+            Ok(hooks) => {
+                let untrusted: Vec<_> = hooks.into_iter().filter(|h| !h.trusted).collect();
+                if !untrusted.is_empty() {
+                    overview.untrusted.insert(entry.id.clone(), untrusted);
+                }
+            }
+            Err(err) => tracing::warn!("Codex hooks of {}: {err:#}", entry.id),
+        }
+    }
+    overview
 }
 
 async fn marketplaces(kind: HarnessKind) -> Result<Vec<String>> {
