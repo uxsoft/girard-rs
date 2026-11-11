@@ -50,6 +50,79 @@ pub fn mark_quitting() {
     native::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The first Wayland protocol error. It ends GPUI's connection, so the app
+/// shuts down as though asked to quit; this tells that apart.
+static DISPLAY_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Remembers the first Wayland protocol error for [`record_lost_display`].
+pub struct DisplayErrors;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DisplayErrors {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() != tracing::Level::ERROR || DISPLAY_ERROR.get().is_some() {
+            return;
+        }
+        let mut fields = DisplayErrorFields::default();
+        event.record(&mut fields);
+        // Wayland's crates log through `log`, whose target arrives as a field.
+        let target = fields
+            .log_target
+            .as_deref()
+            .unwrap_or(event.metadata().target());
+        if let Some(message) = protocol_error(target, &fields.message) {
+            let _ = DISPLAY_ERROR.set(message.to_string());
+        }
+    }
+}
+
+#[derive(Default)]
+struct DisplayErrorFields {
+    message: String,
+    log_target: Option<String>,
+}
+
+impl tracing::field::Visit for DisplayErrorFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "message" => self.message = value.to_string(),
+            "log.target" => self.log_target = Some(value.to_string()),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.message = format!("{value:?}"),
+            "log.target" => self.log_target = Some(format!("{value:?}")),
+            _ => {}
+        }
+    }
+}
+
+/// `message` when it is Wayland reporting a protocol error.
+fn protocol_error<'a>(target: &str, message: &'a str) -> Option<&'a str> {
+    (target.starts_with("wayland_") && message.starts_with("Protocol error")).then_some(message)
+}
+
+/// Records, as a crash, a quit that a Wayland protocol error brought about;
+/// call when the app quits, before [`mark_quitting`].
+pub fn record_lost_display() {
+    if let Some(error) = DISPLAY_ERROR.get() {
+        let report = lost_display_report(error);
+        tracing::error!("{report}");
+        if let Err(err) = record(&store::data_dir(), &report, true) {
+            eprintln!("could not write crash log: {err}");
+        }
+    }
+}
+
+fn lost_display_report(error: &str) -> String {
+    native_report(
+        &format!("lost the Wayland connection ({error})"),
+        &Backtrace::force_capture().to_string(),
+    )
+}
+
 /// Records native crashes and exits that skipped quitting; call once at
 /// startup, after [`install`].
 pub fn install_native() {
@@ -394,6 +467,45 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_a_lost_display() {
+        assert_eq!(
+            protocol_error(
+                "wayland_backend::sys::client_impl",
+                "Protocol error 0 on object wp_viewport@120"
+            ),
+            Some("Protocol error 0 on object wp_viewport@120")
+        );
+        assert_eq!(protocol_error("girard", "Protocol error 0"), None);
+        assert_eq!(protocol_error("wayland_backend", "Connection reset"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let report = lost_display_report("Protocol error 0 on object wp_viewport@120");
+        record(dir.path(), &report, true).unwrap();
+        let log = std::fs::read_to_string(dir.path().join("crash.log")).unwrap();
+        assert!(
+            log.contains(
+                "lost the Wayland connection (Protocol error 0 on object wp_viewport@120)"
+            ),
+            "{log}"
+        );
+        assert!(dir.path().join("crash-pending").exists());
+    }
+
+    #[test]
+    fn display_errors_layer_remembers_the_first_protocol_error() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let subscriber = tracing_subscriber::registry().with(DisplayErrors);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!(target: "girard", "Protocol error 9");
+            tracing::error!(target: "wayland_backend::sys::client_impl", "Protocol error 0 on object wp_viewport@120");
+            tracing::error!(target: "wayland_backend::sys::client_impl", "Protocol error 1 on object x@1");
+        });
+        assert_eq!(
+            DISPLAY_ERROR.get().map(String::as_str),
+            Some("Protocol error 0 on object wp_viewport@120")
+        );
+    }
 
     #[test]
     fn records_report_and_marker() {
