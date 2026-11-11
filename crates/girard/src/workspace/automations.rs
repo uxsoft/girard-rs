@@ -28,13 +28,13 @@ impl Workspace {
 
     /// Whether `session` is still busy with a run or waits for the user, so
     /// another run can't start.
-    fn automation_busy(session: &Entity<Session>, cx: &App) -> bool {
+    pub(super) fn automation_busy(session: &Entity<Session>, cx: &App) -> bool {
         let s = session.read(cx);
         s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty()
     }
 
     /// Starts a run of `automation` in a fresh harness conversation.
-    fn start_automation_run(
+    pub(super) fn start_automation_run(
         &self,
         session: &Entity<Session>,
         automation: &Automation,
@@ -267,7 +267,7 @@ impl Workspace {
     }
 
     /// Where an automation runs: its project's folder, or one of its own.
-    fn automation_location(
+    pub(super) fn automation_location(
         &self,
         id: &str,
         project_id: Option<&str>,

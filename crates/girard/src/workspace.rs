@@ -208,6 +208,16 @@ pub struct Workspace {
     automations: Entity<crate::automations::AutomationStore>,
     /// Failed starts of due runs, by automation id.
     automation_retries: HashMap<String, automations::AutomationRetry>,
+    /// Home's brief and the user's to-do list.
+    home: Entity<crate::home::HomeStore>,
+    home_setup: home_setup::HomeSetup,
+    _home_setup_task: Option<Task<()>>,
+    /// Home's new to-do field, and the to-do being edited in place.
+    home_todo_input: Option<Entity<InputState>>,
+    home_todo_edit: Option<(String, Entity<InputState>)>,
+    _home_subscriptions: Vec<Subscription>,
+    /// Moves Home's now line every minute.
+    _home_clock: Option<Task<()>>,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     /// The placeholder last given to the composer.
@@ -264,6 +274,7 @@ impl Workspace {
         let mcp = cx.new(McpHub::new);
         let wakeup_store = cx.new(crate::wakeups::WakeupStore::new);
         let automation_store = cx.new(crate::automations::AutomationStore::new);
+        let home_store = cx.new(crate::home::HomeStore::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
@@ -577,6 +588,13 @@ impl Workspace {
             wakeup_retries: HashMap::new(),
             automations: automation_store,
             automation_retries: HashMap::new(),
+            home: home_store,
+            home_setup: home_setup::HomeSetup::default(),
+            _home_setup_task: None,
+            home_todo_input: None,
+            home_todo_edit: None,
+            _home_subscriptions: Vec::new(),
+            _home_clock: None,
             pending_mcp: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
@@ -1061,6 +1079,8 @@ mod composer;
 mod flags;
 #[cfg(all(test, target_os = "linux"))]
 mod harness_live;
+mod home_setup;
+mod home_view;
 mod launch_dev;
 mod main_view;
 #[cfg(all(test, target_os = "linux"))]

@@ -66,12 +66,18 @@ impl Workspace {
             .settings
             .active_board
             .clone()
-            .filter(|id| self.project(id).is_some());
+            .filter(|id| self.project(id).is_some() && !self.settings.home.open);
         // The boards' meter samples only while one shows.
         self.resource_meter
             .update(cx, |meter, cx| meter.show(board.as_deref(), cx));
         if let Some(id) = board {
             return self.render_board(&id, cx);
+        }
+        // Home stands in for the empty state once it is set up.
+        if self.settings.home.open
+            || (self.active.is_none() && self.settings.home.automation_id.is_some())
+        {
+            return self.render_home(window, cx);
         }
         let theme = cx.theme().clone();
         let Some(session) = self.active.clone() else {

@@ -293,7 +293,7 @@ fn browser(page: &str) {
 #[tokio::test]
 async fn signs_in_with_pkce_and_a_loopback_redirect() {
     let (url, mock) = mock_auth_server().await;
-    let grant = sign_in(&format!("{url}/mcp"), "Girard", browser)
+    let grant = sign_in(&format!("{url}/mcp"), "Girard", None, browser)
         .await
         .unwrap();
     assert_eq!(grant.client_id, "girard-client");
@@ -318,9 +318,48 @@ async fn signs_in_with_pkce_and_a_loopback_redirect() {
 }
 
 #[tokio::test]
+async fn signs_in_as_a_preset_client_on_its_port() {
+    let (url, mock) = mock_auth_server().await;
+    // A port free a moment ago may be taken by another test; try another.
+    let (port, grant) = 'tries: {
+        for _ in 0..5 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let preset = PresetClient {
+                client_id: "entra-public".into(),
+                redirect_port: Some(port),
+            };
+            match sign_in(&format!("{url}/mcp"), "Girard", Some(&preset), browser).await {
+                Ok(grant) => break 'tries (port, grant),
+                Err(e) if format!("{e:#}").contains("Couldn't listen") => continue,
+                Err(e) => panic!("{e:#}"),
+            }
+        }
+        panic!("no free port for the redirect");
+    };
+    assert_eq!(grant.client_id, "entra-public");
+    assert_eq!(grant.client_secret, None);
+    assert_eq!(grant.access_token, "a1");
+
+    let seen = mock.seen.lock().unwrap();
+    assert!(
+        seen.registration.is_null(),
+        "a preset client isn't registered"
+    );
+    assert_eq!(seen.authorize["client_id"], "entra-public");
+    let redirect = format!("http://localhost:{port}/");
+    assert_eq!(seen.authorize["redirect_uri"], redirect);
+    assert_eq!(seen.tokens[0]["redirect_uri"], redirect);
+    assert_eq!(seen.tokens[0]["client_id"], "entra-public");
+}
+
+#[tokio::test]
 async fn names_the_client_name_a_server_refused() {
     let (url, _) = mock_auth_server().await;
-    let err = sign_in(&format!("{url}/mcp"), "Unlisted", |_: &str| {
+    let err = sign_in(&format!("{url}/mcp"), "Unlisted", None, |_: &str| {
         panic!("no sign-in page after a refused registration")
     })
     .await
@@ -349,7 +388,7 @@ fn registers_as_a_listed_app_with_figma() {
 #[tokio::test]
 async fn ignores_a_redirect_with_the_wrong_state() {
     let (url, _) = mock_auth_server().await;
-    let grant = sign_in(&format!("{url}/mcp"), "Girard", |page: &str| {
+    let grant = sign_in(&format!("{url}/mcp"), "Girard", None, |page: &str| {
         let page = page.to_string();
         tokio::spawn(async move {
             let q: HashMap<String, String> = Url::parse(&page)

@@ -294,7 +294,15 @@ impl Workspace {
         // A harness without a question tool of its own gets Girard's.
         let ask_user = !crate::harnesses::get(r.setup.harness).asks_questions();
         if let Some(peers) = &self.peers {
-            peers.set_session_tools(&r.id, agent_tools.cloned(), has_project, ask_user);
+            let home_brief =
+                r.automation_id.is_some() && r.automation_id == self.settings.home.automation_id;
+            peers.set_session_tools(
+                &r.id,
+                agent_tools.cloned(),
+                has_project,
+                ask_user,
+                home_brief,
+            );
         }
         // Every session but a reviewer gets Girard's tools; one without a
         // project only those that don't need one. A reviewer only reads the
