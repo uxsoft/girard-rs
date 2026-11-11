@@ -23,6 +23,42 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
+/// An error response to one of our requests. It shows as its message; the
+/// `data` is there for callers that tell errors apart (find it in the
+/// error's [`chain`](anyhow::Error::chain)).
+#[derive(Debug, Clone)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+    pub data: Value,
+}
+
+impl RpcError {
+    fn of(err: &Value) -> Self {
+        Self {
+            code: err["code"].as_i64().unwrap_or_default(),
+            message: err["message"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| err.to_string()),
+            data: err.get("data").cloned().unwrap_or(Value::Null),
+        }
+    }
+
+    /// The `RpcError` behind `e`, if a request failed with one.
+    pub fn find(e: &anyhow::Error) -> Option<&Self> {
+        e.chain().find_map(|c| c.downcast_ref::<Self>())
+    }
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RpcError {}
+
 /// A message the agent sent us unprompted.
 #[derive(Debug, Clone)]
 pub enum Incoming {
@@ -179,13 +215,7 @@ impl RpcClient {
                             continue;
                         };
                         let result = match msg.get("error").filter(|e| !e.is_null()) {
-                            Some(err) => Err(anyhow!(
-                                "{}",
-                                err["message"]
-                                    .as_str()
-                                    .map(str::to_string)
-                                    .unwrap_or_else(|| err.to_string())
-                            )),
+                            Some(err) => Err(anyhow::Error::new(RpcError::of(err))),
                             None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                         };
                         let _ = tx.send(result);
