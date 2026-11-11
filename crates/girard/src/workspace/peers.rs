@@ -103,6 +103,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         match call {
+            ToolCall::PublishHomeBrief(brief) => {
+                let automation = caller_session.read(cx).record.automation_id.clone();
+                if automation.is_none() || automation != self.settings.home.automation_id {
+                    return Err("Only the Home brief automation publishes to Home.".into());
+                }
+                let events = brief.events.len();
+                let needs_you = brief.needs_you.len();
+                self.home
+                    .update(cx, |home, cx| home.publish(brief, cx))
+                    .map_err(|e| format!("Couldn't save the brief: {e:#}"))?;
+                Ok(json!({ "published": true, "events": events, "needs_you": needs_you }))
+            }
             ToolCall::ScheduleWakeup { .. }
             | ToolCall::ListWakeups
             | ToolCall::CancelWakeup { .. } => self.wakeup_call(caller_session, call, cx),

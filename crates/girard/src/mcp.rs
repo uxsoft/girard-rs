@@ -52,6 +52,10 @@ pub struct McpServerConfig {
     /// for [`mcp_oauth::default_client_name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client_name: Option<String>,
+    /// The client Girard signs in as when the server can't register one
+    /// itself; `None` registers one (HTTP with OAuth only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client: Option<mcp_oauth::PresetClient>,
     /// The user trusts it: harnesses run its tools without asking. Only the
     /// user sets this, from a permission card or Settings.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -93,6 +97,7 @@ pub struct McpDraft {
     pub values: Vec<(String, Option<String>)>,
     pub oauth: bool,
     pub oauth_client_name: Option<String>,
+    pub oauth_client: Option<mcp_oauth::PresetClient>,
 }
 
 /// A server left out of a session.
@@ -329,10 +334,14 @@ impl McpHub {
             .oauth_client_name
             .clone()
             .unwrap_or_else(|| mcp_oauth::default_client_name(&server.url));
+        let preset = server.oauth_client.clone();
         cx.spawn(async move |this, cx| {
             let url = server.url.clone();
             let grant = runtime::on_tokio_cancellable(async move {
-                mcp_oauth::sign_in(&url, &client_name, |page| crate::launch::open_url(page)).await
+                mcp_oauth::sign_in(&url, &client_name, preset.as_ref(), |page| {
+                    crate::launch::open_url(page)
+                })
+                .await
             })
             .await?;
             let (saved, keychain) = (grant.clone(), service.clone());
@@ -606,6 +615,9 @@ isn't running.",
                 .oauth_client_name
                 .map(|name| name.trim().to_string())
                 .filter(|name| oauth && !name.is_empty()),
+            oauth_client: draft
+                .oauth_client
+                .filter(|c| oauth && !c.client_id.trim().is_empty()),
             trusted: self.server(&id).is_some_and(|s| s.trusted),
         };
         // A sign-in only holds for the URL it was made at.
@@ -832,6 +844,7 @@ mod tests {
             value_names: Vec::new(),
             oauth: false,
             oauth_client_name: None,
+            oauth_client: None,
             trusted: false,
         }
     }
@@ -884,6 +897,7 @@ mod tests {
                 values: Vec::new(),
                 oauth: false,
                 oauth_client_name: None,
+                oauth_client: None,
             };
             drop(hub.save(None, draft, cx));
         });

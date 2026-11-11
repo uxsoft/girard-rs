@@ -7462,3 +7462,140 @@ fn agents_attach_files_to_tickets() {
     };
     assert!(error.contains("outside your working directory"), "{error}");
 }
+
+/// Home before it is set up, then with a brief and to-dos, in both
+/// appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/home-ui-test"]
+fn home_ui_preview() {
+    use chrono::{Local, TimeZone as _};
+
+    use crate::{automations::Automation, home, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/home-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let today = Local::now().date_naive();
+    let at = |h: u32, m: u32| {
+        Local
+            .from_local_datetime(&today.and_hms_opt(h, m, 0).unwrap())
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339()
+    };
+    let brief = home::parse_brief(serde_json::json!({
+        "headline": "Answer Petra on the budget before the roadmap review.",
+        "events": [
+            { "id": "1", "title": "Daily standup", "start": at(9, 0), "end": at(9, 15) },
+            { "id": "2", "title": "Q4 roadmap review", "start": at(10, 30), "end": at(11, 30),
+              "people": "Petra, Martin +4", "join_url": "https://teams.microsoft.com/l/x",
+              "prep": "Skim the roadmap deck Martin shared yesterday." },
+            { "id": "3", "title": "Lunch", "start": at(12, 0), "end": at(13, 0) },
+            { "id": "4", "title": "1:1 with Lucie", "start": at(14, 0), "end": at(14, 30),
+              "location": "Room 4.02" },
+            { "id": "5", "title": "Contoso security review", "start": at(15, 30), "end": at(16, 30),
+              "cancelled": true },
+            { "id": "6", "title": "Focus time", "start": at(17, 0), "end": at(18, 0) },
+        ],
+        "needs_you": [
+            { "id": "m1", "source": "email", "title": "Approve the Q4 budget split",
+              "from": "Petra Novák", "due": "before 10:30",
+              "quote": "Can you confirm the 60/40 split so I can present it at the review?",
+              "link": "https://outlook.office.com/mail/m1" },
+            { "id": "m2", "source": "teams", "title": "Review the release notes",
+              "from": "Martin Král", "link": "https://teams.microsoft.com/l/m2" },
+            { "id": "m3", "source": "email", "title": "Return the signed DPA",
+              "from": "Contoso Legal", "due": "Friday" },
+        ],
+        "watch": [
+            { "text": "The nightly build has failed since Monday; nobody owns it.", "source": "teams" },
+            { "text": "Fabrikam's invoice 2026-114 is 9 days overdue.", "source": "email" },
+        ],
+        "skipped": 14,
+    }))
+    .unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1440.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    w.active = None;
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    w.settings.home = home::HomeSettings::default();
+                    w.open_home(cx);
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shot(&mut cx, "home-setup");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let now = chrono::Utc::now();
+                let mut automation = Automation {
+                    id: format!("home-{appearance}"),
+                    name: "Home brief".into(),
+                    schedule: home::SCHEDULE.into(),
+                    instructions: home::INSTRUCTIONS.into(),
+                    project_id: None,
+                    session_id: "none".into(),
+                    enabled: true,
+                    created_at: now,
+                    last_run_at: None,
+                    next_run_at: None,
+                };
+                automation.reschedule(now);
+                w.settings.home.automation_id = Some(automation.id.clone());
+                w.automations
+                    .update(cx, |a, cx| a.add(automation, cx))
+                    .unwrap();
+                w.home.update(cx, |h, cx| {
+                    h.publish(brief.clone(), cx).unwrap();
+                    for text in [
+                        "Draft the Girard home page plan",
+                        "Call the accountant about VAT",
+                    ] {
+                        h.add(text, None, cx).unwrap();
+                    }
+                    let source = home::TodoSource {
+                        item_id: "m1".into(),
+                        link: None,
+                    };
+                    h.add("Approve the Q4 budget split", Some(source), cx)
+                        .unwrap();
+                    h.add("Book flights to Lisbon", None, cx).unwrap();
+                    let done = h.todos().last().unwrap().id.clone();
+                    h.toggle(&done, cx).unwrap();
+                });
+                cx.notify();
+            })
+        });
+        shot(&mut cx, "home-brief");
+    }
+}

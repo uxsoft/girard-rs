@@ -568,6 +568,9 @@ pub struct Settings {
     /// Command palette targets, most recent first (`palette::Target::key`).
     #[serde(default)]
     pub recent_targets: Vec<String>,
+    /// Whether Home is open, and the automation that writes its brief.
+    #[serde(default)]
+    pub home: crate::home::HomeSettings,
 }
 
 #[cfg(test)]
