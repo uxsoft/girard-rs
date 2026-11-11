@@ -145,22 +145,26 @@ pub fn session_allows(scope: &SessionScope, tool: &str) -> bool {
         scope.allowed.as_ref(),
         !scope.no_project,
         scope.ask_user,
+        scope.home_brief,
         tool,
-    ) && (scope.home_brief || !home_only(tool))
+    )
 }
 
 /// [`session_allows`] for the parts of a [`SessionScope`]: an agent's
-/// `allowed` list, whether the session has a project, and whether its
-/// harness lacks a question tool of its own (`ask_user`).
+/// `allowed` list, whether the session has a project, whether its harness
+/// lacks a question tool of its own (`ask_user`), and whether it is the
+/// Home brief automation's (`home_brief`).
 pub fn allows(
     allowed: Option<&BTreeSet<String>>,
     has_project: bool,
     ask_user: bool,
+    home_brief: bool,
     tool: &str,
 ) -> bool {
     agent_allows(allowed, tool)
         && (has_project || !needs_project(tool))
         && (ask_user || !without_native_questions(tool))
+        && (home_brief || !home_only(tool))
 }
 
 /// Whether sessions get the browser tools: the group is on and Node.js's

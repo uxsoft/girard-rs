@@ -559,6 +559,15 @@ pub async fn sign_in(
             0 => "Couldn't listen for the sign-in redirect".to_string(),
             port => format!("Couldn't listen for the sign-in redirect on port {port}; is another sign-in using it?"),
         })?;
+    // A `localhost` redirect may reach the IPv6 loopback first, and not
+    // every browser falls back, so a preset client listens on both; one
+    // without IPv6 makes do with the IPv4 one.
+    let ipv6 = match preset {
+        Some(_) => tokio::net::TcpListener::bind(("::1", listener.local_addr()?.port()))
+            .await
+            .ok(),
+        None => None,
+    };
     let (redirect_uri, registration) = match preset {
         // Entra matches a public client's loopback redirect by host and
         // path, so it is the bare `localhost` root its clients register.
@@ -595,6 +604,12 @@ pub async fn sign_in(
             state,
             done: Mutex::new(Some(done)),
         }));
+    let server_v6 = ipv6.map(|listener| {
+        let app = app.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        }))
+    });
     let server = AbortOnDrop(tokio::spawn(async move {
         axum::serve(listener, app).await.ok();
     }));
@@ -611,7 +626,7 @@ pub async fn sign_in(
         .map_err(|why| anyhow!("Signing in didn't work: {why}"))?;
     // Lets the browser get its page before the listener goes.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    drop(server);
+    drop((server, server_v6));
     let mut params = vec![
         ("grant_type", "authorization_code".to_string()),
         ("code", code),

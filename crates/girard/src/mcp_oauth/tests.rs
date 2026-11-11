@@ -357,6 +357,44 @@ async fn signs_in_as_a_preset_client_on_its_port() {
 }
 
 #[tokio::test]
+async fn a_preset_client_hears_the_redirect_on_the_ipv6_loopback() {
+    // `localhost` may resolve to ::1 first; nothing to check without IPv6.
+    let Ok(probe) = std::net::TcpListener::bind(("::1", 0)) else {
+        return;
+    };
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let (url, _) = mock_auth_server().await;
+    let preset = PresetClient {
+        client_id: "entra-public".into(),
+        redirect_port: Some(port),
+    };
+    let v6_browser = |page: &str| {
+        let page = page.to_string();
+        tokio::spawn(async move {
+            let q: HashMap<String, String> = Url::parse(&page)
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect();
+            // The authorize call records the challenge; the redirect it
+            // answers with is followed on the IPv6 loopback only.
+            let no_redirects = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            no_redirects.get(&page).send().await.unwrap();
+            let target = format!("http://[::1]:{port}/?code=the-code&state={}", q["state"]);
+            assert!(reqwest::get(target).await.unwrap().status().is_success());
+        });
+    };
+    let grant = sign_in(&format!("{url}/mcp"), "Girard", Some(&preset), v6_browser)
+        .await
+        .unwrap();
+    assert_eq!(grant.access_token, "a1");
+}
+
+#[tokio::test]
 async fn names_the_client_name_a_server_refused() {
     let (url, _) = mock_auth_server().await;
     let err = sign_in(&format!("{url}/mcp"), "Unlisted", None, |_: &str| {

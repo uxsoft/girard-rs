@@ -214,8 +214,8 @@ pub struct Workspace {
     _home_setup_task: Option<Task<()>>,
     /// Home's new to-do field, and the to-do being edited in place.
     home_todo_input: Option<Entity<InputState>>,
-    home_todo_edit: Option<(String, Entity<InputState>)>,
-    _home_subscriptions: Vec<Subscription>,
+    home_todo_edit: Option<home_view::TodoEdit>,
+    _home_todo_input_subscription: Option<Subscription>,
     /// Moves Home's now line every minute.
     _home_clock: Option<Task<()>>,
     /// Agents' MCP requests waiting for the user, by request id.
@@ -593,7 +593,7 @@ impl Workspace {
             _home_setup_task: None,
             home_todo_input: None,
             home_todo_edit: None,
-            _home_subscriptions: Vec::new(),
+            _home_todo_input_subscription: None,
             _home_clock: None,
             pending_mcp: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),

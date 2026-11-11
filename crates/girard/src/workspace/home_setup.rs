@@ -1,11 +1,11 @@
 //! Sets Home up: the Work IQ MCP server, the Home brief agent and the
 //! automation that runs it, then signs in to Work IQ and runs it once.
 
-use chrono::Utc;
-
+use super::automations::RunNow;
 use super::*;
 use crate::{
     agents::{self, AgentConfig},
+    automation_dialog::AutomationForm,
     automations::Automation,
     home,
     mcp::{McpDraft, McpKind},
@@ -141,10 +141,10 @@ impl Workspace {
             };
             this.update(cx, |this, cx| {
                 this.home_setup = match signed {
-                    Ok(()) => {
-                        this.refresh_home(cx);
-                        HomeSetup::Idle
-                    }
+                    Ok(()) => match this.refresh_home(cx) {
+                        Ok(()) => HomeSetup::Idle,
+                        Err(error) => HomeSetup::Failed(error),
+                    },
                     Err(e) => {
                         let error = format!("{e:#}");
                         if needs_consent(&error) {
@@ -160,13 +160,21 @@ impl Workspace {
         }));
     }
 
-    /// The Home brief agent's id, creating the agent when it's missing.
-    fn ensure_home_agent(&self, cx: &mut Context<Self>) -> Result<String, String> {
-        if let Some(agent) = agents::load()
-            .into_iter()
-            .find(|a| a.id == home::AGENT_SLUG)
-        {
-            return Ok(agent.id);
+    /// The Home brief agent, by the id Home keeps; creates it when it's
+    /// missing or can't be read. An agent of the user's that happens to be
+    /// called "Home brief" is never taken for it.
+    fn ensure_home_agent(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(String, AgentConfig), String> {
+        let kept = self.settings.home.agent_id.as_deref().and_then(|id| {
+            agents::load()
+                .into_iter()
+                .find(|a| a.id == id)
+                .and_then(|a| Some((a.id, a.config.ok()?)))
+        });
+        if let Some(agent) = kept {
+            return Ok(agent);
         }
         let harness = HarnessKind::ClaudeCode;
         let choice = self
@@ -178,20 +186,34 @@ impl Workspace {
                 self.settings.last_model.as_deref(),
             )
             .ok_or("Connect a provider for Claude Code in Settings first.")?;
-        let config = AgentConfig {
-            name: "Home brief".into(),
+        let config = |name: String| AgentConfig {
+            name,
             harness,
-            provider: choice.provider_id,
-            model: choice.model.id,
+            provider: choice.provider_id.clone(),
+            model: choice.model.id.clone(),
             effort: Some("medium".into()),
             girard_tools: Some(["publish_home_brief".to_string()].into()),
             mcp_servers: Some([home::WORKIQ_ID.to_string()].into()),
             skills: Some(Default::default()),
             sandbox: None,
         };
-        let id = agents::create(config, None).map_err(|e| format!("{e:#}"))?;
+        let names = std::iter::once("Home brief".to_string())
+            .chain((2..=9).map(|n| format!("Home brief {n}")));
+        let taken = |name: &str| {
+            agents::load()
+                .iter()
+                .any(|a| a.name().to_lowercase() == name.to_lowercase())
+        };
+        let name = names
+            .into_iter()
+            .find(|name| !taken(name))
+            .ok_or("Rename one of your \"Home brief\" agents first.")?;
+        let config = config(name);
+        let id = agents::create(config.clone(), None).map_err(|e| format!("{e:#}"))?;
         agents::hub(cx).update(cx, |h, cx| h.reload(cx));
-        Ok(id)
+        self.settings.home.agent_id = Some(id.clone());
+        self.save_settings();
+        Ok((id, config))
     }
 
     /// Creates the brief's automation and its chat when there is none.
@@ -203,69 +225,47 @@ impl Workspace {
         if self.home_automation(cx).is_some() {
             return Ok(());
         }
-        let agent_id = self.ensure_home_agent(cx)?;
-        let agent = agents::load()
-            .into_iter()
-            .find(|a| a.id == agent_id)
-            .and_then(|a| a.config.ok())
-            .ok_or("The Home brief agent can't be read.")?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let (cwd, _) = self.automation_location(&id, None)?;
-        let name = "Home brief".to_string();
-        let folder = ProjectRecord::new(name.clone(), cwd);
-        let mut record = SessionRecord::new(&folder, self.defaults(cx));
-        agents::apply(&agent_id, &agent, &mut record.setup);
-        record.automation_id = Some(id.clone());
-        record.title = name.clone();
-        let now = Utc::now();
-        let mut automation = Automation {
-            id: id.clone(),
-            name,
+        let (agent_id, agent) = self.ensure_home_agent(cx)?;
+        let form = AutomationForm {
+            name: "Home brief".into(),
             schedule: home::SCHEDULE.into(),
             instructions: home::INSTRUCTIONS.into(),
             project_id: None,
-            session_id: record.id.clone(),
             enabled: true,
-            created_at: now,
-            last_run_at: None,
-            next_run_at: None,
         };
-        automation.reschedule(now);
-        store::save_session(&record).map_err(|e| format!("Cannot save the chat: {e:#}"))?;
-        if let Err(e) = self.automations.update(cx, |a, cx| a.add(automation, cx)) {
-            store::delete_session(&record.id).ok();
-            return Err(format!("Cannot save the automation: {e:#}"));
-        }
-        let session = cx.new(|cx| Session::new(record, cx));
-        self._subscriptions
-            .extend(Self::watch_session(&session, window, cx));
-        self.sessions.insert(0, session);
+        let (id, _) = self.add_automation(form, Some((&agent_id, &agent)), window, cx)?;
         self.settings.home.automation_id = Some(id);
         self.save_settings();
         Ok(())
     }
 
-    /// Runs the brief now, unless a run is going.
-    pub(super) fn refresh_home(&mut self, cx: &mut Context<Self>) {
-        let Some(automation) = self.home_automation(cx) else {
-            return;
+    /// Runs the brief now; a run already going counts as done.
+    pub(super) fn refresh_home(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(id) = self.settings.home.automation_id.clone() else {
+            return Ok(());
         };
-        let Some(session) = self.automation_session(&automation.id, cx) else {
-            return;
+        let result = match self.start_run_now(&id, cx) {
+            Ok(_) | Err(RunNow::Busy(_)) => Ok(()),
+            Err(RunNow::Missing) => {
+                Err("The Home brief automation was deleted. Set Home up again.".into())
+            }
+            Err(RunNow::NotLoaded) => Err("The Home brief's chat isn't loaded.".into()),
+            Err(RunNow::Failed(error)) => Err(format!("Couldn't run the brief: {error}")),
         };
-        if Self::automation_busy(&session, cx) {
-            return;
-        }
-        let now = Utc::now();
-        match self.start_automation_run(&session, &automation, None, now, cx) {
+        cx.notify();
+        result
+    }
+
+    /// Refresh, from Home's button: shows why a run couldn't start, and
+    /// clears an earlier failure once one does.
+    pub(super) fn refresh_home_now(&mut self, cx: &mut Context<Self>) {
+        match self.refresh_home(cx) {
             Ok(()) => {
-                let mut ran = automation;
-                ran.last_run_at = Some(now);
-                self.automations.update(cx, |a, cx| a.update(ran, cx)).ok();
+                if matches!(self.home_setup, HomeSetup::Failed(_)) {
+                    self.home_setup = HomeSetup::Idle;
+                }
             }
-            Err(error) => {
-                self.home_setup = HomeSetup::Failed(format!("Couldn't run the brief: {error}"))
-            }
+            Err(error) => self.home_setup = HomeSetup::Failed(error),
         }
         cx.notify();
     }

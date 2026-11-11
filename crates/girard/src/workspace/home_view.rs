@@ -9,6 +9,14 @@ use super::*;
 use crate::home::{self, Event, NeedsYou, SavedBrief, Todo, TodoSource};
 
 const CALENDAR_WIDTH: f32 = 380.;
+
+/// A to-do being edited in place; dropping it ends the edit's
+/// subscription and input.
+pub(super) struct TodoEdit {
+    id: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
 const TODO_WIDTH: f32 = 300.;
 const CARD_RADIUS: f32 = 11.;
 /// The time column of the calendar spine.
@@ -32,8 +40,17 @@ fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
+/// The brief's events that are today's: those starting today, and any
+/// still going since earlier. An older brief's are not.
+fn todays_events(events: &[Event], now: DateTime<Utc>) -> Vec<&Event> {
+    events
+        .iter()
+        .filter(|e| home::is_today(e.start, now) || (e.start <= now && e.end > now))
+        .collect()
+}
+
 /// The event that comes next: the first one not over yet and not cancelled.
-fn next_event(events: &[Event], now: DateTime<Utc>) -> Option<usize> {
+fn next_event(events: &[&Event], now: DateTime<Utc>) -> Option<usize> {
     events
         .iter()
         .position(|e| !e.cancelled && !e.all_day && e.end > now)
@@ -75,8 +92,8 @@ impl Workspace {
         let brand = design::brand(cx);
         let now = Utc::now();
         let next = self.home.read(cx).brief().and_then(|saved| {
-            let events = &saved.brief.events;
-            next_event(events, now)
+            let events = todays_events(&saved.brief.events, now);
+            next_event(&events, now)
                 .filter(|&ix| home::is_today(events[ix].start, now))
                 .map(|ix| format!("Next {}", clock(events[ix].start)))
         });
@@ -127,20 +144,19 @@ impl Workspace {
             return;
         }
         let input = crate::form::input("Write a to-do and press Enter", "", false, window, cx);
-        self._home_subscriptions.push(cx.subscribe_in(
-            &input,
-            window,
-            |this, input, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    let text = input.read(cx).value().to_string();
-                    if let Err(e) = this.home.update(cx, |h, cx| h.add(&text, None, cx)) {
-                        window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
-                        return;
+        self._home_todo_input_subscription =
+            Some(
+                cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        let text = input.read(cx).value().to_string();
+                        if let Err(e) = this.home.update(cx, |h, cx| h.add(&text, None, cx)) {
+                            window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+                            return;
+                        }
+                        input.update(cx, |i, cx| i.set_value("", window, cx));
                     }
-                    input.update(cx, |i, cx| i.set_value("", window, cx));
-                }
-            },
-        ));
+                }),
+            );
         self.home_todo_input = Some(input);
         self._home_clock = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -161,30 +177,35 @@ impl Workspace {
         }));
     }
 
-    /// Edits to-do `id` in place.
+    /// Edits to-do `todo` in place, saving the one being edited first.
     fn edit_todo(&mut self, todo: &Todo, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_todo_edit(window, cx);
         let input = crate::form::input("To-do", todo.text.clone(), false, window, cx);
         let id = todo.id.clone();
-        let subscription =
-            cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    let text = input.read(cx).value().to_string();
-                    if this
-                        .home_todo_edit
-                        .as_ref()
-                        .is_some_and(|(editing, _)| *editing == id)
-                    {
-                        this.home_todo_edit = None;
-                        if let Err(e) = this.home.update(cx, |h, cx| h.edit(&id, &text, cx)) {
-                            window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
-                        }
-                        cx.notify();
-                    }
-                }
-            });
+        let subscription = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+            let editing = this.home_todo_edit.as_ref().is_some_and(|e| e.id == id);
+            if editing && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_todo_edit(window, cx);
+            }
+        });
         input.update(cx, |i, cx| i.focus(window, cx));
-        self._home_subscriptions.push(subscription);
-        self.home_todo_edit = Some((todo.id.clone(), input));
+        self.home_todo_edit = Some(TodoEdit {
+            id: todo.id.clone(),
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Saves the to-do being edited in place, if one is, and ends the edit.
+    fn finish_todo_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.home_todo_edit.take() else {
+            return;
+        };
+        let text = edit.input.read(cx).value().to_string();
+        if let Err(e) = self.home.update(cx, |h, cx| h.edit(&edit.id, &text, cx)) {
+            window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+        }
         cx.notify();
     }
 
@@ -243,7 +264,7 @@ impl Workspace {
                         .xsmall()
                         .ghost()
                         .disabled(running)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_home(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_home_now(cx))),
                 )
             });
         let body = if set_up.is_none() {
@@ -451,10 +472,8 @@ an admin to approve Work IQ first.",
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let brand = design::brand(cx);
-        let events: Vec<&Event> = brief
-            .map(|b| b.brief.events.iter().collect())
-            .unwrap_or_default();
-        let next = brief.and_then(|b| next_event(&b.brief.events, now));
+        let events = brief.map_or_else(Vec::new, |b| todays_events(&b.brief.events, now));
+        let next = next_event(&events, now);
         let mut column = v_flex()
             .id("home-calendar")
             .w(px(CALENDAR_WIDTH))
@@ -471,6 +490,9 @@ an admin to approve Work IQ first.",
                 match (brief, running) {
                     (None, true) => "Reading your calendar…",
                     (None, false) => "No brief yet. Refresh to write one.",
+                    (Some(b), _) if !home::is_today(b.published_at, now) => {
+                        "Today's calendar comes with the next brief."
+                    }
                     (Some(_), _) => "Nothing on your calendar today.",
                 },
                 theme,
@@ -530,7 +552,7 @@ an admin to approve Work IQ first.",
                     .child(event_card(event, false, None, theme, brand)),
             );
         }
-        let mut now_drawn = !home::is_today(now, now);
+        let mut now_drawn = false;
         for (ix, event) in timed {
             if !now_drawn && event.start > now {
                 now_drawn = true;
@@ -849,8 +871,8 @@ an admin to approve Work IQ first.",
         let editing = self
             .home_todo_edit
             .as_ref()
-            .filter(|(editing, _)| *editing == id)
-            .map(|(_, input)| input.clone());
+            .filter(|edit| edit.id == id)
+            .map(|edit| edit.input.clone());
         let text: AnyElement = match editing {
             Some(input) => div()
                 .flex_1()
@@ -1077,7 +1099,7 @@ fn event_card(
 mod tests {
     use chrono::{DateTime, Duration, Utc};
 
-    use super::{ago, next_event, starts_in};
+    use super::{ago, next_event, starts_in, todays_events};
     use crate::home::Event;
 
     fn event(start: DateTime<Utc>, minutes: i64) -> Event {
@@ -1098,19 +1120,37 @@ mod tests {
     #[test]
     fn finds_the_next_event_and_when_it_starts() {
         let now = Utc::now();
-        let mut events = vec![
+        let mut events = [
             event(now - Duration::hours(2), 15),
             event(now + Duration::minutes(5), 30),
             event(now + Duration::minutes(22), 60),
         ];
         events[1].cancelled = true;
-        assert_eq!(next_event(&events, now), Some(2));
+        let refs: Vec<_> = events.iter().collect();
+        assert_eq!(next_event(&refs, now), Some(2));
         assert_eq!(starts_in(&events[2], now).as_deref(), Some("in 22 min"));
         assert_eq!(
             starts_in(&event(now - Duration::minutes(3), 30), now).as_deref(),
             Some("now")
         );
         assert_eq!(starts_in(&event(now + Duration::hours(5), 30), now), None);
+    }
+
+    #[test]
+    fn keeps_only_todays_events() {
+        let now = Utc::now();
+        let events = vec![
+            event(now - Duration::days(3), 30),
+            event(now - Duration::days(1), 3 * 24 * 60),
+            event(now + Duration::minutes(5), 30),
+        ];
+        let today: Vec<_> = todays_events(&events, now)
+            .into_iter()
+            .map(|e| e.start)
+            .collect();
+        // An event from days ago is gone; one still going stays.
+        assert!(!today.contains(&events[0].start));
+        assert!(today.contains(&events[1].start));
     }
 
     #[test]

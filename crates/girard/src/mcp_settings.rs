@@ -357,8 +357,10 @@ impl McpSettings {
         let oauth = form.kind == McpKind::Http && form.oauth;
         let client_name = text(&form.client_name);
         let client_id = text(&form.client_id);
+        // The port only counts for a preset client.
         let port = text(&form.redirect_port);
         let redirect_port = match port.as_str() {
+            _ if !oauth || client_id.is_empty() => None,
             "" => None,
             port => Some(
                 port.parse::<u16>()

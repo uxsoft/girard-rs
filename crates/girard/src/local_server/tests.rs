@@ -1094,6 +1094,56 @@ async fn agents_narrow_a_sessions_tools() {
 }
 
 #[tokio::test]
+async fn only_the_home_brief_session_publishes_to_home() {
+    let tx = echo();
+    let brief = || {
+        call(
+            1,
+            "tools/call",
+            json!({ "name": "publish_home_brief", "arguments": { "headline": "Calm day." } }),
+        )
+    };
+    let only_home = BTreeSet::from(["publish_home_brief".to_string()]);
+    let other = SessionScope {
+        allowed: Some(only_home.clone()),
+        no_project: true,
+        ask_user: false,
+        home_brief: false,
+    };
+    let refused = handle_session_rpc(brief(), "s1", &tx, &none(), &other)
+        .await
+        .unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+    assert_eq!(
+        refused["result"]["content"][0]["text"],
+        "Only the Home brief automation publishes to Home."
+    );
+    // So an agent allowed only that tool gets nothing elsewhere.
+    assert!(!super::allows(
+        Some(&only_home),
+        false,
+        false,
+        false,
+        "publish_home_brief"
+    ));
+    let home = SessionScope {
+        home_brief: true,
+        ..other
+    };
+    assert!(super::allows(
+        Some(&only_home),
+        false,
+        false,
+        true,
+        "publish_home_brief"
+    ));
+    let published = handle_session_rpc(brief(), "s1", &tx, &none(), &home)
+        .await
+        .unwrap();
+    assert!(published["result"]["isError"].is_null(), "{published}");
+}
+
+#[tokio::test]
 async fn the_server_applies_each_sessions_agent() {
     let server = LocalServer::start(echo(), none()).unwrap();
     let list = |session: &'static str| {

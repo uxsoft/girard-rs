@@ -12,8 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::store;
 
-/// The agent preset the brief runs as, in `agents/<slug>/`.
-pub const AGENT_SLUG: &str = "home-brief";
 /// The Work IQ MCP server's id in `mcp.json`.
 pub const WORKIQ_ID: &str = "workiq";
 pub const WORKIQ_URL: &str = "https://workiq.svc.cloud.microsoft/mcp";
@@ -44,6 +42,9 @@ pub struct HomeSettings {
     /// The automation that writes the brief, once Home is set up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_id: Option<String>,
+    /// The agent Home made for the brief, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 /// What the agent publishes.
@@ -291,6 +292,8 @@ fn dir() -> PathBuf {
 
 /// The brief and the to-do list, saved after each change.
 pub struct HomeStore {
+    /// Where the brief and the to-dos are saved.
+    dir: PathBuf,
     brief: Option<SavedBrief>,
     todos: store::JsonList<Todo>,
 }
@@ -307,7 +310,7 @@ impl HomeStore {
         todos
             .remove_where(|t: &Todo| t.done && t.done_at.is_some_and(|at| at < old))
             .ok();
-        Self { brief, todos }
+        Self { dir, brief, todos }
     }
 
     pub fn brief(&self) -> Option<&SavedBrief> {
@@ -320,7 +323,7 @@ impl HomeStore {
             published_at: Utc::now(),
             brief,
         };
-        store::write_json(&dir().join("brief.json"), &saved)?;
+        store::write_json(&self.dir.join("brief.json"), &saved)?;
         self.brief = Some(saved);
         cx.notify();
         Ok(())
@@ -535,8 +538,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn publishes_a_brief_that_survives_a_restart(cx: &mut TestAppContext) {
+        // Saved where it was loaded from, whatever the data directory is.
         let dir = tempfile::tempdir().unwrap();
-        let _data = store::TestDataDir::new(dir.path().to_path_buf());
         let home = cx.new(|_| HomeStore::load(dir.path().join("home")));
         let brief = parse_brief(json!({ "headline": "Calm day." })).unwrap();
         home.update(cx, |h, cx| h.publish(brief.clone(), cx))

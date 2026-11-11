@@ -13,6 +13,17 @@ use crate::{
 /// Failed starts of a run before it is given up until the next scheduled time.
 const GIVE_UP_AFTER_ATTEMPTS: u32 = 3;
 
+/// Why an automation can't run now.
+pub(super) enum RunNow {
+    /// It no longer exists.
+    Missing,
+    /// Its chat isn't loaded.
+    NotLoaded,
+    /// A run, named by the automation, is still going.
+    Busy(String),
+    Failed(String),
+}
+
 /// Failed starts of an automation's due run so far.
 #[derive(Default)]
 pub(super) struct AutomationRetry {
@@ -34,7 +45,7 @@ impl Workspace {
     }
 
     /// Starts a run of `automation` in a fresh harness conversation.
-    pub(super) fn start_automation_run(
+    fn start_automation_run(
         &self,
         session: &Entity<Session>,
         automation: &Automation,
@@ -146,33 +157,46 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(automation) = self.automations.read(cx).get(id).cloned() else {
-            return;
-        };
-        let Some(session) = self.automation_session(id, cx) else {
-            window.push_notification("This automation's chat isn't loaded.", cx);
-            return;
-        };
-        if Self::automation_busy(&session, cx) {
-            window.push_notification(
-                format!(
-                    "\"{}\" is still running. Wait for it to finish.",
-                    automation.name
-                ),
+        match self.start_run_now(id, cx) {
+            Ok(session) => self.activate(session, window, cx),
+            Err(RunNow::Missing) => {}
+            Err(RunNow::NotLoaded) => {
+                window.push_notification("This automation's chat isn't loaded.", cx)
+            }
+            Err(RunNow::Busy(name)) => window.push_notification(
+                format!("\"{name}\" is still running. Wait for it to finish."),
                 cx,
-            );
-            return;
+            ),
+            Err(RunNow::Failed(error)) => {
+                window.push_notification(format!("Couldn't run it: {error}"), cx)
+            }
+        }
+    }
+
+    /// Starts a run of automation `id` outside its schedule and notes it;
+    /// returns its chat.
+    pub(super) fn start_run_now(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Entity<Session>, RunNow> {
+        let automation = self
+            .automations
+            .read(cx)
+            .get(id)
+            .cloned()
+            .ok_or(RunNow::Missing)?;
+        let session = self.automation_session(id, cx).ok_or(RunNow::NotLoaded)?;
+        if Self::automation_busy(&session, cx) {
+            return Err(RunNow::Busy(automation.name));
         }
         let now = Utc::now();
-        match self.start_automation_run(&session, &automation, None, now, cx) {
-            Ok(()) => {
-                let mut ran = automation;
-                ran.last_run_at = Some(now);
-                self.automations.update(cx, |a, cx| a.update(ran, cx)).ok();
-                self.activate(session, window, cx);
-            }
-            Err(error) => window.push_notification(format!("Couldn't run it: {error}"), cx),
-        }
+        self.start_automation_run(&session, &automation, None, now, cx)
+            .map_err(RunNow::Failed)?;
+        let mut ran = automation;
+        ran.last_run_at = Some(now);
+        self.automations.update(cx, |a, cx| a.update(ran, cx)).ok();
+        Ok(session)
     }
 
     /// Pauses or resumes automation `id`, keeping its schedule.
@@ -267,7 +291,7 @@ impl Workspace {
     }
 
     /// Where an automation runs: its project's folder, or one of its own.
-    pub(super) fn automation_location(
+    fn automation_location(
         &self,
         id: &str,
         project_id: Option<&str>,
@@ -287,16 +311,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let (_, session) = self.add_automation(form, None, window, cx)?;
+        self.activate(session, window, cx);
+        Ok(())
+    }
+
+    /// Saves a new automation and its chat, which runs as `agent` (its id
+    /// and config) when given; returns the automation's id and its chat.
+    pub(super) fn add_automation(
+        &mut self,
+        form: AutomationForm,
+        agent: Option<(&str, &crate::agents::AgentConfig)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(String, Entity<Session>), String> {
         let id = uuid::Uuid::new_v4().to_string();
         let (cwd, project_id) = self.automation_location(&id, form.project_id.as_deref())?;
         let folder = ProjectRecord::new(form.name.clone(), cwd);
         let mut record = SessionRecord::new(&folder, self.defaults(cx));
+        if let Some((agent_id, config)) = agent {
+            crate::agents::apply(agent_id, config, &mut record.setup);
+        }
         record.project_id = project_id.clone();
         record.automation_id = Some(id.clone());
         record.title = form.name.clone();
         let now = Utc::now();
         let mut automation = Automation {
-            id,
+            id: id.clone(),
             name: form.name,
             schedule: form.schedule,
             instructions: form.instructions,
@@ -317,8 +358,7 @@ impl Workspace {
         self._subscriptions
             .extend(Self::watch_session(&session, window, cx));
         self.sessions.insert(0, session.clone());
-        self.activate(session, window, cx);
-        Ok(())
+        Ok((id, session))
     }
 
     /// Applies `form` to automation `id`; runs already going finish as they
