@@ -91,6 +91,10 @@ struct McpForm {
     oauth: bool,
     /// The name Girard registers under when signing in; empty for the default.
     client_name: Entity<InputState>,
+    /// A client registered ahead; empty to register Girard.
+    client_id: Entity<InputState>,
+    /// That client's loopback redirect; empty for a free port.
+    redirect_uri: Entity<InputState>,
     values: Vec<ValueRow>,
     /// Keeps row element ids stable as rows come and go.
     next_row: usize,
@@ -224,15 +228,42 @@ impl McpSettings {
             window,
             cx,
         );
+        let client_id = crate::form::input(
+            "Leave empty to register Girard automatically",
+            existing
+                .as_ref()
+                .and_then(|s| s.oauth_client_id.clone())
+                .unwrap_or_default(),
+            false,
+            window,
+            cx,
+        );
+        let redirect_uri = crate::form::input(
+            "Leave empty for a random local port, e.g. http://localhost:12798/",
+            existing
+                .as_ref()
+                .and_then(|s| s.oauth_redirect_uri.clone())
+                .unwrap_or_default(),
+            false,
+            window,
+            cx,
+        );
         let values: Vec<ValueRow> = existing
             .iter()
             .flat_map(|s| s.value_names.clone())
             .map(|name| Self::value_row(name, true, window, cx))
             .collect();
-        let subscriptions = [&name, &command, &url, &client_name]
-            .into_iter()
-            .map(|state| Self::watch(state, window, cx))
-            .collect();
+        let subscriptions = [
+            &name,
+            &command,
+            &url,
+            &client_name,
+            &client_id,
+            &redirect_uri,
+        ]
+        .into_iter()
+        .map(|state| Self::watch(state, window, cx))
+        .collect();
         name.update(cx, |i, cx| i.focus(window, cx));
         let rows = values.len();
         self.form = Some(McpForm {
@@ -243,6 +274,8 @@ impl McpSettings {
             url,
             oauth: existing.as_ref().is_some_and(|s| s.oauth),
             client_name,
+            client_id,
+            redirect_uri,
             values,
             next_row: rows,
             row_ids: (0..rows).collect(),
@@ -321,6 +354,11 @@ impl McpSettings {
         }
         let oauth = form.kind == McpKind::Http && form.oauth;
         let client_name = text(&form.client_name);
+        let client_id = text(&form.client_id);
+        let redirect_uri = text(&form.redirect_uri);
+        if oauth && !redirect_uri.is_empty() {
+            crate::mcp_oauth::parse_redirect(&redirect_uri)?;
+        }
         Ok(McpDraft {
             name,
             kind: form.kind,
@@ -330,6 +368,8 @@ impl McpSettings {
             values,
             oauth,
             oauth_client_name: (oauth && !client_name.is_empty()).then_some(client_name),
+            oauth_client_id: (oauth && !client_id.is_empty()).then_some(client_id),
+            oauth_redirect_uri: (oauth && !redirect_uri.is_empty()).then_some(redirect_uri),
         })
     }
 
@@ -946,6 +986,16 @@ impl McpSettings {
                         "Client name",
                         Some("The name Girard registers under when you sign in. Leave empty for the default."),
                         Input::new(&form.client_name).small().into_any_element(),
+                    ))
+                    .child(field(
+                        "Client ID",
+                        Some("For servers that don't let apps register themselves, such as Microsoft Entra ID: the client to sign in as."),
+                        Input::new(&form.client_id).small().into_any_element(),
+                    ))
+                    .child(field(
+                        "Redirect URI",
+                        Some("The local address that client is registered with."),
+                        Input::new(&form.redirect_uri).small().into_any_element(),
                     ))
                 })
             })
