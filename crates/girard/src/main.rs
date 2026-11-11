@@ -41,6 +41,7 @@ mod kanban;
 mod launch;
 mod local_server;
 mod log_file;
+mod log_repeat;
 mod markdown;
 mod marketplace;
 mod marketplace_settings;
@@ -574,7 +575,7 @@ fn init_tracing(to_stderr: bool) {
         Ok(file) => Some(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
-                .with_writer(file)
+                .with_writer(log_repeat::Collapse::new(file))
                 .with_filter(filter("info")),
         ),
         Err(err) => {
@@ -582,11 +583,15 @@ fn init_tracing(to_stderr: bool) {
             None
         }
     };
-    let stderr = to_stderr
-        .then(|| tracing_subscriber::fmt::layer().with_filter(filter("info,girard=debug")));
+    let stderr = to_stderr.then(|| {
+        tracing_subscriber::fmt::layer()
+            .with_writer(log_repeat::Collapse::new(std::io::stdout))
+            .with_filter(filter("info,girard=debug"))
+    });
     tracing_subscriber::registry()
         .with(stderr)
         .with(file)
+        .with(crash::display_errors())
         .init();
 }
 
