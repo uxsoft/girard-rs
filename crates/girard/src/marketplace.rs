@@ -46,6 +46,10 @@ pub struct Entry {
     pub oauth: bool,
     #[serde(default)]
     pub oauth_client_name: Option<String>,
+    /// A client registered ahead, for servers that don't let apps register
+    /// themselves (Microsoft Entra ID).
+    #[serde(default)]
+    pub oauth_client: Option<crate::mcp_oauth::PresetClient>,
     #[serde(default)]
     pub inputs: Vec<Input>,
     #[serde(default)]
@@ -362,7 +366,7 @@ pub fn draft(entry: &Entry, inputs: &[String], secrets: &[String]) -> Result<Mcp
         values,
         oauth,
         oauth_client_name: entry.oauth_client_name.clone().filter(|_| oauth),
-        oauth_client: None,
+        oauth_client: entry.oauth_client.clone().filter(|_| oauth),
     })
 }
 
@@ -435,12 +439,19 @@ mod tests {
         let mut entry = sqlite();
         entry.oauth = true;
         entry.oauth_client_name = Some("Claude Code".into());
+        let preset = crate::mcp_oauth::PresetClient {
+            client_id: "abc".into(),
+            redirect_port: Some(12798),
+        };
+        entry.oauth_client = Some(preset.clone());
         let local = draft(&entry, &["/a.db".into()], &["t".into(), String::new()]).unwrap();
         assert!(!local.oauth && local.oauth_client_name.is_none());
+        assert!(local.oauth_client.is_none());
         entry.kind = McpKind::Http;
         let remote = draft(&entry, &["/a.db".into()], &["t".into(), String::new()]).unwrap();
         assert!(remote.oauth);
         assert_eq!(remote.oauth_client_name.as_deref(), Some("Claude Code"));
+        assert_eq!(remote.oauth_client, Some(preset));
     }
 
     #[test]

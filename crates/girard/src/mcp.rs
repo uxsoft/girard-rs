@@ -621,9 +621,13 @@ isn't running.",
             trusted: self.server(&id).is_some_and(|s| s.trusted),
         };
         // A sign-in only holds for the URL it was made at.
-        let sign_out = self
-            .server(&id)
-            .is_some_and(|old| old.oauth && (!config.oauth || old.url != config.url));
+        // A sign-in only holds for the URL and client it was made with.
+        let sign_out = self.server(&id).is_some_and(|old| {
+            old.oauth
+                && (!config.oauth
+                    || old.url != config.url
+                    || old.oauth_client != config.oauth_client)
+        });
         cx.spawn(async move |this, cx| {
             let secret = values.clone();
             let secret_id = id.clone();
