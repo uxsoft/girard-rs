@@ -145,8 +145,7 @@ fn draft(name: &str, kind: McpKind, command: &str, args: Vec<String>, url: &str)
         values: Vec::new(),
         oauth: false,
         oauth_client_name: None,
-        oauth_client_id: None,
-        oauth_redirect_uri: None,
+        oauth_client: None,
     }
 }
 

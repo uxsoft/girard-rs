@@ -32,6 +32,7 @@ impl Driver {
 
     pub(super) async fn start(&mut self, req: &SpawnRequest) -> Result<()> {
         account::initialize(&self.rpc).await?;
+        self.warn_of_overridden_provider();
         self.start_thread(req.resume.as_deref(), false).await?;
         self.emit(Event::Commands(vec![
             SlashCommand {
@@ -48,6 +49,29 @@ impl Driver {
         Ok(())
     }
 
+    /// Logs a `model_provider` from the user's own configuration, which the
+    /// one Girard passes (`launch::command`) replaces in its sessions.
+    fn warn_of_overridden_provider(&self) {
+        let Some(ours) = self.model_provider.clone() else {
+            return;
+        };
+        let read = self
+            .rpc
+            .start_request("config/read", json!({"includeLayers": true}));
+        tokio::spawn(async move {
+            match read.await {
+                Ok(config) => {
+                    if let Some((theirs, layer)) = overridden_provider(&config, &ours) {
+                        tracing::warn!(
+                            "Codex: model_provider = {theirs:?} in {layer} is ignored; Girard's sessions use {ours:?}"
+                        );
+                    }
+                }
+                Err(e) => tracing::debug!("{e:#}"),
+            }
+        });
+    }
+
     pub(super) async fn start_thread(&mut self, resume: Option<&str>, reset: bool) -> Result<()> {
         let m = mode(&self.mode);
         let mut params = json!({
@@ -62,7 +86,16 @@ impl Driver {
             Some(id) => {
                 params["threadId"] = json!(id);
                 params["excludeTurns"] = json!(true);
-                self.rpc.request("thread/resume", params).await?
+                match self.rpc.request("thread/resume", params.clone()).await {
+                    // Since CLI 0.167 a thread stays on the provider it
+                    // started on: switching between ChatGPT and an endpoint
+                    // continues the conversation in a fork on the new one.
+                    Err(e) if started_on_another_provider(&e) => {
+                        tracing::info!("Codex thread {id} forked to change provider: {e:#}");
+                        self.rpc.request("thread/fork", params).await?
+                    }
+                    resp => resp?,
+                }
             }
             None => self.rpc.request("thread/start", params).await?,
         };
@@ -248,6 +281,44 @@ impl Driver {
             }));
         }
     }
+}
+
+/// Whether `thread/resume` failed because the thread belongs to another
+/// model provider: one that isn't this process's `model_provider`
+/// (`modelProviderMismatch`), or isn't defined in it at all
+/// (`modelProviderNotConfigured`, an endpoint's `girard` on ChatGPT).
+fn started_on_another_provider(e: &anyhow::Error) -> bool {
+    agent_core::rpc::RpcError::find(e).is_some_and(|e| {
+        matches!(
+            e.data["type"].as_str(),
+            Some("modelProviderMismatch" | "modelProviderNotConfigured")
+        )
+    })
+}
+
+/// The `model_provider` the user's configuration would pick, and where it's
+/// set, when that's not `ours`. `config` is `config/read`'s result with
+/// `includeLayers`, highest layer first: the first one setting it below
+/// Girard's own `-c` flags (`sessionFlags`).
+pub(super) fn overridden_provider(config: &Value, ours: &str) -> Option<(String, String)> {
+    let layer = config["layers"].as_array()?.iter().find(|layer| {
+        layer["name"]["type"] != "sessionFlags" && layer["config"]["model_provider"].is_string()
+    })?;
+    let theirs = layer["config"]["model_provider"].as_str()?;
+    if theirs == ours {
+        return None;
+    }
+    let name = &layer["name"];
+    let place = name["file"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            name["type"]
+                .as_str()
+                .unwrap_or("Codex's config")
+                .to_string()
+        });
+    Some((theirs.to_string(), place))
 }
 
 /// The target of `/review [instructions]`, Codex's own code review: the

@@ -91,10 +91,10 @@ struct McpForm {
     oauth: bool,
     /// The name Girard registers under when signing in; empty for the default.
     client_name: Entity<InputState>,
-    /// A client registered ahead; empty to register Girard.
+    /// A client registered ahead of time (Microsoft Entra); empty to
+    /// register one.
     client_id: Entity<InputState>,
-    /// That client's loopback redirect; empty for a free port.
-    redirect_uri: Entity<InputState>,
+    redirect_port: Entity<InputState>,
     values: Vec<ValueRow>,
     /// Keeps row element ids stable as rows come and go.
     next_row: usize,
@@ -228,21 +228,23 @@ impl McpSettings {
             window,
             cx,
         );
+        let preset = existing.as_ref().and_then(|s| s.oauth_client.clone());
         let client_id = crate::form::input(
-            "Leave empty to register Girard automatically",
-            existing
+            "Client ID (only if the server can't register apps)",
+            preset
                 .as_ref()
-                .and_then(|s| s.oauth_client_id.clone())
+                .map(|c| c.client_id.clone())
                 .unwrap_or_default(),
             false,
             window,
             cx,
         );
-        let redirect_uri = crate::form::input(
-            "Leave empty for a random local port, e.g. http://localhost:12798/",
-            existing
+        let redirect_port = crate::form::input(
+            "Redirect port, e.g. 12798 (empty for any)",
+            preset
                 .as_ref()
-                .and_then(|s| s.oauth_redirect_uri.clone())
+                .and_then(|c| c.redirect_port)
+                .map(|p| p.to_string())
                 .unwrap_or_default(),
             false,
             window,
@@ -259,7 +261,7 @@ impl McpSettings {
             &url,
             &client_name,
             &client_id,
-            &redirect_uri,
+            &redirect_port,
         ]
         .into_iter()
         .map(|state| Self::watch(state, window, cx))
@@ -275,7 +277,7 @@ impl McpSettings {
             oauth: existing.as_ref().is_some_and(|s| s.oauth),
             client_name,
             client_id,
-            redirect_uri,
+            redirect_port,
             values,
             next_row: rows,
             row_ids: (0..rows).collect(),
@@ -355,10 +357,18 @@ impl McpSettings {
         let oauth = form.kind == McpKind::Http && form.oauth;
         let client_name = text(&form.client_name);
         let client_id = text(&form.client_id);
-        let redirect_uri = text(&form.redirect_uri);
-        if oauth && !redirect_uri.is_empty() {
-            crate::mcp_oauth::parse_redirect(&redirect_uri)?;
-        }
+        // The port only counts for a preset client.
+        let port = text(&form.redirect_port);
+        let redirect_port = match port.as_str() {
+            _ if !oauth || client_id.is_empty() => None,
+            "" => None,
+            port => Some(
+                port.parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0)
+                    .ok_or("The redirect port must be a number from 1 to 65535.")?,
+            ),
+        };
         Ok(McpDraft {
             name,
             kind: form.kind,
@@ -368,8 +378,12 @@ impl McpSettings {
             values,
             oauth,
             oauth_client_name: (oauth && !client_name.is_empty()).then_some(client_name),
-            oauth_client_id: (oauth && !client_id.is_empty()).then_some(client_id),
-            oauth_redirect_uri: (oauth && !redirect_uri.is_empty()).then_some(redirect_uri),
+            oauth_client: (oauth && !client_id.is_empty()).then_some(
+                crate::mcp_oauth::PresetClient {
+                    client_id,
+                    redirect_port,
+                },
+            ),
         })
     }
 
@@ -989,13 +1003,13 @@ impl McpSettings {
                     ))
                     .child(field(
                         "Client ID",
-                        Some("For servers that don't let apps register themselves, such as Microsoft Entra ID: the client to sign in as."),
+                        Some("For servers that only accept an app registered ahead of time, such as Microsoft Work IQ. Leave empty to register Girard."),
                         Input::new(&form.client_id).small().into_any_element(),
                     ))
                     .child(field(
-                        "Redirect URI",
-                        Some("The local address that client is registered with."),
-                        Input::new(&form.redirect_uri).small().into_any_element(),
+                        "Redirect port",
+                        Some("The loopback port that client's redirect is registered on."),
+                        Input::new(&form.redirect_port).small().into_any_element(),
                     ))
                 })
             })

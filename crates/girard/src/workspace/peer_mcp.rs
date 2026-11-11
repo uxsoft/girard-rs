@@ -507,8 +507,7 @@ fn apply(mut config: McpServerConfig, change: &McpChange) -> McpServerConfig {
             config.url.clear();
             config.oauth = false;
             config.oauth_client_name = None;
-            config.oauth_client_id = None;
-            config.oauth_redirect_uri = None;
+            config.oauth_client = None;
         }
         McpKind::Http => {
             config.command.clear();
@@ -563,8 +562,7 @@ fn create_request(hub: &McpHub, id: Option<String>, change: McpChange) -> Reques
         value_names: Vec::new(),
         oauth: false,
         oauth_client_name: None,
-        oauth_client_id: None,
-        oauth_redirect_uri: None,
+        oauth_client: None,
         trusted: false,
     };
     let mut config = apply(blank, &change);
@@ -755,8 +753,7 @@ fn draft(config: &McpServerConfig, values: &mut BTreeMap<String, String>) -> Mcp
             .collect(),
         oauth: config.oauth,
         oauth_client_name: config.oauth_client_name.clone(),
-        oauth_client_id: config.oauth_client_id.clone(),
-        oauth_redirect_uri: config.oauth_redirect_uri.clone(),
+        oauth_client: config.oauth_client.clone(),
     }
 }
 
@@ -776,8 +773,7 @@ mod tests {
             value_names: vec!["GITHUB_TOKEN".into()],
             oauth: false,
             oauth_client_name: None,
-            oauth_client_id: None,
-            oauth_redirect_uri: None,
+            oauth_client: None,
             trusted: false,
         }
     }

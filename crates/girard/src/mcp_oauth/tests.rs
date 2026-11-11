@@ -286,14 +286,6 @@ async fn mock_auth_server() -> (String, Mock) {
     (url, mock)
 }
 
-/// A client Girard registers as `name`.
-fn named(name: &str) -> Client {
-    Client {
-        name: name.into(),
-        ..Client::default()
-    }
-}
-
 /// Plays the browser: follows the sign-in page's redirect to Girard.
 fn browser(page: &str) {
     let page = page.to_string();
@@ -303,7 +295,7 @@ fn browser(page: &str) {
 #[tokio::test]
 async fn signs_in_with_pkce_and_a_loopback_redirect() {
     let (url, mock) = mock_auth_server().await;
-    let grant = sign_in(&format!("{url}/mcp"), &named("Girard"), browser)
+    let grant = sign_in(&format!("{url}/mcp"), "Girard", None, browser)
         .await
         .unwrap();
     assert_eq!(grant.client_id, "girard-client");
@@ -328,62 +320,46 @@ async fn signs_in_with_pkce_and_a_loopback_redirect() {
 }
 
 #[tokio::test]
-async fn signs_in_as_a_registered_client_at_its_redirect() {
+async fn signs_in_as_a_preset_client_on_its_port() {
     let (url, mock) = mock_auth_server().await;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let redirect = format!("http://127.0.0.1:{port}/");
-    let client = Client {
-        name: "Unlisted".into(),
-        id: Some("workiq-client".into()),
-        redirect_uri: Some(redirect.clone()),
+    // A port free a moment ago may be taken by another test; try another.
+    let (port, grant) = 'tries: {
+        for _ in 0..5 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let preset = PresetClient {
+                client_id: "entra-public".into(),
+                redirect_port: Some(port),
+            };
+            match sign_in(&format!("{url}/mcp"), "Girard", Some(&preset), browser).await {
+                Ok(grant) => break 'tries (port, grant),
+                Err(e) if format!("{e:#}").contains("Couldn't listen") => continue,
+                Err(e) => panic!("{e:#}"),
+            }
+        }
+        panic!("no free port for the redirect");
     };
-    let grant = sign_in(&format!("{url}/mcp"), &client, browser)
-        .await
-        .unwrap();
-    assert_eq!(grant.client_id, "workiq-client");
+    assert_eq!(grant.client_id, "entra-public");
+    assert_eq!(grant.client_secret, None);
     assert_eq!(grant.access_token, "a1");
 
     let seen = mock.seen.lock().unwrap();
-    assert!(seen.registration.is_null(), "no registration");
-    assert_eq!(seen.authorize["client_id"], "workiq-client");
-    assert_eq!(seen.authorize["redirect_uri"], redirect);
+    assert!(
+        seen.registration.is_null(),
+        "a preset client isn't registered"
+    );
+    assert_eq!(seen.authorize["client_id"], "entra-public");
     assert_eq!(
         seen.authorize["scope"], "offline_access",
         "asks for a refresh token where the server lists offline_access"
     );
+    let redirect = format!("http://localhost:{port}/");
+    assert_eq!(seen.authorize["redirect_uri"], redirect);
     assert_eq!(seen.tokens[0]["redirect_uri"], redirect);
-    assert_eq!(seen.tokens[0]["client_id"], "workiq-client");
-}
-
-#[test]
-fn reads_loopback_redirects() {
-    assert_eq!(
-        parse_redirect("http://localhost:12798/"),
-        Ok((12798, "/".into()))
-    );
-    assert_eq!(
-        parse_redirect("http://localhost:12798"),
-        Ok((12798, "/".into()))
-    );
-    assert_eq!(
-        parse_redirect(" http://127.0.0.1:8400/auth/callback "),
-        Ok((8400, "/auth/callback".into()))
-    );
-    for bad in [
-        "https://localhost:12798/",
-        "http://example.com:12798/",
-        "http://localhost/",
-        "http://localhost:0/",
-        "http://localhost:1/?x=1",
-        "http://localhost:1/{id}",
-        "not a url",
-    ] {
-        assert!(parse_redirect(bad).is_err(), "{bad}");
-    }
+    assert_eq!(seen.tokens[0]["client_id"], "entra-public");
 }
 
 #[test]
@@ -396,9 +372,47 @@ fn sends_entra_no_resource_indicator() {
 }
 
 #[tokio::test]
+async fn a_preset_client_hears_the_redirect_on_the_ipv6_loopback() {
+    // `localhost` may resolve to ::1 first; nothing to check without IPv6.
+    let Ok(probe) = std::net::TcpListener::bind(("::1", 0)) else {
+        return;
+    };
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let (url, _) = mock_auth_server().await;
+    let preset = PresetClient {
+        client_id: "entra-public".into(),
+        redirect_port: Some(port),
+    };
+    let v6_browser = |page: &str| {
+        let page = page.to_string();
+        tokio::spawn(async move {
+            let q: HashMap<String, String> = Url::parse(&page)
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect();
+            // The authorize call records the challenge; the redirect it
+            // answers with is followed on the IPv6 loopback only.
+            let no_redirects = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            no_redirects.get(&page).send().await.unwrap();
+            let target = format!("http://[::1]:{port}/?code=the-code&state={}", q["state"]);
+            assert!(reqwest::get(target).await.unwrap().status().is_success());
+        });
+    };
+    let grant = sign_in(&format!("{url}/mcp"), "Girard", Some(&preset), v6_browser)
+        .await
+        .unwrap();
+    assert_eq!(grant.access_token, "a1");
+}
+
+#[tokio::test]
 async fn names_the_client_name_a_server_refused() {
     let (url, _) = mock_auth_server().await;
-    let err = sign_in(&format!("{url}/mcp"), &named("Unlisted"), |_: &str| {
+    let err = sign_in(&format!("{url}/mcp"), "Unlisted", None, |_: &str| {
         panic!("no sign-in page after a refused registration")
     })
     .await
@@ -427,7 +441,7 @@ fn registers_as_a_listed_app_with_figma() {
 #[tokio::test]
 async fn ignores_a_redirect_with_the_wrong_state() {
     let (url, _) = mock_auth_server().await;
-    let grant = sign_in(&format!("{url}/mcp"), &named("Girard"), |page: &str| {
+    let grant = sign_in(&format!("{url}/mcp"), "Girard", None, |page: &str| {
         let page = page.to_string();
         tokio::spawn(async move {
             let q: HashMap<String, String> = Url::parse(&page)

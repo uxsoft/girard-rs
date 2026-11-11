@@ -47,12 +47,9 @@ pub struct Entry {
     #[serde(default)]
     pub oauth_client_name: Option<String>,
     /// A client registered ahead, for servers that don't let apps register
-    /// themselves.
+    /// themselves (Microsoft Entra ID).
     #[serde(default)]
-    pub oauth_client_id: Option<String>,
-    /// The loopback redirect that client is registered with.
-    #[serde(default)]
-    pub oauth_redirect_uri: Option<String>,
+    pub oauth_client: Option<crate::mcp_oauth::PresetClient>,
     #[serde(default)]
     pub inputs: Vec<Input>,
     #[serde(default)]
@@ -369,8 +366,7 @@ pub fn draft(entry: &Entry, inputs: &[String], secrets: &[String]) -> Result<Mcp
         values,
         oauth,
         oauth_client_name: entry.oauth_client_name.clone().filter(|_| oauth),
-        oauth_client_id: entry.oauth_client_id.clone().filter(|_| oauth),
-        oauth_redirect_uri: entry.oauth_redirect_uri.clone().filter(|_| oauth),
+        oauth_client: entry.oauth_client.clone().filter(|_| oauth),
     })
 }
 
@@ -443,20 +439,19 @@ mod tests {
         let mut entry = sqlite();
         entry.oauth = true;
         entry.oauth_client_name = Some("Claude Code".into());
-        entry.oauth_client_id = Some("abc".into());
-        entry.oauth_redirect_uri = Some("http://localhost:12798/".into());
+        let preset = crate::mcp_oauth::PresetClient {
+            client_id: "abc".into(),
+            redirect_port: Some(12798),
+        };
+        entry.oauth_client = Some(preset.clone());
         let local = draft(&entry, &["/a.db".into()], &["t".into(), String::new()]).unwrap();
         assert!(!local.oauth && local.oauth_client_name.is_none());
-        assert!(local.oauth_client_id.is_none() && local.oauth_redirect_uri.is_none());
+        assert!(local.oauth_client.is_none());
         entry.kind = McpKind::Http;
         let remote = draft(&entry, &["/a.db".into()], &["t".into(), String::new()]).unwrap();
         assert!(remote.oauth);
         assert_eq!(remote.oauth_client_name.as_deref(), Some("Claude Code"));
-        assert_eq!(remote.oauth_client_id.as_deref(), Some("abc"));
-        assert_eq!(
-            remote.oauth_redirect_uri.as_deref(),
-            Some("http://localhost:12798/")
-        );
+        assert_eq!(remote.oauth_client, Some(preset));
     }
 
     #[test]

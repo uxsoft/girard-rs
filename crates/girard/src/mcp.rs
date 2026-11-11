@@ -52,15 +52,10 @@ pub struct McpServerConfig {
     /// for [`mcp_oauth::default_client_name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client_name: Option<String>,
-    /// A client registered ahead with the authorization server, which
-    /// Girard signs in as instead of registering, for servers that don't
-    /// let apps register themselves (Microsoft Entra ID).
+    /// The client Girard signs in as when the server can't register one
+    /// itself; `None` registers one (HTTP with OAuth only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth_client_id: Option<String>,
-    /// The loopback redirect that client is registered with; `None` for a
-    /// free port.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth_redirect_uri: Option<String>,
+    pub oauth_client: Option<mcp_oauth::PresetClient>,
     /// The user trusts it: harnesses run its tools without asking. Only the
     /// user sets this, from a permission card or Settings.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -69,13 +64,6 @@ pub struct McpServerConfig {
 
 fn enabled() -> bool {
     true
-}
-
-/// An OAuth setting as saved: trimmed, and only for OAuth servers.
-fn oauth_field(value: Option<String>, oauth: bool) -> Option<String> {
-    value
-        .map(|v| v.trim().to_string())
-        .filter(|v| oauth && !v.is_empty())
 }
 
 impl McpServerConfig {
@@ -109,8 +97,7 @@ pub struct McpDraft {
     pub values: Vec<(String, Option<String>)>,
     pub oauth: bool,
     pub oauth_client_name: Option<String>,
-    pub oauth_client_id: Option<String>,
-    pub oauth_redirect_uri: Option<String>,
+    pub oauth_client: Option<mcp_oauth::PresetClient>,
 }
 
 /// A server left out of a session.
@@ -343,18 +330,18 @@ impl McpHub {
         }
         let id = id.to_string();
         let service = secret_service(&id);
-        let client = mcp_oauth::Client {
-            name: server
-                .oauth_client_name
-                .clone()
-                .unwrap_or_else(|| mcp_oauth::default_client_name(&server.url)),
-            id: server.oauth_client_id.clone(),
-            redirect_uri: server.oauth_redirect_uri.clone(),
-        };
+        let client_name = server
+            .oauth_client_name
+            .clone()
+            .unwrap_or_else(|| mcp_oauth::default_client_name(&server.url));
+        let preset = server.oauth_client.clone();
         cx.spawn(async move |this, cx| {
             let url = server.url.clone();
             let grant = runtime::on_tokio_cancellable(async move {
-                mcp_oauth::sign_in(&url, &client, |page| crate::launch::open_url(page)).await
+                mcp_oauth::sign_in(&url, &client_name, preset.as_ref(), |page| {
+                    crate::launch::open_url(page)
+                })
+                .await
             })
             .await?;
             let (saved, keychain) = (grant.clone(), service.clone());
@@ -624,18 +611,22 @@ isn't running.",
             url: draft.url,
             value_names: draft.values.into_iter().map(|(name, _)| name).collect(),
             oauth,
-            oauth_client_name: oauth_field(draft.oauth_client_name, oauth),
-            oauth_client_id: oauth_field(draft.oauth_client_id, oauth),
-            oauth_redirect_uri: oauth_field(draft.oauth_redirect_uri, oauth),
+            oauth_client_name: draft
+                .oauth_client_name
+                .map(|name| name.trim().to_string())
+                .filter(|name| oauth && !name.is_empty()),
+            oauth_client: draft
+                .oauth_client
+                .filter(|c| oauth && !c.client_id.trim().is_empty()),
             trusted: self.server(&id).is_some_and(|s| s.trusted),
         };
+        // A sign-in only holds for the URL it was made at.
         // A sign-in only holds for the URL and client it was made with.
         let sign_out = self.server(&id).is_some_and(|old| {
             old.oauth
                 && (!config.oauth
                     || old.url != config.url
-                    || old.oauth_client_id != config.oauth_client_id
-                    || old.oauth_redirect_uri != config.oauth_redirect_uri)
+                    || old.oauth_client != config.oauth_client)
         });
         cx.spawn(async move |this, cx| {
             let secret = values.clone();
@@ -857,8 +848,7 @@ mod tests {
             value_names: Vec::new(),
             oauth: false,
             oauth_client_name: None,
-            oauth_client_id: None,
-            oauth_redirect_uri: None,
+            oauth_client: None,
             trusted: false,
         }
     }
@@ -911,8 +901,7 @@ mod tests {
                 values: Vec::new(),
                 oauth: false,
                 oauth_client_name: None,
-                oauth_client_id: None,
-                oauth_redirect_uri: None,
+                oauth_client: None,
             };
             drop(hub.save(None, draft, cx));
         });
@@ -1076,16 +1065,10 @@ mod tests {
     fn oauth_client_name_is_saved_only_when_set() {
         let mut figma = server("figma", true);
         let plain = serde_json::to_value(&figma).unwrap();
-        for field in ["oauth_client_name", "oauth_client_id", "oauth_redirect_uri"] {
-            assert!(plain.get(field).is_none(), "{field}");
-        }
+        assert!(plain.get("oauth_client_name").is_none());
         figma.oauth_client_name = Some("Claude Code".into());
-        figma.oauth_client_id = Some("abc".into());
-        figma.oauth_redirect_uri = Some("http://localhost:12798/".into());
         let json = serde_json::to_string(&figma).unwrap();
         assert!(json.contains(r#""oauth_client_name":"Claude Code""#));
-        assert!(json.contains(r#""oauth_client_id":"abc""#));
-        assert!(json.contains(r#""oauth_redirect_uri":"http://localhost:12798/""#));
         assert_eq!(
             serde_json::from_str::<McpServerConfig>(&json).unwrap(),
             figma

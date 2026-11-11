@@ -172,6 +172,11 @@ pub(super) fn command(
             PROVIDER_ID.to_string()
         }
     };
+    // Since CLI 0.167, `turn/start` and `thread/resume` refuse a thread whose
+    // `modelProvider` isn't the global `model_provider` ("This chat uses
+    // girard, but your current provider is openai"), which defaults to
+    // `openai` and may be another one in the user's config.toml.
+    config.push(format!("model_provider={}", toml_str(&model_provider)));
     let (mcp_config, mcp_env) = mcp_overrides(&req.mcp_servers);
     config.extend(mcp_config);
     cmd_env.extend(mcp_env);
@@ -240,6 +245,50 @@ mod launch_tests {
         assert!(!sets_effort_in_place(&request(gateway(), None)));
         assert!(sets_effort_in_place(&request(gateway(), Some("high"))));
         assert!(sets_effort_in_place(&request(Binding::Native, None)));
+    }
+
+    /// A custom endpoint Girard's gateway doesn't front.
+    fn direct_endpoint() -> Binding {
+        Binding::Endpoint {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            api_key: "key".into(),
+            wire: WireApi::Responses,
+            small_model: None,
+            provider_name: "Custom".into(),
+            gateway: false,
+        }
+    }
+
+    #[test]
+    fn the_global_provider_matches_the_threads() {
+        // The driver names the returned provider in `thread/start` and
+        // `thread/resume`; CLI 0.167 refuses both unless the global
+        // `model_provider` is the same one.
+        for (binding, provider) in [
+            (gateway(), "girard"),
+            (direct_endpoint(), "girard"),
+            (Binding::Native, "openai"),
+        ] {
+            let (cmd, thread_provider) =
+                command(PathBuf::from("codex"), &request(binding, None)).unwrap();
+            assert_eq!(thread_provider, provider);
+            let args: Vec<String> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let globals: Vec<&String> = args
+                .iter()
+                .filter(|a| a.starts_with("model_provider="))
+                .collect();
+            assert_eq!(globals, [&format!("model_provider=\"{provider}\"")]);
+            // An endpoint's provider is defined in the same process.
+            assert_eq!(
+                args.iter()
+                    .any(|a| a.starts_with(&format!("model_providers.{provider}.base_url="))),
+                provider == PROVIDER_ID
+            );
+        }
     }
 
     #[test]
