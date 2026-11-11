@@ -55,6 +55,8 @@ impl ToolGroup {
 pub const BROWSER_GROUP: &str = "browser";
 /// The web search group, whose settings also pick the search provider.
 pub const SEARCH_GROUP: &str = "search";
+/// The group offered only to the Home brief automation's session.
+pub const HOME_GROUP: &str = "home";
 /// The group offered only to sessions whose harness has no question tool of
 /// its own.
 pub const QUESTIONS_GROUP: &str = "questions";
@@ -65,7 +67,7 @@ const MAX_OPTIONS: usize = 4;
 /// Longest option preview `ask_user` takes, in characters.
 const MAX_PREVIEW_CHARS: usize = 4000;
 
-pub const TOOL_GROUPS: [ToolGroup; 9] = [
+pub const TOOL_GROUPS: [ToolGroup; 10] = [
     ToolGroup {
         id: "intercom",
         project_only: true,
@@ -477,6 +479,28 @@ closed arrives when it starts again. It is now {} in the user's time zone.",
         },
     },
     ToolGroup {
+        id: HOME_GROUP,
+        project_only: false,
+        name: "Home Brief",
+        description: "Let the Home brief automation publish your day (calendar, what needs \
+you, what to keep an eye on) to Home. Only that automation's runs get it.",
+        tools: &[Tool {
+            name: "publish_home_brief",
+            description: "Publish the user's Home brief, which replaces the one Home shows. Call it \
+once per run, with everything the instructions ask for; on a Work IQ failure, publish with \
+status \"error\" and the error. Times are ISO 8601 with an offset.",
+            schema: home_brief_schema,
+            parse: |args| crate::home::parse_brief(args.clone()).map(ToolCall::PublishHomeBrief),
+        }],
+        instructions: |tools| {
+            (!tools.is_empty()).then(|| {
+                "Use publish_home_brief once, at the end of the run, to show the brief on \
+the user's Home."
+                    .into()
+            })
+        },
+    },
+    ToolGroup {
         id: "mcp",
         project_only: false,
         name: "MCP Servers",
@@ -486,6 +510,70 @@ secret values. Every change needs your approval; agents never see secret values.
         instructions: |tools| (!tools.is_empty()).then(|| mcp_tools::INSTRUCTIONS.into()),
     },
 ];
+
+fn home_brief_schema() -> Value {
+    let source = json!({ "type": "string", "enum": ["email", "teams", "meeting"] });
+    let text = |description: &str| json!({ "type": "string", "description": description });
+    json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["ok", "error"], "description": "\"error\" when Work IQ couldn't be read." },
+            "error": text("Why Work IQ couldn't be read; needed with status \"error\"."),
+            "headline": text("One sentence on what matters most today."),
+            "events": {
+                "type": "array",
+                "maxItems": 40,
+                "description": "Today's calendar events.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": text("The event id."),
+                        "title": text("The subject."),
+                        "start": text("ISO 8601 with offset."),
+                        "end": text("ISO 8601 with offset."),
+                        "all_day": { "type": "boolean" },
+                        "cancelled": { "type": "boolean" },
+                        "location": text("Room or place."),
+                        "join_url": text("The online meeting's https join link."),
+                        "people": text("Attendees, shortened: \"Petra, Martin +4\"."),
+                        "prep": text("One sentence on what to read or do first."),
+                    },
+                    "required": ["id", "title", "start", "end"],
+                },
+            },
+            "needs_you": {
+                "type": "array",
+                "maxItems": 8,
+                "description": "What waits on the user, most urgent first.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": text("The message id, stable across runs."),
+                        "source": source,
+                        "title": text("An imperative of under 10 words."),
+                        "from": text("The sender's display name."),
+                        "at": text("When it arrived, ISO 8601 with offset."),
+                        "quote": text("Up to 25 words of the ask."),
+                        "due": text("When it's needed, in words: \"before 10:30\"."),
+                        "link": text("The https webLink Work IQ returned."),
+                    },
+                    "required": ["id", "source", "title"],
+                },
+            },
+            "watch": {
+                "type": "array",
+                "maxItems": 6,
+                "description": "Things to keep an eye on that need no answer yet.",
+                "items": {
+                    "type": "object",
+                    "properties": { "text": text("One sentence."), "source": source },
+                    "required": ["text"],
+                },
+            },
+            "skipped": { "type": "integer", "minimum": 0, "description": "Newsletters and notifications left out." },
+        },
+    })
+}
 
 /// The tool named `name`, in any group.
 pub fn tool(name: &str) -> Option<&'static Tool> {

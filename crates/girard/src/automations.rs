@@ -240,10 +240,12 @@ where
         None => format!("a run the user started by hand at {}", format(now)),
     };
     format!(
-        "This is {when} of the automation \"{}\" (schedule `{}`). Nobody is watching this run \
-live, so finish the work without asking questions where you can.\n\nInstructions:\n\n{}",
+        "This is {when} of the automation \"{}\" (schedule `{}`). Times are local, UTC{} now. \
+Nobody is watching this run live, so finish the work without asking questions where you \
+can.\n\nInstructions:\n\n{}",
         automation.name,
         automation.schedule.trim(),
+        now.with_timezone(tz).format("%:z"),
         automation.instructions.trim()
     )
 }
@@ -354,6 +356,7 @@ mod tests {
         assert!(on_time.contains("\"Automation a\" (schedule `0 9 * * *`)"));
         assert!(on_time.ends_with("Instructions:\n\nTriage new issues."));
         assert!(!on_time.contains("wasn't running"));
+        assert!(on_time.contains("Times are local, UTC+00:00 now."));
         let late = run_body_in(&a, Some(due), utc("2026-10-20T11:47:00Z"), &tz);
         assert!(late.contains("it is now Tue 20 Oct 2026, 11:47; Girard wasn't running"));
         let manual = run_body_in(&a, None, utc("2026-10-20T11:47:00Z"), &tz);

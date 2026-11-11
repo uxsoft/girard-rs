@@ -32,6 +32,7 @@ mod git_sync;
 mod github;
 mod harness_picker;
 mod harnesses;
+mod home;
 mod http;
 mod hub;
 mod image_viewer;

@@ -362,6 +362,7 @@ pub fn draft(entry: &Entry, inputs: &[String], secrets: &[String]) -> Result<Mcp
         values,
         oauth,
         oauth_client_name: entry.oauth_client_name.clone().filter(|_| oauth),
+        oauth_client: None,
     })
 }
 

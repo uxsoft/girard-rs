@@ -8,6 +8,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings.active_board = None;
+        self.settings.home.open = false;
         self.follow_session_into_tree(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));

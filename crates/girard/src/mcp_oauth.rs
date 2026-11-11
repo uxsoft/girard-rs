@@ -529,24 +529,64 @@ fn page(message: &str) -> Html<String> {
     ))
 }
 
+/// A client registered with the authorization server ahead of time, for
+/// servers without dynamic client registration (Microsoft Entra).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetClient {
+    pub client_id: String,
+    /// The loopback port its redirect URI is registered on; `None` takes
+    /// any free port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_port: Option<u16>,
+}
+
 /// Signs in to the MCP server at `server_url`: registers Girard with its
-/// authorization server as `client_name`, calls `open` with the page where
-/// the user signs in, and waits for the redirect back. Dropping the future
-/// stops waiting. Must run on the tokio runtime.
+/// authorization server as `client_name`, or uses `preset`, calls `open`
+/// with the page where the user signs in, and waits for the redirect back.
+/// Dropping the future stops waiting. Must run on the tokio runtime.
 pub async fn sign_in(
     server_url: &str,
     client_name: &str,
+    preset: Option<&PresetClient>,
     open: impl FnOnce(&str),
 ) -> Result<Grant> {
     let auth = discover(server_url).await?;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+    let port = preset.and_then(|p| p.redirect_port).unwrap_or(0);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
-        .context("Couldn't listen for the sign-in redirect")?;
-    let redirect_uri = format!(
-        "http://127.0.0.1:{}/callback",
-        listener.local_addr()?.port()
-    );
-    let registration = register(&auth, &redirect_uri, client_name).await?;
+        .with_context(|| match port {
+            0 => "Couldn't listen for the sign-in redirect".to_string(),
+            port => format!("Couldn't listen for the sign-in redirect on port {port}; is another sign-in using it?"),
+        })?;
+    // A `localhost` redirect may reach the IPv6 loopback first, and not
+    // every browser falls back, so a preset client listens on both; one
+    // without IPv6 makes do with the IPv4 one.
+    let ipv6 = match preset {
+        Some(_) => tokio::net::TcpListener::bind(("::1", listener.local_addr()?.port()))
+            .await
+            .ok(),
+        None => None,
+    };
+    let (redirect_uri, registration) = match preset {
+        // Entra matches a public client's loopback redirect by host and
+        // path, so it is the bare `localhost` root its clients register.
+        Some(preset) => (
+            format!("http://localhost:{}/", listener.local_addr()?.port()),
+            Registration {
+                client_id: preset.client_id.clone(),
+                client_secret: None,
+            },
+        ),
+        None => {
+            let redirect_uri = format!(
+                "http://127.0.0.1:{}/callback",
+                listener.local_addr()?.port()
+            );
+            let registration = register(&auth, &redirect_uri, client_name).await?;
+            (redirect_uri, registration)
+        }
+    };
     let verifier = verifier();
     let state = uuid::Uuid::new_v4().simple().to_string();
     let url = authorize_url(
@@ -558,11 +598,18 @@ pub async fn sign_in(
     )?;
     let (done, answer) = oneshot::channel();
     let app = Router::new()
+        .route("/", get(callback))
         .route("/callback", get(callback))
         .with_state(Arc::new(CallbackState {
             state,
             done: Mutex::new(Some(done)),
         }));
+    let server_v6 = ipv6.map(|listener| {
+        let app = app.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        }))
+    });
     let server = AbortOnDrop(tokio::spawn(async move {
         axum::serve(listener, app).await.ok();
     }));
@@ -579,7 +626,7 @@ pub async fn sign_in(
         .map_err(|why| anyhow!("Signing in didn't work: {why}"))?;
     // Lets the browser get its page before the listener goes.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    drop(server);
+    drop((server, server_v6));
     let mut params = vec![
         ("grant_type", "authorization_code".to_string()),
         ("code", code),
