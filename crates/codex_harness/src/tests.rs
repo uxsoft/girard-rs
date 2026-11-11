@@ -973,3 +973,88 @@ async fn review_findings_become_the_reply() {
     assert_eq!(result.result.as_deref(), Some(review));
     driver.rpc.kill();
 }
+
+#[tokio::test]
+async fn a_thread_from_another_provider_continues_in_a_fork() {
+    // Codex 0.167 refuses to resume a thread under another provider (a
+    // switch between ChatGPT and an endpoint restarts and resumes).
+    let script = r#"
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+        echo '{"id":1,"error":{"code":-32600,"message":"This chat uses girard, but your current provider is openai.","data":{"type":"modelProviderMismatch","modelProvider":"girard","currentModelProvider":"openai"}}}'
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+        echo '{"id":2,"result":{"thread":{"id":"forked-thread"},"model":"selected-model"}}'
+    "#;
+    let (mut driver, mut events, mut incoming) = test_driver(script);
+    driver
+        .start_thread(Some("old-thread"), false)
+        .await
+        .unwrap();
+    let resume = captured_request(&mut incoming).await;
+    assert_eq!(resume["method"], "thread/resume");
+    // The same provider `thread/start` names (see the /clear test).
+    assert_eq!(resume["params"]["modelProvider"], "custom-provider");
+    let fork = captured_request(&mut incoming).await;
+    assert_eq!(fork["method"], "thread/fork");
+    assert_eq!(fork["params"], resume["params"]);
+    assert_eq!(fork["params"]["threadId"], "old-thread");
+    assert_eq!(fork["params"]["modelProvider"], "custom-provider");
+    assert_eq!(driver.thread_id, "forked-thread");
+    match events.next().await.unwrap() {
+        Event::Init { session_id, .. } => assert_eq!(session_id, "forked-thread"),
+        other => panic!("expected init, got {other:?}"),
+    }
+    driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn other_resume_failures_dont_fork() {
+    let script = r#"
+        read -r line
+        echo '{"id":1,"error":{"code":-32600,"message":"no rollout found for thread id old-thread"}}'
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+    "#;
+    let (mut driver, _events, mut incoming) = test_driver(script);
+    let err = driver
+        .start_thread(Some("old-thread"), false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "thread/resume failed: no rollout found for thread id old-thread"
+    );
+    // Nothing else was sent: the next request is this probe.
+    driver.rpc.request_detached("probe", json!({}));
+    assert_eq!(captured_request(&mut incoming).await["method"], "probe");
+    driver.rpc.kill();
+}
+
+#[test]
+fn a_users_own_model_provider_is_reported_when_girard_overrides_it() {
+    // `config/read` with `includeLayers` from CLI 0.167, trimmed.
+    let config = |user: Value| {
+        json!({"layers": [
+            {"name": {"type": "sessionFlags"}, "config": {"model_provider": "openai"}},
+            {"name": {"type": "user", "file": "/home/u/.codex/config.toml", "profile": null},
+             "config": user},
+            {"name": {"type": "system", "file": "/etc/codex/config.toml"},
+             "config": {"model_provider": "openai"}},
+        ]})
+    };
+    assert_eq!(
+        driver::overridden_provider(&config(json!({"model_provider": "azure"})), "openai"),
+        Some(("azure".into(), "/home/u/.codex/config.toml".into()))
+    );
+    assert_eq!(
+        driver::overridden_provider(&config(json!({"model_provider": "openai"})), "openai"),
+        None
+    );
+    // The first layer below Girard's flags that sets one decides.
+    assert_eq!(
+        driver::overridden_provider(&config(json!({"model": "gpt-5"})), "openai"),
+        None
+    );
+    assert_eq!(driver::overridden_provider(&json!({}), "openai"), None);
+}

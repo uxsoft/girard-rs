@@ -91,6 +91,9 @@ pub struct SessionScope {
     /// The session's harness has no question tool of its own, so it gets
     /// the Questions group.
     pub ask_user: bool,
+    /// The session is the Home brief automation's, so it gets the Home
+    /// Brief group.
+    pub home_brief: bool,
 }
 
 /// Each session's scope, by session id. Sessions without an entry belong to
@@ -128,28 +131,40 @@ pub fn without_native_questions(tool: &str) -> bool {
         .any(|g| g.id == QUESTIONS_GROUP && (g.id == tool || g.has(tool)))
 }
 
+/// Whether `tool` (a tool name, or a group id) is only for the Home brief
+/// automation's session.
+pub fn home_only(tool: &str) -> bool {
+    TOOL_GROUPS
+        .iter()
+        .any(|g| g.id == tools::HOME_GROUP && (g.id == tool || g.has(tool)))
+}
+
 /// Whether a session with `scope` may use `tool` (a tool name, or a group id).
 pub fn session_allows(scope: &SessionScope, tool: &str) -> bool {
     allows(
         scope.allowed.as_ref(),
         !scope.no_project,
         scope.ask_user,
+        scope.home_brief,
         tool,
     )
 }
 
 /// [`session_allows`] for the parts of a [`SessionScope`]: an agent's
-/// `allowed` list, whether the session has a project, and whether its
-/// harness lacks a question tool of its own (`ask_user`).
+/// `allowed` list, whether the session has a project, whether its harness
+/// lacks a question tool of its own (`ask_user`), and whether it is the
+/// Home brief automation's (`home_brief`).
 pub fn allows(
     allowed: Option<&BTreeSet<String>>,
     has_project: bool,
     ask_user: bool,
+    home_brief: bool,
     tool: &str,
 ) -> bool {
     agent_allows(allowed, tool)
         && (has_project || !needs_project(tool))
         && (ask_user || !without_native_questions(tool))
+        && (home_brief || !home_only(tool))
 }
 
 /// Whether sessions get the browser tools: the group is on and Node.js's
@@ -217,6 +232,8 @@ pub enum ToolCall {
     AskUser {
         questions: Value,
     },
+    /// Replaces the brief Home shows.
+    PublishHomeBrief(crate::home::Brief),
     /// Searches the web with the provider chosen in settings.
     WebSearch {
         query: String,
@@ -306,12 +323,13 @@ impl LocalServer {
         allowed: Option<BTreeSet<String>>,
         has_project: bool,
         ask_user: bool,
+        home_brief: bool,
     ) {
         let mut map = self
             .session_tools
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        if allowed.is_none() && has_project && !ask_user {
+        if allowed.is_none() && has_project && !ask_user && !home_brief {
             map.remove(session_id);
         } else {
             map.insert(
@@ -320,6 +338,7 @@ impl LocalServer {
                     allowed,
                     no_project: !has_project,
                     ask_user,
+                    home_brief,
                 },
             );
         }

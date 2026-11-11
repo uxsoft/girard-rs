@@ -103,6 +103,7 @@ fn target_icon(target: &Target) -> Icon {
         Target::Ticket(_) => Icon::new(Lucide::ListTodo),
         Target::Project(_) => Icon::new(Lucide::Folder),
         Target::Automations => Icon::new(Lucide::CalendarClock),
+        Target::Home => Icon::new(Lucide::LayoutDashboard),
         Target::Action(action) => match action {
             PaletteAction::OpenSettings => Icon::new(IconName::Settings),
             PaletteAction::NewTicket { .. } => Icon::new(Lucide::Plus),
@@ -126,7 +127,10 @@ fn target_icon(target: &Target) -> Icon {
 /// detail, how a project is doing and shortcut.
 fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let in_panel = matches!(entry.target, Target::Project(_) | Target::Automations);
+    let in_panel = matches!(
+        entry.target,
+        Target::Project(_) | Target::Home | Target::Automations
+    );
     let leading = match &entry.target {
         Target::Project(_) => sidebar::project_picture(
             entry.icon.clone(),
@@ -502,6 +506,9 @@ impl Workspace {
             .status(summary.status, summary.waiting);
         automations.current = automation_open;
         places.push(automations);
+        let mut home = Entry::new(Target::Home, "Home", "Calendar, what needs you, to-do");
+        home.current = self.home_shown();
+        places.push(home);
         places.sort_by_key(|entry| entry.current);
         entries.extend(places);
         entries
@@ -527,7 +534,7 @@ impl Workspace {
                 .map_or((Status::Idle, 0), |ticket| of_session(&ticket.session_id)),
             Target::Project(id) => of_summary(self.project_summary(id, cx)),
             Target::Automations => of_summary(self.automations_summary(cx)),
-            Target::Action(_) => (Status::Idle, 0),
+            Target::Home | Target::Action(_) => (Status::Idle, 0),
         }
     }
 
@@ -549,6 +556,7 @@ impl Workspace {
             Target::Ticket(id) => self.open_ticket(&id, window, cx),
             Target::Project(id) => self.go_to_project(&id, window, cx),
             Target::Automations => self.show_automations(window, cx),
+            Target::Home => self.open_home(cx),
             Target::Action(action) => match action {
                 PaletteAction::OpenSettings => self.open_settings(window, cx),
                 PaletteAction::NewTicket { project } => {

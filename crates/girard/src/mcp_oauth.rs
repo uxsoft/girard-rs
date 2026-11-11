@@ -372,45 +372,6 @@ fn auth_server(meta: &Value, scopes: Vec<String>, resource: Option<String>) -> R
 
 // MARK: Signing in
 
-/// How Girard signs in to a server as a client.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Client {
-    /// The name Girard registers under, when it registers.
-    pub name: String,
-    /// A client already registered with the authorization server, for
-    /// servers that don't let apps register themselves (Microsoft Entra
-    /// ID): Girard signs in as it instead of registering.
-    pub id: Option<String>,
-    /// The loopback redirect that client is registered with, such as
-    /// `http://localhost:12798/`; `None` for a free port and `/callback`.
-    pub redirect_uri: Option<String>,
-}
-
-/// The port and path of loopback redirect `uri`: `http://localhost` or
-/// `http://127.0.0.1` with an explicit port, as clients registered for
-/// desktop apps use.
-pub fn parse_redirect(uri: &str) -> Result<(u16, String), String> {
-    let invalid = || {
-        format!(
-            "The redirect URI must be http://localhost:<port>/ or http://127.0.0.1:<port>/, not {uri}"
-        )
-    };
-    let url = Url::parse(uri.trim()).map_err(|_| invalid())?;
-    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1"));
-    if url.scheme() != "http" || !loopback || url.query().is_some() || url.fragment().is_some() {
-        return Err(invalid());
-    }
-    let port = url.port().filter(|&p| p != 0).ok_or_else(invalid)?;
-    let path = url.path().to_string();
-    if !path
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/-_.~".contains(c))
-    {
-        return Err(invalid());
-    }
-    Ok((port, path))
-}
-
 /// The client Girard registered with the authorization server.
 struct Registration {
     client_id: String,
@@ -585,57 +546,69 @@ fn page(message: &str) -> Html<String> {
     ))
 }
 
+/// A client registered with the authorization server ahead of time, for
+/// servers without dynamic client registration (Microsoft Entra).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetClient {
+    pub client_id: String,
+    /// The loopback port its redirect URI is registered on; `None` takes
+    /// any free port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_port: Option<u16>,
+}
+
 /// Signs in to the MCP server at `server_url`: registers Girard with its
-/// authorization server as `client.name`, unless `client` names one
-/// registered already, calls `open` with the page where the user signs in,
-/// and waits for the redirect back. Dropping the future stops waiting.
-/// Must run on the tokio runtime.
-pub async fn sign_in(server_url: &str, client: &Client, open: impl FnOnce(&str)) -> Result<Grant> {
+/// authorization server as `client_name`, or uses `preset`, calls `open`
+/// with the page where the user signs in, and waits for the redirect back.
+/// Dropping the future stops waiting. Must run on the tokio runtime.
+pub async fn sign_in(
+    server_url: &str,
+    client_name: &str,
+    preset: Option<&PresetClient>,
+    open: impl FnOnce(&str),
+) -> Result<Grant> {
     let mut auth = discover(server_url).await?;
-    let (listeners, redirect_uri, path) = match &client.redirect_uri {
-        Some(uri) => {
-            let (port, path) = parse_redirect(uri).map_err(|why| anyhow!(why))?;
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-                .await
-                .with_context(|| {
-                    format!(
-                        "Couldn't listen on port {port} for the sign-in redirect. \
-Another app, such as an agent CLI signing in to the same server, may be using it"
-                    )
-                })?;
-            let mut listeners = vec![listener];
-            // Browsers may try `localhost` over IPv6 first.
-            if uri.contains("//localhost")
-                && let Ok(v6) = tokio::net::TcpListener::bind(("::1", port)).await
-            {
-                listeners.push(v6);
-            }
-            (listeners, uri.trim().to_string(), path)
-        }
+    // A preset client is a desktop app's, which asks for a refresh token
+    // where the authorization server wants that asked for (Entra ID).
+    if preset.is_some() && auth.offline_access && !auth.scopes.iter().any(|s| s == "offline_access")
+    {
+        auth.scopes.push("offline_access".into());
+    }
+    let port = preset.and_then(|p| p.redirect_port).unwrap_or(0);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .with_context(|| match port {
+            0 => "Couldn't listen for the sign-in redirect".to_string(),
+            port => format!("Couldn't listen for the sign-in redirect on port {port}; is another sign-in using it?"),
+        })?;
+    // A `localhost` redirect may reach the IPv6 loopback first, and not
+    // every browser falls back, so a preset client listens on both; one
+    // without IPv6 makes do with the IPv4 one.
+    let ipv6 = match preset {
+        Some(_) => tokio::net::TcpListener::bind(("::1", listener.local_addr()?.port()))
+            .await
+            .ok(),
+        None => None,
+    };
+    let (redirect_uri, registration) = match preset {
+        // Entra matches a public client's loopback redirect by host and
+        // path, so it is the bare `localhost` root its clients register.
+        Some(preset) => (
+            format!("http://localhost:{}/", listener.local_addr()?.port()),
+            Registration {
+                client_id: preset.client_id.clone(),
+                client_secret: None,
+            },
+        ),
         None => {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .context("Couldn't listen for the sign-in redirect")?;
-            let uri = format!(
+            let redirect_uri = format!(
                 "http://127.0.0.1:{}/callback",
                 listener.local_addr()?.port()
             );
-            (vec![listener], uri, "/callback".to_string())
+            let registration = register(&auth, &redirect_uri, client_name).await?;
+            (redirect_uri, registration)
         }
-    };
-    let registration = match client.id.as_deref().map(str::trim) {
-        Some(id) if !id.is_empty() => {
-            // A client registered ahead is one that also wants a refresh
-            // token asked for.
-            if auth.offline_access && !auth.scopes.iter().any(|s| s == "offline_access") {
-                auth.scopes.push("offline_access".into());
-            }
-            Registration {
-                client_id: id.to_string(),
-                client_secret: None,
-            }
-        }
-        _ => register(&auth, &redirect_uri, &client.name).await?,
     };
     let verifier = verifier();
     let state = uuid::Uuid::new_v4().simple().to_string();
@@ -648,20 +621,21 @@ Another app, such as an agent CLI signing in to the same server, may be using it
     )?;
     let (done, answer) = oneshot::channel();
     let app = Router::new()
-        .route(&path, get(callback))
+        .route("/", get(callback))
+        .route("/callback", get(callback))
         .with_state(Arc::new(CallbackState {
             state,
             done: Mutex::new(Some(done)),
         }));
-    let servers: Vec<AbortOnDrop> = listeners
-        .into_iter()
-        .map(|listener| {
-            let app = app.clone();
-            AbortOnDrop(tokio::spawn(async move {
-                axum::serve(listener, app).await.ok();
-            }))
-        })
-        .collect();
+    let server_v6 = ipv6.map(|listener| {
+        let app = app.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        }))
+    });
+    let server = AbortOnDrop(tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    }));
     open(&url);
     let code = tokio::time::timeout(SIGN_IN_TIMEOUT, answer)
         .await
@@ -675,7 +649,7 @@ Another app, such as an agent CLI signing in to the same server, may be using it
         .map_err(|why| anyhow!("Signing in didn't work: {why}"))?;
     // Lets the browser get its page before the listener goes.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    drop(servers);
+    drop((server, server_v6));
     let mut params = vec![
         ("grant_type", "authorization_code".to_string()),
         ("code", code),

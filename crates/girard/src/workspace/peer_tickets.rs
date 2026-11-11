@@ -106,6 +106,7 @@ impl Workspace {
             | ToolCall::CancelWakeup { .. }
             | ToolCall::WebSearch { .. }
             | ToolCall::AskUser { .. }
+            | ToolCall::PublishHomeBrief(_)
             | ToolCall::Mcp(_) => PeerReply::Now(Err("Not a ticket tool.".into())),
         }
     }

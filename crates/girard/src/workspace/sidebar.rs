@@ -1615,6 +1615,34 @@ impl Workspace {
                         .update(cx, |input, cx| input.focus(window, cx));
                 })),
         );
+        let home_open = self.home_shown();
+        list =
+            list.child(
+                div()
+                    .id("rail-home")
+                    .size(px(design::CONTROL + 4.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(home_open, |d| d.bg(theme.sidebar_accent))
+                    .when(!home_open, |d| {
+                        d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+                    })
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Home").build(window, cx)
+                    })
+                    .child(Icon::new(Lucide::LayoutDashboard).size(px(18.)).text_color(
+                        if home_open {
+                            design::brand(cx).accent_text
+                        } else {
+                            theme.muted_foreground
+                        },
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_home(cx))),
+            );
         list = list.child(divider());
         for project in &self.sorted_projects() {
             let id = project.id.clone();
@@ -1885,7 +1913,11 @@ impl Workspace {
                 .mx(px(-8.))
                 .bg(theme.sidebar_border)
         };
-        let mut list = v_flex().gap_0p5().p_2();
+        let mut list = v_flex()
+            .gap_0p5()
+            .p_2()
+            .child(self.render_home_row(theme, cx))
+            .child(rule());
         let tree = self.tree(cx);
         let waiting = tree.needs_you(cx);
         if !waiting.is_empty() {

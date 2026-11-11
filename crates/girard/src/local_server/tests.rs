@@ -62,6 +62,9 @@ fn echo() -> ToolSender {
                 }
                 ToolCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
                 ToolCall::AskUser { questions } => json!({ "caller": req.caller, "ask": questions }),
+                ToolCall::PublishHomeBrief(brief) => {
+                    json!({ "caller": req.caller, "headline": brief.headline })
+                }
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -1030,6 +1033,7 @@ async fn agents_narrow_a_sessions_tools() {
         allowed: Some(allowed.clone()),
         no_project: false,
         ask_user: false,
+        home_brief: false,
     };
     let list = handle_session_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none(), &scope)
         .await
@@ -1090,6 +1094,56 @@ async fn agents_narrow_a_sessions_tools() {
 }
 
 #[tokio::test]
+async fn only_the_home_brief_session_publishes_to_home() {
+    let tx = echo();
+    let brief = || {
+        call(
+            1,
+            "tools/call",
+            json!({ "name": "publish_home_brief", "arguments": { "headline": "Calm day." } }),
+        )
+    };
+    let only_home = BTreeSet::from(["publish_home_brief".to_string()]);
+    let other = SessionScope {
+        allowed: Some(only_home.clone()),
+        no_project: true,
+        ask_user: false,
+        home_brief: false,
+    };
+    let refused = handle_session_rpc(brief(), "s1", &tx, &none(), &other)
+        .await
+        .unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+    assert_eq!(
+        refused["result"]["content"][0]["text"],
+        "Only the Home brief automation publishes to Home."
+    );
+    // So an agent allowed only that tool gets nothing elsewhere.
+    assert!(!super::allows(
+        Some(&only_home),
+        false,
+        false,
+        false,
+        "publish_home_brief"
+    ));
+    let home = SessionScope {
+        home_brief: true,
+        ..other
+    };
+    assert!(super::allows(
+        Some(&only_home),
+        false,
+        false,
+        true,
+        "publish_home_brief"
+    ));
+    let published = handle_session_rpc(brief(), "s1", &tx, &none(), &home)
+        .await
+        .unwrap();
+    assert!(published["result"]["isError"].is_null(), "{published}");
+}
+
+#[tokio::test]
 async fn the_server_applies_each_sessions_agent() {
     let server = LocalServer::start(echo(), none()).unwrap();
     let list = |session: &'static str| {
@@ -1116,24 +1170,29 @@ async fn the_server_applies_each_sessions_agent() {
         Some(BTreeSet::from(["list_sessions".to_string()])),
         true,
         false,
+        false,
     );
     assert_eq!(tool_names(&list("agent").await), ["list_sessions"]);
     assert_eq!(tool_names(&list("free").await).len(), everything);
-    server.set_session_tools("agent", None, true, false);
+    server.set_session_tools("agent", None, true, false, false);
     assert_eq!(tool_names(&list("agent").await).len(), everything);
     // Without a project, the project's tools go.
-    server.set_session_tools("solo", None, false, false);
+    server.set_session_tools("solo", None, false, false, false);
     let solo = list("solo").await;
     let solo = tool_names(&solo);
     assert!(solo.contains(&"list_wakeups") && !solo.contains(&"list_tickets"));
-    server.set_session_tools("solo", None, true, false);
+    server.set_session_tools("solo", None, true, false, false);
     assert_eq!(tool_names(&list("solo").await).len(), everything);
     // A harness without a question tool of its own gets ask_user too.
     assert!(!tool_names(&list("free").await).contains(&"ask_user"));
-    server.set_session_tools("copilot", None, true, true);
+    server.set_session_tools("copilot", None, true, true, false);
     let copilot = list("copilot").await;
     assert!(tool_names(&copilot).contains(&"ask_user"));
     assert_eq!(tool_names(&copilot).len(), everything + 1);
+    // Only the Home brief automation's session publishes to Home.
+    assert!(!tool_names(&list("free").await).contains(&"publish_home_brief"));
+    server.set_session_tools("home", None, false, false, true);
+    assert!(tool_names(&list("home").await).contains(&"publish_home_brief"));
 }
 
 #[::core::prelude::v1::test]
@@ -1167,6 +1226,7 @@ async fn sessions_without_a_project_get_only_project_free_tools() {
         allowed: None,
         no_project: true,
         ask_user: false,
+        home_brief: false,
     };
     let list = handle_session_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none(), &solo)
         .await
@@ -1227,6 +1287,7 @@ async fn sessions_without_a_project_get_only_project_free_tools() {
         allowed: Some(BTreeSet::from(["list_sessions".into(), "wakeups".into()])),
         no_project: true,
         ask_user: false,
+        home_brief: false,
     };
     let list = handle_session_rpc(
         call(5, "tools/list", json!({})),
@@ -1249,6 +1310,7 @@ async fn ask_user_is_only_for_harnesses_without_questions() {
     let native = SessionScope::default();
     let copilot = SessionScope {
         ask_user: true,
+        home_brief: false,
         ..Default::default()
     };
     let disabled = none();
@@ -1326,6 +1388,7 @@ async fn ask_user_is_only_for_harnesses_without_questions() {
         allowed: Some(BTreeSet::from(["tickets".into()])),
         no_project: false,
         ask_user: true,
+        home_brief: false,
     };
     let list = rpc(call(6, "tools/list", json!({})), &narrowed)
         .await
