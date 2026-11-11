@@ -590,7 +590,7 @@ fn init_tracing(to_stderr: bool) {
     tracing_subscriber::registry()
         .with(stderr)
         .with(file)
-        .with(crash::DisplayErrors)
+        .with(crash::display_errors())
         .init();
 }
 

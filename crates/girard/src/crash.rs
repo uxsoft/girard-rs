@@ -27,6 +27,7 @@ fn marker_path() -> PathBuf {
 pub fn install() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        crate::log_repeat::flush_all();
         let report = format_report(info, &Backtrace::force_capture());
         tracing::error!("{report}");
         // Tokio catches panics on its threads; the app keeps running.
@@ -46,6 +47,7 @@ pub fn install() {
 
 /// Notes that the app is quitting, so exiting from here on is expected.
 pub fn mark_quitting() {
+    crate::log_repeat::flush_all();
     #[cfg(unix)]
     native::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -53,13 +55,30 @@ pub fn mark_quitting() {
 /// The first Wayland protocol error. It ends GPUI's connection, so the app
 /// shuts down as though asked to quit; this tells that apart.
 static DISPLAY_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// Set once the lost display is in `crash.log`.
+static DISPLAY_RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Remembers the first Wayland protocol error for [`record_lost_display`].
-pub struct DisplayErrors;
+/// The layer remembering the first Wayland protocol error for
+/// [`record_lost_display`]. It sees errors only: a layer without a filter
+/// would turn on every `trace!` callsite in every crate.
+pub fn display_errors<S>() -> impl tracing_subscriber::Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    use tracing_subscriber::Layer as _;
+    DisplayErrors {
+        sink: &DISPLAY_ERROR,
+    }
+    .with_filter(tracing_subscriber::filter::LevelFilter::ERROR)
+}
+
+struct DisplayErrors {
+    sink: &'static std::sync::OnceLock<String>,
+}
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DisplayErrors {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if *event.metadata().level() != tracing::Level::ERROR || DISPLAY_ERROR.get().is_some() {
+        if *event.metadata().level() != tracing::Level::ERROR || self.sink.get().is_some() {
             return;
         }
         let mut fields = DisplayErrorFields::default();
@@ -70,7 +89,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DisplayErrors {
             .as_deref()
             .unwrap_or(event.metadata().target());
         if let Some(message) = protocol_error(target, &fields.message) {
-            let _ = DISPLAY_ERROR.set(message.to_string());
+            let _ = self.sink.set(message.to_string());
         }
     }
 }
@@ -93,9 +112,18 @@ impl tracing::field::Visit for DisplayErrorFields {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         match field.name() {
             "message" => self.message = format!("{value:?}"),
-            "log.target" => self.log_target = Some(format!("{value:?}")),
+            "log.target" => self.log_target = Some(debug_string(value)),
             _ => {}
         }
+    }
+}
+
+/// `value`'s `Debug`, without the quotes a string's has.
+fn debug_string(value: &dyn std::fmt::Debug) -> String {
+    let text = format!("{value:?}");
+    match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        Some(inner) => inner.to_string(),
+        None => text,
     }
 }
 
@@ -105,9 +133,11 @@ fn protocol_error<'a>(target: &str, message: &'a str) -> Option<&'a str> {
 }
 
 /// Records, as a crash, a quit that a Wayland protocol error brought about;
-/// call when the app quits, before [`mark_quitting`].
+/// call when the app quits. Only the first call records it.
 pub fn record_lost_display() {
-    if let Some(error) = DISPLAY_ERROR.get() {
+    if let Some(error) = DISPLAY_ERROR.get()
+        && !DISPLAY_RECORDED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
         let report = lost_display_report(error);
         tracing::error!("{report}");
         if let Err(err) = record(&store::data_dir(), &report, true) {
@@ -117,9 +147,11 @@ pub fn record_lost_display() {
 }
 
 fn lost_display_report(error: &str) -> String {
+    // A backtrace would show only the quit, and take long to resolve
+    // while the session saves wait.
     native_report(
         &format!("lost the Wayland connection ({error})"),
-        &Backtrace::force_capture().to_string(),
+        "GPUI shut down once the compositor closed its connection; girard.log has what led up to it.",
     )
 }
 
@@ -447,6 +479,7 @@ mod native {
     }
 
     extern "C" fn at_exit() {
+        crate::log_repeat::flush_all();
         if QUITTING.load(Ordering::Relaxed) || CRASHING.load(Ordering::Relaxed) {
             return;
         }
@@ -494,16 +527,38 @@ mod tests {
 
     #[test]
     fn display_errors_layer_remembers_the_first_protocol_error() {
+        use tracing_subscriber::Layer as _;
         use tracing_subscriber::layer::SubscriberExt as _;
-        let subscriber = tracing_subscriber::registry().with(DisplayErrors);
+        let sink = Box::leak(Box::new(std::sync::OnceLock::new()));
+        let layer =
+            DisplayErrors { sink }.with_filter(tracing_subscriber::filter::LevelFilter::ERROR);
+        let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, || {
             tracing::error!(target: "girard", "Protocol error 9");
+            tracing::warn!(target: "wayland_backend::sys::client_impl", "Protocol error 7");
             tracing::error!(target: "wayland_backend::sys::client_impl", "Protocol error 0 on object wp_viewport@120");
             tracing::error!(target: "wayland_backend::sys::client_impl", "Protocol error 1 on object x@1");
         });
         assert_eq!(
-            DISPLAY_ERROR.get().map(String::as_str),
+            sink.get().map(String::as_str),
             Some("Protocol error 0 on object wp_viewport@120")
+        );
+    }
+
+    #[test]
+    fn a_log_target_recorded_as_debug_still_matches() {
+        let target = debug_string(&"wayland_backend::sys::client_impl");
+        assert_eq!(target, "wayland_backend::sys::client_impl");
+        assert!(protocol_error(&target, "Protocol error 0").is_some());
+    }
+
+    #[test]
+    fn the_display_error_layer_turns_on_errors_only() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let subscriber = tracing_subscriber::registry().with(display_errors());
+        assert_eq!(
+            tracing::Subscriber::max_level_hint(&subscriber),
+            Some(tracing::level_filters::LevelFilter::ERROR)
         );
     }
 
