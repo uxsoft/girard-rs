@@ -556,21 +556,37 @@ impl Render for ResourceMeter {
 }
 
 /// A bar of the agents' share in orange and everything else's in gray, on a
-/// track that is what's free.
+/// track that is what's free. GPUI clips children to a rectangle, not to the
+/// track's rounded corners, so the segments carry the corners at the ends.
 fn stacked_bar(
     height: Pixels,
     (agents, other): (f32, f32),
     theme: &Theme,
     brand: design::Brand,
 ) -> Div {
+    let radius = height / 2.;
+    let full = agents + other >= 0.999;
     h_flex()
         .flex_shrink_0()
         .h(height)
         .rounded_full()
-        .overflow_hidden()
         .bg(theme.border)
-        .child(div().h_full().w(relative(agents)).bg(brand.accent))
-        .child(div().h_full().w(relative(other)).bg(other_color(theme)))
+        .child(
+            div()
+                .h_full()
+                .w(relative(agents))
+                .rounded_l(radius)
+                .when(full && other <= 0., |d| d.rounded_r(radius))
+                .bg(brand.accent),
+        )
+        .child(
+            div()
+                .h_full()
+                .w(relative(other))
+                .when(agents <= 0., |d| d.rounded_l(radius))
+                .when(full, |d| d.rounded_r(radius))
+                .bg(other_color(theme)),
+        )
 }
 
 /// Everything on the computer that isn't an agent.
