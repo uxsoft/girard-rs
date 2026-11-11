@@ -74,8 +74,13 @@ pub struct AuthServer {
     /// The scopes to ask for; none when the server doesn't say.
     pub scopes: Vec<String>,
     /// The resource indicator to send; only for servers that publish
-    /// protected resource metadata (RFC 9728), as older ones may refuse it.
+    /// protected resource metadata (RFC 9728), as older ones may refuse it,
+    /// and not to Microsoft Entra ID, which takes the audience from the
+    /// scope and refuses one that doesn't match it.
     pub resource: Option<String>,
+    /// Whether the authorization server lists `offline_access`, the scope
+    /// some (Entra ID) want before they hand out a refresh token.
+    pub offline_access: bool,
 }
 
 /// Why a refresh failed.
@@ -146,6 +151,7 @@ pub async fn discover(server_url: &str) -> Result<AuthServer> {
                 registration_endpoint: Some(format!("{origin}/register")),
                 scopes: scope_list(scope.as_deref()),
                 resource: None,
+                offline_access: false,
             },
         });
     };
@@ -178,7 +184,15 @@ pub async fn discover(server_url: &str) -> Result<AuthServer> {
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| canonical(&url));
-    auth_server(&meta, scopes, Some(resource))
+    auth_server(&meta, scopes, (!is_entra(&issuer)).then_some(resource))
+}
+
+/// Whether `issuer` is Microsoft Entra ID, which doesn't take RFC 8707
+/// resource indicators: it reads the audience from the scope.
+fn is_entra(issuer: &Url) -> bool {
+    issuer
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("login.microsoftonline.com"))
 }
 
 /// What a server's `WWW-Authenticate` challenge points to.
@@ -350,6 +364,9 @@ fn auth_server(meta: &Value, scopes: Vec<String>, resource: Option<String>) -> R
         registration_endpoint: field("registration_endpoint"),
         scopes,
         resource,
+        offline_access: meta["scopes_supported"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s == "offline_access")),
     })
 }
 
@@ -551,7 +568,13 @@ pub async fn sign_in(
     preset: Option<&PresetClient>,
     open: impl FnOnce(&str),
 ) -> Result<Grant> {
-    let auth = discover(server_url).await?;
+    let mut auth = discover(server_url).await?;
+    // A preset client is a desktop app's, which asks for a refresh token
+    // where the authorization server wants that asked for (Entra ID).
+    if preset.is_some() && auth.offline_access && !auth.scopes.iter().any(|s| s == "offline_access")
+    {
+        auth.scopes.push("offline_access".into());
+    }
     let port = preset.and_then(|p| p.redirect_port).unwrap_or(0);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await

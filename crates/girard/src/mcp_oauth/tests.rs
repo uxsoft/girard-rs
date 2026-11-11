@@ -87,6 +87,7 @@ async fn discovers_like_atlassian_from_the_origin() {
             registration_endpoint: Some(format!("{url}/v1/register")),
             scopes: vec![],
             resource: None,
+            offline_access: false,
         }
     );
 }
@@ -206,6 +207,7 @@ async fn mock_auth_server() -> (String, Mock) {
                     "token_endpoint": format!("{b}/token"),
                     "registration_endpoint": format!("{b}/register"),
                     "code_challenge_methods_supported": ["S256"],
+                    "scopes_supported": ["openid", "offline_access"],
                 }))
             }),
         )
@@ -350,10 +352,23 @@ async fn signs_in_as_a_preset_client_on_its_port() {
         "a preset client isn't registered"
     );
     assert_eq!(seen.authorize["client_id"], "entra-public");
+    assert_eq!(
+        seen.authorize["scope"], "offline_access",
+        "asks for a refresh token where the server lists offline_access"
+    );
     let redirect = format!("http://localhost:{port}/");
     assert_eq!(seen.authorize["redirect_uri"], redirect);
     assert_eq!(seen.tokens[0]["redirect_uri"], redirect);
     assert_eq!(seen.tokens[0]["client_id"], "entra-public");
+}
+
+#[test]
+fn sends_entra_no_resource_indicator() {
+    let entra = Url::parse("https://login.microsoftonline.com/organizations/v2.0").unwrap();
+    assert!(is_entra(&entra));
+    assert!(!is_entra(
+        &Url::parse("https://auth.atlassian.com").unwrap()
+    ));
 }
 
 #[tokio::test]
