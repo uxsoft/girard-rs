@@ -194,7 +194,7 @@ impl SettingsDialog {
             .collect();
 
         let btn = |suffix: &str| SharedString::from(format!("{suffix}-{id}"));
-        // The one thing to do next, in gray: orange stays for live status.
+        // The one thing to do next, in gray: the accent stays for live status.
         let action = match &status {
             ProviderStatus::Checking | ProviderStatus::Connected(_) => None,
             ProviderStatus::SigningIn(_) => {

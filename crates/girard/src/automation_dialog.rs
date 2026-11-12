@@ -425,7 +425,7 @@ impl Render for AutomationDialog {
                             .gap_1p5()
                             .px_2()
                             .child(
-                                crate::design::switch("automation-enabled")
+                                crate::design::switch("automation-enabled", cx)
                                     .checked(self.enabled)
                                     .xsmall()
                                     .on_click(cx.listener(|this, checked: &bool, _, cx| {

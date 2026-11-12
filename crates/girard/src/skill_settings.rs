@@ -524,7 +524,7 @@ impl SkillSettings {
                 let this = cx.entity().downgrade();
                 let delete = s.name.clone();
                 d.child(
-                    crate::design::switch("skill-enabled")
+                    crate::design::switch("skill-enabled", cx)
                         .checked(s.enabled)
                         .small()
                         .label(if s.enabled { "On" } else { "Off" })

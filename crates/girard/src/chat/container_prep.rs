@@ -120,7 +120,7 @@ pub(super) fn render(
     } else {
         Vec::new()
     };
-    card(&theme, waiting)
+    card(&theme, waiting, cx)
         .text_sm()
         .child(
             h_flex()

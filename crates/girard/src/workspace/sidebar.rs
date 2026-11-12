@@ -384,8 +384,8 @@ fn sidebar_landing(pointer: f32) -> resize_band::Landing {
     )
 }
 
-/// A status slot's mark, which differs in shape as well as color: an orange
-/// spinner while working, an orange ring while waiting for you, a danger dot
+/// A status slot's mark, which differs in shape as well as color: an accent
+/// spinner while working, an accent ring while waiting for you, a danger dot
 /// on error, and nothing when idle.
 pub(super) fn status_mark(status: Status, cx: &App) -> AnyElement {
     let brand = design::brand(cx);
@@ -2912,7 +2912,7 @@ impl Workspace {
                 )
             });
         let status = s.status();
-        // Orange means "live": a spinner while working, a ring when the
+        // The accent means "live": a spinner while working, a ring when the
         // session waits for you. Idle sessions show who is behind them.
         let indicator = (status != Status::Idle).then(|| status_mark(status, cx));
         let needs_input = badge && status == Status::NeedsInput;

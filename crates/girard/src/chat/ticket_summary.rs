@@ -206,7 +206,7 @@ pub(super) fn render(
             )
     });
 
-    card(&theme, false)
+    card(&theme, false, cx)
         .text_sm()
         .child(
             h_flex()

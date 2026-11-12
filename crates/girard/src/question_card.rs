@@ -366,7 +366,7 @@ impl Render for QuestionCard {
                     .child(format!("{} has a question", harness.label())),
             );
         if !pending || self.questions.is_empty() {
-            return card(&theme, false)
+            return card(&theme, false, cx)
                 .child(header)
                 .child(self.render_summary(&key, &answers, &theme))
                 .child(decided(&theme, decision));
@@ -405,7 +405,7 @@ impl Render for QuestionCard {
                 .into_any_element(),
             None => options.into_any_element(),
         };
-        card(&theme, true)
+        card(&theme, true, cx)
             .child(header.when(total > 1, |h| {
                 h.child(
                     div()

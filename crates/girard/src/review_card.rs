@@ -260,7 +260,7 @@ impl Render for ReviewCard {
                 _ if items.is_empty() => "Nothing to fix",
                 _ => "Dismissed",
             };
-            return card(&theme, false)
+            return card(&theme, false, cx)
                 .child(header)
                 .children(items.iter().enumerate().map(|(n, item)| {
                     h_flex()
@@ -350,7 +350,7 @@ impl Render for ReviewCard {
                     )
             })
             .collect::<Vec<_>>();
-        card(&theme, true)
+        card(&theme, true, cx)
             .child(header)
             .child(
                 div()

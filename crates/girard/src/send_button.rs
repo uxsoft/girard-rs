@@ -106,7 +106,7 @@ impl RenderOnce for SendButton {
         let brand = design::brand(cx);
         let radius = theme.radius;
         let stop = self.busy && !self.queue;
-        // Flat: send is the solid brand orange, stop a quiet gray fill.
+        // Flat: send is the solid accent, stop a quiet gray fill.
         let variant = if stop {
             // One step lighter in dark mode: plain `secondary` barely shows on the composer.
             let (color, hover, active) = if theme.is_dark() {

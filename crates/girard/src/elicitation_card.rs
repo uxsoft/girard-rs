@@ -472,7 +472,7 @@ impl Render for ElicitationCard {
             .title
             .clone()
             .unwrap_or_else(|| format!("{} needs your input", request.server));
-        let mut body = card(&theme, pending)
+        let mut body = card(&theme, pending, cx)
             .child(
                 h_flex()
                     .gap_2()
