@@ -712,7 +712,7 @@ pub(super) fn repository_rows(rows: RepositoryRows, cx: &App) -> AnyElement {
     let switch = h_flex()
         .gap_2()
         .child(
-            crate::design::switch("merge-pull-requests")
+            crate::design::switch("merge-pull-requests", cx)
                 .checked(pull_requests && !local)
                 .xsmall()
                 .disabled(locked || local)
@@ -787,7 +787,7 @@ pub(super) fn sync_rows(
         .gap_3()
         .child(
             row("GitHub issues").child(
-                crate::design::switch("sync-issues")
+                crate::design::switch("sync-issues", cx)
                     .checked(sync.on)
                     .xsmall()
                     // A sync that is on can still be turned off.

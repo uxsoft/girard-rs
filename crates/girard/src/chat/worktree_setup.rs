@@ -126,7 +126,7 @@ pub(super) fn render(
         ],
         _ => Vec::new(),
     };
-    card(&theme, latest && row.status != SetupStatus::Done)
+    card(&theme, latest && row.status != SetupStatus::Done, cx)
         .text_sm()
         .child(
             h_flex()

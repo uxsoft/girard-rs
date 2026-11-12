@@ -362,26 +362,30 @@ fn workspace_ui_preview() {
                 .unwrap()
                 .save(output.join(format!("workspace-{appearance}-{width}.png")))
                 .unwrap();
-            cx.update_window(handle.into(), |_, window, cx| {
-                workspace.update(cx, |w, cx| {
-                    let settings = cx.new(|cx| {
-                        crate::settings_dialog::SettingsDialog::new(
-                            w.hub.clone(),
-                            w.mcp.clone(),
-                            window,
-                            cx,
-                        )
+            let general = cx
+                .update_window(handle.into(), |_, window, cx| {
+                    let settings = workspace.update(cx, |w, cx| {
+                        let settings = cx.new(|cx| {
+                            crate::settings_dialog::SettingsDialog::new(
+                                w.hub.clone(),
+                                w.mcp.clone(),
+                                window,
+                                cx,
+                            )
+                        });
+                        settings.update(cx, |s, _| s.preview_general());
+                        let dialog = settings.clone();
+                        window.open_dialog(cx, move |d, _, _| {
+                            d.title("Settings")
+                                .w(design::layout_px(crate::settings_dialog::WIDTH))
+                                .child(dialog.clone())
+                        });
+                        settings
                     });
-                    settings.update(cx, |s, _| s.preview_general());
-                    window.open_dialog(cx, move |d, _, _| {
-                        d.title("Settings")
-                            .w(design::layout_px(crate::settings_dialog::WIDTH))
-                            .child(settings.clone())
-                    });
-                });
-                window.render_frame(cx);
-            })
-            .unwrap();
+                    window.render_frame(cx);
+                    settings
+                })
+                .unwrap();
             cx.run_until_parked();
             cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
                 .unwrap();
@@ -390,8 +394,6 @@ fn workspace_ui_preview() {
                 .save(output.join(format!("general-{appearance}-{width}.png")))
                 .unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
-                window.click("System", cx);
-                assert_eq!(design::preference(cx), design::Appearance::System);
                 // Each alert can be turned off on its own (below the fold in
                 // the small window).
                 if height > 600. {
@@ -401,6 +403,23 @@ fn workspace_ui_preview() {
                     window.click("notify-finished", cx);
                     assert!(crate::notifications::preference(cx).finished);
                 }
+                general.update(cx, |s, cx| {
+                    s.preview_appearance();
+                    cx.notify();
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("appearance-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("System", cx);
+                assert_eq!(design::preference(cx), design::Appearance::System);
                 window.close_dialog(cx);
                 Theme::change(mode, Some(window), cx);
             })
@@ -6175,6 +6194,61 @@ fn settings_ui_preview() {
             })
             .unwrap();
             shoot(&mut cx, "search");
+            // Appearance: a preset recolors every window at once; Custom
+            // takes a hex color.
+            cx.update_window(handle.into(), |_, window, cx| {
+                settings.update(cx, |s, cx| {
+                    s.preview_nav_search("accent", window, cx);
+                    s.open_first_match(cx);
+                });
+                assert_eq!(settings.read(cx).section(), 12);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            shoot(&mut cx, "appearance");
+            // The swatches are below the fold in the small window.
+            if height > 600. {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.click("accent-blue", cx);
+                    assert_eq!(design::accent(cx).color, 0x0090FF);
+                    assert_eq!(
+                        design::brand(cx).accent,
+                        gpui_kit::Hsla::from(gpui_kit::rgb(0x0090FF))
+                    );
+                    assert_eq!(
+                        gpui_kit::component::ActiveTheme::theme(cx).ring,
+                        gpui_kit::Hsla::from(gpui_kit::rgb(0x0090FF))
+                    );
+                })
+                .unwrap();
+                shoot(&mut cx, "appearance-blue");
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    window.click("accent-custom", cx);
+                    window.render_frame(cx);
+                    settings.update(cx, |s, cx| s.preview_accent_hex("6b4eff", window, cx));
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, _, cx| {
+                    assert_eq!(design::accent(cx).color, 0x6B4EFF);
+                })
+                .unwrap();
+                shoot(&mut cx, "appearance-custom");
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    window.click("accent-reset", cx);
+                    assert_eq!(design::accent(cx).color, design::ACCENT);
+                })
+                .unwrap();
+            }
+            cx.update_window(handle.into(), |_, window, cx| {
+                settings.update(cx, |s, cx| {
+                    s.preview_nav_search("font", window, cx);
+                    s.open_first_match(cx);
+                });
+            })
+            .unwrap();
             // Settings reopens on the section it last showed.
             cx.update_window(handle.into(), |_, window, cx| {
                 window.close_dialog(cx);

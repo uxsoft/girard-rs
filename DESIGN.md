@@ -66,6 +66,16 @@ The palette lives in [`crates/girard/assets/themes/girard.json`](crates/girard/a
 
 ### Brand orange
 
+The orange is the default accent. Settings › Appearance offers eight more
+presets and any custom hex (`design::Accent`, saved in `accent.json`). For
+another accent, `design::brand` derives these tokens (text stepped toward
+black or white until it reaches 4.5:1, soft fills mixed into the
+background, `on_accent` whichever of `#1A1100` and white contrasts more),
+and every orange shade in `girard.json` (ring, selection, the primary
+tints below, sliders, progress, active borders, drag and drop) is swapped
+for one derived from it. Read the accent through `brand(cx)`, never a
+literal.
+
 | Token | Light | Dark | Use |
 |---|---|---|---|
 | `ACCENT` / `brand.accent` | `#FFA500` | `#FFA500` | CSS `orange`. Live status: spinners, the "needs you" ring, usage bars, the send button, switches that are on, focus ring, selection |

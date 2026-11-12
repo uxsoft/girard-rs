@@ -77,7 +77,7 @@ impl SettingsDialog {
                             })),
                     )
                     .child(
-                        crate::design::switch(("tool-group", ix))
+                        crate::design::switch(("tool-group", ix), cx)
                             .checked(on)
                             .small()
                             .tooltip(if on { "On" } else { "Off" })
@@ -202,7 +202,7 @@ impl SettingsDialog {
                             ),
                     )
                     .child(
-                        crate::design::switch(SharedString::from(format!("tool-{tool}")))
+                        crate::design::switch(SharedString::from(format!("tool-{tool}")), cx)
                             .checked(tool_on)
                             .disabled(!on)
                             .xsmall()

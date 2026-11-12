@@ -724,7 +724,7 @@ impl McpSettings {
             })
             .children(action)
             .child(
-                crate::design::switch(btn("enabled"))
+                crate::design::switch(btn("enabled"), cx)
                     .checked(s.enabled)
                     .small()
                     .disabled(busy)

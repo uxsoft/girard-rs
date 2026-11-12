@@ -11,7 +11,7 @@ pub(super) struct Section {
     keywords: &'static str,
 }
 
-pub(super) const SECTIONS: [Section; 12] = [
+pub(super) const SECTIONS: [Section; 13] = [
     Section {
         label: "Providers",
         icon: Lucide::Cloud,
@@ -55,7 +55,7 @@ pub(super) const SECTIONS: [Section; 12] = [
     Section {
         label: "General",
         icon: Lucide::SlidersHorizontal,
-        keywords: "appearance theme dark light notifications terminal font",
+        keywords: "notifications alerts terminal font",
     },
     Section {
         label: "Shortcuts",
@@ -72,11 +72,17 @@ pub(super) const SECTIONS: [Section; 12] = [
         icon: Lucide::HardDrive,
         keywords: "disk storage space size clean up delete worktrees logs",
     },
+    Section {
+        label: "Appearance",
+        icon: Lucide::Palette,
+        keywords: "appearance theme dark light accent color colour highlight",
+    },
 ];
 
-/// Sections by group, separated by hairlines in the sidebar. Analytics and
-/// Disk usage came last but sit above General.
-const GROUPS: [&[usize]; 5] = [&[0, 1], &[2, 3, 4, 5], &[6, 7], &[10, 11], &[8, 9]];
+/// Sections by group, separated by hairlines in the sidebar. Sections added
+/// later keep their index, so the last one opened stays valid: Analytics and
+/// Disk usage sit above General, Appearance first in its group.
+const GROUPS: [&[usize]; 5] = [&[0, 1], &[2, 3, 4, 5], &[6, 7], &[10, 11], &[12, 8, 9]];
 
 pub(super) const NAV_WIDTH: f32 = 220.;
 
@@ -171,6 +177,7 @@ impl SettingsDialog {
                 None,
             ),
             11 => (self.disk.as_ref().and_then(|d| d.read(cx).status()), None),
+            12 => (Some(appearance_rows::status(cx)), None),
             _ => (None, None),
         }
     }
@@ -324,7 +331,7 @@ mod tests {
 
     #[test]
     fn search_finds_sections_by_label_and_contents() {
-        assert_eq!(matching("").len(), 12);
+        assert_eq!(matching("").len(), 13);
         assert_eq!(matching("cost"), vec![10]);
         assert_eq!(matching("worktrees"), vec![11]);
         assert_eq!(matching("  agents "), vec![6]);

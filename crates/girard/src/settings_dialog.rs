@@ -1,8 +1,8 @@
 //! The settings dialog: providers to sign in to, the installed harnesses, MCP
 //! servers and the marketplace of ready-made ones, global skills, the tools
-//! Girard itself gives agents, agent presets, the sandboxes agents run in, and
-//! general preferences
-//! (appearance and the terminal font).
+//! Girard itself gives agents, agent presets, the sandboxes agents run in, the
+//! appearance (theme and accent color), and general preferences
+//! (notifications and the terminal font).
 
 use std::collections::HashSet;
 
@@ -79,6 +79,7 @@ pub struct SettingsDialog {
     /// up once per opening rather than on every render.
     browser_status: SharedString,
     terminal: terminal_rows::TerminalFontForm,
+    accent: appearance_rows::AccentForm,
     search: search_rows::SearchKeyForm,
     /// Analytics and Disk usage read the workspace; without one they say
     /// so.
@@ -126,6 +127,11 @@ impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn preview_general(&mut self) {
         self.tab = 8;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_appearance(&mut self) {
+        self.tab = 12;
     }
 
     #[cfg(test)]
@@ -256,6 +262,7 @@ impl SettingsDialog {
             tools_open: HashSet::new(),
             browser_status: tool_rows::browser_status(),
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
+            accent: appearance_rows::AccentForm::new(window, cx),
             search: search_rows::SearchKeyForm::new(window, cx),
             workspace: None,
             analytics: None,
@@ -467,6 +474,7 @@ impl Render for SettingsDialog {
             6 => self.agents.clone().into_any_element(),
             7 => self.sandboxes.clone().into_any_element(),
             8 => self.render_general(&theme, cx),
+            12 => self.render_appearance(&theme, cx),
             10 | 11 => self.workspace_tab(cx).unwrap_or_else(|| {
                 div()
                     .text_sm()
@@ -516,6 +524,7 @@ impl Render for SettingsDialog {
     }
 }
 
+mod appearance_rows;
 mod bedrock_rows;
 mod endpoints;
 mod general_rows;

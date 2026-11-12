@@ -1,7 +1,8 @@
 //! Girard's design language (see DESIGN.md): the light and dark themes the
-//! components read, and the brand orange, which the theme has no slot for.
+//! components read, and the accent (the brand orange unless the user picks
+//! another), which the theme has no slot for.
 
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry, ThemeSet};
 use gpui_kit::component::{
     Sizable as _, StyledExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
@@ -150,10 +151,10 @@ pub fn header_bar(cx: &App) -> Div {
         .border_color(theme.border)
 }
 
-/// Off is the theme's gray track; on is the brand orange, not the pale
-/// `primary` tint the component defaults to.
-pub fn switch(id: impl Into<ElementId>) -> Switch {
-    Switch::new(id).color(rgb(ACCENT))
+/// Off is the theme's gray track; on is the accent, not the pale `primary`
+/// tint the component defaults to.
+pub fn switch(id: impl Into<ElementId>, cx: &App) -> Switch {
+    Switch::new(id).color(brand(cx).accent)
 }
 
 /// Scale fixed layout dimensions onto the 4px grid. Hairlines and measured
@@ -172,20 +173,47 @@ pub fn init(cx: &mut App) {
     if let Err(err) = ThemeRegistry::global_mut(cx).load_themes_from_str(THEMES) {
         tracing::error!("Girard themes: {err:#}");
     }
-    let themes = ThemeRegistry::global(cx).themes();
-    let (light, dark) = (themes.get(LIGHT).cloned(), themes.get(DARK).cloned());
-    if let Some(theme) = light {
-        Theme::global_mut(cx).light_theme = theme;
-    }
-    if let Some(theme) = dark {
-        Theme::global_mut(cx).dark_theme = theme;
-    }
+    let accent = Accent::load();
+    cx.set_global(accent);
+    cx.set_global(derive_palette(accent.color));
+    install_themes(accent.color, cx);
     cx.set_global(Appearance::load());
     apply(None, cx);
     // Tests see each change settled at once; those about motion, and the
     // benches, turn it back on.
     #[cfg(test)]
     cx.set_reduce_motion(true);
+}
+
+/// Makes Girard's themes in `color` the light and dark themes; the next
+/// [`apply`] shows them.
+fn install_themes(color: u32, cx: &mut App) {
+    let set = match serde_json::from_str::<ThemeSet>(&themes_json(color)) {
+        Ok(set) => set,
+        Err(err) => {
+            tracing::error!("Girard themes: {err:#}");
+            return;
+        }
+    };
+    for theme in set.themes {
+        let name = theme.name.clone();
+        let theme = std::rc::Rc::new(theme);
+        if name == LIGHT {
+            Theme::global_mut(cx).light_theme = theme;
+        } else if name == DARK {
+            Theme::global_mut(cx).dark_theme = theme;
+        }
+    }
+}
+
+/// Saves the accent and repaints every window in it.
+pub fn set_accent(color: u32, window: &mut Window, cx: &mut App) {
+    Accent { color }.save(window, cx);
+    cx.set_global(derive_palette(color));
+    install_themes(color, cx);
+    // Reloads the mode showing, in the new colors.
+    let mode = cx.theme().mode;
+    Theme::change(mode, Some(window), cx);
 }
 
 /// Kept separately from workspace settings so stale workspace saves cannot
@@ -238,11 +266,76 @@ pub fn follow_system_appearance(window: &mut Window) {
         .detach();
 }
 
-/// The brand orange: CSS `orange`.
+/// The default accent, the brand orange: CSS `orange`.
 pub const ACCENT: u32 = 0xFFA500;
 
+/// The accents offered in Settings › Appearance, the default first.
+pub const ACCENT_PRESETS: [(&str, u32); 9] = [
+    ("Orange", ACCENT),
+    ("Red", 0xE5484D),
+    ("Pink", 0xE93D82),
+    ("Purple", 0x8E4EC6),
+    ("Indigo", 0x5B5BD6),
+    ("Blue", 0x0090FF),
+    ("Teal", 0x12A594),
+    ("Green", 0x30A46C),
+    ("Graphite", 0x8B8D98),
+];
+
+/// The accent chosen in Settings › Appearance, saved as `"#rrggbb"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Accent {
+    #[serde(with = "hex_color")]
+    pub color: u32,
+}
+impl Default for Accent {
+    fn default() -> Self {
+        Self { color: ACCENT }
+    }
+}
+impl Global for Accent {}
+
+impl SettingFile for Accent {
+    const FILE: &'static str = "accent.json";
+    const WHAT: &'static str = "accent color";
+}
+
+impl Accent {
+    /// The preset's name, or `None` for a custom color.
+    pub fn preset(self) -> Option<&'static str> {
+        ACCENT_PRESETS
+            .iter()
+            .find(|(_, color)| *color == self.color)
+            .map(|(name, _)| *name)
+    }
+}
+
+pub fn accent(cx: &App) -> Accent {
+    cx.try_global::<Accent>().copied().unwrap_or_default()
+}
+
+/// `rrggbb`, with or without a leading `#`.
+pub fn parse_hex(text: &str) -> Option<u32> {
+    let hex = text.trim().trim_start_matches('#');
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
+}
+
+mod hex_color {
+    pub fn serialize<S: serde::Serializer>(color: &u32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("#{color:06x}"))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(d)?;
+        super::parse_hex(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("not a #rrggbb color: {text}")))
+    }
+}
+
 /// The brand orange and the colors that go with it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Brand {
     /// Status that is live: working dots, progress, focus, the send button.
     pub accent: Hsla,
@@ -254,14 +347,156 @@ pub struct Brand {
     pub on_accent: Hsla,
 }
 
-pub fn brand(cx: &App) -> Brand {
-    let dark = cx.theme().is_dark();
-    Brand {
-        accent: rgb(ACCENT).into(),
-        accent_text: rgb(if dark { 0xFFB733 } else { 0x9A5800 }).into(),
-        accent_soft: rgb(if dark { 0x3A2A0E } else { 0xFFF2DB }).into(),
-        on_accent: rgb(0x1A1100).into(),
+/// The [`Brand`] colors of the chosen accent in each appearance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AccentPalette {
+    light: Brand,
+    dark: Brand,
+}
+impl Global for AccentPalette {}
+
+const LIGHT_BACKGROUND: u32 = 0xFFFFFF;
+const DARK_BACKGROUND: u32 = 0x1F1F1F;
+const ON_ACCENT: u32 = 0x1A1100;
+
+fn channels(color: u32) -> [f32; 3] {
+    [16, 8, 0].map(|shift| ((color >> shift) & 0xFF) as f32)
+}
+
+/// `a` moved toward `b` by `t`, in sRGB.
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let (a, b) = (channels(a), channels(b));
+    (0..3).fold(0, |color, i| {
+        let value = (a[i] + (b[i] - a[i]) * t).round().clamp(0., 255.) as u32;
+        color << 8 | value
+    })
+}
+
+/// WCAG relative luminance.
+fn luminance(color: u32) -> f32 {
+    let [r, g, b] = channels(color).map(|c| {
+        let c = c / 255.;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// WCAG contrast ratio, 1 to 21.
+fn contrast(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `color` moved toward `toward`, from `start` on, until it reads as text
+/// on `background`.
+fn readable(color: u32, toward: u32, start: f32, background: u32) -> u32 {
+    let mut t = start;
+    loop {
+        let text = mix(color, toward, t);
+        if t >= 1. || contrast(text, background) >= 4.5 {
+            return text;
+        }
+        t = (t + 0.05).min(1.);
     }
+}
+
+fn light_accent_text(color: u32) -> u32 {
+    readable(color, 0x000000, 0.4, LIGHT_BACKGROUND)
+}
+
+fn dark_accent_text(color: u32) -> u32 {
+    readable(color, 0xFFFFFF, 0.2, DARK_BACKGROUND)
+}
+
+/// The default orange keeps its hand-picked shades; any other accent has
+/// them derived.
+fn derive_palette(color: u32) -> AccentPalette {
+    let brand = |text: u32, soft: u32, on: u32| Brand {
+        accent: rgb(color).into(),
+        accent_text: rgb(text).into(),
+        accent_soft: rgb(soft).into(),
+        on_accent: rgb(on).into(),
+    };
+    if color == ACCENT {
+        return AccentPalette {
+            light: brand(0x9A5800, 0xFFF2DB, ON_ACCENT),
+            dark: brand(0xFFB733, 0x3A2A0E, ON_ACCENT),
+        };
+    }
+    let on = if contrast(color, ON_ACCENT) >= contrast(color, 0xFFFFFF) {
+        ON_ACCENT
+    } else {
+        0xFFFFFF
+    };
+    AccentPalette {
+        light: brand(
+            light_accent_text(color),
+            mix(color, LIGHT_BACKGROUND, 0.86),
+            on,
+        ),
+        dark: brand(
+            dark_accent_text(color),
+            mix(color, DARK_BACKGROUND, 0.85),
+            on,
+        ),
+    }
+}
+
+pub fn brand(cx: &App) -> Brand {
+    let palette = cx
+        .try_global::<AccentPalette>()
+        .copied()
+        .unwrap_or_else(|| derive_palette(ACCENT));
+    if cx.theme().is_dark() {
+        palette.dark
+    } else {
+        palette.light
+    }
+}
+
+/// The orange shades `girard.json` is written in, and what each becomes for
+/// `color`: the accent itself (ring, selection, sliders, progress, active
+/// borders, drag and drop) and the pale `primary` tints of each theme.
+fn theme_shades(color: u32) -> [(u32, u32); 9] {
+    [
+        (ACCENT, color),
+        (0xFFE6BA, mix(color, LIGHT_BACKGROUND, 0.73)),
+        (0xFFDB9C, mix(color, LIGHT_BACKGROUND, 0.6)),
+        (0xFFD085, mix(color, LIGHT_BACKGROUND, 0.5)),
+        (0x7A4500, light_accent_text(color)),
+        (0x45310C, mix(color, DARK_BACKGROUND, 0.82)),
+        (0x543B0F, mix(color, DARK_BACKGROUND, 0.78)),
+        (0x614512, mix(color, DARK_BACKGROUND, 0.74)),
+        (0xFFC266, readable(color, 0xFFFFFF, 0.4, DARK_BACKGROUND)),
+    ]
+}
+
+/// Girard's themes in `color`: every orange shade swapped in one pass, so
+/// a new shade is never mistaken for an old one. Alpha suffixes stay.
+fn themes_json(color: u32) -> std::borrow::Cow<'static, str> {
+    if color == ACCENT {
+        return THEMES.into();
+    }
+    let shades = theme_shades(color);
+    let mut out = String::with_capacity(THEMES.len());
+    let mut rest = THEMES;
+    while let Some(ix) = rest.find("\"#") {
+        out.push_str(&rest[..ix + 2]);
+        rest = &rest[ix + 2..];
+        if let Some(hex) = rest.get(..6)
+            && let Some(value) = parse_hex(hex)
+            && let Some((_, to)) = shades.iter().find(|(from, _)| *from == value)
+        {
+            out.push_str(&format!("{to:06x}"));
+            rest = &rest[6..];
+        }
+    }
+    out.push_str(rest);
+    out.into()
 }
 
 /// Blue for work in progress, so orange "needs you" states stand out.
@@ -447,6 +682,106 @@ mod tests {
         );
         let early = lit(0.3);
         assert!(early[1] > early[5], "it moves left to right");
+    }
+
+    #[test]
+    fn the_accent_saves_as_hex() {
+        use super::Accent;
+        let accent = Accent { color: 0xFF6B35 };
+        let json = serde_json::to_string(&accent).unwrap();
+        assert_eq!(json, r##"{"color":"#ff6b35"}"##);
+        assert_eq!(serde_json::from_str::<Accent>(&json).unwrap(), accent);
+        let upper: Accent = serde_json::from_str(r##"{"color":"#FF6B35"}"##).unwrap();
+        assert_eq!(upper, accent);
+        assert!(serde_json::from_str::<Accent>(r##"{"color":"#ff6b3"}"##).is_err());
+        assert!(serde_json::from_str::<Accent>(r##"{"color":"+ff6b3"}"##).is_err());
+        assert_eq!(Accent::default().preset(), Some("Orange"));
+        assert_eq!(accent.preset(), None);
+    }
+
+    /// The default keeps its hand-picked shades, so nothing changes until
+    /// the user picks another accent.
+    #[test]
+    fn orange_keeps_its_shades() {
+        use gpui_kit::{Hsla, rgb};
+        let palette = super::derive_palette(super::ACCENT);
+        let hex = |c: u32| Hsla::from(rgb(c));
+        assert_eq!(palette.light.accent_text, hex(0x9A5800));
+        assert_eq!(palette.light.accent_soft, hex(0xFFF2DB));
+        assert_eq!(palette.dark.accent_text, hex(0xFFB733));
+        assert_eq!(palette.dark.accent_soft, hex(0x3A2A0E));
+        assert_eq!(palette.dark.on_accent, hex(0x1A1100));
+        assert!(matches!(
+            super::themes_json(super::ACCENT),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn derived_accent_text_reads_on_the_background() {
+        use super::{DARK_BACKGROUND, LIGHT_BACKGROUND, contrast};
+        let colors = super::ACCENT_PRESETS
+            .iter()
+            .map(|(_, color)| *color)
+            .chain([0xFFFF00, 0x000080, 0x00FF00, 0xFFFFFF, 0x000000]);
+        for color in colors {
+            let light = super::light_accent_text(color);
+            let dark = super::dark_accent_text(color);
+            assert!(
+                contrast(light, LIGHT_BACKGROUND) >= 4.5,
+                "{color:06x} → {light:06x} on light"
+            );
+            assert!(
+                contrast(dark, DARK_BACKGROUND) >= 4.5,
+                "{color:06x} → {dark:06x} on dark"
+            );
+        }
+    }
+
+    /// Every orange shade of the themes is swapped, alpha kept, and the
+    /// themes still load.
+    #[test]
+    fn the_themes_follow_the_accent() {
+        let shades = super::theme_shades(0x0090FF);
+        for (from, _) in shades {
+            assert!(
+                super::THEMES.contains(&format!("\"#{from:06x}")),
+                "girard.json no longer has #{from:06x}"
+            );
+        }
+        let json = super::themes_json(0x0090FF);
+        for (from, _) in shades {
+            assert!(!json.contains(&format!("#{from:06x}")), "#{from:06x} left");
+        }
+        assert!(json.contains(r##""ring": "#0090ff""##));
+        assert!(json.contains(r##""selection.background": "#0090ff40""##));
+        let set: gpui_kit::component::ThemeSet = serde_json::from_str(&json).unwrap();
+        assert_eq!(set.themes.len(), 2);
+    }
+
+    /// Picking an accent repaints the brand colors and the theme's ring.
+    #[gpui_kit::test]
+    fn set_accent_recolors_brand_and_theme(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
+        use gpui_kit::{Hsla, rgb};
+        let temp = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(temp.path().to_path_buf());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+        });
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            super::set_accent(0x30A46C, window, cx);
+            assert_eq!(super::brand(cx).accent, Hsla::from(rgb(0x30A46C)));
+            assert_eq!(cx.theme().ring, Hsla::from(rgb(0x30A46C)));
+            assert!(cx.theme().is_dark(), "the appearance stays");
+        });
+        assert_eq!(
+            <super::Accent as crate::store::SettingFile>::load().color,
+            0x30A46C
+        );
     }
 
     #[test]
