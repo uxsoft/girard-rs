@@ -739,19 +739,21 @@ fn card_menu(
         };
         menu = menu.separator().item(item(
             action.clone(),
-            crate::design::danger_menu_item(
-                match action {
-                    CardAction::RetryDeletion => "Retry deletion…",
-                    _ => "Delete",
-                },
-                disabled,
-                cx,
-            ),
+            crate::design::danger_menu_item(delete_item_label(&action), disabled, cx),
         ));
         if let Some(reason) = reason {
             menu = menu.item(PopupMenuItem::label(reason));
         }
         menu
+    }
+}
+
+/// The card menu's last item: Delete, whether the ticket is Done and goes at
+/// once or asks first, or Retry deletion… once a deletion failed.
+fn delete_item_label(action: &CardAction) -> &'static str {
+    match action {
+        CardAction::RetryDeletion => "Retry deletion…",
+        _ => "Delete",
     }
 }
 
@@ -2506,6 +2508,9 @@ mod tests {
                 delete: Some((Delete, true, Some("Busy".into()))),
             }
         );
+
+        assert_eq!(delete_item_label(&Delete), "Delete");
+        assert_eq!(delete_item_label(&RetryDeletion), "Retry deletion…");
 
         // A retried deletion is the band's, and "Remove anyway" stays here.
         presented.actions = vec![(RetryDeletion, false), (RemoveWithoutTeardown, false)];

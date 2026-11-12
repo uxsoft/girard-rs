@@ -3100,7 +3100,7 @@ impl Workspace {
         let s = session.read(cx);
         let orchestrator = self.session_is_orchestrator(s);
         let delete = (!orchestrator).then_some(if s.record.ticket.is_some() {
-            "Delete ticket and session…"
+            "Delete"
         } else {
             "Delete session…"
         });

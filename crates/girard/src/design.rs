@@ -61,23 +61,37 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
 /// A destructive menu item, such as Delete: a trash icon and `label` in
 /// `danger`, muted like any other item while `disabled`. Callers attach the
 /// click handler.
+///
+/// gpui-component's items take no color, so the label is a custom element.
+/// It still has an accessible name: AccessKit names a menu item from the
+/// text inside it when the item sets no label of its own. The label reads
+/// the theme as it draws; the icon is set when the menu is built.
 pub fn danger_menu_item(
     label: impl Into<SharedString>,
     disabled: bool,
     cx: &App,
 ) -> gpui_kit::component::menu::PopupMenuItem {
     let label = label.into();
-    let danger = cx.theme().danger;
-    gpui_kit::component::menu::PopupMenuItem::element(move |_, _| {
+    gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| {
+        // `flex_1` as a plain item's label, so it lines up with its neighbours.
         div()
-            .when(!disabled, |d| d.text_color(danger))
+            .flex_1()
+            .when_some(danger_tint(disabled, cx), |d, color| d.text_color(color))
             .child(label.clone())
     })
     .icon(
         gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Trash)
-            .when(!disabled, |icon| icon.text_color(danger)),
+            .when_some(danger_tint(disabled, cx), |icon, color| {
+                icon.text_color(color)
+            }),
     )
     .disabled(disabled)
+}
+
+/// The color a [`danger_menu_item`] draws in: none while disabled, so the
+/// menu mutes it like any other item.
+fn danger_tint(disabled: bool, cx: &App) -> Option<Hsla> {
+    (!disabled).then(|| cx.theme().danger)
 }
 
 /// The step button in a ticket card's status band: the card's fill on the
@@ -485,6 +499,19 @@ mod tests {
         for theme in set["themes"].as_array().unwrap() {
             assert!(theme["highlight"]["syntax"]["title"].is_object());
         }
+    }
+
+    /// A destructive item is red until it is disabled, when the menu mutes
+    /// it like the rest.
+    #[gpui_kit::test]
+    fn danger_items_are_red_only_while_enabled(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::init(cx);
+            assert_eq!(super::danger_tint(false, cx), Some(cx.theme().danger));
+            assert_eq!(super::danger_tint(true, cx), None);
+        });
     }
 
     /// Each appearance brings its own Catppuccin syntax colors, the title
