@@ -540,7 +540,7 @@ impl SkillSettings {
                         .icon(IconName::Ellipsis)
                         .xsmall()
                         .ghost()
-                        .dropdown_menu(move |menu, _, _| {
+                        .dropdown_menu(move |menu, _, cx| {
                             let folder = folder.clone();
                             let (this, delete) = (this.clone(), delete.clone());
                             menu.when_some(folder, |menu, folder| {
@@ -552,8 +552,7 @@ impl SkillSettings {
                             })
                             .separator()
                             .item(
-                                PopupMenuItem::new("Delete skill…")
-                                    .icon(Icon::new(Lucide::Trash))
+                                crate::design::danger_menu_item("Delete skill…", false, cx)
                                     .on_click(move |_, window, cx| {
                                         this.update(cx, |this, cx| {
                                             this.confirm_delete(delete.clone(), window, cx);
