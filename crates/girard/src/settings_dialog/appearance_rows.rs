@@ -73,11 +73,17 @@ pub(super) fn status(cx: &App) -> String {
     format!("{name} accent · {theme}")
 }
 
+/// How long typing pauses before the hex field's color is saved, so a
+/// color typed digit by digit applies once rather than at every valid step.
+const HEX_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// The custom accent's hex field, and whether Custom is picked: it is
 /// picked before a color that differs from the presets is typed.
 pub(super) struct AccentForm {
     hex: Entity<InputState>,
     custom: bool,
+    /// Saves the typed color once typing settles.
+    pending: Option<Task<()>>,
     _subscription: Subscription,
 }
 
@@ -89,16 +95,29 @@ impl AccentForm {
                 .placeholder("ff6b35")
                 .default_value(format!("{:06x}", accent.color))
         });
-        // Saves each valid color as it is typed; anything else waits.
-        let changed = cx.subscribe_in(&hex, window, |_, input, event: &InputEvent, window, cx| {
-            if let InputEvent::Change = event {
-                commit(&input.read(cx).value(), window, cx);
-                cx.notify();
-            }
-        });
+        // A valid color saves once typing settles, or at once on Enter or
+        // leaving the field.
+        let changed =
+            cx.subscribe_in(
+                &hex,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.accent.pending = Some(cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(HEX_SETTLE).await;
+                            this.update_in(cx, |this, window, cx| this.commit_hex(window, cx))
+                                .ok();
+                        }));
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_hex(window, cx),
+                    InputEvent::Focus => {}
+                },
+            );
         Self {
             hex,
             custom: accent.preset().is_none(),
+            pending: None,
             _subscription: changed,
         }
     }
@@ -111,17 +130,8 @@ impl AccentForm {
     }
 }
 
-/// Saves the typed color when it is one and differs from the accent.
-fn commit(text: &str, window: &mut Window, cx: &mut App) {
-    if let Some(color) = design::parse_hex(text)
-        && color != design::accent(cx).color
-    {
-        design::set_accent(color, window, cx);
-    }
-}
-
 impl SettingsDialog {
-    /// Types `hex` into the custom color's field.
+    /// Types `hex` into the custom color's field, as the keyboard would.
     #[cfg(test)]
     pub(crate) fn preview_accent_hex(
         &mut self,
@@ -129,13 +139,33 @@ impl SettingsDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.accent.custom = true;
         let hex = hex.to_owned();
         self.accent
             .hex
-            .update(cx, |input, cx| input.set_value(hex.clone(), window, cx));
-        commit(&hex, window, cx);
+            .update(cx, |input, cx| input.replace_all(hex, window, cx));
+    }
+
+    /// Makes `color` the accent, from a swatch or Reset.
+    fn pick(&mut self, color: u32, custom: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.accent.custom = custom;
+        self.accent.pending = None;
+        if color != design::accent(cx).color {
+            design::set_accent(color, window, cx);
+        }
+        self.accent.show(color, window, cx);
         cx.notify();
+    }
+
+    /// Saves the hex field's color, when it is one.
+    fn commit_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.accent.pending = None;
+        let typed = self.accent.hex.read(cx).value();
+        if let Some(color) = design::parse_hex(&typed)
+            && color != design::accent(cx).color
+        {
+            design::set_accent(color, window, cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn render_appearance(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -236,12 +266,7 @@ impl SettingsDialog {
                     .border_1()
                     .border_color(theme.foreground.opacity(0.08)),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.accent.custom = false;
-                design::set_accent(color, window, cx);
-                this.accent.show(color, window, cx);
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.pick(color, false, window, cx)))
         });
         let custom_swatch = swatch(
             "accent-custom".into(),
@@ -261,12 +286,10 @@ impl SettingsDialog {
                 .child(Icon::new(gpui_kit::assets::IconName::Pipette).xsmall()),
         )
         .on_click(cx.listener(|this, _, window, cx| {
-            this.accent.custom = true;
-            this.accent.show(design::accent(cx).color, window, cx);
+            this.pick(design::accent(cx).color, true, window, cx);
             this.accent
                 .hex
                 .update(cx, |input, cx| input.focus(window, cx));
-            cx.notify();
         }));
         let swatches = h_flex()
             .gap_1p5()
@@ -302,12 +325,9 @@ impl SettingsDialog {
                     .label("Reset to Orange")
                     .small()
                     .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.accent.custom = false;
-                        design::set_accent(ACCENT, window, cx);
-                        this.accent.show(ACCENT, window, cx);
-                        cx.notify();
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.pick(ACCENT, false, window, cx)),
+                    ),
             )
             .when(invalid, |row| {
                 row.child(
@@ -328,7 +348,15 @@ impl SettingsDialog {
                     .child("Used for highlights, focus rings, selection, switches and progress."),
             )
             .child(swatches)
-            .when(custom, |d| d.child(hex_row));
+            .when(custom, |d| {
+                d.child(hex_row)
+                    .children(design::accent_notes(accent.color).into_iter().map(|note| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(note)
+                    }))
+            });
 
         v_flex()
             .gap_6()

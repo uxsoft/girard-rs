@@ -6230,6 +6230,8 @@ fn settings_ui_preview() {
                 })
                 .unwrap();
                 cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(500));
+                cx.run_until_parked();
                 cx.update_window(handle.into(), |_, _, cx| {
                     assert_eq!(design::accent(cx).color, 0x6B4EFF);
                 })
@@ -7672,4 +7674,105 @@ fn home_ui_preview() {
         });
         shot(&mut cx, "home-brief");
     }
+}
+
+/// The Appearance page picks presets, saves a typed hex color once typing
+/// settles (not at each valid step), and resets to the default orange. No renderer, so
+/// CI runs it.
+#[test]
+fn appearance_picks_and_types_an_accent() {
+    use crate::{movable_dialog::MovableDialogExt as _, settings_dialog};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    let settings = cx
+        .update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let view = cx.new(|cx| {
+                    settings_dialog::SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx)
+                });
+                view.update(cx, |s, _| s.preview_appearance());
+                let dialog = view.clone();
+                window.open_movable_dialog(cx, "Settings", move |d, _, _| {
+                    d.w(design::layout_px(settings_dialog::WIDTH))
+                        .child(dialog.clone())
+                });
+                view
+            })
+        })
+        .unwrap();
+    let frame = |cx: &mut HeadlessAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    let accent = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, _, cx| design::accent(cx).color)
+            .unwrap()
+    };
+    let type_hex = |cx: &mut HeadlessAppContext, hex: &str| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            settings.update(cx, |s, cx| s.preview_accent_hex(hex, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    frame(&mut cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("accent-teal", cx)
+    })
+    .unwrap();
+    assert_eq!(accent(&mut cx), 0x12A594);
+
+    frame(&mut cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("accent-custom", cx)
+    })
+    .unwrap();
+    frame(&mut cx);
+    // A color typed digit by digit applies once typing settles, and only
+    // the last one.
+    type_hex(&mut cx, "112233");
+    assert_eq!(accent(&mut cx), 0x12A594, "waits for typing to settle");
+    cx.advance_clock(Duration::from_millis(200));
+    type_hex(&mut cx, "6b4eff");
+    cx.advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(accent(&mut cx), 0x12A594, "the first color never applied");
+    cx.advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(accent(&mut cx), 0x6B4EFF);
+    // Half a color waits.
+    type_hex(&mut cx, "6b4e");
+    cx.advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(accent(&mut cx), 0x6B4EFF);
+
+    frame(&mut cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("accent-reset", cx)
+    })
+    .unwrap();
+    assert_eq!(accent(&mut cx), design::ACCENT);
+    assert_eq!(
+        <design::Accent as crate::store::SettingFile>::load().color,
+        design::ACCENT
+    );
 }

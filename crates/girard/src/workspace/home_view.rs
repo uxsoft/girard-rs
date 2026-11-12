@@ -978,7 +978,7 @@ fn empty_note(text: &'static str, theme: &Theme) -> Div {
         .child(text)
 }
 
-/// The orange line across the calendar at the current time.
+/// The accent line across the calendar at the current time.
 fn now_line(now: DateTime<Utc>, brand: design::Brand) -> Div {
     h_flex()
         .h(px(24.))

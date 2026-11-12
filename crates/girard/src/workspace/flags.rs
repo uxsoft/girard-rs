@@ -33,7 +33,7 @@ pub(super) fn flag_menu_item(
         .on_click(on_click)
 }
 
-/// The orange flag a flagged row or card shows.
+/// The accent-colored flag a flagged row or card shows.
 pub(super) fn flag_mark(id: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
         .id(id.into())

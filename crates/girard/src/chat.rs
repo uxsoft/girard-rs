@@ -1079,7 +1079,7 @@ fn ticket_plan_action(session: &Entity<Session>, ix: usize, cx: &App) -> Option<
     )
 }
 
-/// A flat card: hairline border, orange while it waits for the user.
+/// A flat card: hairline border, in the accent while it waits for the user.
 pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool, cx: &App) -> Div {
     v_flex()
         .w_full()
@@ -1096,7 +1096,7 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool, cx: &App) 
         .text_color(theme.foreground)
 }
 
-/// A small icon on a soft orange tile, heading a card.
+/// A small icon on a soft accent tile, heading a card.
 pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
     div()
         .size(px(24.))

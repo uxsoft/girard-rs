@@ -555,7 +555,7 @@ impl Render for ResourceMeter {
     }
 }
 
-/// A bar of the agents' share in orange and everything else's in gray, on a
+/// A bar of the agents' share in the accent and everything else's in gray, on a
 /// track that is what's free. GPUI clips children to a rectangle, not to the
 /// track's rounded corners, so the segments carry the corners at the ends.
 fn stacked_bar(
