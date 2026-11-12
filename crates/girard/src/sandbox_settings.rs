@@ -648,7 +648,7 @@ impl SandboxSettings {
                     .items_start()
                     .gap_2()
                     .child(
-                        crate::design::switch(SharedString::from(id))
+                        crate::design::switch(SharedString::from(id), cx)
                             .checked(on)
                             .small()
                             .disabled(kind.required())

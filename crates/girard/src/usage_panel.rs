@@ -46,11 +46,17 @@ impl UsagePanel {
 
     /// A limit: its name, then how much is used and when it resets, over
     /// its bar.
-    fn render_meter(&self, ix: usize, meter: &UsageMeter, theme: &Theme) -> impl IntoElement {
+    fn render_meter(
+        &self,
+        ix: usize,
+        meter: &UsageMeter,
+        theme: &Theme,
+        accent: Hsla,
+    ) -> impl IntoElement {
         let color = match meter.used_percent {
             p if p >= 90. => theme.danger,
             p if p >= 75. => theme.warning,
-            _ => Hsla::from(rgb(design::ACCENT)),
+            _ => accent,
         };
         let mut status = match &meter.detail {
             Some(detail) => format!("{detail} · {:.0}%", meter.used_percent),
@@ -209,7 +215,7 @@ impl Render for UsagePanel {
         let mut body = v_flex().gap_3();
         if let Some(usage) = &usage {
             for (ix, meter) in usage.meters.iter().enumerate() {
-                body = body.child(self.render_meter(ix, meter, &theme));
+                body = body.child(self.render_meter(ix, meter, &theme, design::brand(cx).accent));
             }
             if let Some(cost) = self.render_cost(usage, &theme) {
                 body = body.child(cost);

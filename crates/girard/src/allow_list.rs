@@ -62,7 +62,7 @@ pub fn render<V: 'static>(
                         .child(all_label),
                 )
                 .child(
-                    crate::design::switch(SharedString::from(format!("agent-all-{key}")))
+                    crate::design::switch(SharedString::from(format!("agent-all-{key}")), cx)
                         .checked(all)
                         .small()
                         .on_click(cx.listener(move |this, checked: &bool, window, cx| {

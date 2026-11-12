@@ -823,7 +823,7 @@ fn render_row(
                     session.update(cx, |s, cx| s.respond_permission(ix, choice, cx));
                 }
             };
-            card(&theme, pending)
+            card(&theme, pending, cx)
                 .child(
                     h_flex()
                         .gap_2()
@@ -1079,8 +1079,8 @@ fn ticket_plan_action(session: &Entity<Session>, ix: usize, cx: &App) -> Option<
     )
 }
 
-/// A flat card: hairline border, orange while it waits for the user.
-pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
+/// A flat card: hairline border, in the accent while it waits for the user.
+pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool, cx: &App) -> Div {
     v_flex()
         .w_full()
         .gap_2()
@@ -1088,7 +1088,7 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
         .rounded(theme.radius_lg)
         .border_1()
         .border_color(if pending {
-            Hsla::from(rgb(design::ACCENT)).opacity(0.55)
+            design::brand(cx).accent.opacity(0.55)
         } else {
             theme.border
         })
@@ -1096,7 +1096,7 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
         .text_color(theme.foreground)
 }
 
-/// A small icon on a soft orange tile, heading a card.
+/// A small icon on a soft accent tile, heading a card.
 pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
     div()
         .size(px(24.))

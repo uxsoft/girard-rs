@@ -388,7 +388,7 @@ impl Render for WorktreeSetupDialog {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(
-                        crate::design::switch("worktree-repo-scripts")
+                        crate::design::switch("worktree-repo-scripts", cx)
                             .checked(self.repo_scripts)
                             .xsmall()
                             .tooltip("Turn it on only for repositories you trust")

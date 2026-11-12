@@ -206,7 +206,7 @@ impl Render for McpCard {
         let pending = decision == Decision::Pending;
         let key = format!("{}-{}", self.session.read(cx).record.id, self.ix);
         let Some(view) = self.view.clone() else {
-            return card(&theme, false)
+            return card(&theme, false, cx)
                 .child(div().text_sm().child("An MCP request Girard can't show."))
                 .into_any_element();
         };
@@ -243,7 +243,7 @@ impl Render for McpCard {
                     cx,
                 ))
         });
-        let mut body = card(&theme, pending)
+        let mut body = card(&theme, pending, cx)
             .child(header)
             .child(muted(format!("For every Girard session · id {}", view.id)));
         if view.changes.is_empty() || view.action != McpAction::Update {

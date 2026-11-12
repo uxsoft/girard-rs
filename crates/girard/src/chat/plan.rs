@@ -26,7 +26,7 @@ pub(super) fn render(
             session.update(cx, |s, cx| s.respond_plan(ix, mode.clone(), cx));
         }
     };
-    card(&theme, pending)
+    card(&theme, pending, cx)
         .child(
             h_flex()
                 .gap_2()

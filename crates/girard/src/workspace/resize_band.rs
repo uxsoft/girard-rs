@@ -129,7 +129,7 @@ fn across<E: Styled>(el: E, axis: Axis, offset: Pixels, thickness: Pixels) -> E 
 }
 
 /// The handle's look: a hairline at rest, then a line through the band that
-/// names it while hovered and goes orange in the pointer's hand. `quiet`
+/// names it while hovered and turns the accent color in the pointer's hand. `quiet`
 /// keeps it a hairline, while the drag's own line has left it behind.
 fn band_appearance(axis: Axis, tooltip: &'static str, quiet: bool) -> base::ResizeHandleRenderer {
     Rc::new(move |handle, _, cx| {
