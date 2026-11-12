@@ -383,20 +383,23 @@ impl SandboxSettings {
                                     .xsmall()
                                     .ghost()
                                     .disabled(busy)
-                                    .dropdown_menu(move |menu, _, _| {
+                                    .dropdown_menu(move |menu, _, cx| {
                                         let (this, delete) = (this.clone(), delete.clone());
                                         menu.item(
-                                            PopupMenuItem::new("Delete sandbox…")
-                                                .icon(gpui_kit::component::Icon::new(
-                                                    gpui_kit::assets::IconName::Trash,
-                                                ))
-                                                .on_click(move |_, window, cx| {
+                                            crate::design::danger_menu_item(
+                                                "Delete sandbox…",
+                                                false,
+                                                cx,
+                                            )
+                                            .on_click(
+                                                move |_, window, cx| {
                                                     let delete = delete.clone();
                                                     this.update(cx, |this, cx| {
                                                         this.confirm_delete(delete, window, cx)
                                                     })
                                                     .ok();
-                                                }),
+                                                },
+                                            ),
                                         )
                                     }),
                             ),

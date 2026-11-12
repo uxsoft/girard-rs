@@ -9,6 +9,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::store::SettingFile;
@@ -55,6 +56,28 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .xsmall()
         .h(px(COMPACT_CONTROL))
         .min_w(px(COMPACT_CONTROL))
+}
+
+/// A destructive menu item, such as Delete: a trash icon and `label` in
+/// `danger`, muted like any other item while `disabled`. Callers attach the
+/// click handler.
+pub fn danger_menu_item(
+    label: impl Into<SharedString>,
+    disabled: bool,
+    cx: &App,
+) -> gpui_kit::component::menu::PopupMenuItem {
+    let label = label.into();
+    let danger = cx.theme().danger;
+    gpui_kit::component::menu::PopupMenuItem::element(move |_, _| {
+        div()
+            .when(!disabled, |d| d.text_color(danger))
+            .child(label.clone())
+    })
+    .icon(
+        gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Trash)
+            .when(!disabled, |icon| icon.text_color(danger)),
+    )
+    .disabled(disabled)
 }
 
 /// The step button in a ticket card's status band: the card's fill on the

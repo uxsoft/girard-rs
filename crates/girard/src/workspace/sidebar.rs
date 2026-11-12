@@ -2769,19 +2769,19 @@ impl Workspace {
             let flag = self.session_flag_toggle(&session, cx);
             let this = cx.entity().downgrade();
             let session = session.clone();
-            move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
                 let (this, session) = (this.clone(), session.clone());
                 menu.item(flags::flag_menu_item(flag.0, flag.1.clone()))
                     .separator()
                     .item(
-                        PopupMenuItem::new("Delete chat")
-                            .icon(IconName::Delete)
-                            .on_click(move |_, window, cx| {
+                        crate::design::danger_menu_item("Delete chat", false, cx).on_click(
+                            move |_, window, cx| {
                                 this.update(cx, |this, cx| {
                                     this.delete_session(session.clone(), window, cx)
                                 })
                                 .ok();
-                            }),
+                            },
+                        ),
                     )
             }
         };
@@ -3115,7 +3115,7 @@ impl Workspace {
         });
         let this = cx.entity().downgrade();
         let session = session.clone();
-        move |menu, _, _| {
+        move |menu, _, cx| {
             let menu = menu.item(flags::flag_menu_item(flagged, toggle.clone()));
             if let Some((ticket, open, project)) = &review {
                 let (this, ticket) = (this.clone(), ticket.clone());
@@ -3157,15 +3157,14 @@ impl Workspace {
                 );
             };
             menu.separator().item(
-                PopupMenuItem::new(label)
-                    .icon(Icon::new(gpui_kit::assets::IconName::Trash))
-                    .disabled(delete_reason.is_some())
-                    .on_click(move |_, window, cx| {
+                crate::design::danger_menu_item(label, delete_reason.is_some(), cx).on_click(
+                    move |_, window, cx| {
                         this.update(cx, |this, cx| {
                             this.delete_session(session.clone(), window, cx)
                         })
                         .ok();
-                    }),
+                    },
+                ),
             )
         }
     }
