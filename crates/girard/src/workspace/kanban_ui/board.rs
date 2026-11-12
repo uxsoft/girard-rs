@@ -670,10 +670,8 @@ fn card_menu(
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let (id, flagged) = (card.id.clone(), card.flagged);
     let reorder = reorder_entries(card, edges);
-    // A finished ticket goes at once, without asking.
-    let done = card.stage == Stage::Done;
     let MenuEntries { others, delete } = menu_entries(card);
-    move |mut menu, _, _| {
+    move |mut menu, _, cx| {
         let item = |action: CardAction, item: PopupMenuItem| {
             let (workspace, id) = (workspace.clone(), id.clone());
             item.on_click(move |_, window, cx| {
@@ -741,18 +739,21 @@ fn card_menu(
         };
         menu = menu.separator().item(item(
             action.clone(),
-            PopupMenuItem::new(match action {
-                CardAction::RetryDeletion => "Retry deletion…",
-                _ if done => "Delete ticket",
-                _ => "Delete ticket and session…",
-            })
-            .icon(Icon::new(gpui_kit::assets::IconName::Trash))
-            .disabled(disabled),
+            crate::design::danger_menu_item(delete_item_label(&action), disabled, cx),
         ));
         if let Some(reason) = reason {
             menu = menu.item(PopupMenuItem::label(reason));
         }
         menu
+    }
+}
+
+/// The card menu's last item: Delete, whether the ticket is Done and goes at
+/// once or asks first, or Retry deletion… once a deletion failed.
+fn delete_item_label(action: &CardAction) -> &'static str {
+    match action {
+        CardAction::RetryDeletion => "Retry deletion…",
+        _ => "Delete",
     }
 }
 
@@ -2507,6 +2508,9 @@ mod tests {
                 delete: Some((Delete, true, Some("Busy".into()))),
             }
         );
+
+        assert_eq!(delete_item_label(&Delete), "Delete");
+        assert_eq!(delete_item_label(&RetryDeletion), "Retry deletion…");
 
         // A retried deletion is the band's, and "Remove anyway" stays here.
         presented.actions = vec![(RetryDeletion, false), (RemoveWithoutTeardown, false)];

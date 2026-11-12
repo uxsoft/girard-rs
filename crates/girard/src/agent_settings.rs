@@ -882,7 +882,7 @@ impl AgentSettings {
                 .icon(IconName::Ellipsis)
                 .xsmall()
                 .ghost()
-                .dropdown_menu(move |menu, _, _| {
+                .dropdown_menu(move |menu, _, cx| {
                     let (remove_icon, delete) = (this.clone(), this.clone());
                     let id = id.clone();
                     menu.when(has_icon, |menu| {
@@ -899,16 +899,14 @@ impl AgentSettings {
                         .separator()
                     })
                     .item(
-                        PopupMenuItem::new("Delete agent…")
-                            .icon(gpui_kit::component::Icon::new(
-                                gpui_kit::assets::IconName::Trash,
-                            ))
-                            .on_click(move |_, window, cx| {
+                        crate::design::danger_menu_item("Delete agent…", false, cx).on_click(
+                            move |_, window, cx| {
                                 let id = id.clone();
                                 delete
                                     .update(cx, |this, cx| this.confirm_delete(id, window, cx))
                                     .ok();
-                            }),
+                            },
+                        ),
                     )
                 })
         });

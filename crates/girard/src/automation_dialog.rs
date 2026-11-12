@@ -353,7 +353,7 @@ impl Render for AutomationDialog {
                 .xsmall()
                 .ghost()
                 .tooltip("Run now, delete")
-                .dropdown_menu(move |menu, _, _| {
+                .dropdown_menu(move |menu, _, cx| {
                     let (run, delete) = (run.clone(), delete.clone());
                     menu.item(
                         PopupMenuItem::new(if unsaved {
@@ -370,13 +370,13 @@ impl Render for AutomationDialog {
                     )
                     .separator()
                     .item(
-                        PopupMenuItem::new("Delete automation…")
-                            .icon(Icon::new(Lucide::Trash))
-                            .on_click(move |_, _, cx| {
+                        crate::design::danger_menu_item("Delete automation…", false, cx).on_click(
+                            move |_, _, cx| {
                                 delete
                                     .update(cx, |_, cx| cx.emit(AutomationDialogEvent::Delete))
                                     .ok();
-                            }),
+                            },
+                        ),
                     )
                 })
         });
