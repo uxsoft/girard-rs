@@ -504,9 +504,10 @@ fn main() {
             };
             perf::mark("window_open");
             match gpui_kit::open_window(options, cx, |window, cx| {
-                // Before anything can block the main thread (the browser
-                // engine's start): COSMIC drops a client that leaves its
-                // events unread.
+                // As soon as GPUI's connection is reachable, before the window
+                // gets input and the browser engine's start can block the main
+                // thread: COSMIC drops a client that leaves its events unread.
+                // Until a window exists the compositor sends next to nothing.
                 gpui_web::keep_reading_display(window);
                 cx.new(|cx| workspace::Workspace::new(window, cx))
             }) {
@@ -597,7 +598,6 @@ fn init_tracing(to_stderr: bool) {
     tracing_subscriber::registry()
         .with(stderr)
         .with(file)
-        .with(crash::display_errors())
         .init();
 }
 
