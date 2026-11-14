@@ -62,16 +62,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let board = self
-            .settings
-            .active_board
-            .clone()
-            .filter(|id| self.project(id).is_some() && !self.settings.home.open);
+        let board = self.settings.active_board.clone().filter(|id| {
+            self.project(id).is_some() && !self.settings.home.open && !self.settings.all_boards.open
+        });
         // The boards' meter samples only while one shows.
         self.resource_meter
             .update(cx, |meter, cx| meter.show(board.as_deref(), cx));
         if let Some(id) = board {
             return self.render_board(&id, cx);
+        }
+        if self.settings.all_boards.open {
+            return self.render_all_boards(cx);
         }
         // Home stands in for the empty state once it is set up.
         if self.settings.home.open
