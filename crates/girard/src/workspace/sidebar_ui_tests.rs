@@ -1977,3 +1977,343 @@ fn sidebar_slides_ui_preview() {
     frame(&mut cx, 400);
     assert_eq!(edge(&mut cx), full);
 }
+
+/// All Boards, without a renderer: its row under Home opens it in place of
+/// Home and the boards, its lanes follow the tree's projects and count what
+/// waits for you, folds stay folded, a full cell expands, its chips open
+/// their ticket and drop where they're let go, within their lane only.
+#[::core::prelude::v1::test]
+fn all_boards_opens_from_the_tree_and_gives_way() {
+    use crate::kanban::{Stage, Ticket};
+    use gpui_kit::component::WindowExt as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1600.), px(1000.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    let folder = temp.path().to_path_buf();
+    // girard: five in Backlog, one In Progress waiting for an answer and one
+    // Done; infra: one Backlog ticket.
+    let tickets = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            seed(w, &folder, cx);
+            let project = |id: &str| w.projects.iter().find(|p| p.id == id).unwrap().clone();
+            let (girard, infra) = (project("girard"), project("infra"));
+            let mut tickets = Vec::new();
+            for (project, stage, title) in [
+                (&girard, Stage::Backlog, "One"),
+                (&girard, Stage::Backlog, "Two"),
+                (&girard, Stage::Backlog, "Three"),
+                (&girard, Stage::Backlog, "Four"),
+                (&girard, Stage::Backlog, "Five"),
+                (&girard, Stage::Todo, "Queued"),
+                (&girard, Stage::InProgress, "Started"),
+                (&girard, Stage::Done, "Finished"),
+                (&infra, Stage::Backlog, "Elsewhere"),
+            ] {
+                let mut ticket =
+                    Ticket::new(project, title.into(), "Prompt".into(), Default::default());
+                ticket.set_stage(stage);
+                if stage == Stage::InProgress {
+                    ticket.prepared = true;
+                    ticket.initial_sent = true;
+                    let mut record =
+                        store::SessionRecord::new(project, store::AgentSetup::default());
+                    record.id = ticket.session_id.clone();
+                    record.title = title.into();
+                    record.ticket = Some(stage.phase());
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    session.update(cx, |s, _| s.preview_status(Status::NeedsInput));
+                    w.sessions.push(session);
+                }
+                ticket.save().unwrap();
+                tickets.push((title, ticket.id.clone()));
+                w.workflow.tickets.push(ticket);
+            }
+            cx.notify();
+            tickets
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>()
+        })
+    });
+    let chip = |title: &str| -> &'static str {
+        Box::leak(format!("overview-chip-{}", tickets[title]).into_boxed_str())
+    };
+    settle(&mut cx, handle);
+    // The row counts what waits for you across the projects.
+    let needs_you = cx.update(|cx| workspace.read(cx).needs_you_total(cx));
+    assert_eq!(needs_you, 1);
+
+    let lanes =
+        |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).test_overview_lanes(cx));
+    click(&mut cx, handle, "tree-all-boards");
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(w.settings.all_boards.open);
+        assert!(!w.settings.home.open && !w.home_shown());
+        assert_eq!(w.settings.active_board, None);
+        assert!(w.active.is_none());
+    });
+    assert_eq!(
+        lanes(&mut cx),
+        [
+            ("docs".to_string(), false, 0),
+            ("girard".to_string(), false, 1),
+            ("infra".to_string(), false, 0),
+            ("website".to_string(), false, 0),
+        ]
+    );
+
+    // A fold stays.
+    click(&mut cx, handle, "lane-toggle-infra");
+    assert!(lanes(&mut cx)[2].1);
+    assert_eq!(store::load_settings().all_boards.collapsed, ["infra"]);
+    click(&mut cx, handle, "lane-toggle-infra");
+    assert!(store::load_settings().all_boards.collapsed.is_empty());
+
+    // Four chips, then the fifth behind "+1 more".
+    let shown = |cx: &mut HeadlessAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, _| window.try_find(id).is_some())
+            .unwrap()
+    };
+    assert!(shown(&mut cx, chip("Four")));
+    assert!(!shown(&mut cx, chip("Five")));
+    click(&mut cx, handle, "lane-more-girard-0");
+    assert!(shown(&mut cx, chip("Five")));
+
+    // A chip dropped on the upper half of another lands before it; dropped on
+    // another lane, it stays.
+    let center = |cx: &mut HeadlessAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, _| window.find(id).bounds())
+            .unwrap()
+    };
+    let (from, to) = (center(&mut cx, chip("Three")), center(&mut cx, chip("One")));
+    cx.update_window(handle, |_, window, cx| {
+        window.drag(from.center(), to.origin + point(px(40.), px(4.)), cx)
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    let backlog = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            workspace.read(cx).workflow.board_orders["girard"]
+                .column(Stage::Backlog)
+                .to_vec()
+        })
+    };
+    assert_eq!(
+        backlog(&mut cx)[..2],
+        [tickets["Three"].clone(), tickets["One"].clone()]
+    );
+    let (from, to) = (
+        center(&mut cx, chip("Two")),
+        center(&mut cx, chip("Elsewhere")),
+    );
+    let before = backlog(&mut cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.drag(from.center(), to.center(), cx)
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(backlog(&mut cx), before);
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        let elsewhere = w.workflow.board_orders["infra"]
+            .column(Stage::Backlog)
+            .to_vec();
+        assert_eq!(elsewhere, [tickets["Elsewhere"].clone()]);
+    });
+
+    // "+ New ticket" opens the ticket form.
+    click(&mut cx, handle, "lane-new-girard");
+    assert!(
+        cx.update_window(handle, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap()
+    );
+    cx.update_window(handle, |_, window, cx| window.close_dialog(cx))
+        .unwrap();
+    settle(&mut cx, handle);
+
+    // A started ticket's chip opens its conversation, in All Boards' place.
+    click(&mut cx, handle, chip("Started"));
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(!w.settings.all_boards.open);
+        let active = w.active.as_ref().map(|s| s.read(cx).id().to_string());
+        let started = w
+            .workflow
+            .tickets
+            .iter()
+            .find(|t| t.id == tickets["Started"])
+            .unwrap();
+        assert_eq!(active.as_deref(), Some(started.session_id.as_str()));
+    });
+
+    // A board or Home gives way the same.
+    click(&mut cx, handle, "tree-all-boards");
+    cx.update(|cx| workspace.update(cx, |w, cx| w.open_board("infra", cx)));
+    assert!(cx.update(|cx| !workspace.read(cx).settings.all_boards.open));
+    click(&mut cx, handle, "tree-all-boards");
+    cx.update(|cx| workspace.update(cx, |w, cx| w.open_home(cx)));
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(!w.settings.all_boards.open && w.home_shown());
+    });
+    // And the palette opens it.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.run_palette_target(crate::palette::Target::AllBoards, window, cx)
+        })
+    })
+    .unwrap();
+    assert!(cx.update(|cx| workspace.read(cx).all_boards_shown()));
+}
+
+/// A ticket in `project`'s `stage`; a started one has its conversation, in
+/// `status`.
+fn board_ticket(
+    w: &mut Workspace,
+    project: &str,
+    stage: crate::kanban::Stage,
+    title: &str,
+    status: Status,
+    cx: &mut gpui_kit::Context<Workspace>,
+) -> String {
+    let project = w.projects.iter().find(|p| p.id == project).unwrap().clone();
+    let mut ticket =
+        crate::kanban::Ticket::new(&project, title.into(), "Prompt".into(), Default::default());
+    ticket.set_stage(stage);
+    if !stage.is_unstarted() && stage != crate::kanban::Stage::Done {
+        ticket.prepared = true;
+        ticket.initial_sent = true;
+        let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+        record.id = ticket.session_id.clone();
+        record.title = title.into();
+        record.ticket = Some(stage.phase());
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, _| s.preview_status(status));
+        w.sessions.push(session);
+    }
+    ticket.save().unwrap();
+    let id = ticket.id.clone();
+    w.workflow.tickets.push(ticket);
+    id
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
+fn all_boards_ui_preview() {
+    use crate::kanban::Stage;
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        for width in [1540., 960.] {
+            let temp = tempfile::tempdir().unwrap();
+            let _data = store::TestDataDir::new(temp.path().join("data"));
+            let (mut cx, handle, workspace) = open(mode, width, 900.);
+            let folder = temp.path().to_path_buf();
+            cx.update(|cx| {
+                workspace.update(cx, |w, cx| {
+                    seed(w, &folder, cx);
+                    for (project, stage, title, status) in [
+                        ("girard", Stage::Backlog, "Kanban of kanbans", Status::Idle),
+                        ("girard", Stage::Backlog, "Figtree type ramp", Status::Idle),
+                        (
+                            "girard",
+                            Stage::Backlog,
+                            "Session export to Markdown",
+                            Status::Idle,
+                        ),
+                        (
+                            "girard",
+                            Stage::Backlog,
+                            "Rail keyboard navigation",
+                            Status::Idle,
+                        ),
+                        (
+                            "girard",
+                            Stage::Backlog,
+                            "Usage budget alerts",
+                            Status::Idle,
+                        ),
+                        ("girard", Stage::Backlog, "Per-tab zoom", Status::Idle),
+                        (
+                            "girard",
+                            Stage::Todo,
+                            "Rail drag to reorder projects",
+                            Status::Idle,
+                        ),
+                        (
+                            "girard",
+                            Stage::Planning,
+                            "Per-project resource budgets",
+                            Status::NeedsInput,
+                        ),
+                        (
+                            "girard",
+                            Stage::InProgress,
+                            "WorkIQ brief sources",
+                            Status::Working,
+                        ),
+                        (
+                            "girard",
+                            Stage::InProgress,
+                            "Docked CEF DevTools",
+                            Status::Error,
+                        ),
+                        (
+                            "girard",
+                            Stage::CodeReview,
+                            "Configurable accent color",
+                            Status::Idle,
+                        ),
+                        (
+                            "girard",
+                            Stage::Done,
+                            "Ticket context menu delete",
+                            Status::Idle,
+                        ),
+                        ("girard", Stage::Done, "MCP OAuth clients", Status::Idle),
+                        ("infra", Stage::Backlog, "Webhook retries", Status::Idle),
+                        ("infra", Stage::Todo, "Rotate staging certs", Status::Idle),
+                        ("infra", Stage::Done, "OAuth device flow", Status::Idle),
+                        (
+                            "website",
+                            Stage::Todo,
+                            "Dark mode for the blog",
+                            Status::Idle,
+                        ),
+                        ("website", Stage::CodeReview, "RSS feed", Status::Idle),
+                    ] {
+                        board_ticket(w, project, stage, title, status, cx);
+                    }
+                    // A folded lane; docs has no tickets.
+                    w.settings.all_boards.collapsed = vec!["website".into()];
+                    w.open_all_boards(cx);
+                })
+            });
+            settle(&mut cx, handle);
+            shoot(&mut cx, handle, &format!("all-boards-{appearance}-{width}"));
+            click(&mut cx, handle, "lane-more-girard-0");
+            shoot(
+                &mut cx,
+                handle,
+                &format!("all-boards-expanded-{appearance}-{width}"),
+            );
+        }
+    }
+}

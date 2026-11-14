@@ -233,10 +233,13 @@ impl Render for ChipPreview {
 }
 
 /// Where a cell and its chips were laid out, for drops.
+/// A cell's chips as last laid out, by ticket, top first.
+type ChipBounds = Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>;
+
 #[derive(Default)]
 struct CellBounds {
     cell: Rc<Cell<Bounds<Pixels>>>,
-    chips: Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>,
+    chips: ChipBounds,
 }
 
 pub(crate) struct AllBoards {
@@ -318,11 +321,6 @@ impl AllBoards {
         });
         self.model = model;
         cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(super) fn test_model(&self) -> &OverviewModel {
-        &self.model
     }
 
     fn toggle_cell(&mut self, project: &str, stage: Stage, cx: &mut Context<Self>) {
@@ -692,7 +690,7 @@ impl AllBoards {
         &self,
         project: &str,
         card: &Arc<CardPresentation>,
-        chips: &Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>,
+        chips: &ChipBounds,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1052,6 +1050,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// All Boards' lanes as last built: each project, whether it is folded,
+    /// and how many of its tickets wait for you.
+    #[cfg(test)]
+    pub(in crate::workspace) fn test_overview_lanes(&self, cx: &App) -> Vec<(String, bool, usize)> {
+        self.workflow
+            .overview
+            .as_ref()
+            .map_or_else(Vec::new, |view| {
+                view.read(cx)
+                    .model
+                    .lanes
+                    .iter()
+                    .map(|lane| {
+                        (
+                            lane.board.project.clone(),
+                            lane.collapsed,
+                            lane.stats.needs_you,
+                        )
+                    })
+                    .collect()
+            })
+    }
+
     /// Folds or unfolds `project_id`'s lane, and remembers it.
     pub(in crate::workspace) fn toggle_overview_lane(
         &mut self,
@@ -1124,7 +1145,7 @@ impl Workspace {
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> impl IntoElement + use<> {
         let selected = self.all_boards_shown();
         let brand = design::brand(cx);
         let count = self.needs_you_total(cx);
@@ -1167,6 +1188,7 @@ impl Workspace {
                 )
             })
             .on_click(cx.listener(|this, _, _, cx| this.open_all_boards(cx)))
+            .test_support()
     }
 
     pub(in crate::workspace) fn render_all_boards(&mut self, cx: &mut Context<Self>) -> AnyElement {

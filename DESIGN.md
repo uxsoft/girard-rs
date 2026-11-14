@@ -204,6 +204,7 @@ tint, is too faint to tell on from off.
     - A tile's tooltip says what it's up to ("infra: 1 Review, 1 working"), and right-clicking a project opens its menu.
     - Expanded, choosing a project reopens the session it last showed, or its board, and choosing Automations leaves the main pane alone, since it has no screen of its own.
     - Collapsed, a click opens a 288px menu beside the tile, and nothing switches until a row is chosen: the name, Kanban and Orchestrator, then Needs you, Working and Idle, each code review indented under its ticket's row, with a submenu for the project's automations. What's on screen is marked with `sidebar.accent.background`, and so is the view another project would reopen, labelled "Last view". The Automations tile lists every automation the same way, by status. Choosing a row keeps the rail collapsed. Cmd/Ctrl+K still switches without a menu: a project reopens its last view and stays collapsed, and Automations opens the panel.
+  - **Top rows.** The tree starts with **Home** (LayoutDashboard) and **All Boards** (Kanban), then a rule. All Boards' trailing slot shows a muted count of the tickets waiting for you across projects (waiting, ready or failed), hidden at 0. The rail has an All Boards tile right after Home's.
   - **Panel header.** The name (600), then `⋯` for a project (Open Kanban, Rename, Project settings…, Analytics…, Reveal, Remove project…) or **+** for Automations, then the collapse toggle. Rename happens in place here.
   - **Project panel.** Kanban and Orchestrator, then Needs you (waiting and failed, with an accent count badge), Working and Idle (each by most recent), and a folded Automations row ("n Review" while one waits). Idle Done tickets aren't listed, not even while open; the board's Done column and the command palette reach them. A Done ticket with something going on is listed by its status. A folded row still shows the session that's open. Empty groups disappear, and a session moves between groups as its status changes.
     - A ticket's code review is an indented row right under its ticket, and the ticket is grouped by the more urgent of the two, so a working review lists its idle ticket under Working; a Done ticket is left out only while both are idle. The review is deleted when the ticket reaches Done, keeping only its usage. A review whose ticket session is gone is listed on its own, with its full title. The rail counts a ticket and its review once, by the more urgent status, as the groups do.
@@ -278,6 +279,28 @@ tint, is too faint to tell on from off.
   and a wider gap after it, set apart from the columns autopilot works through. Its title row
   holds **New**. Empty columns say what to do ("Add a ticket to prepare work", "Move tickets here
   to queue them").
+- **All Boards.** Every project's board in one: a lane per project (in the sidebar's order) and a
+  column per stage. The header's crumbs read Home › **All Boards**, and Home is a link.
+  - A 32px stage header on `sidebar.background`, with a hairline under it: a 188px "Project"
+    gutter, then seven equal columns (120px at the narrowest) reading "Label  total" (600, then
+    the muted count across projects), split by 1px `border` lines. It stays put while the lanes
+    scroll, and below 1028px the whole grid scrolls sideways.
+  - A lane's gutter: a fold chevron, the 22px project tile and name (600; a click opens its
+    board), a 4px bar split by stage, "n open · n done" (`text_xs`, muted), an `accent_soft`
+    "n needs you" pill while any ticket waits, is ready or failed, and a ghost **+ New ticket**.
+    The bar's segments go from greys (Backlog `border`, To Do muted at 50%) through the progress
+    blue (Planning 45%, In Progress full, Code Review 70%) to `success` (Merging 55%, Done full),
+    leaving orange to what needs you.
+  - Cells hold 28px chips: `background`, a 1px `border`, 7px corners, then a 12px mark and the
+    title, truncated. Marks: an idle muted ring, a waiting orange ring, the in-progress spinner, a
+    ready green dot and a failed danger square. A cell shows four, then **+n more**, which expands
+    it in place and becomes **Show less**. Done shows only "n done". Backlog cells sit on
+    `sidebar.background`.
+  - A folded lane is one row, its cells only counts. Folds are remembered.
+  - Chips behave like cards: a click opens the ticket, right-click opens the card menu, and a drag
+    follows the board's rules within its lane, landing before the chip under the pointer (a 2px
+    accent line marks the place, the cell goes `accent_soft`). A drop on another lane is refused
+    with the board's notice.
 - **Autopilot strip.** While a board is on autopilot, a 44px strip on `background` with a
   hairline under it sits under the header band: a 24px `accent_soft` tile with a Bot icon in
   `accent_text`, "Autopilot" (600), a muted dot and the ticket's title (500, truncated at 280px),
