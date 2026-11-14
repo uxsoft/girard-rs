@@ -52,13 +52,13 @@ pub fn mark_quitting() {
     native::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The first Wayland protocol error. It ends GPUI's connection, so the app
+/// The first Wayland error that lost the connection. It ends GPUI's connection, so the app
 /// shuts down as though asked to quit; this tells that apart.
 static DISPLAY_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Set once the lost display is in `crash.log`.
 static DISPLAY_RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The layer remembering the first Wayland protocol error for
+/// The layer remembering the first lost-connection Wayland error for
 /// [`record_lost_display`]. It sees errors only: a layer without a filter
 /// would turn on every `trace!` callsite in every crate.
 pub fn display_errors<S>() -> impl tracing_subscriber::Layer<S>
@@ -88,7 +88,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DisplayErrors {
             .log_target
             .as_deref()
             .unwrap_or(event.metadata().target());
-        if let Some(message) = protocol_error(target, &fields.message) {
+        if let Some(message) = display_error(target, &fields.message) {
             let _ = self.sink.set(message.to_string());
         }
     }
@@ -127,12 +127,16 @@ fn debug_string(value: &dyn std::fmt::Debug) -> String {
     }
 }
 
-/// `message` when it is Wayland reporting a protocol error.
-fn protocol_error<'a>(target: &str, message: &'a str) -> Option<&'a str> {
-    (target.starts_with("wayland_") && message.starts_with("Protocol error")).then_some(message)
+/// `message` when it is Wayland reporting the connection lost: a protocol
+/// error, or the compositor closing it (an `Io error` such as a broken
+/// pipe).
+fn display_error<'a>(target: &str, message: &'a str) -> Option<&'a str> {
+    (target.starts_with("wayland_")
+        && (message.starts_with("Protocol error") || message.starts_with("Io error")))
+    .then_some(message)
 }
 
-/// Records, as a crash, a quit that a Wayland protocol error brought about;
+/// Records, as a crash, a quit that a lost Wayland connection brought about;
 /// call when the app quits. Only the first call records it.
 pub fn record_lost_display() {
     if let Some(error) = DISPLAY_ERROR.get()
@@ -149,10 +153,12 @@ pub fn record_lost_display() {
 fn lost_display_report(error: &str) -> String {
     // A backtrace would show only the quit, and take long to resolve
     // while the session saves wait.
-    native_report(
-        &format!("lost the Wayland connection ({error})"),
-        "GPUI shut down once the compositor closed its connection; girard.log has what led up to it.",
-    )
+    let hint = if error.starts_with("Io error") {
+        "The compositor closed the connection, as it does to a client that leaves its events unread too long; girard.log's \"main thread blocked\" warnings show such stalls."
+    } else {
+        "GPUI shut down once the compositor closed its connection; girard.log has what led up to it."
+    };
+    native_report(&format!("lost the Wayland connection ({error})"), hint)
 }
 
 /// Records native crashes and exits that skipped quitting; call once at
@@ -504,14 +510,22 @@ mod tests {
     #[test]
     fn records_a_lost_display() {
         assert_eq!(
-            protocol_error(
+            display_error(
                 "wayland_backend::sys::client_impl",
                 "Protocol error 0 on object wp_viewport@120"
             ),
             Some("Protocol error 0 on object wp_viewport@120")
         );
-        assert_eq!(protocol_error("girard", "Protocol error 0"), None);
-        assert_eq!(protocol_error("wayland_backend", "Connection reset"), None);
+        assert_eq!(
+            display_error(
+                "wayland_backend::sys::client_impl",
+                "Io error: Broken pipe (os error 32)"
+            ),
+            Some("Io error: Broken pipe (os error 32)")
+        );
+        assert_eq!(display_error("girard", "Protocol error 0"), None);
+        assert_eq!(display_error("girard", "Io error: Broken pipe"), None);
+        assert_eq!(display_error("wayland_backend", "Connection reset"), None);
         let dir = tempfile::tempdir().unwrap();
         let report = lost_display_report("Protocol error 0 on object wp_viewport@120");
         record(dir.path(), &report, true).unwrap();
@@ -523,6 +537,31 @@ mod tests {
             "{log}"
         );
         assert!(dir.path().join("crash-pending").exists());
+        let report = lost_display_report("Io error: Broken pipe (os error 32)");
+        assert!(
+            report.contains("lost the Wayland connection (Io error: Broken pipe (os error 32))"),
+            "{report}"
+        );
+        assert!(report.contains("main thread blocked"), "{report}");
+    }
+
+    #[test]
+    fn display_errors_layer_remembers_a_closed_connection() {
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let sink = Box::leak(Box::new(std::sync::OnceLock::new()));
+        let layer =
+            DisplayErrors { sink }.with_filter(tracing_subscriber::filter::LevelFilter::ERROR);
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!(target: "girard", "Io error: disk full");
+            tracing::error!(target: "wayland_backend::sys::client_impl", "Io error: Broken pipe (os error 32)");
+            tracing::error!(target: "wayland_backend::sys::client_impl", "Protocol error 0 on object x@1");
+        });
+        assert_eq!(
+            sink.get().map(String::as_str),
+            Some("Io error: Broken pipe (os error 32)")
+        );
     }
 
     #[test]
@@ -549,7 +588,7 @@ mod tests {
     fn a_log_target_recorded_as_debug_still_matches() {
         let target = debug_string(&"wayland_backend::sys::client_impl");
         assert_eq!(target, "wayland_backend::sys::client_impl");
-        assert!(protocol_error(&target, "Protocol error 0").is_some());
+        assert!(display_error(&target, "Protocol error 0").is_some());
     }
 
     #[test]

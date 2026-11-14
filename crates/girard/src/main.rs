@@ -80,6 +80,7 @@ mod shell_env;
 mod shortcuts;
 mod skill_settings;
 mod skills;
+mod stall_watch;
 mod stderr_log;
 mod store;
 mod text;
@@ -426,6 +427,7 @@ fn main() {
         .with_http_client(std::sync::Arc::new(http::ReqwestHttpClient::new()))
         .run(|cx: &mut App| {
             perf::mark("run_cb");
+            stall_watch::start(cx);
             gpui_kit::init(cx);
             design::init(cx);
             girard_tools::init(cx);
@@ -502,6 +504,10 @@ fn main() {
             };
             perf::mark("window_open");
             match gpui_kit::open_window(options, cx, |window, cx| {
+                // Before anything can block the main thread (the browser
+                // engine's start): COSMIC drops a client that leaves its
+                // events unread.
+                gpui_web::keep_reading_display(window);
                 cx.new(|cx| workspace::Workspace::new(window, cx))
             }) {
                 Ok((window, workspace)) => {
