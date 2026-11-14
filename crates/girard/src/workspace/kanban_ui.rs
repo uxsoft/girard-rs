@@ -444,6 +444,7 @@ impl ActivityPresentation {
 mod board;
 pub(super) use board::Board;
 use board::{BoardModel, CardAction, CardAgent, CardPresentation, DragTicket};
+pub(super) use overview::AllBoards;
 
 /// What the header's sync button shows about the GitHub issue sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -652,11 +653,7 @@ impl Workspace {
 
     /// `project_id`'s board as its cards show it: each ticket's activity,
     /// blocks and actions, in the board's order.
-    fn board_model(
-        &mut self,
-        project_id: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<BoardModel> {
+    fn board_model(&mut self, project_id: &str, cx: &mut Context<Self>) -> Option<BoardModel> {
         let project = self.project(project_id).cloned()?;
         let mut model = BoardModel {
             project: project.id.clone(),
@@ -919,6 +916,7 @@ mod git_status;
 mod navigation;
 mod operations;
 mod ordering;
+mod overview;
 mod pull_requests;
 pub(super) mod resource_meter;
 mod review;
@@ -934,6 +932,9 @@ pub(super) struct WorkflowState {
     pub(super) tickets: Vec<crate::kanban::Ticket>,
     pub(super) workflow_error: Option<String>,
     pub(super) board_views: HashMap<String, Entity<Board>>,
+    /// All Boards, and the workspace revision its model was last built at.
+    pub(super) overview: Option<Entity<AllBoards>>,
+    pub(super) overview_revision: Option<u64>,
     /// The workspace revision each board's model was last built at.
     pub(super) board_revisions: HashMap<String, u64>,
     /// Shared render-only permission results. Actions still validate live state.
