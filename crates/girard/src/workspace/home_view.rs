@@ -73,11 +73,13 @@ impl Workspace {
         self.settings.home.open
             || (self.active.is_none()
                 && self.settings.active_board.is_none()
+                && !self.settings.all_boards.open
                 && self.settings.home.automation_id.is_some())
     }
 
     pub(super) fn open_home(&mut self, cx: &mut Context<Self>) {
         self.settings.home.open = true;
+        self.settings.all_boards.open = false;
         self.settings.active_board = None;
         self.remember_target(crate::palette::Target::Home);
         self.switch_chat_search(None, cx);

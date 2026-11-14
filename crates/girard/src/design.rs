@@ -39,6 +39,14 @@ pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
 pub const CONTENT_WIDTH: f32 = 948.;
 pub const BOARD_COLUMN: f32 = 272.;
+/// All Boards: the project gutter, each stage column's narrowest, a ticket
+/// chip's height, the chips a cell shows before "+N more", and the lane's
+/// project tile.
+pub const OVERVIEW_GUTTER: f32 = 188.;
+pub const OVERVIEW_COLUMN_MIN: f32 = 120.;
+pub const OVERVIEW_CHIP: f32 = 28.;
+pub const OVERVIEW_CHIPS: usize = 4;
+pub const OVERVIEW_TILE: f32 = 22.;
 pub const BUSY_RING: f32 = 40.;
 
 /// App-owned sizing: component presets depend on rem and do not match Girard's

@@ -383,7 +383,8 @@ impl Workspace {
             .as_ref()
             .and_then(|id| sessions.iter().find(|s| s.read(cx).id() == id))
             .or(sessions.first())
-            .filter(|_| settings.active_board.is_none())
+            // A board or All Boards in view leaves no conversation in view.
+            .filter(|_| settings.active_board.is_none() && !settings.all_boards.open)
             .cloned();
         // Startup read only the active session's transcript (or none).
         if let Some(active) = &active {

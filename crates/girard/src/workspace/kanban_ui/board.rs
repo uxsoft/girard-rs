@@ -262,7 +262,7 @@ impl CardPresentation {
 }
 
 impl BoardModel {
-    fn drop_blocked(&self, drag: &DragTicket, stage: Stage) -> Option<String> {
+    pub(super) fn drop_blocked(&self, drag: &DragTicket, stage: Stage) -> Option<String> {
         let live = self
             .columns
             .iter()
@@ -314,6 +314,11 @@ struct SpinnerSlot {
 pub(super) struct SpinnerSlots(Rc<RefCell<Vec<SpinnerSlot>>>);
 
 impl SpinnerSlots {
+    /// Forgets the places, before the view records them again.
+    pub(super) fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+
     /// A spinner's empty place, recorded when it shows.
     pub(super) fn slot(&self, color: Hsla) -> impl IntoElement {
         let slots = self.0.clone();
@@ -339,6 +344,15 @@ impl SpinnerSlots {
 pub(super) struct BoardSpinners {
     slots: SpinnerSlots,
     ticker: design::SpinTicker,
+}
+
+impl BoardSpinners {
+    pub(super) fn new(slots: SpinnerSlots) -> Self {
+        Self {
+            slots,
+            ticker: design::SpinTicker::default(),
+        }
+    }
 }
 
 impl Render for BoardSpinners {
@@ -663,7 +677,7 @@ fn reorder_entries(card: &CardPresentation, edges: Edges) -> ReorderEntries {
 /// A card's menu, from its ⋯ button or a right-click: the workflow actions the
 /// band doesn't offer, Move to top or bottom of its column, Flag or Unflag,
 /// then its delete action. A disabled item says why under it.
-fn card_menu(
+pub(super) fn card_menu(
     card: &CardPresentation,
     edges: Edges,
     workspace: WeakEntity<Workspace>,
@@ -1009,10 +1023,7 @@ impl Board {
             arrived: HashMap::new(),
             meter,
             spinner_slots: spinner_slots.clone(),
-            spinners: cx.new(|_| BoardSpinners {
-                slots: spinner_slots,
-                ticker: design::SpinTicker::default(),
-            }),
+            spinners: cx.new(|_| BoardSpinners::new(spinner_slots)),
             #[cfg(test)]
             renders: 0,
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
@@ -1171,15 +1182,7 @@ impl Board {
         if !bounds.contains(&position) {
             return point(px(0.), px(0.));
         }
-        let edge = |p: Pixels, min: Pixels, max: Pixels| {
-            if p < min + px(32.) {
-                -px(10.)
-            } else if p > max - px(32.) {
-                px(10.)
-            } else {
-                px(0.)
-            }
-        };
+        let edge = edge_velocity;
         let x = edge(position.x, bounds.left(), bounds.right());
         let y = self
             .target
@@ -1690,7 +1693,7 @@ impl Render for Board {
             self.renders += 1;
         }
         // Its cards record their spinners again as they're laid out.
-        self.spinner_slots.0.borrow_mut().clear();
+        self.spinner_slots.clear();
         let theme = cx.theme().clone();
         // The project, then the board, as the session header's crumbs.
         let crumbs = h_flex()
@@ -2024,13 +2027,46 @@ impl Render for Board {
                 .child(div().debug_selector(|| "board-scrollbar".into()).absolute().inset_0()
                     .horizontal_scrollbar(&self.scroll))
                 .when_some(self.target.as_ref().and_then(|t| t.blocked.clone()), |d, reason| {
-                    d.cursor(CursorStyle::OperationNotAllowed).child(h_flex().absolute().bottom_3().left_4().gap_2().px_3().py_2()
-                        .rounded(theme.radius_lg).border_1().border_color(theme.border).bg(theme.popover).shadow_md()
-                        .text_xs().text_color(theme.popover_foreground)
-                        .child(Icon::new(IconName::CircleAlert).xsmall().text_color(theme.muted_foreground))
-                        .child(reason))
+                    d.cursor(CursorStyle::OperationNotAllowed).child(blocked_toast(reason, &theme))
                 }))
     }
+}
+
+/// How fast a drag scrolls near an edge: towards it within 32px of `min` or
+/// `max`, else not at all.
+pub(super) fn edge_velocity(p: Pixels, min: Pixels, max: Pixels) -> Pixels {
+    if p < min + px(32.) {
+        -px(10.)
+    } else if p > max - px(32.) {
+        px(10.)
+    } else {
+        px(0.)
+    }
+}
+
+/// Why the dragged ticket can't drop where the pointer is, at the bottom left
+/// of the view it drags over.
+pub(super) fn blocked_toast(reason: String, theme: &Theme) -> Div {
+    h_flex()
+        .absolute()
+        .bottom_3()
+        .left_4()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .shadow_md()
+        .text_xs()
+        .text_color(theme.popover_foreground)
+        .child(
+            Icon::new(IconName::CircleAlert)
+                .xsmall()
+                .text_color(theme.muted_foreground),
+        )
+        .child(reason)
 }
 
 /// How a part of a card's git line is coloured.
