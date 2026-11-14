@@ -7,6 +7,11 @@
 //! the app's own work, not the compositor's. GPUI's test mode draws a dirty
 //! window after every update rather than once per display frame, so a
 //! frame's time is all the work of its 16 ms: timers, events, every draw.
+//!
+//! The `perf_bench_gpu_*` variants draw through the real wgpu renderer
+//! (Vulkan, like the `*_preview` tests) and also time rendering each drawn
+//! frame to an image (`gpu_ms`), which waits for the GPU. Their frame and
+//! tick times leave that out, so they compare with the CPU benches.
 
 use super::*;
 use gpui_kit::{HeadlessAppContext, InputEvent as _};
@@ -154,15 +159,34 @@ struct Bench {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
     workspace: Entity<Workspace>,
+    /// Each draw's render to an image, when drawn on the GPU.
+    gpu: Option<Vec<f64>>,
+    /// All the time spent rendering to images, which the frame and tick
+    /// times leave out: it's the GPU's work and the readback's, reported
+    /// as `gpu_ms`.
+    gpu_spent: Duration,
 }
 
 impl Bench {
     fn open() -> (Self, Duration) {
-        let mut cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(crate::assets::Assets),
-            || Ok(None),
-        );
+        Self::open_on(false)
+    }
+
+    /// With `gpu`, on the real renderer rather than none.
+    fn open_on(gpu: bool) -> (Self, Duration) {
+        let mut cx = if gpu {
+            HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(crate::assets::Assets),
+                gpui_kit::platform::current_headless_renderer,
+            )
+        } else {
+            HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(crate::assets::Assets),
+                || Ok(None),
+            )
+        };
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::design::init(cx);
@@ -184,6 +208,8 @@ impl Bench {
                 cx,
                 window: window.into(),
                 workspace: workspace.unwrap(),
+                gpu: gpu.then(Vec::new),
+                gpu_spent: Duration::ZERO,
             },
             opened,
         )
@@ -195,26 +221,56 @@ impl Bench {
             .unwrap()
     }
 
+    /// The draw's own time; on the GPU, the render to an image follows,
+    /// untimed here.
     fn draw(&mut self) -> Duration {
-        self.with_window(|window, cx| {
+        let drawn = self.with_window(|window, cx| {
             let start = Instant::now();
             window.draw(cx).clear(cx);
             start.elapsed()
-        })
+        });
+        if let Some(times) = &mut self.gpu {
+            let rendered = Instant::now();
+            self.cx.capture_screenshot(self.window).unwrap();
+            let spent = rendered.elapsed();
+            times.push(ms(spent));
+            self.gpu_spent += spent;
+        }
+        drawn
+    }
+
+    /// The time since `start`, less what rendering to images took since
+    /// `gpu_before` (an earlier [`Self::gpu_spent`]).
+    fn since(&self, start: Instant, gpu_before: Duration) -> Duration {
+        start.elapsed() - (self.gpu_spent - gpu_before)
+    }
+
+    /// The GPU render times since the last call, reported as `gpu_ms`.
+    fn report_gpu(&mut self, scenario: &str) {
+        if let Some(times) = self.gpu.as_mut().map(std::mem::take) {
+            report(scenario, "gpu_ms", "ms", times);
+        }
+    }
+
+    /// Forgets the GPU render times so far.
+    fn reset_gpu(&mut self) {
+        if let Some(times) = &mut self.gpu {
+            times.clear();
+        }
     }
 
     /// One display frame, timed: animation callbacks, 16 ms of timers and
     /// the work they wake, and a draw. `render_frame` would refresh every
     /// cached view, so the draw is called directly.
     fn frame(&mut self) -> Duration {
-        let start = Instant::now();
+        let (start, gpu_before) = (Instant::now(), self.gpu_spent);
         self.with_window(|window, cx| {
             window.simulate_next_frame(cx);
         });
         self.cx.advance_clock(Duration::from_millis(16));
         self.cx.run_until_parked();
         self.draw();
-        start.elapsed()
+        self.since(start, gpu_before)
     }
 
     fn settle(&mut self) {
@@ -340,9 +396,18 @@ fn perf_bench_startup_warm() {
 #[::core::prelude::v1::test]
 #[ignore = "perf bench; run via scripts/perf-compare.sh"]
 fn perf_bench_busy_idle_frames() {
-    let scenario = "busy_idle_frames";
+    busy_idle_frames("busy_idle_frames", false);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "perf bench on Vulkan; run via scripts/perf-compare.sh"]
+fn perf_bench_gpu_busy_idle_frames() {
+    busy_idle_frames("gpu_busy_idle_frames", true);
+}
+
+fn busy_idle_frames(scenario: &str, gpu: bool) {
     let data = Data::new();
-    let (mut bench, _) = Bench::open();
+    let (mut bench, _) = Bench::open_on(gpu);
     bench.settle();
     let session = bench.session(&data.fixture.active);
     bench
@@ -352,10 +417,12 @@ fn perf_bench_busy_idle_frames() {
         bench.frame();
     }
     perf::take_counts();
+    bench.reset_gpu();
     let frames = 240;
     let times: Vec<f64> = (0..frames).map(|_| ms(bench.frame())).collect();
     let counts = perf::take_counts();
     report(scenario, "frame_ms", "ms", times);
+    bench.report_gpu(scenario);
     report_counts(scenario, counts, frames);
 }
 
@@ -364,10 +431,19 @@ fn perf_bench_busy_idle_frames() {
 #[::core::prelude::v1::test]
 #[ignore = "perf bench; run via scripts/perf-compare.sh"]
 fn perf_bench_streaming() {
+    streaming("streaming", false);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "perf bench on Vulkan; run via scripts/perf-compare.sh"]
+fn perf_bench_gpu_streaming() {
+    streaming("gpu_streaming", true);
+}
+
+fn streaming(scenario: &str, gpu: bool) {
     use agent_core::{ContentBlock, Event, ToolResult};
-    let scenario = "streaming";
     let data = Data::new();
-    let (mut bench, _) = Bench::open();
+    let (mut bench, _) = Bench::open_on(gpu);
     bench.settle();
     let session = bench.session(&data.fixture.active);
     let (tx, rx) = futures::channel::mpsc::unbounded();
@@ -386,6 +462,7 @@ fn perf_bench_streaming() {
     }
     perf::take_counts();
     perf::take_spans();
+    bench.reset_gpu();
     let frames = 300;
     let mut times = Vec::new();
     let mut events = 0usize;
@@ -443,6 +520,7 @@ fn perf_bench_streaming() {
     let handled = span_ms(&perf::take_spans(), "handle_events");
     let total: f64 = times.iter().sum();
     report(scenario, "frame_ms", "ms", times);
+    bench.report_gpu(scenario);
     report_one(
         scenario,
         "ui_ms_per_100_events",
@@ -464,9 +542,18 @@ fn perf_bench_streaming() {
 #[::core::prelude::v1::test]
 #[ignore = "perf bench; run via scripts/perf-compare.sh"]
 fn perf_bench_transcript_scroll() {
-    let scenario = "transcript_scroll";
+    transcript_scroll("transcript_scroll", false);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "perf bench on Vulkan; run via scripts/perf-compare.sh"]
+fn perf_bench_gpu_transcript_scroll() {
+    transcript_scroll("gpu_transcript_scroll", true);
+}
+
+fn transcript_scroll(scenario: &str, gpu: bool) {
     let _data = Data::new();
-    let (mut bench, _) = Bench::open();
+    let (mut bench, _) = Bench::open_on(gpu);
     bench.settle();
     // Over the transcript, right of the sidebar.
     let position = point(px(900.), px(400.));
@@ -482,13 +569,14 @@ fn perf_bench_transcript_scroll() {
         );
     });
     count_allocations();
+    bench.reset_gpu();
     let mut times = Vec::new();
     for step in 0..200 {
         let dy = if step < 100 { 240. } else { -240. };
-        let start = Instant::now();
+        let (start, gpu_before) = (Instant::now(), bench.gpu_spent);
         bench.with_window(|window, cx| {
             window.dispatch_event(
-                ScrollWheelEvent {
+                ScrollEvent {
                     position,
                     delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
                     ..Default::default()
@@ -498,9 +586,10 @@ fn perf_bench_transcript_scroll() {
             );
         });
         bench.frame();
-        times.push(ms(start.elapsed()));
+        times.push(ms(bench.since(start, gpu_before)));
     }
     report(scenario, "frame_ms", "ms", times);
+    bench.report_gpu(scenario);
     report_one(scenario, "live_mb_delta", "MB", live_mb());
     COUNTING.store(false, Relaxed);
 }
@@ -509,9 +598,18 @@ fn perf_bench_transcript_scroll() {
 #[::core::prelude::v1::test]
 #[ignore = "perf bench; run via scripts/perf-compare.sh"]
 fn perf_bench_sidebar_many() {
-    let scenario = "sidebar_many";
+    sidebar_many("sidebar_many", false);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "perf bench on Vulkan; run via scripts/perf-compare.sh"]
+fn perf_bench_gpu_sidebar_many() {
+    sidebar_many("gpu_sidebar_many", true);
+}
+
+fn sidebar_many(scenario: &str, gpu: bool) {
     let data = Data::new();
-    let (mut bench, _) = Bench::open();
+    let (mut bench, _) = Bench::open_on(gpu);
     bench.settle();
     for id in data.fixture.others.iter().take(3) {
         let session = bench.session(id);
@@ -522,6 +620,7 @@ fn perf_bench_sidebar_many() {
     bench.settle();
     perf::take_counts();
     perf::take_spans();
+    bench.reset_gpu();
     let ticks = 120;
     let mut times = Vec::new();
     for _ in 0..ticks {
@@ -537,6 +636,7 @@ fn perf_bench_sidebar_many() {
         .map(|(_, s)| s.total.as_secs_f64() * 1000. / s.count.max(1) as f64)
         .unwrap_or(0.);
     report(scenario, "tick_ms", "ms", times);
+    bench.report_gpu(scenario);
     report_one(scenario, "sidebar_render_ms", "ms", sidebar);
     report_one(
         scenario,

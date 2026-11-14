@@ -1880,7 +1880,8 @@ impl Render for Board {
                             .label("New")
                             .child(
                                 gpui_kit::component::kbd::Kbd::new(
-                                    Keystroke::parse(crate::NEW_TICKET_KEY).unwrap(),
+                                    crate::keystroke(crate::NEW_TICKET_KEY, cx.platform_info().os)
+                                        .unwrap(),
                                 )
                                 .outline(),
                             )

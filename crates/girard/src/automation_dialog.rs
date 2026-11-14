@@ -393,7 +393,7 @@ impl Render for AutomationDialog {
             .gap_3()
             // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary() {
+                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
                     cx.stop_propagation();
                     this.submit(window, cx);
                 }

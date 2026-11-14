@@ -22,7 +22,7 @@ pub const SAVE_KEY: &str = "secondary-s";
 /// Registers the languages gpui-component lacks and binds Save.
 pub fn init(cx: &mut App) {
     register_languages();
-    cx.bind_keys([KeyBinding::new(SAVE_KEY, SaveFile, Some(CONTEXT))]);
+    cx.bind_keys([crate::key_binding(cx, SAVE_KEY, SaveFile, Some(CONTEXT))]);
 }
 
 /// Dockerfiles, highlighted with their `RUN` bodies as shell.
