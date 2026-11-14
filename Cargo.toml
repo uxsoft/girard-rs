@@ -27,8 +27,9 @@ codex_harness = { path = "crates/codex_harness" }
 copilot_harness = { path = "crates/copilot_harness" }
 providers = { path = "crates/providers" }
 secrets = { path = "crates/secrets" }
-# The canvas browser; its CEF build is girard's `browser` feature.
-gpui_web = { git = "https://github.com/uxsoft/gpui-web", default-features = false }
+# The canvas browser; its CEF build is girard's `browser` feature. Built on
+# gpui-fast, as gpui-kit is.
+gpui_web = { git = "https://github.com/uxsoft/gpui-web", rev = "344a88b621fdcdf943272a4a3b73363a44e7e531", default-features = false, features = ["gpui-fast"] }
 web_search = { path = "crates/web_search" }
 
 [profile.dev.package."*"]

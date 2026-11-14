@@ -39,6 +39,14 @@ pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
 pub const CONTENT_WIDTH: f32 = 948.;
 pub const BOARD_COLUMN: f32 = 272.;
+/// All Boards: the project gutter, each stage column's narrowest, a ticket
+/// chip's height, the chips a cell shows before "+N more", and the lane's
+/// project tile.
+pub const OVERVIEW_GUTTER: f32 = 188.;
+pub const OVERVIEW_COLUMN_MIN: f32 = 120.;
+pub const OVERVIEW_CHIP: f32 = 28.;
+pub const OVERVIEW_CHIPS: usize = 4;
+pub const OVERVIEW_TILE: f32 = 22.;
 pub const BUSY_RING: f32 = 40.;
 
 /// App-owned sizing: component presets depend on rem and do not match Girard's
@@ -795,6 +803,33 @@ fn shimmer_weights(len: usize, phase: f32) -> Vec<f32> {
         .collect()
 }
 
+/// A [`stepped_spinner`] in a view of its own, `size` across when given, so
+/// turning it redraws only it and not the view it sits in.
+pub struct SpinnerView {
+    size: Option<Pixels>,
+    ticker: SpinTicker,
+}
+
+impl SpinnerView {
+    pub fn new(size: Option<Pixels>) -> Self {
+        Self {
+            size,
+            ticker: SpinTicker::default(),
+        }
+    }
+}
+
+impl Render for SpinnerView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ticker.spin(true, cx);
+        let spinner = stepped_spinner(brand(cx).accent);
+        match self.size {
+            Some(size) => spinner.size(size),
+            None => spinner,
+        }
+    }
+}
+
 /// Redraws a view [`SPINNER_STEP`] after each drawing that shows a
 /// [`stepped_spinner`]. Only the view's render arms it, so it stops by itself
 /// once the view isn't drawn, and a slow frame only delays the next step,
@@ -858,6 +893,60 @@ pub(crate) fn preview_output(name: &str) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, TestAppContext,
+        Window, div,
+    };
+
+    /// Holds a spinner view and counts its own renders.
+    struct Holder {
+        spinner: Entity<super::SpinnerView>,
+        renders: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for Holder {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().child(self.spinner.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_spinner_view_turns_without_redrawing_its_parent(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::init(cx);
+        });
+        let renders = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut spinner = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let s = cx.new(|_| super::SpinnerView::new(None));
+                spinner = Some(s.clone());
+                Holder {
+                    spinner: s,
+                    renders: renders.clone(),
+                }
+            });
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let spinner = spinner.unwrap();
+        let steps = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _observe = cx.update(|_, cx| {
+            let steps = steps.clone();
+            cx.observe(&spinner, move |_, _| steps.set(steps.get() + 1))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let before = renders.get();
+        for _ in 0..5 {
+            cx.executor().advance_clock(super::SPINNER_STEP);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(steps.get() >= 5, "it steps every SPINNER_STEP");
+        assert_eq!(renders.get(), before, "its parent isn't redrawn");
+    }
+
     #[test]
     fn the_shimmer_sweeps_in_lights_its_middle_and_leaves() {
         let lit = |phase| super::shimmer_weights(7, phase);

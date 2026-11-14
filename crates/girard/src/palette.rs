@@ -42,6 +42,8 @@ pub(crate) enum Target {
     Ticket(String),
     Project(String),
     Home,
+    /// Every project's board in one.
+    AllBoards,
     /// The sidebar's Automations panel, which the palette lists with the
     /// projects since the rail does.
     Automations,
@@ -79,6 +81,7 @@ impl Target {
             Self::Ticket(id) => format!("ticket:{id}"),
             Self::Project(id) => format!("project:{id}"),
             Self::Home => "home".into(),
+            Self::AllBoards => "all-boards".into(),
             Self::Automations => "automations".into(),
             Self::Action(action) => match action {
                 PaletteAction::OpenSettings => "action:open-settings".into(),
@@ -106,7 +109,7 @@ impl Target {
             Self::Action(_) => Kind::Action,
             Self::Session(_) => Kind::Session,
             Self::Ticket(_) => Kind::Ticket,
-            Self::Project(_) | Self::Home | Self::Automations => Kind::Project,
+            Self::Project(_) | Self::Home | Self::AllBoards | Self::Automations => Kind::Project,
         }
     }
 }

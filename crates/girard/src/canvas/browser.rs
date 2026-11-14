@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui_kit::{App, KeyBinding, NoAction};
+use gpui_kit::{App, NoAction};
 
 pub mod cdp;
 pub mod devtools;
@@ -61,35 +61,35 @@ pub const PASTE_KEY: &str = "secondary-v";
 /// Binds the browser tab's keys.
 pub fn init(cx: &mut App) {
     let mut bindings = vec![
-        KeyBinding::new(FOCUS_URL_KEY, BrowserFocusUrl, Some(CONTEXT)),
-        KeyBinding::new(COPY_KEY, BrowserCopy, Some(PAGE_CONTEXT)),
-        KeyBinding::new(CUT_KEY, BrowserCut, Some(PAGE_CONTEXT)),
-        KeyBinding::new(PASTE_KEY, BrowserPaste, Some(PAGE_CONTEXT)),
+        crate::key_binding(cx, FOCUS_URL_KEY, BrowserFocusUrl, Some(CONTEXT)),
+        crate::key_binding(cx, COPY_KEY, BrowserCopy, Some(PAGE_CONTEXT)),
+        crate::key_binding(cx, CUT_KEY, BrowserCut, Some(PAGE_CONTEXT)),
+        crate::key_binding(cx, PASTE_KEY, BrowserPaste, Some(PAGE_CONTEXT)),
         // The page moves focus within itself; the window's Tab would leave it.
-        KeyBinding::new("tab", NoAction, Some(PAGE_CONTEXT)),
-        KeyBinding::new("shift-tab", NoAction, Some(PAGE_CONTEXT)),
+        crate::key_binding(cx, "tab", NoAction, Some(PAGE_CONTEXT)),
+        crate::key_binding(cx, "shift-tab", NoAction, Some(PAGE_CONTEXT)),
         // Web apps submit with it; the page keeps it from moving the ticket.
-        KeyBinding::new(crate::MOVE_TICKET_KEY, NoAction, Some(PAGE_CONTEXT)),
+        crate::key_binding(cx, crate::MOVE_TICKET_KEY, NoAction, Some(PAGE_CONTEXT)),
     ];
     bindings.extend(
         RELOAD_KEYS
             .iter()
-            .map(|key| KeyBinding::new(key, BrowserReload, Some(CONTEXT))),
+            .map(|key| crate::key_binding(cx, key, BrowserReload, Some(CONTEXT))),
     );
     bindings.extend(
         BACK_KEYS
             .iter()
-            .map(|key| KeyBinding::new(key, BrowserBack, Some(PAGE_CONTEXT))),
+            .map(|key| crate::key_binding(cx, key, BrowserBack, Some(PAGE_CONTEXT))),
     );
     bindings.extend(
         FORWARD_KEYS
             .iter()
-            .map(|key| KeyBinding::new(key, BrowserForward, Some(PAGE_CONTEXT))),
+            .map(|key| crate::key_binding(cx, key, BrowserForward, Some(PAGE_CONTEXT))),
     );
     bindings.extend(
         DEVTOOLS_KEYS
             .iter()
-            .map(|key| KeyBinding::new(key, BrowserToggleDevTools, Some(CONTEXT))),
+            .map(|key| crate::key_binding(cx, key, BrowserToggleDevTools, Some(CONTEXT))),
     );
     cx.bind_keys(bindings);
 }

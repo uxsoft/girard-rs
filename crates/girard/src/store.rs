@@ -571,6 +571,20 @@ pub struct Settings {
     /// Whether Home is open, and the automation that writes its brief.
     #[serde(default)]
     pub home: crate::home::HomeSettings,
+    /// Whether All Boards is open, and the lanes folded on it.
+    #[serde(default)]
+    pub all_boards: AllBoardsSettings,
+}
+
+/// All Boards' state in `settings.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AllBoardsSettings {
+    /// All Boards fills the main pane.
+    #[serde(default)]
+    pub open: bool,
+    /// Projects whose lane is folded, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed: Vec<String>,
 }
 
 #[cfg(test)]

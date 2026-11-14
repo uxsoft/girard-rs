@@ -9,6 +9,7 @@ impl Workspace {
     ) {
         self.settings.active_board = None;
         self.settings.home.open = false;
+        self.settings.all_boards.open = false;
         self.follow_session_into_tree(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));
@@ -314,6 +315,10 @@ impl Workspace {
         }
         self.settings.project_last_session.remove(project_id);
         self.settings.sidebar_unfolded.retain(|id| id != project_id);
+        self.settings
+            .all_boards
+            .collapsed
+            .retain(|id| id != project_id);
         self.save_settings();
         self.forget_canvas_tabs(project_id, cx);
         self.projects.retain(|p| p.id != project_id);

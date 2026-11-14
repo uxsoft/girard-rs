@@ -126,6 +126,65 @@ actions!(
     ]
 );
 
+/// Parses a key in `Keystroke::parse` syntax, `secondary-` included, which
+/// GPUI resolves only for a given OS: Cmd on macOS, Ctrl elsewhere.
+pub(crate) fn keystroke(
+    key: &str,
+    os: OperatingSystem,
+) -> Result<Keystroke, InvalidKeystrokeError> {
+    Keystroke::parse_with_os(key, os)
+}
+
+/// Binds `keys` as `KeyBinding::new` does, without the keyboard layout's
+/// mapping, with `secondary-` spelled for the app's OS (`KeyBinding::new`
+/// rejects it).
+pub(crate) fn key_binding<A: Action>(
+    cx: &App,
+    keys: &str,
+    action: A,
+    context: Option<&str>,
+) -> KeyBinding {
+    let os = cx.platform_info().os;
+    for key in keys.split_whitespace() {
+        keystroke(key, os).unwrap_or_else(|e| panic!("{keys}: {e}"));
+    }
+    if let Some(c) = context {
+        KeyBindingContextPredicate::parse(c).unwrap_or_else(|e| panic!("{keys} in {c}: {e}"));
+    }
+    KeyBinding::new(spelled_for(keys, os), action, context)
+}
+
+/// `keys` with `secondary-` spelled as `os` has it, kept for the life of
+/// the app, as `KeyBinding::new` needs: there are only so many bindings.
+fn spelled_for(keys: &str, os: OperatingSystem) -> &'static str {
+    use std::{collections::HashMap, sync::Mutex};
+    static SPELLED: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
+    let secondary = if os == OperatingSystem::Mac {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let spelled = keys
+        .split_whitespace()
+        .map(|key| {
+            let mut parts: Vec<&str> = key.split('-').collect();
+            let last = parts.len() - 1;
+            for part in &mut parts[..last] {
+                if part.eq_ignore_ascii_case("secondary") {
+                    *part = secondary;
+                }
+            }
+            parts.join("-")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut cache = SPELLED.lock().unwrap();
+    cache
+        .get_or_insert_with(HashMap::new)
+        .entry(spelled)
+        .or_insert_with_key(|s| Box::leak(s.clone().into_boxed_str()))
+}
+
 /// Quits the app.
 pub(crate) const QUIT_KEY: &str = "cmd-q";
 /// Opens the settings dialog.
@@ -277,42 +336,42 @@ pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
 ];
 
 /// The app's own shortcuts, outside session navigation.
-pub(crate) fn app_bindings() -> Vec<KeyBinding> {
+pub(crate) fn app_bindings(cx: &App) -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new(QUIT_KEY, Quit, None),
-        KeyBinding::new(OPEN_SETTINGS_KEY, OpenSettings, None),
+        crate::key_binding(cx, QUIT_KEY, Quit, None),
+        crate::key_binding(cx, OPEN_SETTINGS_KEY, OpenSettings, None),
         // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
-        KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
+        crate::key_binding(cx, NEW_TICKET_KEY, NewTicket, None),
         // Only acts in a project conversation.
-        KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
+        crate::key_binding(cx, OPEN_KANBAN_KEY, OpenKanban, None),
         // Only acts in a ticket's conversation; the terminal and web pages
         // keep it (`TERMINAL_APP_KEYS`, `canvas::browser::init`).
-        KeyBinding::new(MOVE_TICKET_KEY, MoveTicketToNextStage, None),
-        KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
-        KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
-        KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
-        KeyBinding::new(FIND_KEY, FindInConversation, None),
-        KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
-        KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
+        crate::key_binding(cx, MOVE_TICKET_KEY, MoveTicketToNextStage, None),
+        crate::key_binding(cx, COMMAND_PALETTE_KEY, OpenCommandPalette, None),
+        crate::key_binding(cx, TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
+        crate::key_binding(cx, TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+        crate::key_binding(cx, FIND_KEY, FindInConversation, None),
+        crate::key_binding(cx, FIND_NEXT_KEY, FindNext, None),
+        crate::key_binding(cx, FIND_PREVIOUS_KEY, FindPrevious, None),
     ]
 }
 
-fn navigation_bindings() -> Vec<KeyBinding> {
+fn navigation_bindings(cx: &App) -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new(PREVIOUS_SESSION_KEY, PreviousSession, None),
-        KeyBinding::new(NEXT_SESSION_KEY, NextSession, None),
-        KeyBinding::new(PREVIOUS_SESSION_ALT_KEY, PreviousSession, None),
-        KeyBinding::new(NEXT_SESSION_ALT_KEY, NextSession, None),
-        KeyBinding::new(FOCUS_COMPOSER_KEY, FocusComposer, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[0], OpenSession1, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[1], OpenSession2, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[2], OpenSession3, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[3], OpenSession4, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[4], OpenSession5, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[5], OpenSession6, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[6], OpenSession7, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[7], OpenSession8, None),
-        KeyBinding::new(OPEN_SESSION_KEYS[8], OpenSession9, None),
+        crate::key_binding(cx, PREVIOUS_SESSION_KEY, PreviousSession, None),
+        crate::key_binding(cx, NEXT_SESSION_KEY, NextSession, None),
+        crate::key_binding(cx, PREVIOUS_SESSION_ALT_KEY, PreviousSession, None),
+        crate::key_binding(cx, NEXT_SESSION_ALT_KEY, NextSession, None),
+        crate::key_binding(cx, FOCUS_COMPOSER_KEY, FocusComposer, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[0], OpenSession1, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[1], OpenSession2, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[2], OpenSession3, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[3], OpenSession4, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[4], OpenSession5, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[5], OpenSession6, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[6], OpenSession7, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[7], OpenSession8, None),
+        crate::key_binding(cx, OPEN_SESSION_KEYS[8], OpenSession9, None),
     ]
 }
 
@@ -445,8 +504,8 @@ fn main() {
             perf::mark("gpui_init");
 
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys(app_bindings());
-            cx.bind_keys(navigation_bindings());
+            cx.bind_keys(app_bindings(cx));
+            cx.bind_keys(navigation_bindings(cx));
             // After the app's keys: a context-free binding ties with the
             // terminal's context, and the later binding wins.
             canvas::terminal::init(cx, TERMINAL_APP_KEYS);
@@ -612,7 +671,29 @@ fn log_directives(rust_log: Option<&str>, default: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuItem, app_menus, log_directives};
+    use super::{MenuItem, app_menus, log_directives, spelled_for};
+    use gpui_kit::OperatingSystem;
+
+    #[test]
+    fn secondary_is_spelled_for_the_os() {
+        assert_eq!(
+            spelled_for("secondary-shift-k", OperatingSystem::Mac),
+            "cmd-shift-k"
+        );
+        assert_eq!(
+            spelled_for("secondary-shift-k", OperatingSystem::Linux),
+            "ctrl-shift-k"
+        );
+        assert_eq!(
+            spelled_for("secondary--", OperatingSystem::Windows),
+            "ctrl--"
+        );
+        assert_eq!(
+            spelled_for("secondary-{ f5", OperatingSystem::Mac),
+            "cmd-{ f5"
+        );
+        assert_eq!(spelled_for("shift-tab", OperatingSystem::Mac), "shift-tab");
+    }
 
     #[test]
     fn rust_log_keeps_every_targets_warnings() {

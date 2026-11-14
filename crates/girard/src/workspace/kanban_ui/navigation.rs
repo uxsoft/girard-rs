@@ -60,6 +60,7 @@ impl Workspace {
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
         self.settings.active_board = Some(project_id.to_string());
         self.settings.home.open = false;
+        self.settings.all_boards.open = false;
         self.settings.project_last_session.remove(project_id);
         self.unfold_project(project_id);
         self.remember_target(crate::palette::Target::Project(project_id.to_string()));

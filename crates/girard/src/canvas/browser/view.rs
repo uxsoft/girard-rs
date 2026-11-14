@@ -1,8 +1,6 @@
 //! The browser tab: a URL bar over the page, with the page's dialogs and
 //! context menu drawn by Girard, and the page's DevTools docked under it.
 
-use std::rc::Rc;
-
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
@@ -938,7 +936,7 @@ impl Render for BrowserView {
                     .min_h_0()
                     .relative()
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<Rc<DevToolsDrag>>, _, cx| {
+                        |this, event: &DragMoveEvent<DevToolsDrag>, _, cx| {
                             this.devtools_height =
                                 Some(event.bounds.bottom() - event.event.position.y);
                             cx.notify();
