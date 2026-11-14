@@ -615,9 +615,9 @@ impl Workspace {
     }
 
     pub(super) fn render_board(&mut self, project_id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let Some(project) = self.project(project_id).cloned() else {
+        if self.project(project_id).is_none() {
             return div().into_any_element();
-        };
+        }
         // The timer reads the shown board's statuses; a board shown first
         // shouldn't wait for it.
         if self.workflow.git_status_read.insert(project_id.to_owned()) {
@@ -630,6 +630,34 @@ impl Workspace {
         {
             return Board::element(board, cx);
         }
+        let Some(model) = self.board_model(project_id, cx) else {
+            return div().into_any_element();
+        };
+        self.workflow
+            .board_revisions
+            .insert(project_id.to_owned(), self.revision);
+        let board = if let Some(board) = self.workflow.board_views.get(project_id) {
+            board.update(cx, |board, cx| board.set_model(model, cx));
+            board.clone()
+        } else {
+            let (workspace, meter) = (cx.weak_entity(), self.resource_meter.clone());
+            let board = cx.new(|cx| Board::new(model, workspace, meter, cx));
+            self.workflow
+                .board_views
+                .insert(project_id.to_owned(), board.clone());
+            board
+        };
+        Board::element(&board, cx)
+    }
+
+    /// `project_id`'s board as its cards show it: each ticket's activity,
+    /// blocks and actions, in the board's order.
+    fn board_model(
+        &mut self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<BoardModel> {
+        let project = self.project(project_id).cloned()?;
         let mut model = BoardModel {
             project: project.id.clone(),
             name: project.name.clone(),
@@ -879,21 +907,7 @@ impl Workspace {
                 queued,
             });
         }
-        self.workflow
-            .board_revisions
-            .insert(project_id.to_owned(), self.revision);
-        let board = if let Some(board) = self.workflow.board_views.get(project_id) {
-            board.update(cx, |board, cx| board.set_model(model, cx));
-            board.clone()
-        } else {
-            let (workspace, meter) = (cx.weak_entity(), self.resource_meter.clone());
-            let board = cx.new(|cx| Board::new(model, workspace, meter, cx));
-            self.workflow
-                .board_views
-                .insert(project_id.to_owned(), board.clone());
-            board
-        };
-        Board::element(&board, cx)
+        Some(model)
     }
 }
 
