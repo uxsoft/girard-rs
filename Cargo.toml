@@ -29,7 +29,7 @@ providers = { path = "crates/providers" }
 secrets = { path = "crates/secrets" }
 # The canvas browser; its CEF build is girard's `browser` feature. Built on
 # gpui-fast, as gpui-kit is.
-gpui_web = { git = "https://github.com/uxsoft/gpui-web", rev = "079a9fa40f57e23a6b86e6aedcdeda4113de5347", default-features = false, features = ["gpui-fast"] }
+gpui_web = { git = "https://github.com/uxsoft/gpui-web", rev = "344a88b621fdcdf943272a4a3b73363a44e7e531", default-features = false, features = ["gpui-fast"] }
 web_search = { path = "crates/web_search" }
 
 [profile.dev.package."*"]

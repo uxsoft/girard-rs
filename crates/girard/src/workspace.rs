@@ -302,7 +302,8 @@ impl Workspace {
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
             cx.on_app_quit(|_, cx| {
-                crate::crash::record_lost_display();
+                // While GPUI's display still exists: the readers use it.
+                crate::crash::record_lost_display(gpui_web::stop_reading_display());
                 crate::crash::mark_quitting();
                 crate::run_marker::clear_running();
                 store::flush_session_saves();
