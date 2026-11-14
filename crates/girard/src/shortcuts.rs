@@ -146,7 +146,10 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
 
 /// The groups and shortcuts matching every whitespace-separated term of `query`
 /// in the group name, the action, or a key (raw like `escape` or shown like `Esc`).
-pub(crate) fn search(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
+pub(crate) fn search(
+    query: &str,
+    os: gpui_kit::OperatingSystem,
+) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     GROUPS
         .iter()
@@ -158,7 +161,7 @@ pub(crate) fn search(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)>
                     for key in s.keys {
                         haystack.push(' ');
                         haystack.push_str(key);
-                        if let Ok(stroke) = crate::keystroke(key) {
+                        if let Ok(stroke) = crate::keystroke(key, os) {
                             haystack.push(' ');
                             haystack.push_str(&gpui_kit::component::kbd::Kbd::format(&stroke));
                         }
@@ -176,6 +179,11 @@ pub(crate) fn search(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::OperatingSystem;
+
+    fn search(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
+        super::search(query, OperatingSystem::Linux)
+    }
 
     fn actions(query: &str) -> Vec<&'static str> {
         search(query)
@@ -214,10 +222,16 @@ mod tests {
 
     #[test]
     fn every_key_parses() {
-        for (_, shortcuts) in GROUPS {
-            for s in *shortcuts {
-                for key in s.keys {
-                    crate::keystroke(key).unwrap_or_else(|e| panic!("{key}: {e}"));
+        for os in [
+            OperatingSystem::Mac,
+            OperatingSystem::Linux,
+            OperatingSystem::Windows,
+        ] {
+            for (_, shortcuts) in GROUPS {
+                for s in *shortcuts {
+                    for key in s.keys {
+                        crate::keystroke(key, os).unwrap_or_else(|e| panic!("{key}: {e}"));
+                    }
                 }
             }
         }

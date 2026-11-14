@@ -2340,7 +2340,10 @@ fn browser_preview() {
         .save(output.join("browser-menu.png"))
         .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(crate::keystroke("escape").unwrap(), cx);
+        window.dispatch_keystroke(
+            crate::keystroke("escape", cx.platform_info().os).unwrap(),
+            cx,
+        );
         browser.update(cx, |view, cx| {
             view.toggle_devtools(Some(gpui_kit::point(px(50.), px(30.))), window, cx)
         });
@@ -3666,7 +3669,10 @@ fn find_ui_preview() {
         let press = |cx: &mut HeadlessAppContext, keys: &str| {
             for key in keys.split(' ') {
                 cx.update_window(handle.into(), |_, window, cx| {
-                    window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
+                    window.dispatch_keystroke(
+                        crate::keystroke(key, cx.platform_info().os).unwrap(),
+                        cx,
+                    );
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -4264,7 +4270,8 @@ fn todos_ui_preview() {
                 workspace.update(cx, |w, cx| {
                     w.composer.update(cx, |c, cx| c.focus(window, cx))
                 });
-                window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
+                window
+                    .dispatch_keystroke(crate::keystroke(key, cx.platform_info().os).unwrap(), cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -4614,7 +4621,10 @@ fn palette_ui_preview() {
         let press = |cx: &mut HeadlessAppContext, keys: &str| {
             for key in keys.split(' ') {
                 cx.update_window(handle.into(), |_, window, cx| {
-                    window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
+                    window.dispatch_keystroke(
+                        crate::keystroke(key, cx.platform_info().os).unwrap(),
+                        cx,
+                    );
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -4763,7 +4773,8 @@ fn app_shortcuts_reach_the_workspace() {
     let press = |cx: &mut HeadlessAppContext, keys: &str| {
         for key in keys.split(' ') {
             cx.update_window(handle.into(), |_, window, cx| {
-                window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
+                window
+                    .dispatch_keystroke(crate::keystroke(key, cx.platform_info().os).unwrap(), cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -4863,7 +4874,7 @@ fn the_terminal_and_web_pages_keep_the_move_key() {
                 .iter()
                 .map(|c| KeyContext::parse(c).unwrap())
                 .collect();
-            let key = crate::keystroke(crate::MOVE_TICKET_KEY).unwrap();
+            let key = crate::keystroke(crate::MOVE_TICKET_KEY, cx.platform_info().os).unwrap();
             let (bindings, _) = cx
                 .key_bindings()
                 .borrow()
@@ -5037,7 +5048,7 @@ fn the_ticket_strip_moves_its_ticket() {
     };
     let press = |cx: &mut HeadlessAppContext, key: &str| {
         cx.update_window(handle.into(), |_, window, cx| {
-            window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
+            window.dispatch_keystroke(crate::keystroke(key, cx.platform_info().os).unwrap(), cx);
         })
         .unwrap();
         cx.run_until_parked();

@@ -220,10 +220,6 @@ impl Workspace {
         let brief = self.home.read(cx).brief().cloned();
         let set_up = self.home_automation(cx);
         let running = self.home_running(cx);
-        self.home_ticker.spin(
-            running || matches!(self.home_setup, HomeSetup::Working(_)),
-            cx,
-        );
         let today = now.with_timezone(&Local).format("%A %-d %B").to_string();
         let status = match (&brief, &set_up) {
             (_, None) => None,
@@ -257,14 +253,21 @@ impl Workspace {
                 )
             })
             .when(set_up.is_some(), |d| {
+                let button = crate::design::compact_button("home-refresh");
+                // A spinner view turns without redrawing the workspace.
+                let button = if running {
+                    button.accessibility_label("Writing…").child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(self.home_spinner.clone())
+                            .child("Writing…"),
+                    )
+                } else {
+                    button.icon(Icon::new(Lucide::RefreshCw)).label("Refresh")
+                };
                 d.child(
-                    crate::design::compact_button("home-refresh")
-                        .icon(if running {
-                            design::stepped_spinner(design::brand(cx).accent)
-                        } else {
-                            Icon::new(Lucide::RefreshCw)
-                        })
-                        .label(if running { "Writing…" } else { "Refresh" })
+                    button
                         .xsmall()
                         .ghost()
                         .disabled(running)
@@ -353,7 +356,7 @@ before Home can read your mail and calendar."
                 .child(retry("home-failed-retry", "Try again"))
                 .into_any_element(),
             HomeSetup::Working(step) if set_up => banner(false)
-                .child(design::stepped_spinner(design::brand(cx).accent).size(px(12.)))
+                .child(self.home_banner_spinner.clone())
                 .child(text((*step).into()))
                 .into_any_element(),
             _ if set_up && !self.workiq_signed_in(cx) => banner(false)
@@ -453,10 +456,16 @@ an admin to approve Work IQ first.",
                         h_flex().gap_2().child(
                             crate::design::button("home-set-up")
                                 .primary()
-                                .when_some(working, |b, _| {
-                                    b.icon(design::stepped_spinner(design::brand(cx).accent))
+                                .map(|b| match working {
+                                    Some(step) => b.accessibility_label(step).child(
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(self.home_spinner.clone())
+                                            .child(step),
+                                    ),
+                                    None => b.label("Set up Home"),
                                 })
-                                .label(working.unwrap_or("Set up Home"))
                                 .disabled(working.is_some())
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.set_up_home(window, cx)),

@@ -52,7 +52,7 @@ const SCROLLBACK: usize = 10_000;
 /// Binds the terminal's keys. `app_keys` are Girard's own global shortcuts;
 /// outside macOS they are Ctrl chords the shell needs (Ctrl+B, Ctrl+K, …), so
 /// a focused terminal lets them through.
-pub fn init(cx: &mut App, app_keys: &[&'static str]) {
+pub fn init(cx: &mut App, app_keys: &[&str]) {
     let mut bindings = vec![
         crate::key_binding(cx, COPY_KEY, TerminalCopy, Some(CONTEXT)),
         crate::key_binding(cx, PASTE_KEY, TerminalPaste, Some(CONTEXT)),

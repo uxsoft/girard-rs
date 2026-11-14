@@ -10,7 +10,8 @@
 //!
 //! The `perf_bench_gpu_*` variants draw through the real wgpu renderer
 //! (Vulkan, like the `*_preview` tests) and also time rendering each drawn
-//! frame to an image (`gpu_ms`), which waits for the GPU.
+//! frame to an image (`gpu_ms`), which waits for the GPU. Their frame and
+//! tick times leave that out, so they compare with the CPU benches.
 
 use super::*;
 use gpui_kit::{HeadlessAppContext, InputEvent as _};
@@ -160,6 +161,10 @@ struct Bench {
     workspace: Entity<Workspace>,
     /// Each draw's render to an image, when drawn on the GPU.
     gpu: Option<Vec<f64>>,
+    /// All the time spent rendering to images, which the frame and tick
+    /// times leave out: it's the GPU's work and the readback's, reported
+    /// as `gpu_ms`.
+    gpu_spent: Duration,
 }
 
 impl Bench {
@@ -204,6 +209,7 @@ impl Bench {
                 window: window.into(),
                 workspace: workspace.unwrap(),
                 gpu: gpu.then(Vec::new),
+                gpu_spent: Duration::ZERO,
             },
             opened,
         )
@@ -215,15 +221,28 @@ impl Bench {
             .unwrap()
     }
 
+    /// The draw's own time; on the GPU, the render to an image follows,
+    /// untimed here.
     fn draw(&mut self) -> Duration {
-        let start = Instant::now();
-        self.with_window(|window, cx| window.draw(cx).clear(cx));
+        let drawn = self.with_window(|window, cx| {
+            let start = Instant::now();
+            window.draw(cx).clear(cx);
+            start.elapsed()
+        });
         if let Some(times) = &mut self.gpu {
             let rendered = Instant::now();
             self.cx.capture_screenshot(self.window).unwrap();
-            times.push(ms(rendered.elapsed()));
+            let spent = rendered.elapsed();
+            times.push(ms(spent));
+            self.gpu_spent += spent;
         }
-        start.elapsed()
+        drawn
+    }
+
+    /// The time since `start`, less what rendering to images took since
+    /// `gpu_before` (an earlier [`Self::gpu_spent`]).
+    fn since(&self, start: Instant, gpu_before: Duration) -> Duration {
+        start.elapsed() - (self.gpu_spent - gpu_before)
     }
 
     /// The GPU render times since the last call, reported as `gpu_ms`.
@@ -244,14 +263,14 @@ impl Bench {
     /// the work they wake, and a draw. `render_frame` would refresh every
     /// cached view, so the draw is called directly.
     fn frame(&mut self) -> Duration {
-        let start = Instant::now();
+        let (start, gpu_before) = (Instant::now(), self.gpu_spent);
         self.with_window(|window, cx| {
             window.simulate_next_frame(cx);
         });
         self.cx.advance_clock(Duration::from_millis(16));
         self.cx.run_until_parked();
         self.draw();
-        start.elapsed()
+        self.since(start, gpu_before)
     }
 
     fn settle(&mut self) {
@@ -554,7 +573,7 @@ fn transcript_scroll(scenario: &str, gpu: bool) {
     let mut times = Vec::new();
     for step in 0..200 {
         let dy = if step < 100 { 240. } else { -240. };
-        let start = Instant::now();
+        let (start, gpu_before) = (Instant::now(), bench.gpu_spent);
         bench.with_window(|window, cx| {
             window.dispatch_event(
                 ScrollEvent {
@@ -567,7 +586,7 @@ fn transcript_scroll(scenario: &str, gpu: bool) {
             );
         });
         bench.frame();
-        times.push(ms(start.elapsed()));
+        times.push(ms(bench.since(start, gpu_before)));
     }
     report(scenario, "frame_ms", "ms", times);
     bench.report_gpu(scenario);

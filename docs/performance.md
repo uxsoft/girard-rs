@@ -99,8 +99,9 @@ data directory. The fixture is deterministic:
   `perf_bench_gpu_*` variants of `busy_idle_frames`, `streaming`,
   `transcript_scroll` and `sidebar_many` draw through the real wgpu
   renderer instead (Vulkan, as the `*_preview` tests do). Each draw also
-  renders the frame to an image, timed as `gpu_ms`. That waits for the GPU
-  and reads the pixels back, so it costs more than a real window's present.
+  renders the frame to an image, timed as `gpu_ms` and left out of their
+  `frame_ms` and `tick_ms`. That waits for the GPU and reads the pixels
+  back, so it costs more than a real window's present.
 - **Extra draws in GPUI's test mode.** The test mode draws a dirty window
   after every update, not once per display frame. A frame's time is all the
   work in its 16 ms: timers, events and every draw. The streaming numbers

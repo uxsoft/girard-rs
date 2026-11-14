@@ -1035,7 +1035,10 @@ fn palette_switches_projects() {
         let press = |cx: &mut HeadlessAppContext, keys: &str| {
             for key in keys.split(' ') {
                 cx.update_window(handle, |_, window, cx| {
-                    window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
+                    window.dispatch_keystroke(
+                        crate::keystroke(key, cx.platform_info().os).unwrap(),
+                        cx,
+                    );
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -1189,7 +1192,10 @@ fn rail_menu_ui_preview() {
         let press = |cx: &mut HeadlessAppContext, keys: &str| {
             for key in keys.split(' ') {
                 cx.update_window(handle, |_, window, cx| {
-                    window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
+                    window.dispatch_keystroke(
+                        crate::keystroke(key, cx.platform_info().os).unwrap(),
+                        cx,
+                    );
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -1624,7 +1630,10 @@ fn sidebar_keeps_its_place_and_its_story() {
         crate::register_palette_action(handle, &workspace.downgrade(), cx);
     });
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_keystroke(crate::keystroke(crate::COMMAND_PALETTE_KEY).unwrap(), cx);
+        window.dispatch_keystroke(
+            crate::keystroke(crate::COMMAND_PALETTE_KEY, cx.platform_info().os).unwrap(),
+            cx,
+        );
     })
     .unwrap();
     settle(&mut cx, handle);
@@ -1644,7 +1653,10 @@ fn sidebar_keeps_its_place_and_its_story() {
         "the open palette noticed"
     );
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_keystroke(crate::keystroke("escape").unwrap(), cx);
+        window.dispatch_keystroke(
+            crate::keystroke("escape", cx.platform_info().os).unwrap(),
+            cx,
+        );
     })
     .unwrap();
     settle(&mut cx, handle);
@@ -1668,7 +1680,10 @@ fn sidebar_keeps_its_place_and_its_story() {
     settle(&mut cx, handle);
     assert!(crate::workspace::sidebar::rail_menu_tickers::running() > tickers);
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_keystroke(crate::keystroke("escape").unwrap(), cx);
+        window.dispatch_keystroke(
+            crate::keystroke("escape", cx.platform_info().os).unwrap(),
+            cx,
+        );
     })
     .unwrap();
     settle(&mut cx, handle);

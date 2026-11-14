@@ -125,32 +125,63 @@ actions!(
     ]
 );
 
-/// The OS a key's `secondary-` resolves for: Cmd on macOS, Ctrl elsewhere.
-const HOST_OS: OperatingSystem = if cfg!(target_os = "macos") {
-    OperatingSystem::Mac
-} else if cfg!(target_os = "windows") {
-    OperatingSystem::Windows
-} else {
-    OperatingSystem::Linux
-};
-
 /// Parses a key in `Keystroke::parse` syntax, `secondary-` included, which
-/// GPUI resolves only for a given OS.
-pub(crate) fn keystroke(key: &str) -> Result<Keystroke, InvalidKeystrokeError> {
-    Keystroke::parse_with_os(key, HOST_OS)
+/// GPUI resolves only for a given OS: Cmd on macOS, Ctrl elsewhere.
+pub(crate) fn keystroke(
+    key: &str,
+    os: OperatingSystem,
+) -> Result<Keystroke, InvalidKeystrokeError> {
+    Keystroke::parse_with_os(key, os)
 }
 
-/// Binds `keys` as `KeyBinding::new` would, resolving `secondary-` for the
-/// host (`KeyBinding::new` rejects it).
+/// Binds `keys` as `KeyBinding::new` does, without the keyboard layout's
+/// mapping, with `secondary-` spelled for the app's OS (`KeyBinding::new`
+/// rejects it).
 pub(crate) fn key_binding<A: Action>(
     cx: &App,
     keys: &str,
     action: A,
     context: Option<&str>,
 ) -> KeyBinding {
-    let context = context.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into());
-    KeyBinding::load(keys, Box::new(action), context, false, None, cx)
-        .unwrap_or_else(|e| panic!("{keys}: {e}"))
+    let os = cx.platform_info().os;
+    for key in keys.split_whitespace() {
+        keystroke(key, os).unwrap_or_else(|e| panic!("{keys}: {e}"));
+    }
+    if let Some(c) = context {
+        KeyBindingContextPredicate::parse(c).unwrap_or_else(|e| panic!("{keys} in {c}: {e}"));
+    }
+    KeyBinding::new(spelled_for(keys, os), action, context)
+}
+
+/// `keys` with `secondary-` spelled as `os` has it, kept for the life of
+/// the app, as `KeyBinding::new` needs: there are only so many bindings.
+fn spelled_for(keys: &str, os: OperatingSystem) -> &'static str {
+    use std::{collections::HashMap, sync::Mutex};
+    static SPELLED: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
+    let secondary = if os == OperatingSystem::Mac {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let spelled = keys
+        .split_whitespace()
+        .map(|key| {
+            let mut parts: Vec<&str> = key.split('-').collect();
+            let last = parts.len() - 1;
+            for part in &mut parts[..last] {
+                if part.eq_ignore_ascii_case("secondary") {
+                    *part = secondary;
+                }
+            }
+            parts.join("-")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut cache = SPELLED.lock().unwrap();
+    cache
+        .get_or_insert_with(HashMap::new)
+        .entry(spelled)
+        .or_insert_with_key(|s| Box::leak(s.clone().into_boxed_str()))
 }
 
 /// Quits the app.
@@ -634,7 +665,29 @@ fn log_directives(rust_log: Option<&str>, default: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuItem, app_menus, log_directives};
+    use super::{MenuItem, app_menus, log_directives, spelled_for};
+    use gpui_kit::OperatingSystem;
+
+    #[test]
+    fn secondary_is_spelled_for_the_os() {
+        assert_eq!(
+            spelled_for("secondary-shift-k", OperatingSystem::Mac),
+            "cmd-shift-k"
+        );
+        assert_eq!(
+            spelled_for("secondary-shift-k", OperatingSystem::Linux),
+            "ctrl-shift-k"
+        );
+        assert_eq!(
+            spelled_for("secondary--", OperatingSystem::Windows),
+            "ctrl--"
+        );
+        assert_eq!(
+            spelled_for("secondary-{ f5", OperatingSystem::Mac),
+            "cmd-{ f5"
+        );
+        assert_eq!(spelled_for("shift-tab", OperatingSystem::Mac), "shift-tab");
+    }
 
     #[test]
     fn rust_log_keeps_every_targets_warnings() {

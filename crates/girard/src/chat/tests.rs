@@ -52,7 +52,9 @@ fn merge_disclosure_supports_keyboard_and_read_only_history(cx: &mut TestAppCont
         window.draw(cx).clear(cx);
     });
     for (key, expanded) in [("enter", true), ("space", false)] {
-        let keystroke = crate::keystroke(key).unwrap();
+        let keystroke = cx
+            .update(|_, cx| crate::keystroke(key, cx.platform_info().os))
+            .unwrap();
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
@@ -69,19 +71,13 @@ fn merge_disclosure_supports_keyboard_and_read_only_history(cx: &mut TestAppCont
 struct TypingFixture {
     session: Entity<Session>,
     composer: Entity<TextareaState>,
-    cached: bool,
 }
 
 impl Render for TypingFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let transcript = if self.cached {
-            transcript(&self.session)
-        } else {
-            div().flex_1().min_h_0().child(self.session.clone())
-        };
         v_flex()
             .size_full()
-            .child(transcript)
+            .child(transcript(&self.session))
             .child(Textarea::new(&self.composer))
     }
 }
@@ -369,87 +365,82 @@ fn plan_ui_preview() {
 #[gpui_kit::test]
 fn typing_reuses_transcript_but_session_and_viewport_changes_refresh_it(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    for cached in [false, true] {
-        let (handle, fixture) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(800.), px(600.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        let project = ProjectRecord::new("Test".into(), "/tmp".into());
-                        let mut record = SessionRecord::new(&project, AgentSetup::default());
-                        record.items.push(ChatItem::Assistant {
-                            presentation: None,
-                            text: "# Conversation\n\nA response with **markdown**.".repeat(50),
-                        });
-                        TypingFixture {
-                            session: cx.new(|cx| Session::new(record, cx)),
-                            composer: cx.new(|cx| TextareaState::new(window, cx).rows(2)),
-                            cached,
-                        }
-                    })
-                },
-            )
-            .unwrap()
-        });
-        let (session, composer) = cx.update(|cx| {
-            let f = fixture.read(cx);
-            (f.session.clone(), f.composer.clone())
-        });
-        TRACKED.set(Some(session.entity_id()));
+    let (handle, fixture) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(600.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    let project = ProjectRecord::new("Test".into(), "/tmp".into());
+                    let mut record = SessionRecord::new(&project, AgentSetup::default());
+                    record.items.push(ChatItem::Assistant {
+                        presentation: None,
+                        text: "# Conversation\n\nA response with **markdown**.".repeat(50),
+                    });
+                    TypingFixture {
+                        session: cx.new(|cx| Session::new(record, cx)),
+                        composer: cx.new(|cx| TextareaState::new(window, cx).rows(2)),
+                    }
+                })
+            },
+        )
+        .unwrap()
+    });
+    let (session, composer) = cx.update(|cx| {
+        let f = fixture.read(cx);
+        (f.session.clone(), f.composer.clone())
+    });
+    TRACKED.set(Some(session.entity_id()));
+    cx.update_window(handle, |_, window, cx| {
+        composer.update(cx, |c, cx| c.focus(window, cx));
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let before = RENDERS.get();
+    for _ in 0..20 {
         cx.update_window(handle, |_, window, cx| {
-            composer.update(cx, |c, cx| c.focus(window, cx));
+            composer.update(cx, |c, cx| c.insert("a", window, cx));
+            // Match the workspace's completion-change notification.
+            fixture.update(cx, |_, cx| cx.notify());
             window.draw(cx).clear(cx);
         })
         .unwrap();
         cx.run_until_parked();
-        let before = RENDERS.get();
-        for _ in 0..20 {
-            cx.update_window(handle, |_, window, cx| {
-                composer.update(cx, |c, cx| c.insert("a", window, cx));
-                // Match the workspace's completion-change notification.
-                fixture.update(cx, |_, cx| cx.notify());
-                window.draw(cx).clear(cx);
-            })
-            .unwrap();
-            cx.run_until_parked();
-        }
-        let renders = RENDERS.get() - before;
-        eprintln!("cached={cached}: {renders} transcript renders for 20 input events");
-        assert_eq!(
-            cx.update(|cx| composer.read(cx).value().to_string()),
-            "a".repeat(20)
-        );
-        // gpui-fast retains every view, cached or not.
-        assert_eq!(renders, 0, "typing must reuse the transcript");
-
-        let before = RENDERS.get();
-        session.update(cx, |s, cx| s.toggle_expanded(0, cx));
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
-            .unwrap();
-        assert!(RENDERS.get() > before, "session changes must redraw");
-
-        let before = RENDERS.get();
-        let scroller = cx.update(|cx| session.read(cx).scroller.clone());
-        scroller.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
-            .unwrap();
-        assert!(RENDERS.get() > before, "scroller changes must redraw");
-
-        let before = RENDERS.get();
-        cx.simulate_window_resize(handle, size(px(650.), px(500.)));
-        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
-            .unwrap();
-        assert!(RENDERS.get() > before, "viewport changes must redraw");
     }
+    let renders = RENDERS.get() - before;
+    assert_eq!(
+        cx.update(|cx| composer.read(cx).value().to_string()),
+        "a".repeat(20)
+    );
+    assert_eq!(renders, 0, "typing must reuse the transcript");
+
+    let before = RENDERS.get();
+    session.update(cx, |s, cx| s.toggle_expanded(0, cx));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    assert!(RENDERS.get() > before, "session changes must redraw");
+
+    let before = RENDERS.get();
+    let scroller = cx.update(|cx| session.read(cx).scroller.clone());
+    scroller.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    assert!(RENDERS.get() > before, "scroller changes must redraw");
+
+    let before = RENDERS.get();
+    cx.simulate_window_resize(handle, size(px(650.), px(500.)));
+    cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    assert!(RENDERS.get() > before, "viewport changes must redraw");
 }
 
 /// A tool's picture opens the image viewer over the whole conversation's
