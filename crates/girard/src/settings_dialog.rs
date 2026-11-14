@@ -312,35 +312,35 @@ impl SettingsDialog {
     fn render_shortcuts(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::component::kbd::Kbd;
         let query = self.shortcut_search.read(cx).value();
-        let groups = crate::shortcuts::search(&query);
-        let card = |group: &'static str, shortcuts: Vec<&'static crate::shortcuts::Shortcut>| {
-            v_flex()
-                .p_3()
-                .gap_1p5()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .child(div().pb_0p5().text_sm().font_semibold().child(group))
-                .children(shortcuts.into_iter().map(|s| {
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(s.action),
-                        )
-                        .child(
-                            h_flex().gap_1().flex_shrink_0().children(
-                                s.keys
-                                    .iter()
-                                    .map(|key| Kbd::new(Keystroke::parse(key).unwrap()).outline()),
-                            ),
-                        )
-                }))
-        };
+        let os = cx.platform_info().os;
+        let groups = crate::shortcuts::search(&query, os);
+        let card =
+            |group: &'static str, shortcuts: Vec<&'static crate::shortcuts::Shortcut>| {
+                v_flex()
+                    .p_3()
+                    .gap_1p5()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(div().pb_0p5().text_sm().font_semibold().child(group))
+                    .children(shortcuts.into_iter().map(|s| {
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(s.action),
+                            )
+                            .child(h_flex().gap_1().flex_shrink_0().children(
+                                s.keys.iter().map(|key| {
+                                    Kbd::new(crate::keystroke(key, os).unwrap()).outline()
+                                }),
+                            ))
+                    }))
+            };
         let (mut left, mut right) = (
             v_flex().flex_1().min_w_0().gap_3(),
             v_flex().flex_1().min_w_0().gap_3(),
@@ -508,7 +508,7 @@ impl Render for SettingsDialog {
             .gap_3()
             // Cmd+F (Ctrl+F elsewhere) searches the sections.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "f" && event.keystroke.modifiers.secondary() {
+                if event.keystroke.key == "f" && event.keystroke.modifiers.secondary(cx) {
                     cx.stop_propagation();
                     this.nav_search.update(cx, |i, cx| i.focus(window, cx));
                 }

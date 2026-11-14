@@ -500,7 +500,7 @@ impl ImageViewer {
             .when(self.drag.is_some(), |d| d.cursor_grabbing())
             .child(measure)
             .child(picture)
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let delta = event.delta.pixel_delta(window.line_height()).y;
                 let delta = f32::from(delta);
                 if delta != 0. {

@@ -174,8 +174,8 @@ fn band_appearance(axis: Axis, tooltip: &'static str, quiet: bool) -> base::Resi
 /// [`RESIZE_REACH`] past the line on both sides, so it has to come after what
 /// it overlaps: whatever paints later takes the clicks.
 ///
-/// The handle hands GPUI its payload as an `Rc<T>`, so drag listeners have
-/// to name `DragMoveEvent<Rc<T>>`; one naming `T` never fires.
+/// GPUI tells drags apart by their payload's type: drag listeners name
+/// `DragMoveEvent<T>`.
 pub(super) fn resize_band<T: Render + Clone>(
     id: &'static str,
     left: Pixels,
@@ -244,7 +244,7 @@ fn band<T: Render + Clone>(
                 .with_appearance(band_appearance(axis, tooltip, quiet))
                 .on_drag(payload, |payload, _, _, cx| {
                     cx.stop_propagation();
-                    cx.new(|_| (*payload).clone())
+                    cx.new(|_| payload.clone())
                 }),
         );
     #[cfg(test)]
@@ -296,7 +296,7 @@ mod tests {
                 .relative()
                 .w(px(600.))
                 .h(px(400.))
-                .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Rc<Drag>>, _, cx| {
+                .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Drag>, _, cx| {
                     let x = f32::from(event.event.position.x - event.bounds.left());
                     this.width = match this.edge {
                         base::HandleEdge::Trailing => x,

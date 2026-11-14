@@ -218,6 +218,9 @@ pub struct Workspace {
     _home_todo_input_subscription: Option<Subscription>,
     /// Moves Home's now line every minute.
     _home_clock: Option<Task<()>>,
+    /// Home's spinners: in its buttons, and in its setup banner.
+    home_spinner: Entity<design::SpinnerView>,
+    home_banner_spinner: Entity<design::SpinnerView>,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     /// The placeholder last given to the composer.
@@ -597,6 +600,8 @@ impl Workspace {
             home_todo_edit: None,
             _home_todo_input_subscription: None,
             _home_clock: None,
+            home_spinner: cx.new(|_| design::SpinnerView::new(None)),
+            home_banner_spinner: cx.new(|_| design::SpinnerView::new(Some(px(12.)))),
             pending_mcp: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
@@ -954,22 +959,18 @@ impl Render for Workspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    // Resize handles carry their payload as an `Rc`.
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<Rc<sidebar::SidebarResize>>, window, cx| {
+                        |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
                             let pointer = event.event.position.x - event.bounds.left();
                             let y = event.event.position.y - event.bounds.top();
                             this.resize_sidebar(f32::from(pointer), f32::from(y), window, cx)
                         },
                     ))
-                    .on_drop(cx.listener(|this, _: &Rc<sidebar::SidebarResize>, _, cx| {
+                    .on_drop(cx.listener(|this, _: &sidebar::SidebarResize, _, cx| {
                         this.finish_sidebar_drag(cx)
                     }))
                     .on_drag_move(cx.listener(
-                        |this,
-                         event: &DragMoveEvent<Rc<canvas_panel::CanvasResize>>,
-                         window,
-                         cx| {
+                        |this, event: &DragMoveEvent<canvas_panel::CanvasResize>, window, cx| {
                             let width = event.bounds.right() - event.event.position.x;
                             let row = event.bounds.size.width;
                             let y = event.event.position.y - event.bounds.top();
@@ -982,11 +983,9 @@ impl Render for Workspace {
                             )
                         },
                     ))
-                    .on_drop(
-                        cx.listener(|this, _: &Rc<canvas_panel::CanvasResize>, _, cx| {
-                            this.finish_canvas_drag(cx)
-                        }),
-                    )
+                    .on_drop(cx.listener(|this, _: &canvas_panel::CanvasResize, _, cx| {
+                        this.finish_canvas_drag(cx)
+                    }))
                     .child(
                         self.sidebar.clone().cached(
                             StyleRefinement::default()
