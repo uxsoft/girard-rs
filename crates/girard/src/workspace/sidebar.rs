@@ -929,7 +929,7 @@ impl Workspace {
     }
 
     /// The projects, by name.
-    fn sorted_projects(&self) -> Vec<&ProjectRecord> {
+    pub(in crate::workspace) fn sorted_projects(&self) -> Vec<&ProjectRecord> {
         let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
         projects.sort_by_cached_key(|p| p.name.to_lowercase());
         projects
@@ -1643,6 +1643,35 @@ impl Workspace {
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.open_home(cx))),
             );
+        let boards_open = self.all_boards_shown();
+        list = list.child(
+            div()
+                .id("rail-all-boards")
+                .size(px(design::CONTROL + 4.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .when(boards_open, |d| d.bg(theme.sidebar_accent))
+                .when(!boards_open, |d| {
+                    d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+                })
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("All Boards").build(window, cx)
+                })
+                .child(
+                    Icon::new(Lucide::Kanban)
+                        .size(px(18.))
+                        .text_color(if boards_open {
+                            design::brand(cx).accent_text
+                        } else {
+                            theme.muted_foreground
+                        }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_all_boards(cx))),
+        );
         list = list.child(divider());
         for project in &self.sorted_projects() {
             let id = project.id.clone();
@@ -1917,6 +1946,7 @@ impl Workspace {
             .gap_0p5()
             .p_2()
             .child(self.render_home_row(theme, cx))
+            .child(self.render_all_boards_row(theme, cx))
             .child(rule());
         let tree = self.tree(cx);
         let waiting = tree.needs_you(cx);

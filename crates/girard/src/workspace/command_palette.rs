@@ -104,6 +104,7 @@ fn target_icon(target: &Target) -> Icon {
         Target::Project(_) => Icon::new(Lucide::Folder),
         Target::Automations => Icon::new(Lucide::CalendarClock),
         Target::Home => Icon::new(Lucide::LayoutDashboard),
+        Target::AllBoards => Icon::new(Lucide::Kanban),
         Target::Action(action) => match action {
             PaletteAction::OpenSettings => Icon::new(IconName::Settings),
             PaletteAction::NewTicket { .. } => Icon::new(Lucide::Plus),
@@ -129,7 +130,7 @@ fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let in_panel = matches!(
         entry.target,
-        Target::Project(_) | Target::Home | Target::Automations
+        Target::Project(_) | Target::Home | Target::AllBoards | Target::Automations
     );
     let leading = match &entry.target {
         Target::Project(_) => sidebar::project_picture(
@@ -509,6 +510,9 @@ impl Workspace {
         let mut home = Entry::new(Target::Home, "Home", "Calendar, what needs you, to-do");
         home.current = self.home_shown();
         places.push(home);
+        let mut all_boards = Entry::new(Target::AllBoards, "All Boards", "Every project's Kanban");
+        all_boards.current = self.all_boards_shown();
+        places.push(all_boards);
         places.sort_by_key(|entry| entry.current);
         entries.extend(places);
         entries
@@ -534,7 +538,7 @@ impl Workspace {
                 .map_or((Status::Idle, 0), |ticket| of_session(&ticket.session_id)),
             Target::Project(id) => of_summary(self.project_summary(id, cx)),
             Target::Automations => of_summary(self.automations_summary(cx)),
-            Target::Home | Target::Action(_) => (Status::Idle, 0),
+            Target::Home | Target::AllBoards | Target::Action(_) => (Status::Idle, 0),
         }
     }
 
@@ -557,6 +561,7 @@ impl Workspace {
             Target::Project(id) => self.go_to_project(&id, window, cx),
             Target::Automations => self.show_automations(window, cx),
             Target::Home => self.open_home(cx),
+            Target::AllBoards => self.open_all_boards(cx),
             Target::Action(action) => match action {
                 PaletteAction::OpenSettings => self.open_settings(window, cx),
                 PaletteAction::NewTicket { project } => {
