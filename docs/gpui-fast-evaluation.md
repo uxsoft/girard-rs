@@ -80,39 +80,41 @@ macOS and Windows before merging. Two side notes:
 ## Results
 
 Headless benches (`docs/performance.md`) and the new `perf_bench_gpu_*`
-variants. These draw through the real wgpu renderer (Vulkan) and time each
-frame's render to an image, which waits for the GPU and reads the pixels
-back.
+variants. These draw through the real wgpu renderer (Vulkan). Their
+`frame_ms` and `tick_ms` are the app's own work, like the CPU benches;
+rendering each frame to an image, which waits for the GPU and reads the
+pixels back, is reported separately as `gpu_ms`.
 
 Method:
-- `perf` profile, the same fixture, binaries run interleaved for six rounds.
-- Load on the 32-core host was ~10 in rounds 2–3 and 60–80 in rounds 4–6.
-- The table gives the median of rounds 2–3.
-- The other rounds agree on direction everywhere except the GPU rows, which
-  swing both ways.
-- One run of A hung in `startup_cold` under the heavy load, and was killed.
+- `perf` profile and the same fixture, with the three binaries run
+  interleaved for four rounds.
+- Load on the 32-core host stayed between 3 and 11.
+- The table gives the median of rounds 2–4. Round to round, the frame
+  metrics moved by a few percent at most.
+- A first set of runs had two timing errors: GPU frame times included the
+  readback, and draws on this branch were timed differently from master.
+  These are the corrected numbers.
 
 | Scenario | Metric | master | A: gpui-kit 0.9 | B: gpui-fast | B vs A |
 |---|---|---:|---:|---:|---:|
-| busy_idle_frames | frame_ms | 1.89 | 1.62 | 0.84 | **−48%** |
-| busy_idle_frames | workspace renders/frame | 2.41 | 2.41 | 1.26 | −48% |
-| board | frame_ms | 0.47 | 0.40 | 0.17 | **−57%** |
-| sidebar_many | tick_ms (all six rounds) | 0.79 | 0.64 | 0.46 | **−28%** |
-| sidebar_many | workspace renders/tick | 2.29 | 2.30 | 1.10 | −52% |
-| find_keystrokes | step_ms | 1.76 | 1.53 | 1.10 | −28% |
-| transcript_scroll | frame_ms | 2.46 | 2.11 | 1.96 | −7% |
-| streaming | frame_ms | 13.35 | 13.99 | 13.42 | −4% |
+| busy_idle_frames | frame_ms | 1.92 | 1.66 | 0.86 | **−48%** |
+| busy_idle_frames | workspace renders/frame | 2.41 | 2.41 | 1.22 | −49% |
+| gpu_busy_idle_frames | frame_ms | | 1.96 | 0.47 | **−76%** |
+| board | frame_ms | 0.48 | 0.43 | 0.19 | **−56%** |
+| sidebar_many | tick_ms | 0.77 | 0.64 | 0.45 | **−29%** |
+| sidebar_many | workspace renders/tick | 2.29 | 2.29 | 1.11 | −52% |
+| find_keystrokes | step_ms | 1.78 | 1.51 | 1.09 | −28% |
+| transcript_scroll | frame_ms | 2.71 | 2.20 | 1.91 | **−13%** |
+| streaming | frame_ms | 14.25 | 14.58 | 14.04 | −4% |
 | streaming | workspace renders/frame | 4.38 | 4.38 | 3.29 | −25% |
 | streaming | sidebar renders/frame | 0.25 | 0.25 | 2.17 | +769% |
-| gpu_busy_idle_frames | gpu_ms | | 8.25 | 8.73 | +6% (noise) |
-| gpu_streaming | gpu_ms | | 9.13 | 9.81 | +7% (noise) |
-| gpu_transcript_scroll | gpu_ms | | 8.48 | 10.14 | +20% (noise, ±10% across rounds) |
-| transcript_scroll | live MB after scrolling | 8.98 | 8.99 | 18.47 | **+9.5 MB** |
+| gpu_* | gpu_ms (render + readback) | | 9.5–9.9 | 9.4–10.1 | ±3% |
+| transcript_scroll | live MB after scrolling | 8.98 | 8.99 | 18.45 | **+9.5 MB** |
 | session_switch | peak MB | 11.4 | 9.9 | 14.8 | +4.9 MB |
-| startup_warm | open_window_ms | 37.6 | 38.2 | 45.2 | **+7 ms** |
-| startup_cold | ready_ms | 78.3 | 80.7 | 85.5 | +5 ms |
+| startup_warm | open_window_ms | 40.3 | 45.5 | 44.5 | −2% |
+| startup_cold | ready_ms | 81.7 | 88.5 | 84.1 | −5% |
 
-The test binary grew from 795 MB to 830 MB (+4%), since gpui-pre still builds
+The test binary grew from 794 MB to 833 MB (+5%), since gpui-pre still builds
 underneath gpui-base.
 
 ### Reading them
@@ -120,9 +122,11 @@ underneath gpui-base.
 - **Idle with agents working gets about twice as cheap.** That's when
   spinners turn and nothing else changes, Girard's most common state.
   Retained mode copies everything around the spinner instead of rebuilding
-  it. Workspace renders halve.
-- **Streaming and scrolling barely move.** Their cost is the transcript and
-  the Markdown it lays out, which change every frame either way.
+  it. Workspace renders halve. With a real renderer the frame cost falls
+  by three quarters.
+- **Scrolling gets a little cheaper; streaming barely moves.** Their cost is
+  the transcript and the Markdown it lays out, which change every frame
+  either way.
 - **The sidebar renders more often.** gpui-fast rebuilds it whenever a
   session it reads changes. Girard's own summary gating used to hold it
   back. Each render costs ~0.05 ms, so this is cheap, but `SidebarView`
@@ -131,9 +135,12 @@ underneath gpui-base.
   frame, and scroll tiles only pay off when presenting to a real surface. A
   live window could do better than these numbers; nothing measured here
   shows it.
-- **Retained mode costs memory and start-up time.** Last frame's records
-  stay alive: about 9.5 MB more after scrolling a long conversation, and 5
-  to 8 MB more after switching sessions. The first window opens ~7 ms later.
+- **Retained mode costs memory.** Last frame's records stay alive: about 9.5
+  MB more after scrolling a long conversation, and about 5 MB more at peak
+  when switching sessions.
+- **Start-up is a little slower than master, but not because of
+  gpui-fast.** The gpui-kit 0.9 move adds about 5 ms to opening the first
+  window, and gpui-fast takes back about 1 ms of it.
 
 ## Risks
 
@@ -158,18 +165,17 @@ underneath gpui-base.
 **Adopt gpui-fast, but don't merge until the live checks below pass.**
 
 Against the bar set before measuring (≥10% faster on the streaming, scroll,
-busy-idle and sidebar frames, with nothing worse by more than 10%), the
-result is mixed:
-- busy idle (−48%) and the sidebar (−28%) clear it;
-- streaming (−4%) and scrolling (−7%) don't;
-- startup is up to 19% slower;
+busy-idle and sidebar frames, with nothing worse by more than 10%):
+- busy idle (−48%), the sidebar (−29%) and scrolling (−13%) clear it;
+- streaming (−4%) doesn't;
+- nothing measured is more than 10% slower than on gpui-kit 0.9;
 - transcript memory roughly doubles.
 
 The idle win matters most for how Girard feels, since agents spend most of
 their time working with nothing else changing.
 
-The gpui-kit 0.9 move (A) is worth keeping on its own: it costs nothing
-measurable, and it is the prerequisite.
+The gpui-kit 0.9 move (A) is the prerequisite. On its own it is a little
+faster than master on frames and about 5 ms slower to open the first window.
 
 ## Live checks before merging
 
