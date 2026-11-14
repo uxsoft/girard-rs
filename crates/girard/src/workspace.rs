@@ -218,6 +218,8 @@ pub struct Workspace {
     _home_todo_input_subscription: Option<Subscription>,
     /// Moves Home's now line every minute.
     _home_clock: Option<Task<()>>,
+    /// Turns Home's spinners, which nothing else redraws.
+    home_ticker: design::SpinTicker,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     /// The placeholder last given to the composer.
@@ -596,6 +598,7 @@ impl Workspace {
             home_todo_edit: None,
             _home_todo_input_subscription: None,
             _home_clock: None,
+            home_ticker: design::SpinTicker::default(),
             pending_mcp: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),

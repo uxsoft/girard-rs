@@ -426,10 +426,7 @@ fn typing_reuses_transcript_but_session_and_viewport_changes_refresh_it(cx: &mut
             cx.update(|cx| composer.read(cx).value().to_string()),
             "a".repeat(20)
         );
-        if !cached {
-            assert!(renders >= 20);
-            continue;
-        }
+        // gpui-fast retains every view, cached or not.
         assert_eq!(renders, 0, "typing must reuse the transcript");
 
         let before = RENDERS.get();

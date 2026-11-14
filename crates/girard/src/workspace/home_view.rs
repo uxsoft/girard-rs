@@ -220,6 +220,10 @@ impl Workspace {
         let brief = self.home.read(cx).brief().cloned();
         let set_up = self.home_automation(cx);
         let running = self.home_running(cx);
+        self.home_ticker.spin(
+            running || matches!(self.home_setup, HomeSetup::Working(_)),
+            cx,
+        );
         let today = now.with_timezone(&Local).format("%A %-d %B").to_string();
         let status = match (&brief, &set_up) {
             (_, None) => None,

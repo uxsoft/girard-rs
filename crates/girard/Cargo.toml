@@ -58,11 +58,13 @@ providers.workspace = true
 # The AWS profiles the Bedrock form offers.
 bedrock.workspace = true
 web_search.workspace = true
-gpui-kit = "0.9"
+# On gpui-fast, longbridge's retained-mode GPUI (docs/gpui-fast-evaluation.md).
+gpui-kit = { version = "0.9", features = ["gpui-fast"] }
 # The canvas browser: Chromium (CEF) under the window.
 gpui_web.workspace = true
 # Same crate gpui-kit uses; enables syntax highlighting in Markdown code blocks.
 gpui-component = { version = "0.9", features = [
+    "gpui-fast",
     "tree-sitter-bash",
     "tree-sitter-c",
     "tree-sitter-cpp",
@@ -125,10 +127,10 @@ libc = "0.2"
 winresource = "0.1"
 
 [dev-dependencies]
-gpui-kit = { version = "0.9", features = ["test-support"] }
+gpui-kit = { version = "0.9", features = ["test-support", "gpui-fast"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12" }
+gpui-wgpu = { package = "gpui-fast-wgpu", version = "=0.1.15" }
 
 # `cargo deb -p girard` (scripts/package-linux.sh), from the tree
 # scripts/install-files.sh stages in target/stage/deb.

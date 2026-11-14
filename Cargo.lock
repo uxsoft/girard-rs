@@ -3449,8 +3449,8 @@ dependencies = [
  "gateway",
  "globset",
  "gpui-component",
+ "gpui-fast-wgpu",
  "gpui-kit",
- "gpui-pre-wgpu",
  "gpui_web",
  "image",
  "imagesize 0.13.0",
@@ -4010,6 +4010,7 @@ dependencies = [
  "gpui-component",
  "gpui-fast",
  "gpui-fast-platform",
+ "gpui-fast-web",
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-macros",
@@ -4024,6 +4025,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb5abe0bbd8f9226170c8726e529f6574519e297e9ed1bde86d5fd4d3536079a"
 dependencies = [
  "anyhow",
+ "gpui-fast",
  "gpui-pre",
  "gpui-pre-reqwest",
  "log",
@@ -4551,7 +4553,7 @@ checksum = "85701631a9bbecf47e6d19f145e85e57767e7c50f7192d5b1bf65b5ef43cb373"
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/uxsoft/gpui-web?rev=f19f02b10dd995f50a2e88732b71a2db3217c4e3#f19f02b10dd995f50a2e88732b71a2db3217c4e3"
+source = "git+https://github.com/uxsoft/gpui-web?rev=079a9fa40f57e23a6b86e6aedcdeda4113de5347#079a9fa40f57e23a6b86e6aedcdeda4113de5347"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4560,6 +4562,7 @@ dependencies = [
  "core-video",
  "futures",
  "glow",
+ "gpui-fast",
  "gpui-pre",
  "image",
  "khronos-egl",
