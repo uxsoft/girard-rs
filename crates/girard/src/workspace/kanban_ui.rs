@@ -655,6 +655,7 @@ impl Workspace {
     /// blocks and actions, in the board's order.
     fn board_model(&mut self, project_id: &str, cx: &mut Context<Self>) -> Option<BoardModel> {
         let project = self.project(project_id).cloned()?;
+        let local = self.repository_local(&project, cx);
         let mut model = BoardModel {
             project: project.id.clone(),
             name: project.name.clone(),
@@ -664,28 +665,107 @@ impl Workspace {
             target_branch: project.target_branch.clone(),
             pull_requests: project.pull_requests,
             branch: self.branch_label(&project, cx),
-            local: self.repository_local(&project, cx),
+            local,
             settings_blocked: self
                 .settings_blocked(project_id)
                 .then(|| SETTINGS_BLOCKED.into()),
             error: self.workflow.workflow_error.clone(),
             sync: SyncPresentation {
-                local: self.repository_local(&project, cx),
+                local,
                 ..self.workflow.issue_sync.status(&project)
             },
             columns: Default::default(),
             canvas_open: self.settings.canvas_open,
             autopilot: None,
         };
-        let sessions: HashMap<_, _> = self
-            .sessions
-            .iter()
-            .map(|s| (s.read(cx).id(), s.read(cx)))
-            .collect();
-        let orchestrator_busy = self.project_orchestrator_busy(project_id, cx);
-        let merge_busy = orchestrator_busy || self.other_merge_running(project_id, None);
-        let deleting = self.deletion_running(project_id);
-        let prices = providers::api_cost::loaded_prices();
+        let sessions = session_map(&self.sessions, cx);
+        self.fill_board(&mut model, &project, &sessions, Detail::Board, cx);
+        Some(model)
+    }
+
+    /// `project`'s lane on All Boards: its cards, for chips, without what
+    /// only the board's header shows.
+    fn lane_model(
+        &mut self,
+        project: &ProjectRecord,
+        sessions: &SessionMap,
+        cx: &App,
+    ) -> BoardModel {
+        let mut model = BoardModel {
+            project: project.id.clone(),
+            name: project.name.clone(),
+            icon: self.project_icon(&project.id),
+            path: project.path.clone(),
+            remote: project.remote.clone(),
+            target_branch: project.target_branch.clone(),
+            pull_requests: project.pull_requests,
+            branch: String::new(),
+            local: true,
+            settings_blocked: None,
+            error: self.workflow.workflow_error.clone(),
+            sync: Default::default(),
+            columns: Default::default(),
+            canvas_open: self.settings.canvas_open,
+            autopilot: None,
+        };
+        self.fill_board(&mut model, project, sessions, Detail::Chips, cx);
+        model
+    }
+
+    /// What holds up `project_id`'s merges and moves, read once per board.
+    fn project_busy(&self, project_id: &str, cx: &App) -> ProjectBusy {
+        let orchestrator = self.project_orchestrator_busy(project_id, cx);
+        ProjectBusy {
+            orchestrator,
+            merge: orchestrator || self.other_merge_running(project_id, None),
+            deleting: self.deletion_running(project_id),
+        }
+    }
+
+    /// `ticket`'s conversations and its activity, as its card shows it.
+    fn ticket_state<'a>(
+        &self,
+        ticket: &Ticket,
+        sessions: &SessionMap<'a>,
+        busy: ProjectBusy,
+    ) -> TicketState<'a> {
+        let session = sessions.get(ticket.session_id.as_str()).copied();
+        let merge_blocked = match ticket.stage {
+            Stage::InProgress | Stage::CodeReview => busy.merge,
+            Stage::Merge => {
+                busy.orchestrator || self.other_merge_running(&ticket.project_id, Some(&ticket.id))
+            }
+            _ => false,
+        };
+        let reviewer = ticket
+            .review
+            .as_ref()
+            .and_then(|r| sessions.get(r.session_id.as_str()).copied());
+        let activity =
+            self.ticket_activity(ticket, session, reviewer, merge_blocked, busy.deleting);
+        TicketState {
+            session,
+            reviewer,
+            merge_blocked,
+            activity,
+        }
+    }
+
+    /// Fills `model`'s columns with `project`'s cards, in the board's order;
+    /// for chips, without what only cards draw.
+    fn fill_board(
+        &mut self,
+        model: &mut BoardModel,
+        project: &ProjectRecord,
+        sessions: &SessionMap,
+        detail: Detail,
+        cx: &App,
+    ) {
+        let project_id = project.id.as_str();
+        let full = detail == Detail::Board;
+        let busy = self.project_busy(project_id, cx);
+        let (merge_busy, deleting) = (busy.merge, busy.deleting);
+        let prices = full.then(providers::api_cost::loaded_prices).flatten();
         let mut cards = HashMap::new();
         for ticket in self
             .workflow
@@ -693,7 +773,12 @@ impl Workspace {
             .iter()
             .filter(|t| t.project_id == project_id)
         {
-            let session = sessions.get(ticket.session_id.as_str()).copied();
+            let TicketState {
+                session,
+                reviewer,
+                merge_blocked,
+                activity,
+            } = self.ticket_state(ticket, sessions, busy);
             let working = self.workflow.ticket_operations.contains(&ticket.id);
             let setting_up = self.setup_running(&ticket.id);
             let state = if ticket.deletion_pending {
@@ -707,18 +792,6 @@ impl Workspace {
             } else {
                 ""
             };
-            let merge_blocked = match ticket.stage {
-                Stage::InProgress | Stage::CodeReview => merge_busy,
-                Stage::Merge => {
-                    orchestrator_busy || self.other_merge_running(project_id, Some(&ticket.id))
-                }
-                _ => false,
-            };
-            let reviewer = ticket
-                .review
-                .as_ref()
-                .and_then(|r| sessions.get(r.session_id.as_str()).copied());
-            let activity = self.ticket_activity(ticket, session, reviewer, merge_blocked, deleting);
             let move_blocked = ticket.stage.next().and_then(|next| {
                 self.move_block_reason(ticket, next, session, merge_busy, deleting, cx)
             });
@@ -839,13 +912,17 @@ impl Workspace {
                     retry_blocked: retry_blocked.map(Into::into),
                     actions,
                     flagged: ticket.flagged,
-                    usage: crate::token_usage::ticket_summary(&ticket.usage, prices.as_deref()),
+                    usage: full
+                        .then(|| {
+                            crate::token_usage::ticket_summary(&ticket.usage, prices.as_deref())
+                        })
+                        .flatten(),
                     pull_request: ticket
                         .pull_request
                         .as_ref()
                         .map(|pr| (pr.number, pr.url.clone())),
-                    agent: Some(self.card_agent(ticket, working, cx)),
-                    git: git_status::git_status_due(ticket)
+                    agent: full.then(|| self.card_agent(ticket, working, cx)),
+                    git: (full && git_status::git_status_due(ticket))
                         .then(|| self.workflow.git_status.get(&ticket.id).cloned())
                         .flatten(),
                     queue: None,
@@ -856,8 +933,7 @@ impl Workspace {
             );
         }
         // Autopilot's ticket: the most finished one, which it advances.
-        let current = project
-            .autopilot
+        let current = (full && project.autopilot)
             .then(|| self.autopilot_focus(project_id))
             .flatten()
             .map(|ticket| board::AutopilotTicket {
@@ -891,7 +967,7 @@ impl Workspace {
                 .filter_map(|id| cards.remove(id))
                 .collect();
         }
-        if project.autopilot {
+        if full && project.autopilot {
             let mut queued = 0;
             for card in &mut model.columns[Stage::Todo.index()] {
                 if !card.autopilot && !card.remote {
@@ -904,8 +980,43 @@ impl Workspace {
                 queued,
             });
         }
-        Some(model)
     }
+}
+
+/// How much of each card a board model fills in: all of it for a board, or
+/// only what All Boards' chips, menus and drops use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    Board,
+    Chips,
+}
+
+/// The sessions by id, looked up once for every ticket on a board or more.
+type SessionMap<'a> = HashMap<&'a str, &'a Session>;
+
+fn session_map<'a>(sessions: &[Entity<Session>], cx: &'a App) -> SessionMap<'a> {
+    sessions
+        .iter()
+        .map(|s| (s.read(cx).id(), s.read(cx)))
+        .collect()
+}
+
+/// What holds up a project's merges and moves.
+#[derive(Clone, Copy)]
+struct ProjectBusy {
+    /// The Orchestrator is working.
+    orchestrator: bool,
+    /// The Orchestrator, or a ticket's merge, is working.
+    merge: bool,
+    deleting: bool,
+}
+
+/// A ticket's conversation and code review, and the activity they make.
+struct TicketState<'a> {
+    session: Option<&'a Session>,
+    reviewer: Option<&'a Session>,
+    merge_blocked: bool,
+    activity: ActivityPresentation,
 }
 
 #[cfg(test)]
@@ -935,6 +1046,9 @@ pub(super) struct WorkflowState {
     /// All Boards, and the workspace revision its model was last built at.
     pub(super) overview: Option<Entity<AllBoards>>,
     pub(super) overview_revision: Option<u64>,
+    /// The tickets waiting for the user across projects, and the workspace
+    /// revision that count is for.
+    pub(super) needs_you: std::cell::Cell<Option<(u64, usize)>>,
     /// The workspace revision each board's model was last built at.
     pub(super) board_revisions: HashMap<String, u64>,
     /// Shared render-only permission results. Actions still validate live state.

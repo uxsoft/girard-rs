@@ -119,14 +119,17 @@ pub(super) fn before_at(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OverviewTarget {
-    lane: usize,
+    /// The lane's project.
+    project: String,
     stage: Stage,
     before: Option<String>,
     blocked: Option<String>,
 }
 
-/// The stage bar's segment colour for `stage`: greys, then blues, then
-/// greens, leaving orange to what needs you.
+/// The stage bar's segment colour for `stage`: greys, then the progress
+/// colour, then greens. The accent stays for what needs you, as on the board
+/// and in the sidebar; `design::progress` turns green when the accent is blue,
+/// so the two never match.
 fn stage_tone(stage: Stage, cx: &App) -> Hsla {
     let theme = cx.theme();
     let progress = design::progress(cx).text;
@@ -185,7 +188,6 @@ fn chip_mark(card: &CardPresentation, spinners: Option<&SpinnerSlots>, cx: &App)
 /// the same.
 fn chip_surface(
     card: &CardPresentation,
-    focused: bool,
     spinners: Option<&SpinnerSlots>,
     cx: &App,
 ) -> Stateful<Div> {
@@ -201,11 +203,7 @@ fn chip_surface(
         .px_2()
         .rounded(px(7.))
         .border_1()
-        .border_color(if focused {
-            design::brand(cx).accent
-        } else {
-            theme.border
-        })
+        .border_color(theme.border)
         .bg(theme.background)
         .text_xs()
         .font_medium()
@@ -228,7 +226,7 @@ struct ChipPreview {
 
 impl Render for ChipPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        chip_surface(&self.card, false, None, cx).w(self.width)
+        chip_surface(&self.card, None, cx).w(self.width)
     }
 }
 
@@ -246,8 +244,9 @@ pub(crate) struct AllBoards {
     model: OverviewModel,
     workspace: WeakEntity<Workspace>,
     focus: HashMap<String, FocusHandle>,
-    /// Each lane's cells, by stage.
-    cells: Vec<[CellBounds; Stage::ALL.len()]>,
+    /// Each lane's cells, by project, then stage. By project, so bounds from
+    /// the last paint never pair with another lane after the lanes change.
+    cells: HashMap<String, [CellBounds; Stage::ALL.len()]>,
     /// Cells showing all their chips, by project and stage.
     expanded: HashSet<(String, usize)>,
     viewport: Rc<Cell<Bounds<Pixels>>>,
@@ -273,7 +272,7 @@ impl AllBoards {
             model: OverviewModel::default(),
             workspace,
             focus: HashMap::new(),
-            cells: Vec::new(),
+            cells: HashMap::new(),
             expanded: HashSet::new(),
             viewport: Rc::default(),
             lanes_scroll: ScrollHandle::new(),
@@ -316,9 +315,18 @@ impl AllBoards {
                 .entry(id.clone())
                 .or_insert_with(|| cx.focus_handle());
         }
-        self.cells.resize_with(model.lanes.len(), || {
-            std::array::from_fn(|_| CellBounds::default())
-        });
+        // Only what the lanes still have: a project removed and added again
+        // starts folded back and without stale bounds.
+        let projects: HashSet<&String> =
+            model.lanes.iter().map(|lane| &lane.board.project).collect();
+        self.cells.retain(|project, _| projects.contains(project));
+        self.expanded
+            .retain(|(project, _)| projects.contains(project));
+        for project in projects {
+            self.cells
+                .entry(project.clone())
+                .or_insert_with(|| std::array::from_fn(|_| CellBounds::default()));
+        }
         self.model = model;
         cx.notify();
     }
@@ -331,19 +339,25 @@ impl AllBoards {
         cx.notify();
     }
 
+    /// Where the lanes show, under the stage header and inside the view:
+    /// cells scrolled out of it can't take a drop.
+    fn lanes_bounds(&self) -> Bounds<Pixels> {
+        self.lanes_scroll.bounds().intersect(&self.viewport.get())
+    }
+
     fn target_at(&self, drag: &DragTicket, position: Point<Pixels>) -> Option<OverviewTarget> {
-        if !self.viewport.get().contains(&position) {
+        if !self.lanes_bounds().contains(&position) {
             return None;
         }
-        let (lane, stage) = self.cells.iter().enumerate().find_map(|(lane, cells)| {
+        let (board, cells, stage) = self.model.lanes.iter().find_map(|lane| {
+            let cells = self.cells.get(&lane.board.project)?;
             Stage::ALL
                 .into_iter()
                 .find(|stage| cells[stage.index()].cell.get().contains(&position))
-                .map(|stage| (lane, stage))
+                .map(|stage| (&lane.board, cells, stage))
         })?;
-        let board = &self.model.lanes.get(lane)?.board;
         let column = &board.columns[stage.index()];
-        let shown = self.cells[lane][stage.index()].chips.borrow();
+        let shown = cells[stage.index()].chips.borrow();
         let hidden = shown
             .last()
             .and_then(|(last, _)| column.iter().position(|card| card.id == *last))
@@ -352,7 +366,7 @@ impl AllBoards {
         let before = before_at(&shown, hidden, &drag.card.id, position.y);
         let blocked = drop_target(board, drag, stage, before.as_deref())?;
         Some(OverviewTarget {
-            lane,
+            project: board.project.clone(),
             stage,
             before,
             blocked,
@@ -397,7 +411,7 @@ impl AllBoards {
     }
 
     fn scroll_velocity(&self, position: Point<Pixels>) -> Point<Pixels> {
-        let bounds = self.viewport.get();
+        let bounds = self.lanes_bounds();
         if !bounds.contains(&position) {
             return point(px(0.), px(0.));
         }
@@ -691,7 +705,6 @@ impl AllBoards {
         project: &str,
         card: &Arc<CardPresentation>,
         chips: &ChipBounds,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -711,29 +724,26 @@ impl AllBoards {
         };
         let tooltip = format!("{}\n{}", card.title, card.activity.tooltip);
         let (workspace, id) = (self.workspace.clone(), card.id.clone());
-        let mut surface = chip_surface(
-            card,
-            focus.is_focused(window),
-            Some(&self.spinner_slots),
-            cx,
-        )
-        .track_focus(&focus)
-        .tab_stop(true)
-        .cursor_pointer()
-        .hover(|d| d.bg(theme.muted.opacity(0.5)))
-        .focus({
-            let color = design::brand(cx).accent;
-            move |style| style.border_color(color)
-        })
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-        })
-        .on_click(move |_, window, cx| {
-            workspace
-                .update(cx, |w, cx| w.open_ticket(&id, window, cx))
-                .ok();
-        })
-        .child(record);
+        // The focus refinement draws the focused border, so the cached view
+        // needn't render again when focus moves.
+        let mut surface = chip_surface(card, Some(&self.spinner_slots), cx)
+            .track_focus(&focus)
+            .tab_stop(true)
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.muted.opacity(0.5)))
+            .focus({
+                let color = design::brand(cx).accent;
+                move |style| style.border_color(color)
+            })
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
+            .on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |w, cx| w.open_ticket(&id, window, cx))
+                    .ok();
+            })
+            .child(record);
         if !card.working && card.reorder_blocked.is_none() {
             let view = cx.weak_entity();
             let drag = DragTicket {
@@ -784,30 +794,22 @@ impl AllBoards {
             .into_any_element()
     }
 
-    fn render_cell(
-        &self,
-        index: usize,
-        lane: &Lane,
-        stage: Stage,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_cell(&self, lane: &Lane, stage: Stage, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let bounds = &self.cells[index][stage.index()];
+        let project = &lane.board.project;
+        let bounds = &self.cells[project][stage.index()];
         bounds.chips.borrow_mut().clear();
         let cards = &lane.board.columns[stage.index()];
-        let project = &lane.board.project;
         let target = self
             .target
             .as_ref()
-            .filter(|target| target.lane == index && target.stage == stage);
+            .filter(|target| target.project == *project && target.stage == stage);
         let highlight = target.is_some_and(|target| target.blocked.is_none());
         let cell_bounds = bounds.cell.clone();
         let mut cell = v_flex()
             .relative()
             .flex_1()
             .min_w(px(design::OVERVIEW_COLUMN_MIN))
-            .min_w_0()
             .p_1p5()
             .gap_1()
             .border_l_1()
@@ -840,7 +842,7 @@ impl AllBoards {
         let expanded = self.expanded.contains(&(project.clone(), stage.index()));
         let (shown, hidden) = visible(cards, expanded);
         for card in shown {
-            cell = cell.child(self.render_chip(project, card, &bounds.chips, window, cx));
+            cell = cell.child(self.render_chip(project, card, &bounds.chips, cx));
         }
         if target.is_some_and(|t| t.blocked.is_none() && t.before.is_none()) {
             cell = cell.child(insert_line(px(0.), cx).relative());
@@ -894,7 +896,7 @@ impl Render for AllBoards {
         let theme = cx.theme().clone();
         let header = self.render_header(cx);
         let mut lanes = v_flex().w_full();
-        for (index, lane) in self.model.lanes.iter().enumerate() {
+        for lane in &self.model.lanes {
             let mut row = h_flex()
                 .id(SharedString::from(format!("lane-{}", lane.board.project)))
                 .w_full()
@@ -903,7 +905,7 @@ impl Render for AllBoards {
                 .border_color(theme.border)
                 .child(self.render_gutter(lane, cx));
             for stage in Stage::ALL {
-                row = row.child(self.render_cell(index, lane, stage, window, cx));
+                row = row.child(self.render_cell(lane, stage, cx));
             }
             lanes = lanes.child(row);
         }
@@ -989,6 +991,17 @@ impl Render for AllBoards {
                         .absolute()
                         .inset_0()
                         .horizontal_scrollbar(&self.grid_scroll),
+                )
+                // Beside the lanes, under the stage header.
+                .child(
+                    div()
+                        .debug_selector(|| "all-boards-lanes-scrollbar".into())
+                        .absolute()
+                        .top(px(design::CONTROL))
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .vertical_scrollbar(&self.lanes_scroll),
                 )
                 .when_some(
                     self.target.as_ref().and_then(|t| t.blocked.clone()),
@@ -1089,55 +1102,30 @@ impl Workspace {
         cx.notify();
     }
 
-    /// How many tickets, across the projects, wait for the user.
+    /// How many tickets, across the projects, wait for the user: what the
+    /// lanes' pills add up to, worked out the same way, once per revision.
     pub(in crate::workspace) fn needs_you_total(&self, cx: &App) -> usize {
-        if self.workflow.overview_revision == Some(self.revision)
-            && let Some(view) = &self.workflow.overview
+        if let Some((revision, count)) = self.workflow.needs_you.get()
+            && revision == self.revision
         {
-            return view
-                .read(cx)
-                .model
-                .lanes
-                .iter()
-                .map(|lane| lane.stats.needs_you)
-                .sum();
+            return count;
         }
-        let sessions: HashMap<_, _> = self
-            .sessions
-            .iter()
-            .map(|s| (s.read(cx).id(), s.read(cx)))
-            .collect();
+        let sessions = session_map(&self.sessions, cx);
         let mut busy = HashMap::new();
-        self.workflow
+        let count = self
+            .workflow
             .tickets
             .iter()
+            .filter(|ticket| self.project(&ticket.project_id).is_some())
             .filter(|ticket| {
-                let project = ticket.project_id.as_str();
-                let (orchestrator_busy, deleting) = *busy.entry(project).or_insert_with(|| {
-                    (
-                        self.project_orchestrator_busy(project, cx),
-                        self.deletion_running(project),
-                    )
-                });
-                let merge_blocked = match ticket.stage {
-                    Stage::InProgress | Stage::CodeReview => {
-                        orchestrator_busy || self.other_merge_running(project, None)
-                    }
-                    Stage::Merge => {
-                        orchestrator_busy || self.other_merge_running(project, Some(&ticket.id))
-                    }
-                    _ => false,
-                };
-                let session = sessions.get(ticket.session_id.as_str()).copied();
-                let reviewer = ticket
-                    .review
-                    .as_ref()
-                    .and_then(|r| sessions.get(r.session_id.as_str()).copied());
-                let activity =
-                    self.ticket_activity(ticket, session, reviewer, merge_blocked, deleting);
-                needs_you(activity.activity)
+                let busy = *busy
+                    .entry(ticket.project_id.as_str())
+                    .or_insert_with(|| self.project_busy(&ticket.project_id, cx));
+                needs_you(self.ticket_state(ticket, &sessions, busy).activity.activity)
             })
-            .count()
+            .count();
+        self.workflow.needs_you.set(Some((self.revision, count)));
+        count
     }
 
     /// The sidebar's All Boards row, under Home.
@@ -1197,33 +1185,31 @@ impl Workspace {
         {
             return AllBoards::element(view, cx);
         }
-        let ids: Vec<String> = self
-            .sorted_projects()
-            .into_iter()
-            .map(|project| project.id.clone())
-            .collect();
+        let projects: Vec<ProjectRecord> = self.sorted_projects().into_iter().cloned().collect();
         let mut model = OverviewModel {
             error: self.workflow.workflow_error.clone(),
             canvas_open: self.settings.canvas_open,
             ..Default::default()
         };
-        for id in ids {
-            if self.workflow.git_status_read.insert(id.clone()) {
-                self.refresh_git_status(&id, cx);
-            }
-            let Some(board) = self.board_model(&id, cx) else {
-                continue;
-            };
+        // One look-up of the sessions for every lane, and only what chips use.
+        let app: &App = cx;
+        let sessions = session_map(&self.sessions, app);
+        for project in &projects {
+            let board = self.lane_model(project, &sessions, app);
             let stats = LaneStats::of(&board.columns);
             for (total, count) in model.totals.iter_mut().zip(stats.counts) {
                 *total += count;
             }
             model.lanes.push(Lane {
-                collapsed: self.settings.all_boards.collapsed.contains(&id),
+                collapsed: self.settings.all_boards.collapsed.contains(&project.id),
                 board,
                 stats,
             });
         }
+        let needs_you = model.lanes.iter().map(|lane| lane.stats.needs_you).sum();
+        self.workflow
+            .needs_you
+            .set(Some((self.revision, needs_you)));
         self.workflow.overview_revision = Some(self.revision);
         let view = if let Some(view) = &self.workflow.overview {
             view.update(cx, |view, cx| view.set_model(model, cx));

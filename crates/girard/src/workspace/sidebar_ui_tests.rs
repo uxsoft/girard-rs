@@ -2081,6 +2081,13 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
         ]
     );
 
+    // The row's count is what the lanes' pills add up to.
+    let pills: usize = lanes(&mut cx).iter().map(|lane| lane.2).sum();
+    assert_eq!(
+        cx.update(|cx| workspace.read(cx).needs_you_total(cx)),
+        pills
+    );
+
     // A fold stays.
     click(&mut cx, handle, "lane-toggle-infra");
     assert!(lanes(&mut cx)[2].1);

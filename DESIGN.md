@@ -290,13 +290,16 @@ tint, is too faint to tell on from off.
     "n needs you" pill while any ticket waits, is ready or failed, and a ghost **+ New ticket**.
     The bar's segments go from greys (Backlog `border`, To Do muted at 50%) through the progress
     blue (Planning 45%, In Progress full, Code Review 70%) to `success` (Merging 55%, Done full),
-    leaving orange to what needs you.
+    leaving the accent to what needs you, as on the board and in the sidebar. With a blue accent
+    the progress colour turns green, so the two never match.
   - Cells hold 28px chips: `background`, a 1px `border`, 7px corners, then a 12px mark and the
-    title, truncated. Marks: an idle muted ring, a waiting orange ring, the in-progress spinner, a
+    title, truncated. Marks: an idle muted ring, a waiting accent ring, the in-progress spinner, a
     ready green dot and a failed danger square. A cell shows four, then **+n more**, which expands
     it in place and becomes **Show less**. Done shows only "n done". Backlog cells sit on
     `sidebar.background`.
   - A folded lane is one row, its cells only counts. Folds are remembered.
+  - The lanes scroll under the stage header, with their own scrollbar beside them. A drag over
+    the header or past the view's edge drops nowhere.
   - Chips behave like cards: a click opens the ticket, right-click opens the card menu, and a drag
     follows the board's rules within its lane, landing before the chip under the pointer (a 2px
     accent line marks the place, the cell goes `accent_soft`). A drop on another lane is refused
