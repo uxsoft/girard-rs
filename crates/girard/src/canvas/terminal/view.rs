@@ -459,7 +459,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (Ok(core), Some(layout)) = (&self.core, self.layout) else {
             return;
         };
@@ -688,7 +688,7 @@ impl Render for TerminalView {
         .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
         .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
         .on_mouse_move(cx.listener(Self::mouse_move))
-        .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+        .on_scroll(cx.listener(Self::scroll_wheel))
         .on_action(cx.listener(Self::copy))
         .on_action(cx.listener(Self::paste))
         // The Edit menu's Copy and Paste, which macOS sends for Cmd+C/V.

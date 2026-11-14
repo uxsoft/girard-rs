@@ -1656,7 +1656,7 @@ fn canvas_ui_preview() {
 #[ignore = "requires Vulkan; starts a shell and writes screenshots under target/terminal-test"]
 fn terminal_preview() {
     use crate::{canvas::CanvasTool, session::Session, store};
-    use gpui_kit::{KeyBinding, Keystroke, Modifiers};
+    use gpui_kit::{Keystroke, Modifiers};
     use std::{cell::Cell, rc::Rc};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/terminal-test");
     std::fs::create_dir_all(&output).unwrap();
@@ -1680,7 +1680,8 @@ fn terminal_preview() {
             gpui_kit::init(cx);
             design::init(cx);
             Theme::change(mode, None, cx);
-            cx.bind_keys([KeyBinding::new(
+            cx.bind_keys([crate::key_binding(
+                cx,
                 crate::TOGGLE_SIDEBAR_KEY,
                 crate::ToggleSidebar,
                 None,
@@ -2339,7 +2340,7 @@ fn browser_preview() {
         .save(output.join("browser-menu.png"))
         .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        window.dispatch_keystroke(crate::keystroke("escape").unwrap(), cx);
         browser.update(cx, |view, cx| {
             view.toggle_devtools(Some(gpui_kit::point(px(50.), px(30.))), window, cx)
         });
@@ -3656,16 +3657,16 @@ fn find_ui_preview() {
         };
         cx.update(|cx| {
             cx.bind_keys([
-                gpui_kit::KeyBinding::new(crate::FIND_KEY, crate::FindInConversation, None),
-                gpui_kit::KeyBinding::new(crate::FIND_NEXT_KEY, crate::FindNext, None),
-                gpui_kit::KeyBinding::new(crate::FIND_PREVIOUS_KEY, crate::FindPrevious, None),
+                crate::key_binding(cx, crate::FIND_KEY, crate::FindInConversation, None),
+                crate::key_binding(cx, crate::FIND_NEXT_KEY, crate::FindNext, None),
+                crate::key_binding(cx, crate::FIND_PREVIOUS_KEY, crate::FindPrevious, None),
             ]);
             super::register_find_actions(handle.into(), workspace.downgrade(), cx);
         });
         let press = |cx: &mut HeadlessAppContext, keys: &str| {
             for key in keys.split(' ') {
                 cx.update_window(handle.into(), |_, window, cx| {
-                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                    window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -4255,7 +4256,7 @@ fn todos_ui_preview() {
         });
 
         cx.update(|cx| {
-            cx.bind_keys(crate::navigation_bindings());
+            cx.bind_keys(crate::navigation_bindings(cx));
             crate::register_navigation_actions(handle.into(), &workspace.downgrade(), cx);
         });
         let press = |cx: &mut HeadlessAppContext, key: &str| {
@@ -4263,7 +4264,7 @@ fn todos_ui_preview() {
                 workspace.update(cx, |w, cx| {
                     w.composer.update(cx, |c, cx| c.focus(window, cx))
                 });
-                window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -4594,7 +4595,7 @@ fn palette_ui_preview() {
             .unwrap();
         let workspace = parts.unwrap();
         cx.update(|cx| {
-            cx.bind_keys(crate::app_bindings());
+            cx.bind_keys(crate::app_bindings(cx));
             crate::register_palette_action(handle.into(), &workspace.downgrade(), cx);
         });
         let shot = |cx: &mut HeadlessAppContext, name: &str| {
@@ -4613,7 +4614,7 @@ fn palette_ui_preview() {
         let press = |cx: &mut HeadlessAppContext, keys: &str| {
             for key in keys.split(' ') {
                 cx.update_window(handle.into(), |_, window, cx| {
-                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                    window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -4755,14 +4756,14 @@ fn app_shortcuts_reach_the_workspace() {
         .unwrap();
     let workspace = parts.unwrap();
     cx.update(|cx| {
-        cx.bind_keys(crate::app_bindings());
+        cx.bind_keys(crate::app_bindings(cx));
         crate::register_workspace_actions(handle.into(), &workspace.downgrade(), cx);
     });
     cx.run_until_parked();
     let press = |cx: &mut HeadlessAppContext, keys: &str| {
         for key in keys.split(' ') {
             cx.update_window(handle.into(), |_, window, cx| {
-                window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -4846,7 +4847,7 @@ fn app_shortcuts_reach_the_workspace() {
 #[test]
 fn the_terminal_and_web_pages_keep_the_move_key() {
     use crate::canvas::{browser, terminal};
-    use gpui_kit::{KeyContext, Keystroke};
+    use gpui_kit::KeyContext;
     let mut cx = HeadlessAppContext::with_asset_source(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
         Arc::new(Assets),
@@ -4854,7 +4855,7 @@ fn the_terminal_and_web_pages_keep_the_move_key() {
     cx.update(|cx| {
         gpui_kit::init(cx);
         // In the app's order: the tools after the app's own keys.
-        cx.bind_keys(crate::app_bindings());
+        cx.bind_keys(crate::app_bindings(cx));
         terminal::init(cx, crate::TERMINAL_APP_KEYS);
         browser::init(cx);
         let moves = |contexts: &[&str]| {
@@ -4862,7 +4863,7 @@ fn the_terminal_and_web_pages_keep_the_move_key() {
                 .iter()
                 .map(|c| KeyContext::parse(c).unwrap())
                 .collect();
-            let key = Keystroke::parse(crate::MOVE_TICKET_KEY).unwrap();
+            let key = crate::keystroke(crate::MOVE_TICKET_KEY).unwrap();
             let (bindings, _) = cx
                 .key_bindings()
                 .borrow()
@@ -5020,7 +5021,7 @@ fn the_ticket_strip_moves_its_ticket() {
         .unwrap();
     let workspace = parts.unwrap();
     cx.update(|cx| {
-        cx.bind_keys(crate::app_bindings());
+        cx.bind_keys(crate::app_bindings(cx));
         crate::register_workspace_actions(handle.into(), &workspace.downgrade(), cx);
     });
     cx.run_until_parked();
@@ -5036,7 +5037,7 @@ fn the_ticket_strip_moves_its_ticket() {
     };
     let press = |cx: &mut HeadlessAppContext, key: &str| {
         cx.update_window(handle.into(), |_, window, cx| {
-            window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+            window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
         })
         .unwrap();
         cx.run_until_parked();

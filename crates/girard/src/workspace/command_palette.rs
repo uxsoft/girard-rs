@@ -199,7 +199,7 @@ fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
             entry
                 .keys
                 .first()
-                .and_then(|key| Keystroke::parse(key).ok())
+                .and_then(|key| crate::keystroke(key).ok())
                 .map(|stroke| Kbd::new(stroke).outline()),
         )
         .into_any_element()

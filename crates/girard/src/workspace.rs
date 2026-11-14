@@ -953,22 +953,18 @@ impl Render for Workspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    // Resize handles carry their payload as an `Rc`.
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<Rc<sidebar::SidebarResize>>, window, cx| {
+                        |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
                             let pointer = event.event.position.x - event.bounds.left();
                             let y = event.event.position.y - event.bounds.top();
                             this.resize_sidebar(f32::from(pointer), f32::from(y), window, cx)
                         },
                     ))
-                    .on_drop(cx.listener(|this, _: &Rc<sidebar::SidebarResize>, _, cx| {
+                    .on_drop(cx.listener(|this, _: &sidebar::SidebarResize, _, cx| {
                         this.finish_sidebar_drag(cx)
                     }))
                     .on_drag_move(cx.listener(
-                        |this,
-                         event: &DragMoveEvent<Rc<canvas_panel::CanvasResize>>,
-                         window,
-                         cx| {
+                        |this, event: &DragMoveEvent<canvas_panel::CanvasResize>, window, cx| {
                             let width = event.bounds.right() - event.event.position.x;
                             let row = event.bounds.size.width;
                             let y = event.event.position.y - event.bounds.top();
@@ -981,11 +977,9 @@ impl Render for Workspace {
                             )
                         },
                     ))
-                    .on_drop(
-                        cx.listener(|this, _: &Rc<canvas_panel::CanvasResize>, _, cx| {
-                            this.finish_canvas_drag(cx)
-                        }),
-                    )
+                    .on_drop(cx.listener(|this, _: &canvas_panel::CanvasResize, _, cx| {
+                        this.finish_canvas_drag(cx)
+                    }))
                     .child(
                         self.sidebar.clone().cached(
                             StyleRefinement::default()

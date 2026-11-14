@@ -158,7 +158,7 @@ pub(crate) fn search(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)>
                     for key in s.keys {
                         haystack.push(' ');
                         haystack.push_str(key);
-                        if let Ok(stroke) = gpui_kit::Keystroke::parse(key) {
+                        if let Ok(stroke) = crate::keystroke(key) {
                             haystack.push(' ');
                             haystack.push_str(&gpui_kit::component::kbd::Kbd::format(&stroke));
                         }
@@ -217,7 +217,7 @@ mod tests {
         for (_, shortcuts) in GROUPS {
             for s in *shortcuts {
                 for key in s.keys {
-                    gpui_kit::Keystroke::parse(key).unwrap_or_else(|e| panic!("{key}: {e}"));
+                    crate::keystroke(key).unwrap_or_else(|e| panic!("{key}: {e}"));
                 }
             }
         }

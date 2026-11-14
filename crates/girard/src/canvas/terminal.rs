@@ -18,7 +18,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui_kit::{App, KeyBinding, NoAction};
+use gpui_kit::{App, NoAction};
 
 pub mod colors;
 pub mod font;
@@ -52,16 +52,16 @@ const SCROLLBACK: usize = 10_000;
 /// Binds the terminal's keys. `app_keys` are Girard's own global shortcuts;
 /// outside macOS they are Ctrl chords the shell needs (Ctrl+B, Ctrl+K, …), so
 /// a focused terminal lets them through.
-pub fn init(cx: &mut App, app_keys: &[&str]) {
+pub fn init(cx: &mut App, app_keys: &[&'static str]) {
     let mut bindings = vec![
-        KeyBinding::new(COPY_KEY, TerminalCopy, Some(CONTEXT)),
-        KeyBinding::new(PASTE_KEY, TerminalPaste, Some(CONTEXT)),
+        crate::key_binding(cx, COPY_KEY, TerminalCopy, Some(CONTEXT)),
+        crate::key_binding(cx, PASTE_KEY, TerminalPaste, Some(CONTEXT)),
     ];
     if !cfg!(target_os = "macos") {
         bindings.extend(
             app_keys
                 .iter()
-                .map(|key| KeyBinding::new(key, NoAction, Some(CONTEXT))),
+                .map(|key| crate::key_binding(cx, key, NoAction, Some(CONTEXT))),
         );
     }
     cx.bind_keys(bindings);

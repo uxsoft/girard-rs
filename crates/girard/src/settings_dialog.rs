@@ -336,7 +336,7 @@ impl SettingsDialog {
                             h_flex().gap_1().flex_shrink_0().children(
                                 s.keys
                                     .iter()
-                                    .map(|key| Kbd::new(Keystroke::parse(key).unwrap()).outline()),
+                                    .map(|key| Kbd::new(crate::keystroke(key).unwrap()).outline()),
                             ),
                         )
                 }))
@@ -508,7 +508,7 @@ impl Render for SettingsDialog {
             .gap_3()
             // Cmd+F (Ctrl+F elsewhere) searches the sections.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "f" && event.keystroke.modifiers.secondary() {
+                if event.keystroke.key == "f" && event.keystroke.modifiers.secondary(cx) {
                     cx.stop_propagation();
                     this.nav_search.update(cx, |i, cx| i.focus(window, cx));
                 }

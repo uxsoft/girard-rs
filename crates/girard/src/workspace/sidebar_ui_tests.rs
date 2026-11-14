@@ -1007,7 +1007,8 @@ fn palette_switches_projects() {
         let (mut cx, handle, workspace) = open(mode, 1240., 900.);
         settle(&mut cx, handle);
         cx.update(|cx| {
-            cx.bind_keys([gpui_kit::KeyBinding::new(
+            cx.bind_keys([crate::key_binding(
+                cx,
                 crate::COMMAND_PALETTE_KEY,
                 crate::OpenCommandPalette,
                 None,
@@ -1034,7 +1035,7 @@ fn palette_switches_projects() {
         let press = |cx: &mut HeadlessAppContext, keys: &str| {
             for key in keys.split(' ') {
                 cx.update_window(handle, |_, window, cx| {
-                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                    window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -1188,7 +1189,7 @@ fn rail_menu_ui_preview() {
         let press = |cx: &mut HeadlessAppContext, keys: &str| {
             for key in keys.split(' ') {
                 cx.update_window(handle, |_, window, cx| {
-                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                    window.dispatch_keystroke(crate::keystroke(key).unwrap(), cx);
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -1264,8 +1265,8 @@ fn rail_menu_ui_preview() {
         assert!(menu(&mut cx).is_some());
         assert_eq!(state(&mut cx), before);
         shot(&mut cx, "other");
-        // Past the name, Kanban comes first.
-        press(&mut cx, "down down enter");
+        // Kanban comes first; the name above it can't be chosen.
+        press(&mut cx, "down enter");
         assert_eq!(
             state(&mut cx),
             (in_project("infra"), Some("infra".to_string()), None, true),
@@ -1273,9 +1274,9 @@ fn rail_menu_ui_preview() {
         );
         assert!(menu(&mut cx).is_none());
 
-        // Then a session, by keyboard: past the name and Kanban, the Orchestrator.
+        // Then a session, by keyboard: past Kanban, the Orchestrator.
         click(&mut cx, "rail-project-girard");
-        press(&mut cx, "down down down enter");
+        press(&mut cx, "down down enter");
         let chosen = state(&mut cx);
         assert_eq!(chosen.0, in_project("girard"));
         assert_eq!(chosen.1, None);
@@ -1299,7 +1300,7 @@ fn rail_menu_ui_preview() {
         assert!(menu(&mut cx).is_some());
         assert_eq!(state(&mut cx), before);
         shot(&mut cx, "automations");
-        press(&mut cx, "down down enter");
+        press(&mut cx, "down enter");
         let chosen = state(&mut cx);
         // It belongs to the project in view, which stays the one open.
         assert_eq!(chosen.0, in_project("girard"));
@@ -1614,7 +1615,8 @@ fn sidebar_keeps_its_place_and_its_story() {
 
     // The palette's rows keep up with their sessions while it's open.
     cx.update(|cx| {
-        cx.bind_keys([gpui_kit::KeyBinding::new(
+        cx.bind_keys([crate::key_binding(
+            cx,
             crate::COMMAND_PALETTE_KEY,
             crate::OpenCommandPalette,
             None,
@@ -1622,10 +1624,7 @@ fn sidebar_keeps_its_place_and_its_story() {
         crate::register_palette_action(handle, &workspace.downgrade(), cx);
     });
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_keystroke(
-            gpui_kit::Keystroke::parse(crate::COMMAND_PALETTE_KEY).unwrap(),
-            cx,
-        );
+        window.dispatch_keystroke(crate::keystroke(crate::COMMAND_PALETTE_KEY).unwrap(), cx);
     })
     .unwrap();
     settle(&mut cx, handle);
@@ -1645,7 +1644,7 @@ fn sidebar_keeps_its_place_and_its_story() {
         "the open palette noticed"
     );
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").unwrap(), cx);
+        window.dispatch_keystroke(crate::keystroke("escape").unwrap(), cx);
     })
     .unwrap();
     settle(&mut cx, handle);
@@ -1669,7 +1668,7 @@ fn sidebar_keeps_its_place_and_its_story() {
     settle(&mut cx, handle);
     assert!(crate::workspace::sidebar::rail_menu_tickers::running() > tickers);
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").unwrap(), cx);
+        window.dispatch_keystroke(crate::keystroke("escape").unwrap(), cx);
     })
     .unwrap();
     settle(&mut cx, handle);

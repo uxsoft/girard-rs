@@ -52,7 +52,7 @@ fn merge_disclosure_supports_keyboard_and_read_only_history(cx: &mut TestAppCont
         window.draw(cx).clear(cx);
     });
     for (key, expanded) in [("enter", true), ("space", false)] {
-        let keystroke = Keystroke::parse(key).unwrap();
+        let keystroke = crate::keystroke(key).unwrap();
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
