@@ -9,8 +9,8 @@ use crate::canvas::CanvasTool;
 use crate::palette::{self, Entry, PaletteAction, Section, Target};
 use crate::session::Status;
 use crate::{
-    FIND_KEY, FOCUS_COMPOSER_KEY, MOVE_TICKET_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY,
-    OPEN_SETTINGS_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
+    FIND_KEY, FOCUS_COMPOSER_KEY, MOVE_TICKET_KEY, NEW_TICKET_KEY, OPEN_ALL_BOARDS_KEY,
+    OPEN_HOME_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
 };
 
 /// The search field over the palette's entries, shown in a dialog.
@@ -507,10 +507,12 @@ impl Workspace {
             .status(summary.status, summary.waiting);
         automations.current = automation_open;
         places.push(automations);
-        let mut home = Entry::new(Target::Home, "Home", "Calendar, what needs you, to-do");
+        let mut home = Entry::new(Target::Home, "Home", "Calendar, what needs you, to-do")
+            .keys(&[OPEN_HOME_KEY]);
         home.current = self.home_shown();
         places.push(home);
-        let mut all_boards = Entry::new(Target::AllBoards, "All Boards", "Every project's Kanban");
+        let mut all_boards = Entry::new(Target::AllBoards, "All Boards", "Every project's Kanban")
+            .keys(&[OPEN_ALL_BOARDS_KEY]);
         all_boards.current = self.all_boards_shown();
         places.push(all_boards);
         places.sort_by_key(|entry| entry.current);
