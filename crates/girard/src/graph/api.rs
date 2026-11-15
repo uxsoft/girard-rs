@@ -150,7 +150,15 @@ pub fn preview(name: &str, args: &Value) -> WritePreview {
             add("Cc", list("cc"));
             add("Bcc", list("bcc"));
             add("Subject", s("subject"));
-            ("Send this email?".to_string(), opt_str(args, "body"))
+            // What is sent: the HTML body when there is one.
+            let body = match opt_str(args, "body_html") {
+                Some(html) => {
+                    add("Format", "HTML (shown as text)".into());
+                    Some(super::text::html_to_text(&html))
+                }
+                None => opt_str(args, "body"),
+            };
+            ("Send this email?".to_string(), body)
         }
         "send_draft" => {
             add("Draft", s("id"));
@@ -337,7 +345,7 @@ pub(super) fn list(value: &Value, item: impl Fn(&Value) -> Value) -> Value {
 /// The request for the first page at `path`, or the page `next` names.
 pub(super) fn page<'a>(args: &'a Value, path: &'a str) -> Request<'a> {
     match args.get("next").and_then(Value::as_str) {
-        Some(next) if !next.is_empty() => Request::get(next),
+        Some(next) if !next.is_empty() => Request::follow(next),
         _ => Request::get(path),
     }
 }
@@ -439,30 +447,54 @@ pub(super) fn save_download(name: &str, bytes: &[u8]) -> Result<PathBuf, String>
 /// Whether a file of this name and type reads as text.
 pub(super) fn is_text(name: &str, content_type: Option<&str>) -> bool {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    content_type.is_some_and(|t| {
-        t.starts_with("text/") || t.contains("json") || t.contains("xml") || t.contains("csv")
-    }) || matches!(
+    // Office documents are zipped XML, and their types say "xml".
+    let office = matches!(
         ext.as_str(),
-        "txt"
-            | "md"
-            | "csv"
-            | "tsv"
-            | "json"
-            | "xml"
-            | "yaml"
-            | "yml"
-            | "log"
-            | "html"
-            | "htm"
-            | "rs"
-            | "py"
-            | "js"
-            | "ts"
-            | "sql"
-            | "ini"
-            | "toml"
-            | "vtt"
-    )
+        "docx" | "docm" | "dotx" | "xlsx" | "xlsm" | "pptx" | "pptm" | "odt" | "ods" | "odp"
+    ) || content_type.is_some_and(|t| {
+        t.contains("officedocument") || t.contains("opendocument") || t.contains("ms-")
+    });
+    if office {
+        return false;
+    }
+    let mime = content_type
+        .map(|t| {
+            t.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    mime.starts_with("text/")
+        || matches!(
+            mime.as_str(),
+            "application/json" | "application/xml" | "application/csv" | "application/x-yaml"
+        )
+        || mime.ends_with("+json")
+        || mime.ends_with("+xml")
+        || matches!(
+            ext.as_str(),
+            "txt"
+                | "md"
+                | "csv"
+                | "tsv"
+                | "json"
+                | "xml"
+                | "yaml"
+                | "yml"
+                | "log"
+                | "html"
+                | "htm"
+                | "rs"
+                | "py"
+                | "js"
+                | "ts"
+                | "sql"
+                | "ini"
+                | "toml"
+                | "vtt"
+        )
 }
 
 #[cfg(test)]
@@ -494,6 +526,12 @@ mod tests {
             ]
         );
         assert_eq!(p.body.as_deref(), Some("Hi"));
+        // The HTML body is what gets sent, so it is what shows.
+        let p = preview(
+            "send_mail",
+            &json!({ "to": ["a@b.c"], "body": "Hi", "body_html": "<p>Secret plan</p>" }),
+        );
+        assert_eq!(p.body.as_deref(), Some("Secret plan"));
         assert_eq!(
             preview("create_todo_task", &json!({ "title": "Icons" })).title,
             "Create the To Do task “Icons”?"
@@ -522,6 +560,12 @@ mod tests {
             "2026-11-15T09:30:00"
         );
         assert_eq!(seg("a/b"), "a%2Fb");
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        assert!(!is_text("report.docx", Some(docx)));
+        assert!(!is_text("budget.xlsx", None));
+        assert!(is_text("notes.md", None));
+        assert!(is_text("feed", Some("application/atom+xml")));
+        assert!(is_text("data", Some("text/plain; charset=utf-8")));
         assert_eq!(odata("O'Neil"), "O''Neil");
     }
 }

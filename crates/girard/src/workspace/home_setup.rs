@@ -104,6 +104,12 @@ impl Workspace {
     /// automation the new instructions. The Work IQ server itself is the
     /// user's, and stays.
     pub(super) fn migrate_home_brief(&mut self, cx: &mut Context<Self>) {
+        // Once: it reads agent files, and every launch runs this.
+        if self.settings.home.graph_migrated {
+            return;
+        }
+        self.settings.home.graph_migrated = true;
+        self.save_settings();
         if let Some(id) = self.settings.home.agent_id.clone()
             && let Some(agent) = agents::load().into_iter().find(|a| a.id == id)
             && let Ok(mut config) = agent.config

@@ -218,8 +218,7 @@ impl GraphHub {
 
     /// Hands the tools the current app and areas, keeping the sign-in.
     fn sync_client(&self) {
-        let grant = client::grant_now();
-        client::set(self.config.complete().then(|| self.config.clone()), grant);
+        client::set_areas(self.config.areas.clone());
     }
 
     /// Signs in in the system browser, asking for what the turned-on
@@ -233,28 +232,35 @@ impl GraphHub {
         cx.notify();
         let config = self.config.clone();
         self._sign_in = Some(cx.spawn(async move |this, cx| {
+            let started = config.clone();
             let signed = runtime::on_tokio_cancellable(async move {
                 auth::sign_in(&config, |page| crate::launch::open_url(page)).await
             })
             .await;
-            let saved = match signed {
-                Ok(grant) => {
-                    let keep = grant.clone();
-                    cx.background_executor()
-                        .spawn(async move {
-                            mcp_oauth::save_grant(&client::keychain_service(), &keep)
-                        })
-                        .await
-                        .map(|()| grant)
-                }
-                Err(err) => Err(err),
-            };
             this.update(cx, |this, cx| {
+                // The user may have changed the app, reset or signed out
+                // while the browser was open; that sign-in is then stale.
+                let same_app = this.config.tenant == started.tenant
+                    && this.config.client_id == started.client_id;
+                if !this.signing_in || !same_app {
+                    return;
+                }
                 this.signing_in = false;
-                match saved {
+                match signed {
                     Ok(grant) => {
                         this.granted = auth::granted_scopes(&grant.access_token);
-                        client::set(Some(this.config.clone()), Some(grant));
+                        client::set(Some(this.config.clone()), Some(grant.clone()));
+                        cx.background_executor()
+                            .spawn(async move {
+                                if let Err(err) =
+                                    mcp_oauth::save_grant(&client::keychain_service(), &grant)
+                                {
+                                    tracing::warn!(
+                                        "couldn't keep the Microsoft 365 sign-in: {err:#}"
+                                    );
+                                }
+                            })
+                            .detach();
                         this.verify(cx);
                     }
                     Err(err) => this.error = Some(format!("{err:#}")),
@@ -309,6 +315,9 @@ impl GraphHub {
     }
 
     fn forget_sign_in(&mut self, cx: &mut Context<Self>) {
+        // A sign-in still open in the browser is for what is forgotten.
+        self._sign_in = None;
+        self.signing_in = false;
         self.account = None;
         self.granted = None;
         self.error = None;

@@ -150,12 +150,21 @@ impl Render for GraphCard {
             )
             .child(v_flex().gap_1p5().children(fields))
             .when_some(view.body.clone(), |d, text| {
-                d.child(div().p_3().rounded(px(9.)).bg(theme.muted).text_sm().child(
-                    SelectableText::new(
-                        SharedString::from(format!("graph-body-{key}")),
-                        crate::text::excerpt(&text, 4000),
-                    ),
-                ))
+                // All of it: what is approved is what is sent.
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("graph-body-scroll-{key}")))
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .rounded(px(9.))
+                        .bg(theme.muted)
+                        .text_sm()
+                        .child(SelectableText::new(
+                            SharedString::from(format!("graph-body-{key}")),
+                            text,
+                        )),
+                )
             });
         if !pending {
             let label = match decision {

@@ -491,9 +491,13 @@ date. The user approves it first.",
     ),
     tool!(
         "list_planner_tasks",
-        "List the Planner tasks assigned to the user.",
+        "List the Planner tasks assigned to the user, open ones unless `include_completed`.",
         || object(
-            json!({ "include_completed": flag("Include completed tasks.") }),
+            json!({
+                "include_completed": flag("Include completed tasks."),
+                "top": count("About how many, default 50.", 200),
+                "next": s(NEXT),
+            }),
             &[]
         )
     ),

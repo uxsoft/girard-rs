@@ -75,14 +75,21 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
                 return Ok(json!({ "items": [presence(&me, "me")] }));
             }
             // Presence is looked up by id; addresses are resolved first.
+            let paths: Vec<String> = users
+                .iter()
+                .take(20)
+                .map(|user| format!("users/{}", seg(user)))
+                .collect();
+            let found = futures::future::join_all(
+                paths
+                    .iter()
+                    .map(|path| json(Request::get(path).query("$select", "id,displayName"))),
+            )
+            .await;
             let mut ids = Vec::new();
             let mut names = Vec::new();
-            for user in users.iter().take(20) {
-                let found = json(
-                    Request::get(&format!("users/{}", seg(user)))
-                        .query("$select", "id,displayName"),
-                )
-                .await?;
+            for (user, found) in users.iter().zip(found) {
+                let found = found?;
                 ids.push(found["id"].as_str().unwrap_or_default().to_string());
                 names.push(found["displayName"].as_str().unwrap_or(user).to_string());
             }

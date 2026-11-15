@@ -54,6 +54,10 @@ pub struct HomeSettings {
     /// The agent Home made for the brief, by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// A brief set up with Work IQ was moved to the Microsoft 365 tools,
+    /// or there was none to move.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graph_migrated: bool,
 }
 
 /// What the agent publishes.

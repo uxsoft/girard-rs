@@ -25,18 +25,26 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
                 .and_then(Value::as_u64)
                 .unwrap_or(10)
                 .clamp(1, 25);
+            let groups: Vec<Vec<&str>> = GROUPS
+                .iter()
+                .map(|group| {
+                    group
+                        .iter()
+                        .copied()
+                        .filter(|k| wanted.is_empty() || wanted.iter().any(|w| w == k))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|kinds| !kinds.is_empty())
+                .collect();
+            // The kinds Graph won't search together go out at once.
+            let found = futures::future::join_all(
+                groups.iter().map(|kinds| query_kinds(&query, kinds, size)),
+            )
+            .await;
             let mut hits = Vec::new();
             let mut errors = Vec::new();
-            for group in GROUPS {
-                let kinds: Vec<&str> = group
-                    .iter()
-                    .copied()
-                    .filter(|k| wanted.is_empty() || wanted.iter().any(|w| w == k))
-                    .collect();
-                if kinds.is_empty() {
-                    continue;
-                }
-                match query_kinds(&query, &kinds, size).await {
+            for (kinds, found) in groups.iter().zip(found) {
+                match found {
                     Ok(found) => hits.extend(found),
                     Err(error) => errors.push(format!("{}: {error}", kinds.join(", "))),
                 }

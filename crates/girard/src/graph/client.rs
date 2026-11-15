@@ -5,6 +5,7 @@
 //! Graph asks, within reason.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
@@ -40,6 +41,9 @@ struct Shared {
     changes: watch::Sender<u64>,
     /// Where Graph is.
     base: RwLock<String>,
+    /// Bumped whenever the app or sign-in is set, so a refresh that
+    /// finishes after the user signed out or switched apps is dropped.
+    generation: AtomicU64,
 }
 
 fn shared() -> &'static Shared {
@@ -49,6 +53,7 @@ fn shared() -> &'static Shared {
         refreshing: tokio::sync::Mutex::new(()),
         changes: watch::channel(0).0,
         base: RwLock::new(GRAPH.to_string()),
+        generation: AtomicU64::new(0),
     })
 }
 
@@ -64,8 +69,38 @@ fn http() -> &'static reqwest::Client {
 
 /// Sets the app and sign-in the tools use; `None` disconnects them.
 pub fn set(config: Option<GraphConfig>, grant: Option<Grant>) {
-    *shared().state.write().unwrap_or_else(|e| e.into_inner()) =
-        config.map(|config| Connection { config, grant });
+    let mut state = shared().state.write().unwrap_or_else(|e| e.into_inner());
+    *state = config.map(|config| Connection { config, grant });
+    shared().generation.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Changes which areas the tools may use, keeping the app and sign-in.
+pub fn set_areas(areas: BTreeSet<Area>) {
+    if let Some(c) = shared()
+        .state
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        c.config.areas = areas;
+    }
+}
+
+/// Replaces the sign-in with `grant`, but only while the connection is
+/// still the one of `generation`; returns whether it did.
+fn replace_grant(generation: u64, grant: Option<Grant>) -> bool {
+    let mut state = shared().state.write().unwrap_or_else(|e| e.into_inner());
+    if shared().generation.load(Ordering::SeqCst) != generation {
+        return false;
+    }
+    match state.as_mut() {
+        Some(c) => {
+            c.grant = grant;
+            shared().generation.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Notified when a sign-in changes outside the UI.
@@ -99,11 +134,6 @@ pub fn connected_areas() -> BTreeSet<Area> {
         .unwrap_or_default()
 }
 
-/// The sign-in the tools use now.
-pub fn grant_now() -> Option<Grant> {
-    grant().ok()
-}
-
 /// The permissions the current token carries, when it can be read.
 pub fn granted_scopes() -> Option<BTreeSet<String>> {
     super::auth::granted_scopes(&grant().ok()?.access_token)
@@ -132,19 +162,19 @@ async fn token(force: bool) -> Result<String, String> {
     }
     let _one = shared().refreshing.lock().await;
     // Another call may have refreshed it while this one waited.
+    let generation = shared().generation.load(Ordering::SeqCst);
     let latest = grant()?;
     if latest.access_token != current.access_token && !latest.expires_soon(mcp_oauth::now()) {
         return Ok(latest.access_token);
     }
     match mcp_oauth::refresh(&latest).await {
         Ok(next) => {
-            if let Some(c) = shared()
-                .state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_mut()
-            {
-                c.grant = Some(next.clone());
+            // The user signed out, reset or switched apps meanwhile: their
+            // choice stands, and this token isn't kept or used.
+            if !replace_grant(generation, Some(next.clone())) {
+                return Err("The Microsoft 365 sign-in changed while it was being \
+refreshed; try again."
+                    .into());
             }
             let saved = next.clone();
             tokio::task::spawn_blocking(move || {
@@ -156,16 +186,11 @@ async fn token(force: bool) -> Result<String, String> {
             Ok(next.access_token)
         }
         Err(RefreshError::Rejected(why)) => {
-            if let Some(c) = shared()
-                .state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_mut()
-            {
-                c.grant = None;
+            // Only forget the sign-in that was turned down, not a newer one.
+            if replace_grant(generation, None) {
+                tokio::task::spawn_blocking(|| mcp_oauth::clear_grant(&keychain_service()).ok());
+                changed();
             }
-            tokio::task::spawn_blocking(|| mcp_oauth::clear_grant(&keychain_service()).ok());
-            changed();
             Err(format!(
                 "The Microsoft 365 sign-in has expired ({why}). Ask the user to sign in again \
 in Girard's Settings › Microsoft 365."
@@ -207,6 +232,8 @@ pub struct Request<'a> {
     pub body: Option<Value>,
     /// Extra headers, such as `ConsistencyLevel: eventual` for `$search`.
     pub headers: Vec<(&'static str, &'static str)>,
+    /// A page link Graph returned, which already carries the query.
+    follow: bool,
 }
 
 impl<'a> Request<'a> {
@@ -217,6 +244,16 @@ impl<'a> Request<'a> {
             query: Vec::new(),
             body: None,
             headers: Vec::new(),
+            follow: false,
+        }
+    }
+
+    /// The `@odata.nextLink` Graph returned for the next page. It carries
+    /// the first request's query options, so [`Self::query`] adds none.
+    pub fn follow(next: &'a str) -> Self {
+        Self {
+            follow: true,
+            ..Self::get(next)
         }
     }
 
@@ -237,7 +274,9 @@ impl<'a> Request<'a> {
     }
 
     pub fn query(mut self, key: &'a str, value: impl Into<String>) -> Self {
-        self.query.push((key, value.into()));
+        if !self.follow {
+            self.query.push((key, value.into()));
+        }
         self
     }
 
@@ -358,6 +397,17 @@ admin hasn't approved it; the user can check Settings › Microsoft 365."
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_next_link_keeps_its_own_query() {
+        let next = "https://graph.microsoft.com/v1.0/me/messages?$top=20&$skip=20";
+        let request = Request::follow(next)
+            .query("$top", "20")
+            .query("$filter", "x");
+        assert!(request.query.is_empty());
+        let first = Request::get("me/messages").query("$top", "20");
+        assert_eq!(first.query, vec![("$top", "20".to_string())]);
+    }
 
     #[test]
     fn follows_only_graph_links() {

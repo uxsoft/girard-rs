@@ -60,25 +60,45 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
             Ok(todo(&task))
         }
         "list_planner_tasks" => {
-            let value = json(Request::get("me/planner/tasks")).await?;
+            // Planner can't filter by completion, so pages are read here
+            // until enough open tasks turn up, and `next` goes on from
+            // where that stopped.
             let open = !opt_bool(args, "include_completed").unwrap_or(false);
-            let mut answer = list(&value, |t| {
-                pick(
-                    t,
-                    &[
-                        "id",
-                        "title",
-                        "planId",
-                        "bucketId",
-                        "percentComplete",
-                        "dueDateTime",
-                        "priority",
-                    ],
-                )
-            });
-            if open && let Some(items) = answer["items"].as_array_mut() {
-                items.retain(|t| t["percentComplete"].as_u64() != Some(100));
-                answer["count"] = items.len().into();
+            let want = args
+                .get("top")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 200) as usize;
+            let mut items: Vec<Value> = Vec::new();
+            let mut next = args
+                .get("next")
+                .and_then(Value::as_str)
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned);
+            let mut first = next.is_none();
+            for _ in 0..MAX_PLANNER_PAGES {
+                let value = match (&next, first) {
+                    (_, true) => json(Request::get("me/planner/tasks")).await?,
+                    (Some(link), false) => json(Request::follow(link)).await?,
+                    (None, false) => break,
+                };
+                first = false;
+                items.extend(
+                    value["value"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|t| !open || t["percentComplete"].as_u64() != Some(100))
+                        .map(planner_task),
+                );
+                next = value["@odata.nextLink"].as_str().map(str::to_owned);
+                if items.len() >= want || next.is_none() {
+                    break;
+                }
+            }
+            let mut answer = json!({ "count": items.len(), "items": items });
+            if let Some(next) = next {
+                answer["next"] = next.into();
             }
             Ok(answer)
         }
@@ -115,6 +135,24 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
         }
         _ => Err(format!("Unknown tasks tool: {name}")),
     }
+}
+
+/// Most pages of Planner tasks one `list_planner_tasks` call reads.
+const MAX_PLANNER_PAGES: usize = 10;
+
+fn planner_task(task: &Value) -> Value {
+    pick(
+        task,
+        &[
+            "id",
+            "title",
+            "planId",
+            "bucketId",
+            "percentComplete",
+            "dueDateTime",
+            "priority",
+        ],
+    )
 }
 
 /// `list_id`, or the id of the user's default To Do list.

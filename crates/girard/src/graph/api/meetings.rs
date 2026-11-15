@@ -66,9 +66,18 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
                         seg(&meeting)
                     )))
                     .await?;
+                    // The list isn't in order; the latest is the one
+                    // created last.
                     value["value"]
                         .as_array()
-                        .and_then(|all| all.last())
+                        .and_then(|all| {
+                            all.iter().max_by(|a, b| {
+                                let at = |t: &Value| {
+                                    t["createdDateTime"].as_str().unwrap_or("").to_string()
+                                };
+                                at(a).cmp(&at(b))
+                            })
+                        })
                         .and_then(|t| t["id"].as_str())
                         .ok_or("This meeting has no transcript.")?
                         .to_string()
