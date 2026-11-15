@@ -54,6 +54,13 @@ fn claude_credentials() -> Result<Value> {
     Ok(v["claudeAiOauth"].clone())
 }
 
+/// When Claude Code's access token expires (ms since the epoch), from its
+/// sign-in wherever it keeps it (the Keychain on macOS). Blocks: the
+/// Keychain may ask the user.
+pub fn sign_in_expiry() -> Option<i64> {
+    claude_credentials().ok()?["expiresAt"].as_i64()
+}
+
 /// The Claude subscription's access token, for a Claude Code that can't
 /// read the sign-in itself: one in a container on macOS, where the sign-in
 /// is in the Keychain.
@@ -173,14 +180,17 @@ async fn discover_models() -> Result<Vec<ModelInfo>> {
     }).await;
     // End of input ends it. Killed outright it could lose a sign-in it was
     // refreshing, and this is often the first Claude to start after the
-    // sign-in expired.
+    // sign-in expired. It ends in the background: a hung one doesn't hold
+    // up the answer.
     drop(input);
-    if tokio::time::timeout(Duration::from_secs(5), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-    }
+    tokio::spawn(async move {
+        if tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.kill().await;
+        }
+    });
     result.context("Claude model discovery timed out")?
 }
 

@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -97,9 +97,6 @@ fn close_pending(pending: &Pending) {
     }
 }
 
-/// How long a harness asked to end gets before it is killed.
-const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
-
 pub struct RpcClient {
     out: mpsc::UnboundedSender<String>,
     pending: Pending,
@@ -110,6 +107,10 @@ pub struct RpcClient {
     pid: Option<u32>,
     /// Ends the process inside its container, when it runs in one.
     guard: Mutex<Option<ExecGuard>>,
+    /// Set once the process was reaped.
+    exited: Arc<AtomicBool>,
+    /// Where [`Self::kill`] ends the process, whatever thread calls it.
+    runtime: tokio::runtime::Handle,
 }
 
 impl RpcClient {
@@ -147,6 +148,11 @@ impl RpcClient {
             .kill_on_drop(true);
         let mut child = cmd.spawn().context("could not start the agent process")?;
         let pid = if guard.is_none() { child.id() } else { None };
+        if let Some(pid) = pid {
+            crate::process_tree::track(pid);
+        }
+        let exited = Arc::new(AtomicBool::new(false));
+        let reader_exited = exited.clone();
         let mut stdin = child.stdin.take().context("no stdin")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let stderr = child.stderr.take().context("no stderr")?;
@@ -232,6 +238,7 @@ impl RpcClient {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
+            let reader_exited_now = child.is_some();
             let (code, signal) = match child {
                 Some(mut child) => {
                     match tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
@@ -249,8 +256,15 @@ impl RpcClient {
                         }
                     }
                 }
+                // Taken by `kill`, which reaps it.
                 None => (None, None),
             };
+            if reader_exited_now {
+                if let Some(pid) = pid {
+                    crate::process_tree::untrack(pid);
+                }
+                reader_exited.store(true, Ordering::Relaxed);
+            }
             tracing::debug!("rpc process exited: code={code:?} signal={signal:?}");
             // Give the stderr reader a moment to drain.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -273,6 +287,8 @@ impl RpcClient {
                 child,
                 pid,
                 guard: Mutex::new(guard),
+                exited,
+                runtime: tokio::runtime::Handle::current(),
             }),
             in_rx,
         ))
@@ -365,37 +381,42 @@ impl RpcClient {
         self.pid.filter(|_| !self.is_closed())
     }
 
-    /// Ends the process and everything it started: asks it to first
-    /// (killed outright, a harness can lose a sign-in it was refreshing),
-    /// and kills it [`TERMINATE_GRACE`] later if it is still running.
+    /// Whether the process has ended and been reaped.
+    pub fn ended(&self) -> bool {
+        self.exited.load(Ordering::Relaxed)
+    }
+
+    /// Ends the process and everything it started, in the background, with
+    /// [`crate::process_tree::terminate_tree`]: killed outright, a harness
+    /// can lose a sign-in it was refreshing.
     pub fn kill(&self) {
-        if let Some(child) = self
+        let child = self
             .child
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
+            .take();
+        if let Some(mut child) = child {
+            let exited = self.exited.clone();
             // Only while it hasn't been reaped: the pid could be reused.
             match (self.pid, child.try_wait()) {
                 (Some(pid), Ok(None)) => {
-                    crate::process_tree::ask_to_end(pid);
-                    let child = self.child.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(TERMINATE_GRACE);
-                        // Taken by the reader once it ended: reaped there.
-                        if let Some(child) = child
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .as_mut()
-                            && matches!(child.try_wait(), Ok(None))
-                        {
-                            crate::process_tree::kill_tree(pid);
-                            let _ = child.start_kill();
-                        }
+                    self.runtime.spawn(async move {
+                        let _ = crate::process_tree::terminate_tree(
+                            Some(pid),
+                            &mut child,
+                            crate::process_tree::TERMINATE_GRACE,
+                        )
+                        .await;
+                        crate::process_tree::untrack(pid);
+                        exited.store(true, Ordering::Relaxed);
                     });
                 }
-                _ => {
+                (pid, status) => {
                     let _ = child.start_kill();
+                    if let Some(pid) = pid.filter(|_| matches!(status, Ok(Some(_)))) {
+                        crate::process_tree::untrack(pid);
+                    }
+                    exited.store(true, Ordering::Relaxed);
                 }
             }
         }
@@ -515,6 +536,10 @@ impl<C: From<ProcessCommand> + Send> AgentProcess for ChannelProcess<C> {
         self.rpc.kill();
     }
 
+    fn ended(&self) -> bool {
+        self.rpc.ended()
+    }
+
     fn pid(&self) -> Option<u32> {
         self.rpc.pid()
     }
@@ -574,6 +599,39 @@ pub async fn drive<D: Driver>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A process that ends on SIGTERM leaves nothing it started running.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn killing_ends_what_the_process_started_too() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "trap 'exit 0' TERM; sleep 300 & wait"]);
+        let (rpc, _incoming) = RpcClient::spawn(cmd).unwrap();
+        let pid = rpc.pid().unwrap();
+        let start = std::time::Instant::now();
+        let tree = loop {
+            let tree = crate::process_tree::descendants(pid);
+            if !tree.is_empty() || start.elapsed() > std::time::Duration::from_secs(5) {
+                break tree;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(tree.len(), 1, "{tree:?}");
+        rpc.kill();
+        let start = std::time::Instant::now();
+        while !(rpc.ended() && !tree.iter().any(|p| crate::process_tree::running(*p)))
+            && start.elapsed() < std::time::Duration::from_secs(5)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(rpc.ended());
+        assert!(
+            !tree.iter().any(|p| crate::process_tree::running(*p)),
+            "{tree:?} still running"
+        );
+        // Well before the grace: it ended on SIGTERM.
+        assert!(start.elapsed() < crate::process_tree::TERMINATE_GRACE);
+    }
 
     #[tokio::test]
     async fn a_fixed_model_asks_for_a_restart() {

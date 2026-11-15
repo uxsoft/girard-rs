@@ -227,6 +227,14 @@ impl AgentProcess for ClaudeProcess {
         ClaudeProcess::kill(self);
     }
 
+    fn terminate(&self) {
+        ClaudeProcess::terminate(self);
+    }
+
+    fn ended(&self) -> bool {
+        ClaudeProcess::ended(self)
+    }
+
     fn pid(&self) -> Option<u32> {
         ClaudeProcess::pid(self)
     }

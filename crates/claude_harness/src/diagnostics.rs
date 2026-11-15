@@ -7,7 +7,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use serde_json::Value;
+/// How long Claude Code's access tokens last.
+const ACCESS_TOKEN_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
 
 /// How many of the latest exits are kept.
 const KEPT: usize = 5;
@@ -35,32 +36,20 @@ pub(crate) fn record_exit(pid: Option<u32>, code: Option<i32>, signal: Option<i3
     });
 }
 
-/// Logs, without any secret, when Claude Code's sign-in was last written
-/// and when its access token expires, and how the latest Claude processes
-/// ended: for a turn that failed for the sign-in.
-pub fn log_auth_failure() {
+/// Logs, without any secret, when Claude Code's access token expires
+/// (`expires_at`, ms since the epoch, read by the caller from wherever the
+/// sign-in is kept) and so when it was last refreshed, and how the latest
+/// Claude processes ended: for a turn that failed for the sign-in.
+pub fn log_auth_failure(expires_at: Option<i64>) {
     let now = SystemTime::now();
     let ago = |at: SystemTime| now.duration_since(at).unwrap_or(Duration::ZERO).as_secs();
-    let file = agent_core::HarnessKind::ClaudeCode
-        .spec()
-        .config_dir()
-        .map(|dir| dir.join(".credentials.json"));
-    let written = file
-        .as_ref()
-        .and_then(|f| std::fs::metadata(f).ok())
-        .and_then(|m| m.modified().ok())
-        .map(ago);
-    let expires_in = file
-        .as_ref()
-        .and_then(|f| std::fs::read(f).ok())
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|v| v["claudeAiOauth"]["expiresAt"].as_i64())
-        .map(|ms| {
-            let now_ms = now
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64);
-            (ms - now_ms) / 1000
-        });
+    let expires_in = expires_at.map(|ms| {
+        let now_ms = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        (ms - now_ms) / 1000
+    });
+    let refreshed_ago = expires_in.map(|secs| ACCESS_TOKEN_LIFETIME.as_secs() as i64 - secs);
     let exits = EXITS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -77,6 +66,6 @@ pub fn log_auth_failure() {
         .collect::<Vec<_>>()
         .join("; ");
     tracing::warn!(
-        "Claude Code's sign-in failed: credentials written {written:?}s ago, access token expires in {expires_in:?}s; latest Claude exits: [{exits}]"
+        "Claude Code's sign-in failed: access token expires in {expires_in:?}s (refreshed about {refreshed_ago:?}s ago); latest Claude exits: [{exits}]"
     );
 }

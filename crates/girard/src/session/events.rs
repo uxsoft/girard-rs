@@ -705,6 +705,14 @@ in again; the session restarts to load it."
             });
         }
         self.recover(&info, error_notice, turn_start);
+        if self.auth_resend_pending {
+            // Signed in again during this turn; a failure gave a new button.
+            if info.is_error {
+                self.auth_resend_pending = false;
+            } else {
+                self.resend_after_sign_in(cx);
+            }
+        }
         if !self.queue.is_empty() && self.queue_ready {
             cx.emit(SessionEvent::SendQueued);
         }

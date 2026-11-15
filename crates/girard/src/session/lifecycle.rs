@@ -32,9 +32,63 @@ impl Session {
             }
         }
         if self.process.is_none() {
+            anyhow::ensure!(
+                !self.previous_ending(),
+                "{} is still ending",
+                self.harness_label()
+            );
             self.start(spawn, cx)?;
         }
         Ok(())
+    }
+
+    /// Whether the process ended last is still running.
+    pub(super) fn previous_ending(&mut self) -> bool {
+        if self.ending.as_ref().is_some_and(|p| !p.ended()) {
+            return true;
+        }
+        self.ending = None;
+        false
+    }
+
+    /// Holds `message` back until the process ended last has, then sends
+    /// it: first, before the queue.
+    pub(super) fn hold_until_ended(
+        &mut self,
+        message: QueuedMessage,
+        implementation: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.resend {
+            None => self.resend = Some((message, implementation)),
+            Some(_) => self.queue.insert(0, message),
+        }
+        self.queue_ready = true;
+        if self.end_wait.is_none() {
+            self.end_wait = Some(cx.spawn(async move |this, cx| {
+                let start = std::time::Instant::now();
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    let ended = this
+                        .update(cx, |s, _| s.ending.as_ref().is_none_or(|p| p.ended()))
+                        .unwrap_or(true);
+                    // It is killed by then; don't wait on it for ever.
+                    if ended || start.elapsed() > agent_core::process_tree::QUIT_GRACE {
+                        break;
+                    }
+                }
+                this.update(cx, |s, cx| {
+                    s.end_wait = None;
+                    s.ending = None;
+                    cx.emit(SessionEvent::SendQueued);
+                    s.changed(cx);
+                })
+                .ok();
+            }));
+        }
+        self.changed(cx);
     }
 
     /// The session's effort and the model's default, as the harness is
@@ -407,7 +461,7 @@ impl Session {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.process.take() {
             self.killing = true;
-            p.kill();
+            self.end_process(p);
         }
         self.end_busy();
         self.end_background();
@@ -546,20 +600,28 @@ impl Session {
         self.info(text, cx);
     }
 
-    /// Ends the harness process as Girard quits; returns its pid on this
-    /// computer, for the quit to wait on.
-    pub fn end_for_quit(&mut self) -> Option<u32> {
-        let pid = self.harness_pid();
+    /// Ends the harness process as Girard quits, which then waits for it.
+    pub fn end_for_quit(&mut self) {
         self.restart();
-        pid
     }
 
     pub(super) fn restart(&mut self) {
         if let Some(p) = self.process.take() {
             self.killing = true;
-            p.kill();
+            self.end_process(p);
         }
         self.restart_after_turn = false;
+    }
+
+    /// Ends `p`: at end of input when idle, so it finishes what it writes;
+    /// with SIGTERM mid-turn, so the turn doesn't go on unseen.
+    fn end_process(&mut self, p: Box<dyn AgentProcess>) {
+        if self.is_working() {
+            p.terminate();
+        } else {
+            p.kill();
+        }
+        self.ending = Some(p);
     }
 
     pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {

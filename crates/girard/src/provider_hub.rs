@@ -72,6 +72,8 @@ pub struct ModelChoice {
 pub enum HubEvent {
     /// The provider was signed out of or removed.
     Disconnected(String),
+    /// The user signed in to the provider, from wherever they did.
+    SignedIn(String),
 }
 
 pub struct ProviderHub {
@@ -504,6 +506,7 @@ impl ProviderHub {
                         Ok(()) => {
                             this.refresh(&id, cx);
                             progress.unbounded_send(SignInProgress::Done(Ok(()))).ok();
+                            cx.emit(HubEvent::SignedIn(id.clone()));
                         }
                         Err(err) => {
                             tracing::warn!("{id}: sign-in failed: {err:#}");

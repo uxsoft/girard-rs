@@ -269,6 +269,52 @@ pub fn kill_tree(pid: u32) {
     let _ = pid;
 }
 
+/// How long a harness gets to end by itself once its input is closed,
+/// before it is asked to with SIGTERM.
+pub const END_OF_INPUT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a harness asked to end with SIGTERM gets before it is killed.
+pub const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long quitting waits for harnesses to end: the longest a harness can
+/// take with both graces, and a moment more.
+pub const QUIT_GRACE: std::time::Duration =
+    std::time::Duration::from_secs(END_OF_INPUT_GRACE.as_secs() + TERMINATE_GRACE.as_secs() + 1);
+
+/// The harness processes running on this computer, ended or not: what
+/// quitting waits for ([`end_all`]).
+static LIVE: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Counts `pid` as a running harness until [`untrack`].
+pub fn track(pid: u32) {
+    LIVE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(pid);
+}
+
+/// `pid` was reaped (and what it left was killed).
+pub fn untrack(pid: u32) {
+    let mut live = LIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(ix) = live.iter().position(|p| *p == pid) {
+        live.swap_remove(ix);
+    }
+}
+
+/// For quitting, once every harness was asked to end: waits up to `grace`
+/// for the [`track`]ed ones, those still ending included, then kills what
+/// is left of each, the processes they started too. Blocks.
+pub fn end_all(grace: std::time::Duration) {
+    let pids = LIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let trees: Vec<Vec<u32>> = pids.iter().map(|p| descendants(*p)).collect();
+    wait_or_kill(&pids, grace);
+    for (pid, tree) in pids.iter().zip(&trees) {
+        kill_leftovers(*pid, tree);
+    }
+}
+
 /// Ends `child` (pid `pid`) the way [`kill_tree`] does, but asks first:
 /// SIGTERM to the process alone, then the group and its tree are SIGKILLed
 /// after `grace` if it is still there. A harness killed outright can lose

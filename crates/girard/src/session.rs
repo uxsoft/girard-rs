@@ -262,6 +262,14 @@ pub struct Session {
     /// The context window, as the harness last reported it.
     pub context: ContextState,
     process: Option<Box<dyn AgentProcess>>,
+    /// The process ended last, until it has: a new one waits for it, so two
+    /// never resume the conversation (or refresh the sign-in) at once.
+    ending: Option<Box<dyn AgentProcess>>,
+    /// Sends what waited for [`Self::ending`] once it has ended.
+    end_wait: Option<Task<()>>,
+    /// The user signed in again during a turn: the failed message goes
+    /// again once it ends.
+    auth_resend_pending: bool,
     /// The provider the running process was started with.
     process_provider: String,
     /// The harness the running process belongs to. It differs from
@@ -455,6 +463,9 @@ impl Session {
             commands: Vec::new(),
             context: ContextState::Unavailable,
             process: None,
+            ending: None,
+            end_wait: None,
+            auth_resend_pending: false,
             process_provider: String::new(),
             process_harness,
             process_effort: (None, None),

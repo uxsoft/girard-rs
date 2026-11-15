@@ -22,7 +22,7 @@ use tokio::{
 use agent_core::{
     Attachment, ElicitationAction, Event, McpServer, McpTransport, PermissionDecision,
     container::ContainerExec,
-    process_tree::{Isolation, local},
+    process_tree::{END_OF_INPUT_GRACE, Isolation, TERMINATE_GRACE, local},
     secret_var, unique_keys, with_files_note, write_private_file,
 };
 
@@ -120,7 +120,10 @@ pub struct SpawnOptions {
 
 enum Outgoing {
     Line(String),
+    /// End at end of input, as when idle.
     Kill,
+    /// End now, mid-turn: SIGTERM, which stops the turn's tools too.
+    Terminate,
 }
 
 /// A running Claude Code process. Dropping it kills the process.
@@ -149,11 +152,6 @@ struct Turn {
     /// message's turn can be told apart; known from its `init`.
     reports_consumed: bool,
 }
-
-/// How long Claude Code gets to end by itself at end of input before it is
-/// asked to with SIGTERM, and then how long before it is killed.
-const END_OF_INPUT_GRACE: Duration = Duration::from_secs(3);
-const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 
 /// The first Claude Code known to list `user_message_uuids` on `result`.
 const REPORTS_CONSUMED_SINCE: (u32, u32, u32) = (2, 1, 291);
@@ -376,6 +374,9 @@ impl ClaudeProcess {
             opts.resume
         );
         let pid = if guard.is_none() { child.id() } else { None };
+        if let Some(pid) = pid {
+            agent_core::process_tree::track(pid);
+        }
         let exited = Arc::new(AtomicBool::new(false));
         let ending = Arc::new(AtomicBool::new(false));
         let reader_ending = ending.clone();
@@ -488,20 +489,27 @@ impl ClaudeProcess {
                                 tracing::warn!("failed writing to claude stdin: {err}");
                             }
                         }
-                        Some(Outgoing::Kill) | None => break None,
+                        Some(Outgoing::Kill) | None => break Err(false),
+                        Some(Outgoing::Terminate) => break Err(true),
                     },
-                    status = child.wait() => break Some(status),
+                    status = child.wait() => break Ok(status),
                 }
             };
             let status = match status {
-                Some(status) => status,
-                None => {
+                Ok(status) => status,
+                Err(now) => {
                     // End of input ends Claude Code once it is done with
                     // what it was doing; killed outright, it can lose a
-                    // sign-in it was refreshing.
+                    // sign-in it was refreshing. Mid-turn it would carry
+                    // on with the turn, so then it is asked to end now.
                     let tree = pid.map(agent_core::process_tree::descendants);
                     drop(stdin);
-                    match tokio::time::timeout(END_OF_INPUT_GRACE, child.wait()).await {
+                    let grace = if now {
+                        Duration::ZERO
+                    } else {
+                        END_OF_INPUT_GRACE
+                    };
+                    match tokio::time::timeout(grace, child.wait()).await {
                         Ok(status) => {
                             // What it started may outlive it.
                             if let (Some(pid), Some(tree)) = (pid, &tree) {
@@ -521,6 +529,9 @@ impl ClaudeProcess {
                 }
             };
             task_exited.store(true, Ordering::Relaxed);
+            if let Some(pid) = pid {
+                agent_core::process_tree::untrack(pid);
+            }
             let _ = std::fs::remove_file(&settings_path);
             if let Some(path) = &mcp_path {
                 let _ = std::fs::remove_file(path);
@@ -666,12 +677,24 @@ impl ClaudeProcess {
         ids.insert(self.control(json!({ "subtype": "get_context_usage" })));
     }
 
-    /// Ends the process and everything it started, in the background:
+    /// Ends the idle process and everything it started, in the background:
     /// closes its input so it ends by itself, and kills it only when it
     /// won't (see [`END_OF_INPUT_GRACE`]).
     pub fn kill(&self) {
         self.ending.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Outgoing::Kill);
+    }
+
+    /// Ends the process mid-turn: SIGTERM right away, which ends what the
+    /// turn runs too, and SIGKILL after [`TERMINATE_GRACE`].
+    pub fn terminate(&self) {
+        self.ending.store(true, Ordering::Relaxed);
+        let _ = self.tx.send(Outgoing::Terminate);
+    }
+
+    /// Whether the process has ended and been reaped.
+    pub fn ended(&self) -> bool {
+        self.exited.load(Ordering::Relaxed)
     }
 
     /// The process's pid on this computer while it runs; `None` in a

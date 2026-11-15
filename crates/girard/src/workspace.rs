@@ -69,10 +69,6 @@ fn mode_icon(id: &str) -> Icon {
 /// How to use the composer, after whom it addresses.
 const COMPOSER_HINT: &str = "/ for commands · Shift+Enter for a new line";
 
-/// How long quitting waits for harnesses to end by themselves (Claude Code
-/// gets 3 s at end of input, then 2 s after SIGTERM) before killing them.
-const QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(6);
-
 /// `path` as headers show it, with the home folder as `~`.
 pub(crate) fn display_path(path: &std::path::Path) -> String {
     abbreviate_home(path, dirs::home_dir().as_deref())
@@ -312,11 +308,9 @@ impl Workspace {
                 crate::run_marker::clear_running();
                 // Harnesses end by themselves at end of input; killed
                 // outright, one can lose a sign-in it was refreshing.
-                let pids: Vec<u32> = this
-                    .sessions
-                    .iter()
-                    .filter_map(|s| s.update(cx, |s, _| s.end_for_quit()))
-                    .collect();
+                for session in &this.sessions {
+                    session.update(cx, |s, _| s.end_for_quit());
+                }
                 store::flush_session_saves();
                 crate::skills::hub(cx)
                     .read(cx)
@@ -324,7 +318,8 @@ impl Workspace {
                 // Pages save their cookies as they close.
                 crate::canvas::browser::hub::hub(cx)
                     .update(cx, |hub, _| hub.shutdown(std::time::Duration::from_secs(3)));
-                agent_core::process_tree::wait_or_kill(&pids, QUIT_GRACE);
+                // Those ended earlier and still ending too.
+                agent_core::process_tree::end_all(agent_core::process_tree::QUIT_GRACE);
                 async {}
             }),
             cx.subscribe_in(&browser_hub, window, |this, _, event, window, cx| {
@@ -338,6 +333,7 @@ impl Workspace {
             }),
             cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
                 HubEvent::Disconnected(id) => this.provider_disconnected(id, cx),
+                HubEvent::SignedIn(id) => this.provider_signed_in(id, cx),
             }),
             cx.subscribe_in(
                 &composer,

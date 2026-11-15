@@ -316,7 +316,17 @@ pub trait AgentProcess: Send {
     fn set_effort(&self, _effort: Option<&str>, _default: Option<&str>) -> bool {
         false
     }
+    /// Ends the process, letting it finish what it is writing first; for an
+    /// idle harness.
     fn kill(&self);
+    /// Ends the process mid-turn, without letting it go on with the turn.
+    fn terminate(&self) {
+        self.kill();
+    }
+    /// Whether the process has ended (after [`Self::kill`], say).
+    fn ended(&self) -> bool {
+        true
+    }
     /// The harness's pid on this computer; `None` inside a container.
     fn pid(&self) -> Option<u32> {
         None
