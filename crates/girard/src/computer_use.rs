@@ -15,7 +15,11 @@ pub mod keys;
 pub mod policy;
 
 use std::{
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -144,6 +148,12 @@ pub fn hub(cx: &mut App) -> Entity<ComputerUse> {
 impl ComputerUse {
     pub fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// Pretends to be on another desktop, as tests on a fake one need.
+    #[cfg(test)]
+    pub fn set_kind(&mut self, kind: Kind) {
+        self.kind = kind;
     }
 
     pub fn active(&self) -> Option<&Active> {
@@ -319,10 +329,22 @@ impl ComputerUse {
 
 type Job = Box<dyn FnOnce(&mut WorkerState) + Send>;
 
+/// What a job queued or running when the session ended answers.
+pub const ENDED: &str = "Computer use has ended.";
+
 /// The thread that owns the desktop for a session: input libraries want
 /// one thread, and screenshots stay off the main one.
 pub struct Worker {
     tx: mpsc::Sender<Job>,
+    /// Set when the session ends: jobs still queued fail instead of
+    /// running, and a running one stops between its steps.
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Worker {
@@ -332,10 +354,12 @@ impl Worker {
     ) -> impl std::future::Future<Output = Result<(Worker, Vec<Display>), String>> {
         let (opened_tx, opened) = oneshot::channel();
         let (tx, rx) = mpsc::channel::<Job>();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
         let spawned = std::thread::Builder::new()
             .name("girard-computer-use".into())
             .spawn(move || {
-                let state = open().and_then(WorkerState::new);
+                let state = open().and_then(|desktop| WorkerState::new(desktop, worker_cancelled));
                 let mut state = match state {
                     Ok(state) => {
                         opened_tx.send(Ok(state.displays.clone())).ok();
@@ -355,7 +379,7 @@ impl Worker {
             let displays = opened
                 .await
                 .map_err(|_| "Computer use stopped while starting.".to_string())??;
-            Ok((Worker { tx }, displays))
+            Ok((Worker { tx, cancelled }, displays))
         }
     }
 
@@ -365,13 +389,16 @@ impl Worker {
     ) -> BoxFuture<'static, Result<T, String>> {
         let (reply, answer) = oneshot::channel();
         let sent = self.tx.send(Box::new(move |state| {
-            reply.send(job(state)).ok();
+            let result = if state.cancelled() {
+                Err(ENDED.to_string())
+            } else {
+                job(state)
+            };
+            reply.send(result).ok();
         }));
         async move {
-            sent.map_err(|_| "Computer use has ended.".to_string())?;
-            answer
-                .await
-                .map_err(|_| "Computer use has ended.".to_string())?
+            sent.map_err(|_| ENDED.to_string())?;
+            answer.await.map_err(|_| ENDED.to_string())?
         }
         .boxed()
     }

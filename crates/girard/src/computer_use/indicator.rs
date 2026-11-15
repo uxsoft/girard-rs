@@ -7,6 +7,8 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
 };
+use std::cell::Cell;
+
 use gpui_kit::*;
 
 use super::{ComputerUse, ComputerUseEvent, EndReason, hub};
@@ -58,26 +60,57 @@ fn notify(title: String, body: String) {
     let _ = (title, body);
 }
 
-/// Ends the running session because the user acted in Girard. Mouse and
-/// key handlers on each window's root call it in the capture phase, so the
-/// click or key does nothing else: an agent clicking Girard's own buttons
-/// only stops itself.
-pub fn stop_on_input(reason: EndReason, cx: &mut App) {
-    let Some(hub) = crate::hub::try_get::<ComputerUse>(cx) else {
-        return;
-    };
-    if hub.read(cx).active().is_none() {
-        return;
+thread_local! {
+    /// A mouse-down while a session ran, whose mouse-up the guard judges.
+    static PRESSED: Cell<bool> = const { Cell::new(false) };
+    /// That mouse-down landed on an [`exempt`] element.
+    static EXEMPT: Cell<bool> = const { Cell::new(false) };
+}
+
+fn running(cx: &App) -> Option<Entity<ComputerUse>> {
+    crate::hub::try_get::<ComputerUse>(cx).filter(|hub| hub.read(cx).active().is_some())
+}
+
+/// Ends the running session because the user typed in Girard; the key does
+/// nothing else.
+fn stop_on_key(cx: &mut App) {
+    if let Some(hub) = running(cx) {
+        hub.update(cx, |hub, cx| hub.end(EndReason::GirardInput, cx));
+        cx.stop_propagation();
     }
-    hub.update(cx, |hub, cx| hub.end(reason, cx));
-    cx.stop_propagation();
 }
 
 /// Makes `root`, a window's root element, stop computer use on any click or
-/// key while a session runs.
+/// key while a session runs, so you take over by touching Girard, and an
+/// agent clicking Girard's own buttons only stops itself.
+///
+/// Whether a press lands on an [`exempt`] element is known only once the
+/// elements under the pointer have seen the mouse-down, so the guard judges
+/// the mouse-up, which completes clicks: unless the press was exempt, it
+/// ends the session and swallows the mouse-up, so the click does nothing.
 pub fn guard<E: InteractiveElement>(root: E) -> E {
-    root.capture_any_mouse_down(|_, _, cx| stop_on_input(EndReason::GirardInput, cx))
-        .capture_key_down(|_, _, cx| stop_on_input(EndReason::GirardInput, cx))
+    root.capture_any_mouse_down(|_, _, cx| {
+        PRESSED.set(running(cx).is_some());
+        EXEMPT.set(false);
+    })
+    .capture_any_mouse_up(|_, _, cx| {
+        if !PRESSED.replace(false) || EXEMPT.replace(false) {
+            return;
+        }
+        if let Some(hub) = running(cx) {
+            hub.update(cx, |hub, cx| hub.end(EndReason::GirardInput, cx));
+        }
+        cx.stop_propagation();
+    })
+    .capture_key_down(|_, _, cx| stop_on_key(cx))
+}
+
+/// Lets clicks on `element` through the [`guard`] without ending the
+/// session: the Stop buttons, which end it themselves as stopped by you, and
+/// the access card's answers, which only you can give (Girard's windows are
+/// out of the agent's reach wherever it asks for more apps).
+pub fn exempt<E: InteractiveElement>(element: E) -> E {
+    element.capture_any_mouse_down(|_, _, _| EXEMPT.set(true))
 }
 
 fn open_pill(cx: &mut App) {
@@ -212,14 +245,16 @@ pub fn pill(title: String, cx: &App) -> Stateful<Div> {
                     .child(format!("{title} is using your computer")),
             )
             .child(
-                design::button("computer-use-pill-stop")
-                    .label("Stop")
-                    .small()
-                    .primary()
-                    .on_click(|_, _, cx| {
-                        let hub = hub(cx);
-                        hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));
-                    }),
+                exempt(div()).child(
+                    design::button("computer-use-pill-stop")
+                        .label("Stop")
+                        .small()
+                        .primary()
+                        .on_click(|_, _, cx| {
+                            let hub = hub(cx);
+                            hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));
+                        }),
+                ),
             ),
     )
 }
@@ -284,12 +319,14 @@ pub fn strip_view(scope: &str, since: &str, cx: &App) -> Div {
                 .child(format!("since {since}")),
         )
         .child(
-            design::band_button("computer-use-strip-stop", cx)
-                .label("Stop")
-                .on_click(|_, _, cx| {
-                    let hub = hub(cx);
-                    hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));
-                }),
+            exempt(div()).child(
+                design::band_button("computer-use-strip-stop", cx)
+                    .label("Stop")
+                    .on_click(|_, _, cx| {
+                        let hub = hub(cx);
+                        hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));
+                    }),
+            ),
         )
 }
 
@@ -307,8 +344,7 @@ pub fn sidebar_mark(session_id: &str, cx: &App) -> Option<AnyElement> {
 
 fn mark(id: SharedString, cx: &App) -> impl IntoElement {
     let brand = design::brand(cx);
-    div()
-        .id(id)
+    exempt(div().id(id))
         .flex_shrink_0()
         .child(Icon::new(Lucide::Monitor).xsmall().text_color(brand.accent))
         .tooltip(|window, cx| {

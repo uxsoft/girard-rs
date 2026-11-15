@@ -4,7 +4,10 @@ use x11rb::{
     connection::Connection as _,
     protocol::{
         randr::ConnectionExt as _,
-        xproto::{AtomEnum, ConnectionExt as _, ImageFormat, ImageOrder, MapState, Window},
+        xproto::{
+            Atom, AtomEnum, ConnectionExt as _, GetPropertyReply, ImageFormat, ImageOrder,
+            MapState, Window, WindowClass,
+        },
     },
     rust_connection::RustConnection,
 };
@@ -51,30 +54,89 @@ pub fn windows_now() -> Result<Vec<WindowInfo>, String> {
 struct Xorg {
     conn: RustConnection,
     root: Window,
+    atoms: Atoms,
+}
+
+/// The atoms the window list reads, interned once per connection.
+struct Atoms {
+    wm_state: Atom,
+    active: Atom,
+    pid: Atom,
+    state: Atom,
+    hidden: Atom,
+    kind: Atom,
+    desktop: Atom,
+    dock: Atom,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
     format!("The X server didn't answer: {e}")
 }
 
+/// `WM_CLASS`'s class, such as "firefox" or "kate", from its value.
+fn class_name(value: &[u8]) -> String {
+    let mut parts = value
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned());
+    let instance = parts.next();
+    parts.next().or(instance).unwrap_or_default()
+}
+
 impl Xorg {
     fn connect() -> Result<Self, String> {
         let (conn, screen) = x11rb::connect(None).map_err(err)?;
         let root = conn.setup().roots[screen].root;
-        Ok(Self { conn, root })
+        let names = [
+            "WM_STATE",
+            "_NET_ACTIVE_WINDOW",
+            "_NET_WM_PID",
+            "_NET_WM_STATE",
+            "_NET_WM_STATE_HIDDEN",
+            "_NET_WM_WINDOW_TYPE",
+            "_NET_WM_WINDOW_TYPE_DESKTOP",
+            "_NET_WM_WINDOW_TYPE_DOCK",
+        ];
+        // Sent together, answered together: one round trip.
+        let cookies = names
+            .iter()
+            .map(|name| conn.intern_atom(false, name.as_bytes()).map_err(err))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut atoms = Vec::with_capacity(names.len());
+        for cookie in cookies {
+            atoms.push(cookie.reply().map_err(err)?.atom);
+        }
+        let atoms = Atoms {
+            wm_state: atoms[0],
+            active: atoms[1],
+            pid: atoms[2],
+            state: atoms[3],
+            hidden: atoms[4],
+            kind: atoms[5],
+            desktop: atoms[6],
+            dock: atoms[7],
+        };
+        Ok(Self { conn, root, atoms })
     }
 
-    fn atom(&self, name: &str) -> Result<u32, String> {
-        Ok(self
-            .conn
-            .intern_atom(false, name.as_bytes())
-            .map_err(err)?
-            .reply()
-            .map_err(err)?
-            .atom)
+    /// The values of `atom` on each of `windows`, asked for all at once.
+    fn properties(
+        &self,
+        windows: &[Window],
+        atom: Atom,
+        kind: AtomEnum,
+    ) -> Vec<Option<GetPropertyReply>> {
+        let cookies: Vec<_> = windows
+            .iter()
+            .map(|&w| self.conn.get_property(false, w, atom, kind, 0, 1024).ok())
+            .collect();
+        cookies
+            .into_iter()
+            .map(|c| c.and_then(|c| c.reply().ok()).filter(|r| r.format != 0))
+            .collect()
     }
 
-    fn property32(&self, window: Window, atom: u32) -> Vec<u32> {
+    fn property32(&self, window: Window, atom: Atom) -> Vec<u32> {
         self.conn
             .get_property(false, window, atom, AtomEnum::ANY, 0, 4096)
             .ok()
@@ -122,16 +184,7 @@ impl Xorg {
                 primary: m.primary,
             })
             .collect();
-        // The primary display first, then left to right.
-        displays.sort_by(|a, b| {
-            b.primary
-                .cmp(&a.primary)
-                .then(a.rect.x.total_cmp(&b.rect.x))
-                .then(a.rect.y.total_cmp(&b.rect.y))
-        });
-        for (index, display) in displays.iter_mut().enumerate() {
-            display.index = index;
-        }
+        super::order_displays(&mut displays);
         Ok(displays)
     }
 
@@ -173,111 +226,155 @@ impl Xorg {
         Ok(Capture { image })
     }
 
+    /// Every window on screen, topmost first: the root's mapped children
+    /// in stacking order, so override-redirect menus, popups and tooltips
+    /// count as well as managed windows. Requests go out in batches.
     fn windows(&self) -> Result<Vec<WindowInfo>, String> {
-        let stacking = self.atom("_NET_CLIENT_LIST_STACKING")?;
-        let active = self.atom("_NET_ACTIVE_WINDOW")?;
-        let pid_atom = self.atom("_NET_WM_PID")?;
-        let state = self.atom("_NET_WM_STATE")?;
-        let hidden = self.atom("_NET_WM_STATE_HIDDEN")?;
-        let kind = self.atom("_NET_WM_WINDOW_TYPE")?;
-        let shell_kinds = [
-            self.atom("_NET_WM_WINDOW_TYPE_DESKTOP")?,
-            self.atom("_NET_WM_WINDOW_TYPE_DOCK")?,
-        ];
-        let focused = self.property32(self.root, active).first().copied();
-        let mut windows = Vec::new();
-        // Bottom to top; listed topmost first.
-        for client in self.property32(self.root, stacking).into_iter().rev() {
-            if self.property32(client, state).contains(&hidden) {
-                continue;
-            }
-            let frame = self.frame(client);
-            let viewable = self
-                .conn
-                .get_window_attributes(frame)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .is_some_and(|a| a.map_state == MapState::VIEWABLE);
-            if !viewable {
-                continue;
-            }
-            let Some(geometry) = self
-                .conn
-                .get_geometry(frame)
-                .ok()
-                .and_then(|c| c.reply().ok())
-            else {
+        let a = &self.atoms;
+        let tops = self
+            .conn
+            .query_tree(self.root)
+            .map_err(err)?
+            .reply()
+            .map_err(err)?
+            .children;
+        let attributes: Vec<_> = tops
+            .iter()
+            .map(|&w| self.conn.get_window_attributes(w).ok())
+            .collect();
+        let geometries: Vec<_> = tops
+            .iter()
+            .map(|&w| self.conn.get_geometry(w).ok())
+            .collect();
+        // (top, override-redirect, rect), bottom to top.
+        let mut shown = Vec::new();
+        for ((&top, attributes), geometry) in tops.iter().zip(attributes).zip(geometries) {
+            let attributes = attributes.and_then(|c| c.reply().ok());
+            let geometry = geometry.and_then(|c| c.reply().ok());
+            let (Some(attributes), Some(geometry)) = (attributes, geometry) else {
                 continue;
             };
-            let (x, y) = if frame == client {
-                self.conn
-                    .translate_coordinates(client, self.root, 0, 0)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                    .map(|r| (r.dst_x, r.dst_y))
-                    .unwrap_or((geometry.x, geometry.y))
-            } else {
-                (geometry.x, geometry.y)
-            };
+            if attributes.map_state != MapState::VIEWABLE
+                || attributes.class == WindowClass::INPUT_ONLY
+            {
+                continue;
+            }
             let border = f64::from(geometry.border_width) * 2.0;
-            windows.push(WindowInfo {
-                app: self.app_name(client),
-                pid: self
-                    .property32(client, pid_atom)
-                    .first()
-                    .copied()
-                    .unwrap_or(0),
-                rect: Rect {
-                    x: f64::from(x),
-                    y: f64::from(y),
+            shown.push((
+                top,
+                attributes.override_redirect,
+                Rect {
+                    x: f64::from(geometry.x),
+                    y: f64::from(geometry.y),
                     width: f64::from(geometry.width) + border,
                     height: f64::from(geometry.height) + border,
                 },
-                focused: focused == Some(client),
-                shell: self
-                    .property32(client, kind)
+            ));
+        }
+        // The client in each frame: the window carrying WM_STATE. A top
+        // without it is a frame, unless it is an override-redirect popup.
+        let top_ids: Vec<Window> = shown.iter().map(|(w, _, _)| *w).collect();
+        let states = self.properties(&top_ids, a.wm_state, AtomEnum::ANY);
+        let clients: Vec<Window> = shown
+            .iter()
+            .zip(states)
+            .map(|(&(top, override_redirect, _), state)| {
+                if state.is_some() || override_redirect {
+                    top
+                } else {
+                    self.client_in(top).unwrap_or(top)
+                }
+            })
+            .collect();
+        let classes = self.properties(&clients, AtomEnum::WM_CLASS.into(), AtomEnum::STRING);
+        let pids = self.properties(&clients, a.pid, AtomEnum::CARDINAL);
+        let net_states = self.properties(&clients, a.state, AtomEnum::ATOM);
+        let kinds = self.properties(&clients, a.kind, AtomEnum::ATOM);
+        let transient = self.properties(
+            &clients,
+            AtomEnum::WM_TRANSIENT_FOR.into(),
+            AtomEnum::WINDOW,
+        );
+        let focused = self.property32(self.root, a.active).first().copied();
+        let atoms32 = |reply: &Option<GetPropertyReply>| -> Vec<u32> {
+            reply
+                .as_ref()
+                .and_then(|r| r.value32().map(|v| v.collect()))
+                .unwrap_or_default()
+        };
+        let mut windows = Vec::new();
+        for (i, &(_, _, rect)) in shown.iter().enumerate() {
+            if atoms32(&net_states[i]).contains(&a.hidden) {
+                continue;
+            }
+            let mut app = classes[i]
+                .as_ref()
+                .map(|r| class_name(&r.value))
+                .unwrap_or_default();
+            let mut pid = atoms32(&pids[i]).first().copied().unwrap_or(0);
+            // A popup without a name of its own belongs to the window it is for.
+            if (app.is_empty() || pid == 0)
+                && let Some(&owner) = atoms32(&transient[i]).first()
+            {
+                if app.is_empty() {
+                    app = self.properties(&[owner], AtomEnum::WM_CLASS.into(), AtomEnum::STRING)[0]
+                        .as_ref()
+                        .map(|r| class_name(&r.value))
+                        .unwrap_or_default();
+                }
+                if pid == 0 {
+                    pid = self.property32(owner, a.pid).first().copied().unwrap_or(0);
+                }
+            }
+            windows.push(WindowInfo {
+                app,
+                pid,
+                rect,
+                focused: focused == Some(clients[i]),
+                shell: atoms32(&kinds[i])
                     .iter()
-                    .any(|k| shell_kinds.contains(k)),
+                    .any(|k| *k == a.desktop || *k == a.dock),
             });
         }
+        // Bottom to top; listed topmost first.
+        windows.reverse();
         Ok(windows)
     }
 
-    /// The window manager's frame around `client`: its ancestor that is a
-    /// child of the root.
-    fn frame(&self, client: Window) -> Window {
-        let mut window = client;
-        for _ in 0..16 {
-            let Some(tree) = self
-                .conn
-                .query_tree(window)
-                .ok()
-                .and_then(|c| c.reply().ok())
-            else {
-                break;
-            };
-            if tree.parent == self.root || tree.parent == 0 {
-                break;
+    /// The client window inside frame `top`: its nearest descendant with
+    /// WM_STATE, a level or two down.
+    fn client_in(&self, top: Window) -> Option<Window> {
+        let mut level = vec![top];
+        for _ in 0..3 {
+            let trees: Vec<_> = level
+                .iter()
+                .map(|&w| self.conn.query_tree(w).ok())
+                .collect();
+            let children: Vec<Window> = trees
+                .into_iter()
+                .filter_map(|c| c.and_then(|c| c.reply().ok()))
+                .flat_map(|t| t.children)
+                .collect();
+            if children.is_empty() {
+                return None;
             }
-            window = tree.parent;
+            let states = self.properties(&children, self.atoms.wm_state, AtomEnum::ANY);
+            if let Some((&client, _)) = children.iter().zip(&states).find(|(_, s)| s.is_some()) {
+                return Some(client);
+            }
+            level = children;
         }
-        window
+        None
     }
+}
 
-    /// `WM_CLASS`'s class, such as "firefox" or "kate".
-    fn app_name(&self, window: Window) -> String {
-        let value = self
-            .conn
-            .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 1024)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| r.value)
-            .unwrap_or_default();
-        let mut parts = value
-            .split(|b| *b == 0)
-            .filter(|p| !p.is_empty())
-            .map(|p| String::from_utf8_lossy(p).into_owned());
-        let instance = parts.next();
-        parts.next().or(instance).unwrap_or_default()
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_the_class_of_wm_class() {
+        assert_eq!(super::class_name(b"kate\0kate\0"), "kate");
+        assert_eq!(super::class_name(b"Navigator\0firefox\0"), "firefox");
+        assert_eq!(super::class_name(b"solo\0"), "solo");
+        assert_eq!(super::class_name(b""), "");
     }
 }

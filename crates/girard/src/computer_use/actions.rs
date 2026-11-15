@@ -2,11 +2,16 @@
 //! and masked, and input checked against the approved apps.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use serde_json::Value;
 
 use super::{
-    desktop::{Desktop, Display, Input, STEP, with_modifiers},
+    desktop::{Desktop, Display, Input, STEP, WindowInfo},
+    keys::Modifier,
     policy::{self, ShotMap},
 };
 use crate::local_server::{ComputerCall, mcp_content, png_block, text_block};
@@ -30,10 +35,16 @@ pub struct WorkerState {
     pub displays: Vec<Display>,
     shots: HashMap<usize, ShotMap>,
     last_display: Option<usize>,
+    /// Set once the session has ended.
+    cancelled: Arc<AtomicBool>,
 }
 
+/// How many characters `type_text` sends at once, between checks that the
+/// session still runs.
+const TEXT_CHUNK: usize = 16;
+
 impl WorkerState {
-    pub fn new(mut desktop: Box<dyn Desktop>) -> Result<Self, String> {
+    pub fn new(mut desktop: Box<dyn Desktop>, cancelled: Arc<AtomicBool>) -> Result<Self, String> {
         let displays = desktop.displays()?;
         if displays.is_empty() {
             return Err("Girard found no displays.".into());
@@ -43,7 +54,57 @@ impl WorkerState {
             displays,
             shots: HashMap::new(),
             last_display: None,
+            cancelled,
         })
+    }
+
+    /// Whether the session ended, so nothing more may reach the desktop.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Sends `input` unless the session ended.
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        if self.cancelled() {
+            return Err(super::ENDED.into());
+        }
+        self.desktop.input(input)
+    }
+
+    /// Presses `modifiers`, sends `inputs` a step apart, then releases the
+    /// modifiers, also when an input fails or the session ends midway.
+    fn with_modifiers(&mut self, modifiers: &[Modifier], inputs: &[Input]) -> Result<(), String> {
+        let mut held = Vec::new();
+        let mut result = Ok(());
+        for &modifier in modifiers {
+            result = self.input(&Input::Modifier {
+                modifier,
+                down: true,
+            });
+            if result.is_err() {
+                break;
+            }
+            held.push(modifier);
+        }
+        if result.is_ok() {
+            for input in inputs {
+                result = self.input(input);
+                if result.is_err() {
+                    break;
+                }
+                std::thread::sleep(STEP / 2);
+            }
+        }
+        // Releasing is safe after the end: it only lets go of keys pressed.
+        for modifier in held.into_iter().rev() {
+            self.desktop
+                .input(&Input::Modifier {
+                    modifier,
+                    down: false,
+                })
+                .ok();
+        }
+        result
     }
 
     fn display(&self, index: Option<usize>) -> Result<Display, String> {
@@ -57,17 +118,23 @@ impl WorkerState {
         })
     }
 
-    fn shot(&self, display: Option<usize>) -> Result<(usize, ShotMap), String> {
+    fn shot(&self, display: Option<usize>) -> Result<ShotMap, String> {
         let display = self.display(display)?;
-        self.shots
-            .get(&display.index)
-            .map(|map| (display.index, *map))
-            .ok_or_else(|| {
-                format!(
-                    "Take a screenshot of display {} first: coordinates are its pixels.",
-                    display.index
-                )
-            })
+        self.shots.get(&display.index).copied().ok_or_else(|| {
+            format!(
+                "Take a screenshot of display {} first: coordinates are its pixels.",
+                display.index
+            )
+        })
+    }
+
+    /// The windows on screen, once per action, where Girard checks them.
+    fn windows(&mut self, grant: &Grant) -> Result<Vec<WindowInfo>, String> {
+        if grant.enforce {
+            Ok(self.desktop.windows()?.unwrap_or_default())
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     pub fn screenshot(&mut self, display: Option<usize>, grant: &Grant) -> Result<Value, String> {
@@ -90,7 +157,7 @@ impl WorkerState {
             height,
         };
         if grant.enforce {
-            let windows = self.desktop.windows()?.unwrap_or_default();
+            let windows = self.windows(grant)?;
             policy::mask(&mut image, &map, &windows, &grant.apps, grant.own_pid);
         }
         let mut png = Vec::new();
@@ -117,32 +184,44 @@ impl WorkerState {
         ]))
     }
 
-    /// Where screenshot pixel `(x, y)` of `display` is, if the agent may act there.
+    /// Where screenshot pixel `(x, y)` of `display` is, if the agent may
+    /// act there among `windows`.
     fn target(
-        &mut self,
+        &self,
         x: f64,
         y: f64,
         display: Option<usize>,
+        windows: &[WindowInfo],
         grant: &Grant,
     ) -> Result<(f64, f64), String> {
-        let (_, map) = self.shot(display)?;
-        let (dx, dy) = map.to_desktop(x, y)?;
+        let (dx, dy) = self.shot(display)?.to_desktop(x, y)?;
         if grant.enforce {
-            let windows = self.desktop.windows()?.unwrap_or_default();
-            policy::check_point(&windows, &grant.apps, grant.own_pid, dx, dy)?;
+            policy::check_point(windows, &grant.apps, grant.own_pid, dx, dy)?;
         }
         Ok((dx, dy))
     }
 
     fn check_focus(&mut self, grant: &Grant) -> Result<(), String> {
         if grant.enforce {
-            let windows = self.desktop.windows()?.unwrap_or_default();
+            let windows = self.windows(grant)?;
             policy::check_focus(&windows, &grant.apps, grant.own_pid)?;
         }
         Ok(())
     }
 
     pub fn act(&mut self, call: &ComputerCall, grant: &Grant) -> Result<Value, String> {
+        let pointer = matches!(
+            call,
+            ComputerCall::Click { .. }
+                | ComputerCall::MoveMouse { .. }
+                | ComputerCall::Drag { .. }
+                | ComputerCall::Scroll { .. }
+        );
+        let windows = if pointer {
+            self.windows(grant)?
+        } else {
+            Vec::new()
+        };
         let done = match call {
             ComputerCall::Screenshot { display } => return self.screenshot(*display, grant),
             ComputerCall::Click {
@@ -153,8 +232,8 @@ impl WorkerState {
                 modifiers,
                 display,
             } => {
-                let (dx, dy) = self.target(*x, *y, *display, grant)?;
-                self.desktop.input(&Input::Move { x: dx, y: dy })?;
+                let (dx, dy) = self.target(*x, *y, *display, &windows, grant)?;
+                self.input(&Input::Move { x: dx, y: dy })?;
                 std::thread::sleep(STEP);
                 let mut inputs = Vec::new();
                 for _ in 0..*clicks {
@@ -167,12 +246,12 @@ impl WorkerState {
                         down: false,
                     });
                 }
-                with_modifiers(self.desktop.as_mut(), modifiers, &inputs)?;
+                self.with_modifiers(modifiers, &inputs)?;
                 format!("Clicked at ({x}, {y}).")
             }
             ComputerCall::MoveMouse { x, y, display } => {
-                let (dx, dy) = self.target(*x, *y, *display, grant)?;
-                self.desktop.input(&Input::Move { x: dx, y: dy })?;
+                let (dx, dy) = self.target(*x, *y, *display, &windows, grant)?;
+                self.input(&Input::Move { x: dx, y: dy })?;
                 format!("Moved the pointer to ({x}, {y}).")
             }
             ComputerCall::Drag {
@@ -181,14 +260,14 @@ impl WorkerState {
                 button,
                 display,
             } => {
-                let start = self.target(from.0, from.1, *display, grant)?;
-                let end = self.target(to.0, to.1, *display, grant)?;
-                self.desktop.input(&Input::Move {
+                let start = self.target(from.0, from.1, *display, &windows, grant)?;
+                let end = self.target(to.0, to.1, *display, &windows, grant)?;
+                self.input(&Input::Move {
                     x: start.0,
                     y: start.1,
                 })?;
                 std::thread::sleep(STEP);
-                self.desktop.input(&Input::Button {
+                self.input(&Input::Button {
                     button: *button,
                     down: true,
                 })?;
@@ -197,7 +276,7 @@ impl WorkerState {
                 for i in 1..=steps {
                     let t = f64::from(i) / f64::from(steps);
                     std::thread::sleep(STEP / 2);
-                    result = self.desktop.input(&Input::Move {
+                    result = self.input(&Input::Move {
                         x: start.0 + (end.0 - start.0) * t,
                         y: start.1 + (end.1 - start.1) * t,
                     });
@@ -206,10 +285,13 @@ impl WorkerState {
                     }
                 }
                 std::thread::sleep(STEP);
-                self.desktop.input(&Input::Button {
-                    button: *button,
-                    down: false,
-                })?;
+                // Let go of the button even when the session ended midway.
+                self.desktop
+                    .input(&Input::Button {
+                        button: *button,
+                        down: false,
+                    })
+                    .ok();
                 result?;
                 format!(
                     "Dragged from ({}, {}) to ({}, {}).",
@@ -223,21 +305,23 @@ impl WorkerState {
                 dy,
                 display,
             } => {
-                let (px, py) = self.target(*x, *y, *display, grant)?;
-                self.desktop.input(&Input::Move { x: px, y: py })?;
+                let (px, py) = self.target(*x, *y, *display, &windows, grant)?;
+                self.input(&Input::Move { x: px, y: py })?;
                 std::thread::sleep(STEP);
-                self.desktop.input(&Input::Scroll { dx: *dx, dy: *dy })?;
+                self.input(&Input::Scroll { dx: *dx, dy: *dy })?;
                 format!("Scrolled at ({x}, {y}).")
             }
             ComputerCall::TypeText { text } => {
                 self.check_focus(grant)?;
-                self.desktop.input(&Input::Text(text.clone()))?;
-                format!("Typed {} characters.", text.chars().count())
+                let chars: Vec<char> = text.chars().collect();
+                for chunk in chars.chunks(TEXT_CHUNK) {
+                    self.input(&Input::Text(chunk.iter().collect()))?;
+                }
+                format!("Typed {} characters.", chars.len())
             }
             ComputerCall::PressKeys { combo } => {
                 self.check_focus(grant)?;
-                with_modifiers(
-                    self.desktop.as_mut(),
+                self.with_modifiers(
                     &combo.modifiers,
                     &[
                         Input::Key {
@@ -347,7 +431,7 @@ mod tests {
             ..Default::default()
         };
         let inputs = desktop.inputs.clone();
-        let mut state = WorkerState::new(Box::new(desktop)).unwrap();
+        let mut state = WorkerState::new(Box::new(desktop), Arc::default()).unwrap();
         let grant = grant(&["Kate"], true);
         let click_at = |x: f64| ComputerCall::Click {
             x,
@@ -399,7 +483,7 @@ mod tests {
             windows: Some(vec![kate()]),
             ..Default::default()
         };
-        let mut state = WorkerState::new(Box::new(desktop)).unwrap();
+        let mut state = WorkerState::new(Box::new(desktop), Arc::default()).unwrap();
         let keys = ComputerCall::PressKeys {
             combo: Combo {
                 modifiers: vec![Modifier::Ctrl],

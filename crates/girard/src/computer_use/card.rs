@@ -11,7 +11,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::policy::Warning;
+use super::{indicator::exempt, policy::Warning};
 use crate::{
     chat::{card, decided},
     design,
@@ -36,13 +36,14 @@ pub struct AccessView {
     /// The desktop can't keep the agent to these apps (Wayland).
     #[serde(default)]
     pub whole_desktop: bool,
-    /// Adds the apps to a running session.
-    #[serde(default)]
-    pub adding: bool,
+    /// The apps a running session has already, which it keeps; the card
+    /// asks to add `apps` to them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
 }
 
 impl AccessView {
-    pub fn new(apps: &[String], reason: String, whole_desktop: bool, adding: bool) -> Self {
+    pub fn new(apps: &[String], reason: String, whole_desktop: bool, kept: Vec<String>) -> Self {
         Self {
             apps: apps
                 .iter()
@@ -53,7 +54,7 @@ impl AccessView {
                 .collect(),
             reason,
             whole_desktop,
-            adding,
+            kept,
         }
     }
 
@@ -67,7 +68,7 @@ impl AccessView {
 
     fn title(&self) -> String {
         let names = self.names().join(", ");
-        if self.adding {
+        if !self.kept.is_empty() {
             format!("Also use {names}?")
         } else {
             format!("Use your computer: {names}?")
@@ -138,9 +139,12 @@ pub fn render(
                 )
             })
     });
+    let kept = (!view.kept.is_empty())
+        .then(|| muted(format!("Keeps access to {}.", view.kept.join(", "))));
     let mut body = card(&theme, pending, cx)
         .child(header)
         .child(v_flex().gap_1().children(apps))
+        .children(kept)
         .child(div().text_sm().child(view.reason.clone()));
     if view.whole_desktop {
         body = body.child(
@@ -185,18 +189,22 @@ stop it at any time."
             .gap_2()
             .flex_wrap()
             .child(
-                design::button(("computer-allow", ix))
-                    .label("Allow for this task")
-                    .small()
-                    .primary()
-                    .on_click(allow),
+                exempt(div()).child(
+                    design::button(("computer-allow", ix))
+                        .label("Allow for this task")
+                        .small()
+                        .primary()
+                        .on_click(allow),
+                ),
             )
             .child(
-                design::button(("computer-deny", ix))
-                    .label("Deny")
-                    .small()
-                    .ghost()
-                    .on_click(deny),
+                exempt(div()).child(
+                    design::button(("computer-deny", ix))
+                        .label("Deny")
+                        .small()
+                        .ghost()
+                        .on_click(deny),
+                ),
             ),
     )
     .into_any_element()
@@ -212,12 +220,19 @@ mod tests {
             &["Kate".into(), "Konsole".into()],
             "Type a note.".into(),
             true,
-            false,
+            Vec::new(),
         );
         assert_eq!(view.apps[1].warning.as_deref(), Some("shell"));
         assert_eq!(view.apps[0].warning, None);
         let value = view.to_value();
         assert_eq!(serde_json::from_value::<AccessView>(value).unwrap(), view);
         assert_eq!(view.title(), "Use your computer: Kate, Konsole?");
+        let adding = AccessView::new(
+            &["Firefox".into()],
+            "Look it up.".into(),
+            false,
+            vec!["Kate".into()],
+        );
+        assert_eq!(adding.title(), "Also use Firefox?");
     }
 }

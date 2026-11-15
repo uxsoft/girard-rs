@@ -15,6 +15,7 @@ use crate::{
 /// A computer use request waiting for the user's answer.
 pub(super) struct PendingComputer {
     session: WeakEntity<Session>,
+    /// Every app the session gets on Allow: those it has, and the new ones.
     apps: Vec<String>,
     reply: oneshot::Sender<Result<Value, String>>,
 }
@@ -99,7 +100,10 @@ open for the user to grant it; they need to restart Girard after. Tell the user.
 once it's done."
             )));
         }
-        let (adding, apps) = match hub.read(cx).active() {
+        // The apps it has keep their approval: the card asks only about the
+        // new ones, and allowing grants all of them, also when the session
+        // ended while the card waited.
+        let (kept, new) = match hub.read(cx).active() {
             Some(active) if active.session_id == session_id => {
                 let new: Vec<String> = apps
                     .into_iter()
@@ -112,11 +116,12 @@ once it's done."
                         &active.displays,
                     )));
                 }
-                (true, new)
+                (active.grant.names.clone(), new)
             }
-            _ => (false, apps),
+            _ => (Vec::new(), apps),
         };
-        let view = AccessView::new(&apps, reason, !kind.enforceable(), adding);
+        let view = AccessView::new(&new, reason, !kind.enforceable(), kept.clone());
+        let apps: Vec<String> = kept.into_iter().chain(new).collect();
         let request_id = format!("computer-{}", uuid::Uuid::new_v4().simple());
         let (reply, answer) = oneshot::channel();
         let (gone, abandoned) = oneshot::channel::<()>();

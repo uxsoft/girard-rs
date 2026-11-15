@@ -213,22 +213,40 @@ fn computer_use_asks_runs_and_stops_on_input_to_girard() {
     let shot = f.wait(shot).unwrap();
     assert_eq!(shot["$mcp_content"][0]["type"], "image");
 
-    // A click anywhere in Girard, here on the strip's Stop, ends it first.
+    // A click anywhere in Girard ends it first and does nothing else: the
+    // project crumb doesn't open the board.
     f.settle();
     let handle = f.handle;
-    f.cx.update_window(handle, |_, window, cx| {
-        window.click("computer-use-strip-stop", cx)
-    })
-    .unwrap();
+    f.cx.update_window(handle, |_, window, cx| window.click("session-project", cx))
+        .unwrap();
     f.settle();
     assert!(!f.active());
     assert_eq!(f.last_notice(), "Computer use ended: you used Girard.");
+    let workspace = f.workspace.clone();
+    assert_eq!(
+        f.cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+        None
+    );
     let after = f.call(ComputerCall::Screenshot { display: None });
     assert!(
         f.wait(after)
             .unwrap_err()
             .contains("Computer use ended (the user stopped it)")
     );
+
+    // The strip's Stop says you stopped it.
+    let answer = f.request(&["Kate"]);
+    let ix = f.last().1;
+    f.decide(ix, true);
+    f.wait(answer).unwrap();
+    f.settle();
+    f.cx.update_window(handle, |_, window, cx| {
+        window.click("computer-use-strip-stop", cx)
+    })
+    .unwrap();
+    f.settle();
+    assert!(!f.active());
+    assert_eq!(f.last_notice(), "Computer use ended: you stopped it.");
 
     // The end of the agent's turn ends it too.
     let answer = f.request(&["Kate"]);
@@ -249,6 +267,76 @@ fn computer_use_asks_runs_and_stops_on_input_to_girard() {
     let stop = f.call(ComputerCall::Stop);
     assert_eq!(f.wait(stop).unwrap()["stopped"], true);
     assert!(!f.active());
+    f.cx.update(|cx| {
+        let hub = computer_use::hub(cx);
+        hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));
+    });
+}
+
+/// Where Girard keeps the agent to its apps, asking for more shows a card
+/// you can click while the session runs, and allowing keeps the apps it had,
+/// also when the session ended while the card waited.
+#[::core::prelude::v1::test]
+fn asking_for_more_apps_keeps_the_ones_it_has() {
+    let (_temp, _data, project) = data();
+    let _offline = super::OfflineWorkspaces::new();
+    let cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    let mut f = open(cx, &project, ThemeMode::Light);
+    f.cx.update(|cx| {
+        computer_use::hub(cx).update(cx, |hub, _| hub.set_kind(computer_use::desktop::Kind::X11))
+    });
+    f.settle();
+    let names = |f: &mut Fixture| {
+        f.cx.update(|cx| {
+            computer_use::hub(cx)
+                .read(cx)
+                .active()
+                .map(|a| a.grant.names.clone())
+        })
+    };
+
+    let answer = f.request(&["Kate"]);
+    let ix = f.last().1;
+    f.decide(ix, true);
+    assert_eq!(f.wait(answer).unwrap()["scope"], "apps");
+
+    // The card asks about Firefox, and says Kate stays; clicking its Allow
+    // goes through the guard without ending the session.
+    let answer = f.request(&["Kate", "Firefox"]);
+    let (_, ix, item) = f.last();
+    let Some(ChatItem::ComputerAccess { request, .. }) = item else {
+        panic!("expected a computer use card");
+    };
+    assert_eq!(request["apps"].as_array().unwrap().len(), 1);
+    assert_eq!(request["kept"], serde_json::json!(["Kate"]));
+    f.settle();
+    let handle = f.handle;
+    f.cx.update_window(handle, |_, window, cx| {
+        window.click(("computer-allow", ix), cx)
+    })
+    .unwrap();
+    let granted = f.wait(answer).unwrap();
+    assert_eq!(granted["apps"], serde_json::json!(["Kate", "Firefox"]));
+    assert!(f.active());
+    assert_eq!(names(&mut f), Some(vec!["Kate".into(), "Firefox".into()]));
+
+    // The session ends while a card waits: allowing starts a new one with
+    // every app.
+    let answer = f.request(&["Dolphin"]);
+    let ix = f.last().1;
+    let session = f.session.clone();
+    f.cx.update(|cx| session.update(cx, |_, cx| cx.emit(SessionEvent::TurnFinished)));
+    f.settle();
+    assert!(!f.active());
+    f.decide(ix, true);
+    f.wait(answer).unwrap();
+    assert_eq!(
+        names(&mut f),
+        Some(vec!["Kate".into(), "Firefox".into(), "Dolphin".into()])
+    );
     f.cx.update(|cx| {
         let hub = computer_use::hub(cx);
         hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));

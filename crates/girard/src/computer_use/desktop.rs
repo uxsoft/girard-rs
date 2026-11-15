@@ -42,6 +42,45 @@ pub struct Display {
     pub primary: bool,
 }
 
+/// Something carrying a display, such as a backend's monitor handle.
+pub trait HasDisplay {
+    fn display(&self) -> &Display;
+    fn display_mut(&mut self) -> &mut Display;
+}
+
+impl HasDisplay for Display {
+    fn display(&self) -> &Display {
+        self
+    }
+    fn display_mut(&mut self) -> &mut Display {
+        self
+    }
+}
+
+impl<T> HasDisplay for (Display, T) {
+    fn display(&self) -> &Display {
+        &self.0
+    }
+    fn display_mut(&mut self) -> &mut Display {
+        &mut self.0
+    }
+}
+
+/// Orders displays as agents number them on every platform: the primary
+/// first, then left to right and top to bottom; and numbers them so.
+pub fn order_displays<T: HasDisplay>(items: &mut [T]) {
+    items.sort_by(|a, b| {
+        let (a, b) = (a.display(), b.display());
+        b.primary
+            .cmp(&a.primary)
+            .then(a.rect.x.total_cmp(&b.rect.x))
+            .then(a.rect.y.total_cmp(&b.rect.y))
+    });
+    for (index, item) in items.iter_mut().enumerate() {
+        item.display_mut().index = index;
+    }
+}
+
 /// A top-level window of some app.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowInfo {
@@ -202,43 +241,50 @@ pub enum Preflight {
 /// The pause between the events of one action, so apps see them apart.
 pub const STEP: Duration = Duration::from_millis(40);
 
-/// Presses `modifiers`, runs `inputs`, then releases the modifiers, also
-/// when an input fails.
-pub fn with_modifiers(
-    desktop: &mut dyn Desktop,
-    modifiers: &[Modifier],
-    inputs: &[Input],
-) -> Result<(), String> {
-    let mut held = Vec::new();
-    let mut result = Ok(());
-    for &modifier in modifiers {
-        result = desktop.input(&Input::Modifier {
-            modifier,
-            down: true,
-        });
-        if result.is_err() {
-            break;
-        }
-        held.push(modifier);
-    }
-    if result.is_ok() {
-        for input in inputs {
-            result = desktop.input(input);
-            if result.is_err() {
-                break;
-            }
-            if !matches!(input, Input::Text(_)) {
-                std::thread::sleep(STEP / 2);
-            }
+#[cfg(test)]
+mod tests {
+    use super::{Display, Rect, order_displays};
+
+    fn display(x: f64, y: f64, primary: bool) -> Display {
+        Display {
+            index: 99,
+            rect: Rect {
+                x,
+                y,
+                width: 100.0,
+                height: 100.0,
+            },
+            primary,
         }
     }
-    for modifier in held.into_iter().rev() {
-        desktop
-            .input(&Input::Modifier {
-                modifier,
-                down: false,
-            })
-            .ok();
+
+    #[test]
+    fn orders_displays_primary_first_then_left_to_right() {
+        let mut displays = vec![
+            display(200.0, 0.0, false),
+            display(-100.0, 0.0, false),
+            display(100.0, 0.0, true),
+            display(-100.0, -100.0, false),
+        ];
+        order_displays(&mut displays);
+        let order: Vec<(f64, f64, usize)> = displays
+            .iter()
+            .map(|d| (d.rect.x, d.rect.y, d.index))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (100.0, 0.0, 0),
+                (-100.0, -100.0, 1),
+                (-100.0, 0.0, 2),
+                (200.0, 0.0, 3)
+            ]
+        );
+        let mut tagged = vec![
+            (display(50.0, 0.0, false), "b"),
+            (display(0.0, 0.0, false), "a"),
+        ];
+        order_displays(&mut tagged);
+        assert_eq!((tagged[0].1, tagged[0].0.index), ("a", 0));
     }
-    result
 }

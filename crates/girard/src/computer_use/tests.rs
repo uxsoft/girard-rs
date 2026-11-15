@@ -163,3 +163,82 @@ fn a_refused_desktop_releases_the_lock(cx: &mut TestAppContext) {
     assert!(hub.read_with(cx, |hub, _| hub.held_by_other("b").is_none()));
     assert!(events.lock().unwrap().is_empty());
 }
+
+#[test]
+fn ending_fails_queued_jobs_and_stops_typing() {
+    use super::{ENDED, Worker};
+    use std::sync::atomic::Ordering;
+
+    let desktop = FakeDesktop::default();
+    let inputs = desktop.inputs.clone();
+    let (worker, _) = futures::executor::block_on(Worker::start(move || {
+        Ok(Box::new(desktop) as Box<dyn Desktop>)
+    }))
+    .unwrap();
+    let grant = super::actions::Grant {
+        apps: Default::default(),
+        enforce: false,
+        own_pid: 0,
+        names: Vec::new(),
+    };
+    // A job runs while two more wait behind it.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (started_tx, started) = std::sync::mpsc::channel::<()>();
+    let running = worker.run(move |_| {
+        started_tx.send(()).ok();
+        released.recv().ok();
+        Ok(())
+    });
+    let type_grant = grant.clone();
+    let queued = worker.run(move |state| {
+        state.act(
+            &ComputerCall::TypeText {
+                text: "a".repeat(100),
+            },
+            &type_grant,
+        )
+    });
+    started.recv().unwrap();
+    let cancelled = worker.cancelled.clone();
+    drop(worker);
+    assert!(cancelled.load(Ordering::SeqCst));
+    release.send(()).unwrap();
+    assert!(futures::executor::block_on(running).is_ok());
+    assert_eq!(futures::executor::block_on(queued).unwrap_err(), ENDED);
+    assert!(
+        inputs.lock().unwrap().is_empty(),
+        "nothing reached the desktop"
+    );
+}
+
+#[test]
+fn a_cancelled_session_stops_between_chunks_of_text() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let desktop = FakeDesktop::default();
+    let inputs = desktop.inputs.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut state = super::actions::WorkerState::new(Box::new(desktop), cancelled.clone()).unwrap();
+    let grant = super::actions::Grant {
+        apps: Default::default(),
+        enforce: false,
+        own_pid: 0,
+        names: Vec::new(),
+    };
+    state
+        .act(
+            &ComputerCall::TypeText {
+                text: "a".repeat(40),
+            },
+            &grant,
+        )
+        .unwrap();
+    assert_eq!(inputs.lock().unwrap().len(), 3, "typed in chunks of 16");
+    cancelled.store(true, Ordering::SeqCst);
+    assert!(
+        state
+            .act(&ComputerCall::TypeText { text: "b".into() }, &grant)
+            .is_err()
+    );
+    assert_eq!(inputs.lock().unwrap().len(), 3);
+}

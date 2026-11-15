@@ -100,8 +100,10 @@ impl WaylandDesktop {
             let saved = Saved {
                 restore_token: token,
             };
-            if let Ok(bytes) = serde_json::to_vec(&saved) {
-                std::fs::write(&token_path, bytes).ok();
+            if let Ok(bytes) = serde_json::to_vec(&saved)
+                && let Err(e) = write_private(&token_path, &bytes)
+            {
+                tracing::warn!("saving the remote control restore token: {e}");
             }
         }
         let streams = displays_of(&streams);
@@ -121,6 +123,22 @@ impl WaylandDesktop {
             .find(|(d, _)| d.rect.contains(x, y))
             .unwrap_or(&self.streams[0])
     }
+}
+
+/// Writes `bytes` to `path` readable by the user alone: the restore token
+/// skips the desktop's remote control dialog.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    // `mode` applies only to a new file.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(bytes)
 }
 
 /// The displays of the streams the portal started, primary (first) first.
@@ -381,6 +399,19 @@ mod tests {
         assert_eq!(displays[1].0.rect.x, 1920.0);
         assert_eq!(displays[1].1, 43);
         assert!(displays[0].0.primary);
+    }
+
+    #[test]
+    fn the_restore_token_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(TOKEN_FILE);
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
     }
 
     #[test]

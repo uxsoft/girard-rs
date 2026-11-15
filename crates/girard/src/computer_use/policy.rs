@@ -149,7 +149,6 @@ const SHELL_UI_APPS: &[&str] = &[
     "gnomeshell",
     "xfce4panel",
     "xfdesktop",
-    "explorer",
     "progman",
     "shellexperiencehost",
     "startmenuexperiencehost",
@@ -171,6 +170,19 @@ pub fn warning(app: &str) -> Option<Warning> {
 /// Whether `app` draws the desktop, a dock, a panel or the menu bar.
 pub fn is_shell_app(app: &str) -> bool {
     SHELL_UI_APPS.contains(&normalize(app).as_str())
+}
+
+/// Whether a window titled `title` of `app` is part of the desktop shell.
+/// Windows Explorer is both the shell and the file manager: its taskbar is
+/// untitled and its desktop is "Program Manager", while its folder windows
+/// carry the folder's name.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn is_shell_window(app: &str, title: &str) -> bool {
+    let explorer = matches!(
+        normalize(app).as_str(),
+        "explorer" | "windowsexplorer" | "fileexplorer"
+    );
+    is_shell_app(app) || (explorer && (title.trim().is_empty() || title == "Program Manager"))
 }
 
 /// Whether the approved apps include one that owns the desktop and docks:
@@ -295,8 +307,8 @@ pub struct ShotMap {
 impl ShotMap {
     /// The input-space point at screenshot pixel `(x, y)`.
     pub fn to_desktop(self, x: f64, y: f64) -> Result<(f64, f64), String> {
-        if !(0.0..=f64::from(self.width)).contains(&x)
-            || !(0.0..=f64::from(self.height)).contains(&y)
+        // Half-open: the screenshot's width is already the next display.
+        if !(0.0..f64::from(self.width)).contains(&x) || !(0.0..f64::from(self.height)).contains(&y)
         {
             return Err(format!(
                 "({x}, {y}) is outside the {}x{} screenshot.",
@@ -411,6 +423,12 @@ mod tests {
         assert_eq!(warning("System Settings"), Some(Warning::Settings));
         assert_eq!(warning("Kate"), None);
         assert_eq!(Warning::from_id("files"), Some(Warning::Files));
+        // Explorer's folder windows are the file manager, not the shell.
+        assert!(!is_shell_app("explorer.exe"));
+        assert!(!is_shell_window("explorer.exe", "Downloads"));
+        assert!(is_shell_window("explorer.exe", ""));
+        assert!(is_shell_window("Explorer", "Program Manager"));
+        assert!(is_shell_window("Dock", "Dock"));
     }
 
     #[test]
@@ -485,6 +503,10 @@ mod tests {
         assert_eq!(map.to_desktop(640.0, 360.0), Ok((3200.0, 720.0)));
         assert_eq!(map.to_desktop(0.0, 0.0), Ok((1920.0, 0.0)));
         assert!(map.to_desktop(1300.0, 10.0).is_err());
+        // The edge is the next display's first pixel.
+        assert!(map.to_desktop(1280.0, 10.0).is_err());
+        assert!(map.to_desktop(10.0, 720.0).is_err());
+        assert!(map.to_desktop(1279.5, 719.5).is_ok());
         assert!(map.to_desktop(-1.0, 10.0).is_err());
     }
 

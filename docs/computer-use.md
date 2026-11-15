@@ -49,8 +49,19 @@ prompts.
     off.
   - A notice in the chat when it starts and ends, with the reason.
 - **Your input wins.** Any click or key in Girard's main window or the pill
-  ends the session before doing anything else. That also stops an agent
-  clicking Girard's own buttons, such as its approval cards.
+  ends the session, and the click or key does nothing else. That also stops
+  an agent clicking Girard's own buttons, such as its approval cards. The
+  Stop buttons and the access card's **Allow**/**Deny** are the exceptions:
+  Stop ends the session as stopped by you, and the card can add apps to a
+  running session (where Girard keeps the agent to its apps, its own windows
+  are out of the agent's reach). A key ends the session as it is pressed; a
+  click when the button is released, which is when clicks act.
+- **Stopping is immediate.** Ending a session cancels what the agent has
+  queued: actions not started fail, and one under way stops between its
+  steps (typing goes 16 characters at a time).
+- **More apps keep the old ones.** Asking for more apps during a session
+  shows *Also use …?*, noting the apps it keeps; allowing grants them all,
+  also if the session ended while the card waited.
 - **Kept to the approved apps** where Girard can see windows (macOS, Windows,
   X11):
   - Screenshots black out other apps' windows and Girard's own.
@@ -58,6 +69,10 @@ prompts.
   - Typing and keys need an approved app in focus.
   - The desktop, dock and taskbar need the file manager (Finder, Explorer,
     Dolphin and so on). The macOS menu bar follows the frontmost app.
+    Explorer's folder windows are the file manager; its untitled taskbar and
+    its "Program Manager" desktop are the shell.
+  - On X11, menus, popups and tooltips count as windows of their app, so an
+    approved app's menu works where it overhangs another app.
 
 ## Platforms
 
@@ -77,8 +92,9 @@ prompts.
     gives the agent the whole screen.
   - Starting a session opens a RemoteDesktop portal session, which shows
     the desktop's own dialog the first time. Girard keeps its restore token in
-    `computer_use_portal.json` in the data directory, so later sessions don't
-    ask again until you revoke it in the desktop's settings.
+    `computer_use_portal.json` in the data directory, readable by you alone,
+    so later sessions don't ask again until you revoke it in the desktop's
+    settings.
   - The pointer moves relative to the screen-cast stream of each monitor,
     and keys go as X keysyms, so typed text doesn't depend on the keyboard
     layout.

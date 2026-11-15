@@ -42,16 +42,7 @@ fn monitors() -> Result<Vec<(Display, xcap::Monitor)>, String> {
             ))
         })
         .collect();
-    // The primary display first, then left to right.
-    monitors.sort_by(|(a, _), (b, _)| {
-        b.primary
-            .cmp(&a.primary)
-            .then(a.rect.x.total_cmp(&b.rect.x))
-            .then(a.rect.y.total_cmp(&b.rect.y))
-    });
-    for (index, (display, _)) in monitors.iter_mut().enumerate() {
-        display.index = index;
-    }
+    super::order_displays(&mut monitors);
     Ok(monitors)
 }
 
@@ -72,8 +63,9 @@ pub fn windows_now() -> Result<Vec<WindowInfo>, String> {
                 return None;
             }
             let app = w.app_name().unwrap_or_default();
+            let title = w.title().unwrap_or_default();
             Some(WindowInfo {
-                shell: crate::computer_use::policy::is_shell_app(&app),
+                shell: crate::computer_use::policy::is_shell_window(&app, &title),
                 app,
                 pid: w.pid().unwrap_or(0),
                 rect,
