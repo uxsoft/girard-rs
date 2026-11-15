@@ -114,6 +114,10 @@ pub enum SessionEvent {
     McpSignIn {
         server: String,
     },
+    /// The user asked to sign in to provider `provider` again from a notice.
+    ProviderSignIn {
+        provider: String,
+    },
     /// The user trusted MCP server `server` (its id) from a permission card.
     TrustMcpServer {
         server: String,
@@ -271,6 +275,10 @@ pub struct Session {
     /// The turn's message to send again, before the queue, and whether it
     /// was an implementation request: its turn never reached the harness.
     resend: Option<(QueuedMessage, bool)>,
+    /// The message of a turn that failed for the harness's sign-in, and
+    /// where it is: sent again once the user signs in (see
+    /// [`Session::provider_signed_in`]).
+    auth_retry: Option<(usize, QueuedMessage, bool)>,
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
@@ -452,6 +460,7 @@ impl Session {
             process_effort: (None, None),
             effort_refused: None,
             resend: None,
+            auth_retry: None,
             restart_after_turn: false,
             busy: false,
             background_tasks: Vec::new(),
@@ -958,6 +967,12 @@ impl Session {
     /// The notice's Sign in button: the workspace signs in.
     pub fn request_mcp_sign_in(&mut self, server: String, cx: &mut Context<Self>) {
         cx.emit(SessionEvent::McpSignIn { server });
+    }
+
+    /// The notice's Sign in button for the harness's own sign-in: the
+    /// workspace signs in.
+    pub fn request_provider_sign_in(&mut self, provider: String, cx: &mut Context<Self>) {
+        cx.emit(SessionEvent::ProviderSignIn { provider });
     }
 
     fn push(&mut self, item: ChatItem) -> usize {

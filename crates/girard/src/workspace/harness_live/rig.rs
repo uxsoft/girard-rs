@@ -35,14 +35,8 @@ pub(super) fn var_name(harness: HarnessKind) -> &'static str {
 /// the one it reaches with its own sign-in. Another provider goes through
 /// Girard's gateway, e.g. Codex on `copilot` for Copilot's Claude models.
 pub(super) fn provider(harness: HarnessKind) -> String {
-    std::env::var(format!("GIRARD_LIVE_{}_PROVIDER", var_name(harness))).unwrap_or_else(|_| {
-        match harness {
-            HarnessKind::ClaudeCode => providers::CLAUDE_ID,
-            HarnessKind::Codex => providers::CHATGPT_ID,
-            HarnessKind::CopilotCli => providers::COPILOT_ID,
-        }
-        .into()
-    })
+    std::env::var(format!("GIRARD_LIVE_{}_PROVIDER", var_name(harness)))
+        .unwrap_or_else(|_| crate::harnesses::own_provider(harness).into())
 }
 
 /// A provider the harness reaches through Girard's gateway:

@@ -647,7 +647,7 @@ in again; the session restarts to load it."
             self.capture_plan();
             self.capture_merge_ready();
         }
-        self.turn_start = None;
+        let turn_start = self.turn_start.take();
         self.cli_notices.clear();
         self.retry_notice = None;
         let timing = self.finish_turn_clock();
@@ -704,7 +704,7 @@ in again; the session restarts to load it."
                 timing,
             });
         }
-        self.recover(&info, error_notice);
+        self.recover(&info, error_notice, turn_start);
         if !self.queue.is_empty() && self.queue_ready {
             cx.emit(SessionEvent::SendQueued);
         }
@@ -724,29 +724,11 @@ in again; the session restarts to load it."
         let chosen = self.record.setup.effort.take().is_some();
         self.record.no_effort = Some(self.effort_key());
         // Taken out of the transcript: sending it again shows it again.
-        let message = turn_start
-            .filter(|&ix| {
-                matches!(
-                    self.record.items.get(ix),
-                    Some(ChatItem::User { .. } | ChatItem::ImplementationRequest { .. })
-                )
-            })
-            .map(|ix| match self.record.items.remove(ix) {
-                ChatItem::User {
-                    text,
-                    presentation,
-                    attachments,
-                } => (
-                    QueuedMessage {
-                        text,
-                        presentation,
-                        attachments,
-                    },
-                    false,
-                ),
-                ChatItem::ImplementationRequest { text } => (text.into(), true),
-                _ => unreachable!("filtered above"),
-            });
+        let message = turn_start.and_then(|ix| {
+            let message = self.turn_message(ix)?;
+            self.record.items.remove(ix);
+            Some(message)
+        });
         let model = self
             .record
             .setup
@@ -774,6 +756,27 @@ in again; the session restarts to load it."
             self.resend = Some(message);
             self.queue_ready = true;
             cx.emit(SessionEvent::SendQueued);
+        }
+    }
+
+    /// The message that started a turn, item `ix`, and whether it was an
+    /// implementation request; `None` when `ix` is no such message.
+    pub(super) fn turn_message(&self, ix: usize) -> Option<(QueuedMessage, bool)> {
+        match self.record.items.get(ix)? {
+            ChatItem::User {
+                text,
+                presentation,
+                attachments,
+            } => Some((
+                QueuedMessage {
+                    text: text.clone(),
+                    presentation: presentation.clone(),
+                    attachments: attachments.clone(),
+                },
+                false,
+            )),
+            ChatItem::ImplementationRequest { text } => Some((text.clone().into(), true)),
+            _ => None,
         }
     }
 

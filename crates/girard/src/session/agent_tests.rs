@@ -1841,6 +1841,62 @@ fn recovery_session(
     (cx.new(|cx| Session::new(record, cx)), spawn, observed)
 }
 
+const SIGNED_OUT: &str = "Failed to authenticate: OAuth session expired and could not be refreshed";
+
+#[gpui_kit::test]
+fn a_failed_sign_in_offers_to_sign_in_then_sends_again(cx: &mut TestAppContext) {
+    use crate::store::NoticeAction::ProviderSignIn;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, observed) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        s.record.setup.provider = providers::CLAUDE_ID.into();
+        s.send("Fix the bug", &spawn, cx);
+        s.handle_event(failed_with(SIGNED_OUT), cx);
+        assert_eq!(
+            last_notice(s),
+            Some((
+                SIGNED_OUT,
+                Some(ProviderSignIn {
+                    provider: "claude".into()
+                })
+            ))
+        );
+        // Another provider's sign-in changes nothing here.
+        s.provider_signed_in(providers::CHATGPT_ID, cx);
+        assert!(last_notice(s).unwrap().1.is_some());
+        s.provider_signed_in(providers::CLAUDE_ID, cx);
+        assert_eq!(last_notice(s), Some((SIGNED_OUT, None)));
+        assert!(s.process.is_none(), "restarts with the new sign-in");
+        s.send_queued(&spawn, cx);
+        let users = s
+            .record
+            .items
+            .iter()
+            .filter(|i| matches!(i, ChatItem::User { .. }))
+            .count();
+        assert_eq!(users, 1, "sent again, not shown twice");
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        observed.lock().unwrap().messages,
+        ["Fix the bug", "Fix the bug"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_gateway_sessions_sign_in_failure_has_no_button(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        s.record.setup.provider = providers::COPILOT_ID.into();
+        s.send("Fix the bug", &spawn, cx);
+        s.handle_event(failed_with(SIGNED_OUT), cx);
+        assert_eq!(last_notice(s), Some((SIGNED_OUT, None)));
+    });
+}
+
 #[gpui_kit::test]
 fn oversized_conversations_compact_once_then_offer_buttons(cx: &mut TestAppContext) {
     use crate::store::NoticeAction::Oversized;

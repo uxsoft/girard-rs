@@ -6,6 +6,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -132,6 +133,9 @@ pub struct ClaudeProcess {
     /// `None` in a container.
     pid: Option<u32>,
     exited: Arc<AtomicBool>,
+    /// Set once Girard ends the process: what it still says while it ends
+    /// isn't passed on.
+    ending: Arc<AtomicBool>,
     turn: Arc<Mutex<Turn>>,
 }
 
@@ -145,6 +149,11 @@ struct Turn {
     /// message's turn can be told apart; known from its `init`.
     reports_consumed: bool,
 }
+
+/// How long Claude Code gets to end by itself at end of input before it is
+/// asked to with SIGTERM, and then how long before it is killed.
+const END_OF_INPUT_GRACE: Duration = Duration::from_secs(3);
+const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 
 /// The first Claude Code known to list `user_message_uuids` on `result`.
 const REPORTS_CONSUMED_SINCE: (u32, u32, u32) = (2, 1, 291);
@@ -368,6 +377,8 @@ impl ClaudeProcess {
         );
         let pid = if guard.is_none() { child.id() } else { None };
         let exited = Arc::new(AtomicBool::new(false));
+        let ending = Arc::new(AtomicBool::new(false));
+        let reader_ending = ending.clone();
         let mut stdin = child.stdin.take().context("stdin")?;
         let stdout = child.stdout.take().context("stdout")?;
         let stderr = child.stderr.take().context("stderr")?;
@@ -383,7 +394,7 @@ impl ClaudeProcess {
         let reply_tx = tx.downgrade();
         tokio::spawn(for_each_line(stdout, "stdout", move |line| {
             let line = line.as_str();
-            if line.trim().is_empty() {
+            if line.trim().is_empty() || reader_ending.load(Ordering::Relaxed) {
                 return;
             }
             tracing::trace!(bytes = line.len(), "received Claude message");
@@ -477,16 +488,36 @@ impl ClaudeProcess {
                                 tracing::warn!("failed writing to claude stdin: {err}");
                             }
                         }
-                        Some(Outgoing::Kill) | None => {
-                            // Not reaped yet, so the pid is still its own.
-                            if let Some(pid) = pid {
-                                agent_core::process_tree::kill_tree(pid);
-                            }
-                            let _ = child.start_kill();
-                            break child.wait().await;
-                        }
+                        Some(Outgoing::Kill) | None => break None,
                     },
-                    status = child.wait() => break status,
+                    status = child.wait() => break Some(status),
+                }
+            };
+            let status = match status {
+                Some(status) => status,
+                None => {
+                    // End of input ends Claude Code once it is done with
+                    // what it was doing; killed outright, it can lose a
+                    // sign-in it was refreshing.
+                    let tree = pid.map(agent_core::process_tree::descendants);
+                    drop(stdin);
+                    match tokio::time::timeout(END_OF_INPUT_GRACE, child.wait()).await {
+                        Ok(status) => {
+                            // What it started may outlive it.
+                            if let (Some(pid), Some(tree)) = (pid, &tree) {
+                                agent_core::process_tree::kill_leftovers(pid, tree);
+                            }
+                            status
+                        }
+                        Err(_) => {
+                            agent_core::process_tree::terminate_tree(
+                                pid,
+                                &mut child,
+                                TERMINATE_GRACE,
+                            )
+                            .await
+                        }
+                    }
                 }
             };
             task_exited.store(true, Ordering::Relaxed);
@@ -502,6 +533,7 @@ impl ClaudeProcess {
                 }
             };
             tracing::info!("claude exited: code={code:?} signal={signal:?}");
+            crate::diagnostics::record_exit(pid, code, signal);
             let _ = events_tx.unbounded_send(Event::Exited { code, signal });
         });
 
@@ -511,6 +543,7 @@ impl ClaudeProcess {
             context_requests,
             pid,
             exited,
+            ending,
             turn,
         };
         process.control(json!({ "subtype": "initialize", "hooks": null }));
@@ -633,8 +666,11 @@ impl ClaudeProcess {
         ids.insert(self.control(json!({ "subtype": "get_context_usage" })));
     }
 
-    /// Ends the process and everything it started.
+    /// Ends the process and everything it started, in the background:
+    /// closes its input so it ends by itself, and kills it only when it
+    /// won't (see [`END_OF_INPUT_GRACE`]).
     pub fn kill(&self) {
+        self.ending.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Outgoing::Kill);
     }
 

@@ -217,7 +217,9 @@ impl SettingsDialog {
                         .xsmall()
                         .secondary()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.hub.update(cx, |h, cx| h.sign_in(&id, cx))
+                            this.hub.update(cx, |h, cx| {
+                                h.sign_in(&id, cx);
+                            })
                         }))
                 } else {
                     crate::design::compact_button(btn("retry"))

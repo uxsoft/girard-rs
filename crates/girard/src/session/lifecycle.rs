@@ -546,6 +546,14 @@ impl Session {
         self.info(text, cx);
     }
 
+    /// Ends the harness process as Girard quits; returns its pid on this
+    /// computer, for the quit to wait on.
+    pub fn end_for_quit(&mut self) -> Option<u32> {
+        let pid = self.harness_pid();
+        self.restart();
+        pid
+    }
+
     pub(super) fn restart(&mut self) {
         if let Some(p) = self.process.take() {
             self.killing = true;

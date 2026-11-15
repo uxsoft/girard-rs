@@ -52,6 +52,15 @@ pub enum ProviderStatus {
     Error(String),
 }
 
+/// How a sign-in started with [`ProviderHub::sign_in`] goes.
+#[derive(Clone, Debug)]
+pub enum SignInProgress {
+    /// What the user is to do; the hub already opened the page.
+    Prompt(LoginPrompt),
+    /// It ended: signed in, or why not.
+    Done(Result<(), String>),
+}
+
 /// A model offered to the composer: which provider serves it, and the model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelChoice {
@@ -454,10 +463,19 @@ impl ProviderHub {
         self.tasks.insert(id, task);
     }
 
-    /// Signs in to provider `id` interactively.
-    pub fn sign_in(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Signs in to provider `id` interactively; the returned stream says
+    /// how that goes, and ends early if the sign-in is cancelled.
+    pub fn sign_in(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> mpsc::UnboundedReceiver<SignInProgress> {
+        let (progress, progress_rx) = mpsc::unbounded();
         let Some(provider) = self.registry.get(id) else {
-            return;
+            progress
+                .unbounded_send(SignInProgress::Done(Err(format!("No provider {id}"))))
+                .ok();
+            return progress_rx;
         };
         let id = id.to_string();
         self.set_status(&id, ProviderStatus::SigningIn(None), cx);
@@ -474,6 +492,7 @@ impl ProviderHub {
                 let result = loop {
                     futures::select! {
                         p = prompts.next() => if let Some(p) = p {
+                            progress.unbounded_send(SignInProgress::Prompt(p.clone())).ok();
                             this.update(cx, |this, cx| this.show_prompt(&id, p, cx)).ok();
                         },
                         result = login => break result,
@@ -482,10 +501,15 @@ impl ProviderHub {
                 this.update(cx, |this, cx| {
                     this.tasks.remove(&id);
                     match result {
-                        Ok(()) => this.refresh(&id, cx),
+                        Ok(()) => {
+                            this.refresh(&id, cx);
+                            progress.unbounded_send(SignInProgress::Done(Ok(()))).ok();
+                        }
                         Err(err) => {
                             tracing::warn!("{id}: sign-in failed: {err:#}");
-                            this.set_status(&id, ProviderStatus::Error(format!("{err:#}")), cx);
+                            let err = format!("{err:#}");
+                            this.set_status(&id, ProviderStatus::Error(err.clone()), cx);
+                            progress.unbounded_send(SignInProgress::Done(Err(err))).ok();
                         }
                     }
                 })
@@ -493,6 +517,7 @@ impl ProviderHub {
             }
         });
         self.tasks.insert(id, task);
+        progress_rx
     }
 
     fn show_prompt(&mut self, id: &str, prompt: LoginPrompt, cx: &mut Context<Self>) {

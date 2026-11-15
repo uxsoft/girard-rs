@@ -97,6 +97,9 @@ fn close_pending(pending: &Pending) {
     }
 }
 
+/// How long a harness asked to end gets before it is killed.
+const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub struct RpcClient {
     out: mpsc::UnboundedSender<String>,
     pending: Pending,
@@ -362,7 +365,9 @@ impl RpcClient {
         self.pid.filter(|_| !self.is_closed())
     }
 
-    /// Ends the process and everything it started.
+    /// Ends the process and everything it started: asks it to first
+    /// (killed outright, a harness can lose a sign-in it was refreshing),
+    /// and kills it [`TERMINATE_GRACE`] later if it is still running.
     pub fn kill(&self) {
         if let Some(child) = self
             .child
@@ -371,10 +376,28 @@ impl RpcClient {
             .as_mut()
         {
             // Only while it hasn't been reaped: the pid could be reused.
-            if let (Some(pid), Ok(None)) = (self.pid, child.try_wait()) {
-                crate::process_tree::kill_tree(pid);
+            match (self.pid, child.try_wait()) {
+                (Some(pid), Ok(None)) => {
+                    crate::process_tree::ask_to_end(pid);
+                    let child = self.child.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(TERMINATE_GRACE);
+                        // Taken by the reader once it ended: reaped there.
+                        if let Some(child) = child
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .as_mut()
+                            && matches!(child.try_wait(), Ok(None))
+                        {
+                            crate::process_tree::kill_tree(pid);
+                            let _ = child.start_kill();
+                        }
+                    });
+                }
+                _ => {
+                    let _ = child.start_kill();
+                }
             }
-            let _ = child.start_kill();
         }
         self.guard
             .lock()

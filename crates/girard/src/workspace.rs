@@ -69,6 +69,10 @@ fn mode_icon(id: &str) -> Icon {
 /// How to use the composer, after whom it addresses.
 const COMPOSER_HINT: &str = "/ for commands · Shift+Enter for a new line";
 
+/// How long quitting waits for harnesses to end by themselves (Claude Code
+/// gets 3 s at end of input, then 2 s after SIGTERM) before killing them.
+const QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(6);
+
 /// `path` as headers show it, with the home folder as `~`.
 pub(crate) fn display_path(path: &std::path::Path) -> String {
     abbreviate_home(path, dirs::home_dir().as_deref())
@@ -301,11 +305,18 @@ impl Workspace {
                 },
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
-            cx.on_app_quit(|_, cx| {
+            cx.on_app_quit(|this, cx| {
                 // While GPUI's display still exists: the readers use it.
                 crate::crash::record_lost_display(gpui_web::stop_reading_display());
                 crate::crash::mark_quitting();
                 crate::run_marker::clear_running();
+                // Harnesses end by themselves at end of input; killed
+                // outright, one can lose a sign-in it was refreshing.
+                let pids: Vec<u32> = this
+                    .sessions
+                    .iter()
+                    .filter_map(|s| s.update(cx, |s, _| s.end_for_quit()))
+                    .collect();
                 store::flush_session_saves();
                 crate::skills::hub(cx)
                     .read(cx)
@@ -313,6 +324,7 @@ impl Workspace {
                 // Pages save their cookies as they close.
                 crate::canvas::browser::hub::hub(cx)
                     .update(cx, |hub, _| hub.shutdown(std::time::Duration::from_secs(3)));
+                agent_core::process_tree::wait_or_kill(&pids, QUIT_GRACE);
                 async {}
             }),
             cx.subscribe_in(&browser_hub, window, |this, _, event, window, cx| {
@@ -746,6 +758,9 @@ impl Workspace {
                         values,
                     } => this.mcp_decided(request_id, *allow, values.clone(), cx),
                     SessionEvent::McpSignIn { server } => this.notice_sign_in(session, server, cx),
+                    SessionEvent::ProviderSignIn { provider } => {
+                        this.provider_sign_in(session, provider, cx)
+                    }
                     SessionEvent::TrustMcpServer { server } => {
                         this.trust_mcp_server(server, window, cx)
                     }
@@ -1112,6 +1127,7 @@ mod peer_browser;
 mod peer_mcp;
 mod peer_tickets;
 mod peers;
+mod provider_sign_in;
 mod wakeups;
 
 #[cfg(test)]

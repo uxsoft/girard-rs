@@ -261,20 +261,136 @@ pub fn kill_tree(pid: u32) {
         };
         // SAFETY: kill(2) takes no pointers.
         unsafe {
-            libc::kill(-raw, libc::SIGKILL);
             libc::kill(raw, libc::SIGKILL);
         }
-        for child in tree.into_iter().rev() {
-            if let Ok(child) = i32::try_from(child) {
-                // SAFETY: as above.
-                unsafe {
-                    libc::kill(child, libc::SIGKILL);
-                }
-            }
+        kill_leftovers(pid, &tree);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// Ends `child` (pid `pid`) the way [`kill_tree`] does, but asks first:
+/// SIGTERM to the process alone, then the group and its tree are SIGKILLed
+/// after `grace` if it is still there. A harness killed outright can lose
+/// what it was writing, such as a sign-in it was refreshing. Callers that
+/// can close the process's stdin should do so first and wait a moment:
+/// most harnesses end by themselves at end of input.
+pub async fn terminate_tree(
+    pid: Option<u32>,
+    child: &mut tokio::process::Child,
+    grace: std::time::Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    // Only while it hasn't been reaped: the pid could be reused.
+    let Some(pid) = pid.filter(|_| matches!(child.try_wait(), Ok(None))) else {
+        let _ = child.start_kill();
+        return child.wait().await;
+    };
+    #[cfg(unix)]
+    {
+        let tree = descendants(pid);
+        ask_to_end(pid);
+        if let Ok(status) = tokio::time::timeout(grace, child.wait()).await {
+            // What it started may outlive it; the group and the tree read
+            // before it ended go too.
+            kill_leftovers(pid, &tree);
+            return status;
+        }
+        kill_leftovers(pid, &tree);
+    }
+    #[cfg(not(unix))]
+    let _ = (pid, grace);
+    let _ = child.start_kill();
+    child.wait().await
+}
+
+/// Asks process `pid` to end (SIGTERM). Does nothing outside Unix.
+pub fn ask_to_end(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(raw) = i32::try_from(pid) {
+        // SAFETY: kill(2) takes no pointers.
+        unsafe {
+            libc::kill(raw, libc::SIGTERM);
         }
     }
     #[cfg(not(unix))]
     let _ = pid;
+}
+
+/// Waits up to `grace` for each of `pids` to end, then [`kill_tree`]s the
+/// ones still running. Blocks: for quitting, once the processes were asked
+/// to end.
+pub fn wait_or_kill(pids: &[u32], grace: std::time::Duration) {
+    let start = std::time::Instant::now();
+    while pids.iter().any(|p| running(*p)) && start.elapsed() < grace {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for pid in pids.iter().copied().filter(|p| running(*p)) {
+        kill_tree(pid);
+    }
+}
+
+/// Whether `pid` is still a running process (not gone, nor a zombie).
+pub fn running(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(raw) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 only checks the pid.
+        let exists = unsafe { libc::kill(raw, 0) } == 0;
+        exists && !zombie(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn zombie(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|stat| {
+            stat.rsplit(')')
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .starts_with('Z')
+        })
+        .unwrap_or(true)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn zombie(_pid: u32) -> bool {
+    false
+}
+
+/// SIGKILLs the process group `pid` led and each of `tree` (read with
+/// [`descendants`] while `pid` still ran): what a process that ended by
+/// itself left running. Does nothing outside Unix.
+#[cfg(not(unix))]
+pub fn kill_leftovers(_pid: u32, _tree: &[u32]) {}
+
+/// SIGKILLs the process group `pid` led and each of `tree` (read with
+/// [`descendants`] while `pid` still ran): what a process that ended by
+/// itself left running. Does nothing outside Unix.
+#[cfg(unix)]
+pub fn kill_leftovers(pid: u32, tree: &[u32]) {
+    let Ok(raw) = i32::try_from(pid) else {
+        return;
+    };
+    // SAFETY: kill(2) takes no pointers.
+    unsafe {
+        libc::kill(-raw, libc::SIGKILL);
+    }
+    for child in tree.iter().rev() {
+        if let Ok(child) = i32::try_from(*child) {
+            // SAFETY: as above.
+            unsafe {
+                libc::kill(child, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 /// The processes `pid` started, and theirs in turn, parents before their
@@ -346,27 +462,7 @@ mod tests {
     use super::*;
 
     fn alive(pid: u32) -> bool {
-        // SAFETY: signal 0 only checks the pid.
-        let exists = unsafe { libc::kill(pid as i32, 0) } == 0;
-        exists && !zombie(pid)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn zombie(pid: u32) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|stat| {
-                stat.rsplit(')')
-                    .next()
-                    .unwrap_or("")
-                    .trim_start()
-                    .starts_with('Z')
-            })
-            .unwrap_or(true)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn zombie(_pid: u32) -> bool {
-        false
+        running(pid)
     }
 
     #[cfg(target_os = "linux")]
@@ -460,6 +556,59 @@ mod tests {
 
         kill_tree(pid);
         child.wait().await.unwrap();
+        let start = Instant::now();
+        while tree.iter().any(|p| alive(*p)) && start.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!tree.iter().any(|p| alive(*p)), "{tree:?} still running");
+    }
+
+    async fn tree_of(child: &tokio::process::Child, at_least: usize) -> Vec<u32> {
+        let pid = child.id().unwrap();
+        let start = Instant::now();
+        loop {
+            let tree = descendants(pid);
+            if tree.len() >= at_least || start.elapsed() > Duration::from_secs(5) {
+                return tree;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn terminating_lets_a_process_exit_by_itself() {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "trap 'exit 7' TERM; sleep 300 & wait"]);
+        cmd.process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let tree = tree_of(&child, 1).await;
+        assert_eq!(tree.len(), 1, "{tree:?}");
+        let start = Instant::now();
+        let status = terminate_tree(pid, &mut child, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let start = Instant::now();
+        while tree.iter().any(|p| alive(*p)) && start.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!tree.iter().any(|p| alive(*p)), "{tree:?} still running");
+    }
+
+    #[tokio::test]
+    async fn terminating_kills_a_process_that_ignores_it() {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "trap '' TERM; sleep 300 & wait"]);
+        cmd.process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let tree = tree_of(&child, 1).await;
+        let status = terminate_tree(pid, &mut child, Duration::from_millis(300))
+            .await
+            .unwrap();
+        assert_eq!(exit_signal(&status), Some(libc::SIGKILL));
         let start = Instant::now();
         while tree.iter().any(|p| alive(*p)) && start.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(20)).await;
