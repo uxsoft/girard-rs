@@ -337,49 +337,34 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.set_up_home(window, cx)))
         };
         let text = |s: String| div().flex_1().min_w_0().child(s);
-        Some(match &self.home_setup {
-            HomeSetup::NeedsConsent(_) => banner(true)
-                .child(text(
-                    "Your Microsoft 365 admin needs to approve Work IQ for your organization \
-before Home can read your mail and calendar."
-                        .into(),
-                ))
-                .child(
-                    crate::design::compact_button("home-admin-help")
-                        .label("Admin instructions")
-                        .xsmall()
-                        .ghost()
-                        .on_click(|_, _, _| crate::launch::open_url(home::WORKIQ_ADMIN_URL)),
+        let open_m365 = |id: &'static str| {
+            crate::design::compact_button(id)
+                .label("Open Settings")
+                .xsmall()
+                .ghost()
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_microsoft_365_settings(window, cx)),
                 )
-                .child(retry("home-consent-retry", "Try again"))
-                .into_any_element(),
+        };
+        Some(match &self.home_setup {
             HomeSetup::Failed(error) => banner(true)
                 .child(text(error.clone()))
                 .child(retry("home-failed-retry", "Try again"))
                 .into_any_element(),
-            HomeSetup::Working(step) if set_up => banner(false)
-                .child(self.home_banner_spinner.clone())
-                .child(text((*step).into()))
-                .into_any_element(),
-            _ if set_up && !self.workiq_signed_in(cx) => banner(false)
+            HomeSetup::NeedsMicrosoft365 => banner(false)
                 .child(text(
-                    "Sign in to Work IQ so Home can read your mail and calendar.".into(),
-                ))
-                .child(retry("home-sign-in", "Sign in"))
-                .into_any_element(),
-            _ if set_up && !self.workiq_trusted(cx) => banner(false)
-                .child(text(
-                    "Unattended runs stop to ask before each Work IQ call. Let the Home brief use \
-Work IQ without asking?"
+                    "Connect Microsoft 365 in Settings so Home can read your mail and calendar."
                         .into(),
                 ))
-                .child(
-                    crate::design::compact_button("home-trust")
-                        .label("Allow")
-                        .xsmall()
-                        .ghost()
-                        .on_click(cx.listener(|this, _, window, cx| this.trust_workiq(window, cx))),
-                )
+                .child(open_m365("home-connect-waiting"))
+                .into_any_element(),
+            _ if set_up && !self.microsoft_365_connected() => banner(false)
+                .child(text(
+                    "Microsoft 365 isn't connected, or Mail and Calendar are off, so Home can't \
+read your day."
+                        .into(),
+                ))
+                .child(open_m365("home-connect"))
                 .into_any_element(),
             _ => match brief {
                 Some(b) if b.brief.status == home::BriefStatus::Error => banner(true)
@@ -410,14 +395,11 @@ Work IQ without asking?"
 
     /// Before Home is set up: what it needs, and the button that does it.
     fn render_home_setup(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let working = match &self.home_setup {
-            HomeSetup::Working(step) => Some(*step),
-            _ => None,
-        };
         let error = match &self.home_setup {
             HomeSetup::Failed(error) => Some(error.clone()),
-            HomeSetup::NeedsConsent(_) => Some(
-                "Your Microsoft 365 admin needs to approve Work IQ for your organization first."
+            HomeSetup::NeedsMicrosoft365 => Some(
+                "Connect Microsoft 365 in Settings › Microsoft 365 first; Home runs the brief \
+as soon as it is."
                     .into(),
             ),
             _ => None,
@@ -443,13 +425,13 @@ Work IQ without asking?"
 your own to-do list.",
                     ))
                     .child(line(
-                        "Girard adds Microsoft's Work IQ server and a Home brief agent that runs \
-on weekdays every hour from 7:00 to 18:00. The agent only reads; you can change the schedule under \
+                        "Girard adds a Home brief agent that runs on weekdays every hour from 7:00 \
+to 18:00 with Girard's Microsoft 365 tools. The agent only reads; you can change the schedule under \
 Automations.",
                     ))
                     .child(line(
-                        "You'll sign in to Microsoft 365 in your browser. Some organizations need \
-an admin to approve Work IQ first.",
+                        "It needs Microsoft 365 connected in Settings, with an Entra app you \
+register once; Girard walks you through it.",
                     ))
                     .when_some(error, |d, error| {
                         d.child(div().text_xs().text_color(theme.danger).child(error))
@@ -458,17 +440,7 @@ an admin to approve Work IQ first.",
                         h_flex().gap_2().child(
                             crate::design::button("home-set-up")
                                 .primary()
-                                .map(|b| match working {
-                                    Some(step) => b.accessibility_label(step).child(
-                                        h_flex()
-                                            .gap_2()
-                                            .items_center()
-                                            .child(self.home_spinner.clone())
-                                            .child(step),
-                                    ),
-                                    None => b.label("Set up Home"),
-                                })
-                                .disabled(working.is_some())
+                                .label("Set up Home")
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.set_up_home(window, cx)),
                                 ),

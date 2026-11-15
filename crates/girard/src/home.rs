@@ -1,7 +1,8 @@
 //! Home: the user's day at a glance. The Home brief agent reads Microsoft
-//! 365 through Work IQ and publishes a [`Brief`] (today's calendar, what
-//! needs the user, what to keep an eye on) with the `publish_home_brief`
-//! tool; next to it is a to-do list only the user writes.
+//! 365 through Girard's Microsoft 365 tools ([`crate::graph`]) and
+//! publishes a [`Brief`] (today's calendar, what needs the user, what to
+//! keep an eye on) with the `publish_home_brief` tool; next to it is a
+//! to-do list only the user writes.
 
 use std::path::PathBuf;
 
@@ -12,16 +13,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::store;
 
-/// The Work IQ MCP server's id in `mcp.json`.
-pub const WORKIQ_ID: &str = "workiq";
-pub const WORKIQ_URL: &str = "https://workiq.svc.cloud.microsoft/mcp";
-/// Work IQ's public Entra client and the loopback port its redirect is
-/// registered on (from microsoft/work-iq's plugin config).
-pub const WORKIQ_CLIENT_ID: &str = "ba081686-5d24-4bc6-a0d6-d034ecffed87";
-pub const WORKIQ_REDIRECT_PORT: u16 = 12798;
-/// What a tenant admin reads to approve Work IQ.
-pub const WORKIQ_ADMIN_URL: &str =
-    "https://github.com/microsoft/work-iq/blob/main/ADMIN-INSTRUCTIONS.md";
+/// The id Home once gave Microsoft's Work IQ MCP server in `mcp.json`;
+/// a Home brief agent still limited to it is moved to the built-in tools.
+pub const LEGACY_WORKIQ_ID: &str = "workiq";
+/// The Microsoft 365 tools the brief reads with; it never writes.
+pub const BRIEF_TOOLS: [&str; 12] = [
+    "list_events",
+    "get_event",
+    "list_mail",
+    "search_mail",
+    "get_mail",
+    "list_chats",
+    "get_chat_messages",
+    "list_todo_tasks",
+    "list_planner_tasks",
+    "m365_search",
+    "search_files",
+    "get_me",
+];
 /// Weekdays, every hour from 7:00 to 18:00.
 pub const SCHEDULE: &str = "0 7-18 * * 1-5";
 /// A brief older than this reads as stale.
@@ -205,7 +214,7 @@ pub fn parse_brief(input: serde_json::Value) -> Result<Brief, String> {
             && !v.starts_with("https://")
         {
             return Err(format!(
-                "{field} must be an https:// link that Work IQ returned."
+                "{field} must be an https:// link that Microsoft Graph returned."
             ));
         }
         Ok(())
@@ -407,18 +416,13 @@ pub fn is_today(at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 
 /// What the Home brief agent is asked on every run; the run message gives
 /// the local date, time and UTC offset.
-pub const INSTRUCTIONS: &str = r#"Write the user's Home brief for Girard from Microsoft 365, using the Work IQ MCP server, then publish it with Girard's `publish_home_brief` tool. Only read: never send, reply, accept, delete or change anything.
+pub const INSTRUCTIONS: &str = r#"Write the user's Home brief for Girard from Microsoft 365, using Girard's Microsoft 365 tools, then publish it with Girard's `publish_home_brief` tool. Only read: never send, reply, accept, delete or change anything.
 
-Work IQ tools: read the tool list Work IQ actually offers and use those names; never guess. Use the entity tool `fetch` for exact reads and Work IQ's semantic retrieval for open-ended evidence. Do not use `ask` delegation.
-
-1. Calendar for today. Take today's date, time and UTC offset from the run message. Compute the local midnight at the start and end of today in the user's time zone, each with its own UTC offset, and URL-encode each value once. Fetch:
-   /me/calendarView?startDateTime={start}&endDateTime={end}&$select=id,subject,start,end,organizer,attendees,isAllDay,isCancelled,location,onlineMeeting,webLink&$top=50
-   Follow @odata.nextLink. Convert every time to an instant with its offset. For each event write: id, title, start, end, all_day, cancelled, location, join_url (onlineMeeting.joinUrl), and people, which is a short attendee summary like "Petra, Martin +4".
-2. Mail from the last 24 hours. Fetch:
-   /me/messages?$filter=receivedDateTime ge {now minus 24h, UTC}&$select=id,subject,from,receivedDateTime,isRead,importance,flag,bodyPreview,webLink&$top=50
-   Follow @odata.nextLink.
-3. Teams: use semantic retrieval for chats and channel messages from the last 24 hours that mention the user or ask the user for something.
-4. Meeting prep: for each meeting still ahead today, retrieve related mail or files by its subject and attendees. Set the event's `prep` to one short sentence when something real turns up, and leave it out otherwise.
+1. Calendar for today. Take today's date, time and UTC offset from the run message. Call `list_events` with `start` and `end` at the local midnight at the start and end of today, each with its UTC offset; follow `next` when it is given. Times come back in UTC: convert them to instants with the user's offset. For each event write: id, title, start, end, all_day, cancelled, location, join_url (joinUrl), and people, a short attendee summary like "Petra, Martin +4".
+2. Mail from the last 24 hours: call `list_mail` with `since` set to now minus 24 hours in UTC and `top` 50, and `get_mail` for any whose preview isn't enough to triage.
+3. Teams: call `list_chats`, then `get_chat_messages` for the chats active in the last 24 hours, looking for messages that mention the user or ask them for something. `m365_search` finds channel posts and older context.
+4. Tasks: `list_todo_tasks` and `list_planner_tasks` for what is due today or overdue.
+5. Meeting prep: for each meeting still ahead today, use `m365_search` or `search_files` with its subject and attendees. Set the event's `prep` to one short sentence when something real turns up, and leave it out otherwise.
 
 Triage:
 - needs_you holds at most 5 items, most urgent first. Include only what waits on the user: direct asks, approvals, questions to the user by name, deadlines today or this week, and replies the user owes. Each item has:
@@ -429,13 +433,13 @@ Triage:
   - at: when it arrived
   - quote: up to 25 words quoted from the ask
   - due: in words, like "before 10:30" or "Friday", when one is known
-  - link: the webLink Work IQ returned
+  - link: the webLink or webUrl the tool returned
 - watch holds at most 4 items: things to keep an eye on that don't need an answer yet, such as recurring failures, escalations or overdue invoices. Each is one sentence.
 - skipped is the number of newsletters, notifications and automated mail you left out.
 - headline is one sentence on what matters most today.
-- Use only links Work IQ returned. Never build or invent a URL. Names are display names, never ids or addresses.
+- Use only links the tools returned. Never build or invent a URL. Names are display names, never ids or addresses.
 
-Call `publish_home_brief` exactly once at the end. If Work IQ fails (sign-in, consent, an outage), publish with status "error" and the error message instead of retrying more than twice. Then end with one line saying what you published."#;
+Call `publish_home_brief` exactly once at the end. If the Microsoft 365 tools fail (not connected, a permission missing, an outage), publish with status "error" and the error message instead of retrying more than twice. Then end with one line saying what you published."#;
 
 #[cfg(test)]
 mod tests {

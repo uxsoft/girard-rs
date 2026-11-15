@@ -38,7 +38,7 @@ struct Shared {
     /// Bumped when a sign-in changes outside the UI: refreshed, or
     /// turned down so the user has to sign in again.
     changes: watch::Sender<u64>,
-    /// Where Graph is; replaced by tests.
+    /// Where Graph is.
     base: RwLock<String>,
 }
 
@@ -107,11 +107,6 @@ pub fn grant_now() -> Option<Grant> {
 /// The permissions the current token carries, when it can be read.
 pub fn granted_scopes() -> Option<BTreeSet<String>> {
     super::auth::granted_scopes(&grant().ok()?.access_token)
-}
-
-#[cfg(test)]
-pub fn set_base_for_tests(base: &str) {
-    *shared().base.write().unwrap_or_else(|e| e.into_inner()) = base.to_string();
 }
 
 fn grant() -> Result<Grant, String> {

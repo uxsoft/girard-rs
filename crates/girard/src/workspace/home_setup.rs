@@ -1,5 +1,10 @@
-//! Sets Home up: the Work IQ MCP server, the Home brief agent and the
-//! automation that runs it, then signs in to Work IQ and runs it once.
+//! Sets Home up: the Home brief agent and the automation that runs it,
+//! reading Microsoft 365 through Girard's Microsoft 365 tools; sends the
+//! user to Settings › Microsoft 365 when those aren't connected yet, and
+//! runs the brief once they are. Also moves a Home set up with Microsoft's
+//! Work IQ server over to the built-in tools.
+
+use std::collections::BTreeSet;
 
 use super::automations::RunNow;
 use super::*;
@@ -8,8 +13,6 @@ use crate::{
     automation_dialog::AutomationForm,
     automations::Automation,
     home,
-    mcp::{McpDraft, McpKind},
-    mcp_oauth::PresetClient,
 };
 
 /// Where setting Home up stands.
@@ -17,25 +20,17 @@ use crate::{
 pub(super) enum HomeSetup {
     #[default]
     Idle,
-    /// Doing the step it names.
-    Working(&'static str),
-    /// The tenant's admin hasn't approved Work IQ yet.
-    NeedsConsent(String),
+    /// Microsoft 365 isn't connected; Settings › Microsoft 365 is open.
+    NeedsMicrosoft365,
     Failed(String),
 }
 
-/// Whether a sign-in error is Entra asking for admin approval.
-fn needs_consent(error: &str) -> bool {
-    let error = error.to_lowercase();
-    [
-        "aadsts65001",
-        "aadsts90094",
-        "aadsts90008",
-        "admin approval",
-        "consent",
-    ]
-    .iter()
-    .any(|needle| error.contains(needle))
+/// The Girard tools the Home brief agent gets.
+fn brief_tools() -> BTreeSet<String> {
+    std::iter::once("publish_home_brief")
+        .chain(home::BRIEF_TOOLS)
+        .map(str::to_owned)
+        .collect()
 }
 
 impl Workspace {
@@ -55,109 +50,90 @@ impl Workspace {
             .is_some_and(|s| Self::automation_busy(&s, cx))
     }
 
-    pub(super) fn workiq_signed_in(&self, cx: &App) -> bool {
-        self.mcp.read(cx).signed_in(home::WORKIQ_ID)
+    /// Whether the Microsoft 365 tools can read mail and calendar.
+    pub(super) fn microsoft_365_connected(&self) -> bool {
+        let areas = crate::graph::client::connected_areas();
+        areas.contains(&crate::graph::Area::Mail) && areas.contains(&crate::graph::Area::Calendar)
     }
 
-    pub(super) fn workiq_trusted(&self, cx: &App) -> bool {
-        self.mcp
-            .read(cx)
-            .server(home::WORKIQ_ID)
-            .is_some_and(|s| s.trusted)
+    /// Opens Settings at Microsoft 365.
+    pub(super) fn open_microsoft_365_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::settings_dialog::nav::open_at(crate::settings_dialog::nav::MICROSOFT_365, cx);
+        self.open_settings(window, cx);
     }
 
-    /// Lets the brief's runs use Work IQ without asking for each tool.
-    pub(super) fn trust_workiq(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(e) = self
-            .mcp
-            .update(cx, |m, cx| m.set_trusted(home::WORKIQ_ID, true, cx))
-        {
-            window.push_notification(format!("Couldn't trust Work IQ: {e:#}"), cx);
-        }
-    }
-
-    /// Creates whatever of Home's server, agent and automation is missing,
-    /// signs in to Work IQ when needed and runs the brief.
+    /// Creates whatever of Home's agent and automation is missing, then
+    /// runs the brief, or opens Settings › Microsoft 365 when it can't read
+    /// Microsoft 365 yet.
     pub(super) fn set_up_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.home_setup, HomeSetup::Working(_)) {
-            return;
-        }
         if let Err(error) = self.ensure_home_automation(window, cx) {
             self.home_setup = HomeSetup::Failed(error);
             cx.notify();
             return;
         }
-        let save = match self.mcp.read(cx).server(home::WORKIQ_ID) {
-            Some(_) => None,
-            None => Some(self.mcp.update(cx, |m, cx| {
-                m.save(
-                    Some(home::WORKIQ_ID.into()),
-                    McpDraft {
-                        name: "Work IQ".into(),
-                        kind: McpKind::Http,
-                        command: String::new(),
-                        args: Vec::new(),
-                        url: home::WORKIQ_URL.into(),
-                        values: Vec::new(),
-                        oauth: true,
-                        oauth_client_name: None,
-                        oauth_client: Some(PresetClient {
-                            client_id: home::WORKIQ_CLIENT_ID.into(),
-                            redirect_port: Some(home::WORKIQ_REDIRECT_PORT),
-                        }),
-                    },
-                    cx,
-                )
-            })),
+        if !self.microsoft_365_connected() {
+            self.home_setup = HomeSetup::NeedsMicrosoft365;
+            self.open_microsoft_365_settings(window, cx);
+            cx.notify();
+            return;
+        }
+        self.home_setup = match self.refresh_home(cx) {
+            Ok(()) => HomeSetup::Idle,
+            Err(error) => HomeSetup::Failed(error),
         };
-        self.home_setup = HomeSetup::Working("Adding Work IQ…");
         cx.notify();
-        self._home_setup_task = Some(cx.spawn(async move |this, cx| {
-            if let Some(save) = save
-                && let Err(e) = save.await
-            {
-                this.update(cx, |this, cx| {
-                    this.home_setup = HomeSetup::Failed(format!("Couldn't add Work IQ: {e:#}"));
-                    cx.notify();
-                })
-                .ok();
-                return;
-            }
-            let sign_in = this
-                .update(cx, |this, cx| {
-                    if this.workiq_signed_in(cx) {
-                        return None;
-                    }
-                    this.home_setup =
-                        HomeSetup::Working("Sign in to Microsoft 365 in your browser…");
-                    cx.notify();
-                    Some(this.mcp.update(cx, |m, cx| m.sign_in(home::WORKIQ_ID, cx)))
-                })
-                .ok()
-                .flatten();
-            let signed = match sign_in {
-                Some(task) => task.await,
-                None => Ok(()),
+    }
+
+    /// Runs the brief once Microsoft 365 connects while Home waits for it.
+    pub(super) fn microsoft_365_changed(&mut self, cx: &mut Context<Self>) {
+        if self.home_setup == HomeSetup::NeedsMicrosoft365 && self.microsoft_365_connected() {
+            self.home_setup = match self.refresh_home(cx) {
+                Ok(()) => HomeSetup::Idle,
+                Err(error) => HomeSetup::Failed(error),
             };
-            this.update(cx, |this, cx| {
-                this.home_setup = match signed {
-                    Ok(()) => match this.refresh_home(cx) {
-                        Ok(()) => HomeSetup::Idle,
-                        Err(error) => HomeSetup::Failed(error),
-                    },
-                    Err(e) => {
-                        let error = format!("{e:#}");
-                        if needs_consent(&error) {
-                            HomeSetup::NeedsConsent(error)
-                        } else {
-                            HomeSetup::Failed(format!("Signing in to Work IQ didn't work: {error}"))
-                        }
-                    }
-                };
-                cx.notify();
-            })
-            .ok();
-        }));
+        }
+        cx.notify();
+    }
+
+    /// Moves a Home brief set up with Work IQ to the Microsoft 365 tools:
+    /// its agent gets them instead of the Work IQ server, and its
+    /// automation the new instructions. The Work IQ server itself is the
+    /// user's, and stays.
+    pub(super) fn migrate_home_brief(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.settings.home.agent_id.clone()
+            && let Some(agent) = agents::load().into_iter().find(|a| a.id == id)
+            && let Ok(mut config) = agent.config
+            && config
+                .mcp_servers
+                .as_ref()
+                .is_some_and(|s| s.contains(home::LEGACY_WORKIQ_ID))
+        {
+            config.girard_tools = Some(brief_tools());
+            config.mcp_servers = Some(BTreeSet::new());
+            match agents::update(&id, config, agents::IconChange::Keep) {
+                Ok(()) => agents::hub(cx).update(cx, |h, cx| h.reload(cx)),
+                Err(err) => {
+                    tracing::warn!("couldn't move the Home brief agent off Work IQ: {err:#}")
+                }
+            }
+        }
+        if let Some(mut automation) = self.home_automation(cx)
+            && automation
+                .instructions
+                .contains("using the Work IQ MCP server")
+        {
+            automation.instructions = home::INSTRUCTIONS.into();
+            if let Err(err) = self
+                .automations
+                .update(cx, |a, cx| a.update(automation, cx))
+            {
+                tracing::warn!("couldn't update the Home brief's instructions: {err:#}");
+            }
+        }
     }
 
     /// The Home brief agent, by the id Home keeps; creates it when it's
@@ -192,8 +168,8 @@ impl Workspace {
             provider: choice.provider_id.clone(),
             model: choice.model.id.clone(),
             effort: Some("medium".into()),
-            girard_tools: Some(["publish_home_brief".to_string()].into()),
-            mcp_servers: Some([home::WORKIQ_ID.to_string()].into()),
+            girard_tools: Some(brief_tools()),
+            mcp_servers: Some(BTreeSet::new()),
             skills: Some(Default::default()),
             sandbox: None,
         };
@@ -287,13 +263,12 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn tells_admin_consent_from_other_sign_in_errors() {
-        assert!(super::needs_consent(
-            "Signing in didn't work: consent_required: AADSTS65001: The user or administrator has not consented"
-        ));
-        assert!(super::needs_consent("AADSTS90094: Need admin approval"));
-        assert!(!super::needs_consent(
-            "Nobody finished signing in within 10 minutes"
-        ));
+    fn the_brief_only_reads() {
+        let tools = super::brief_tools();
+        assert!(tools.contains("publish_home_brief"));
+        for tool in crate::home::BRIEF_TOOLS {
+            let spec = crate::graph::api::spec(tool).expect(tool);
+            assert!(!spec.write, "{tool} writes");
+        }
     }
 }

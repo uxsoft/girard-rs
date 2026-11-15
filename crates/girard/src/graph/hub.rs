@@ -37,6 +37,9 @@ pub struct GraphHub {
     /// Why the last sign-in or check failed.
     error: Option<String>,
     _sign_in: Option<Task<()>>,
+    /// Signed in as far as previews are concerned.
+    #[cfg(test)]
+    preview_signed_in: bool,
 }
 
 pub fn hub(cx: &mut App) -> Entity<GraphHub> {
@@ -108,6 +111,8 @@ impl GraphHub {
             signing_in: false,
             error: None,
             _sign_in: None,
+            #[cfg(test)]
+            preview_signed_in: false,
         }
     }
 
@@ -120,6 +125,10 @@ impl GraphHub {
     }
 
     pub fn signed_in(&self) -> bool {
+        #[cfg(test)]
+        if self.preview_signed_in {
+            return true;
+        }
         client::signed_in()
     }
 
@@ -333,24 +342,13 @@ impl GraphHub {
         granted: Option<BTreeSet<String>>,
         error: Option<String>,
     ) {
-        let signed_in = account.is_some();
+        // Leaves the tools' shared connection alone, which other tests read.
+        self.preview_signed_in = account.is_some();
         self.config = config;
         self.account = account;
         self.granted = granted;
         self.error = error;
         self.loaded = true;
-        client::set(
-            Some(self.config.clone()),
-            signed_in.then(|| mcp_oauth::Grant {
-                client_id: self.config.client_id.clone(),
-                client_secret: None,
-                token_endpoint: String::new(),
-                resource: None,
-                access_token: "preview".into(),
-                refresh_token: None,
-                expires_at: 0,
-            }),
-        );
     }
 }
 

@@ -488,7 +488,7 @@ you, what to keep an eye on) to Home. Only that automation's runs get it.",
         tools: &[Tool {
             name: "publish_home_brief",
             description: "Publish the user's Home brief, which replaces the one Home shows. Call it \
-once per run, with everything the instructions ask for; on a Work IQ failure, publish with \
+once per run, with everything the instructions ask for; when Microsoft 365 can't be read, publish with \
 status \"error\" and the error. Times are ISO 8601 with an offset.",
             schema: home_brief_schema,
             parse: |args| crate::home::parse_brief(args.clone()).map(ToolCall::PublishHomeBrief),
@@ -528,8 +528,8 @@ fn home_brief_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "status": { "type": "string", "enum": ["ok", "error"], "description": "\"error\" when Work IQ couldn't be read." },
-            "error": text("Why Work IQ couldn't be read; needed with status \"error\"."),
+            "status": { "type": "string", "enum": ["ok", "error"], "description": "\"error\" when Microsoft 365 couldn't be read." },
+            "error": text("Why Microsoft 365 couldn't be read; needed with status \"error\"."),
             "headline": text("One sentence on what matters most today."),
             "events": {
                 "type": "array",
@@ -566,7 +566,7 @@ fn home_brief_schema() -> Value {
                         "at": text("When it arrived, ISO 8601 with offset."),
                         "quote": text("Up to 25 words of the ask."),
                         "due": text("When it's needed, in words: \"before 10:30\"."),
-                        "link": text("The https webLink Work IQ returned."),
+                        "link": text("The https webLink or webUrl the tool returned."),
                     },
                     "required": ["id", "source", "title"],
                 },

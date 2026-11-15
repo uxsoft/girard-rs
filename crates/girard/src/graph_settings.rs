@@ -96,7 +96,13 @@ impl GraphSettings {
     #[cfg(test)]
     pub(crate) fn preview_step(&mut self, step: usize) {
         self.wizard = true;
+        self.editing = true;
         self.step = step;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_done(&mut self) {
+        self.editing = false;
     }
 
     fn save_and_sign_in(&mut self, _: &mut Window, cx: &mut Context<Self>) {
