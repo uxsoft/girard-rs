@@ -251,6 +251,9 @@ pub enum NoticeAction {
     McpSignIn { server: String },
     /// The conversation is too large to send: compact it, or start over.
     Oversized { compact: bool, clear: bool },
+    /// The harness's own sign-in to provider `provider` failed: sign in
+    /// again, then send the failed message again.
+    ProviderSignIn { provider: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

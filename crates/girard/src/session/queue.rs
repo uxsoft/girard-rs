@@ -286,6 +286,14 @@ impl Session {
             };
             return self.wait_for_container(message, implementation, spec, None, cx);
         }
+        if self.process.is_none() && self.previous_ending() {
+            let message = QueuedMessage {
+                text,
+                presentation,
+                attachments,
+            };
+            return self.hold_until_ended(message, implementation, cx);
+        }
         if let Err(err) = self.ensure_started(spawn, cx) {
             self.notice(
                 NoticeKind::Error,

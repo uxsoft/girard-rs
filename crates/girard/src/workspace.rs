@@ -301,11 +301,16 @@ impl Workspace {
                 },
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
-            cx.on_app_quit(|_, cx| {
+            cx.on_app_quit(|this, cx| {
                 // While GPUI's display still exists: the readers use it.
                 crate::crash::record_lost_display(gpui_web::stop_reading_display());
                 crate::crash::mark_quitting();
                 crate::run_marker::clear_running();
+                // Harnesses end by themselves at end of input; killed
+                // outright, one can lose a sign-in it was refreshing.
+                for session in &this.sessions {
+                    session.update(cx, |s, _| s.end_for_quit());
+                }
                 store::flush_session_saves();
                 crate::skills::hub(cx)
                     .read(cx)
@@ -313,6 +318,8 @@ impl Workspace {
                 // Pages save their cookies as they close.
                 crate::canvas::browser::hub::hub(cx)
                     .update(cx, |hub, _| hub.shutdown(std::time::Duration::from_secs(3)));
+                // Those ended earlier and still ending too.
+                agent_core::process_tree::end_all(agent_core::process_tree::QUIT_GRACE);
                 async {}
             }),
             cx.subscribe_in(&browser_hub, window, |this, _, event, window, cx| {
@@ -326,6 +333,7 @@ impl Workspace {
             }),
             cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
                 HubEvent::Disconnected(id) => this.provider_disconnected(id, cx),
+                HubEvent::SignedIn(id) => this.provider_signed_in(id, cx),
             }),
             cx.subscribe_in(
                 &composer,
@@ -746,6 +754,9 @@ impl Workspace {
                         values,
                     } => this.mcp_decided(request_id, *allow, values.clone(), cx),
                     SessionEvent::McpSignIn { server } => this.notice_sign_in(session, server, cx),
+                    SessionEvent::ProviderSignIn { provider } => {
+                        this.provider_sign_in(session, provider, cx)
+                    }
                     SessionEvent::TrustMcpServer { server } => {
                         this.trust_mcp_server(server, window, cx)
                     }
@@ -1112,6 +1123,7 @@ mod peer_browser;
 mod peer_mcp;
 mod peer_tickets;
 mod peers;
+mod provider_sign_in;
 mod wakeups;
 
 #[cfg(test)]

@@ -92,6 +92,15 @@ pub fn mode_label(kind: HarnessKind, mode: &str) -> String {
         .map_or_else(|| mode.to_string(), |m| m.label)
 }
 
+/// The provider the harness reaches with its own sign-in.
+pub fn own_provider(kind: HarnessKind) -> &'static str {
+    match kind {
+        HarnessKind::ClaudeCode => providers::CLAUDE_ID,
+        HarnessKind::Codex => providers::CHATGPT_ID,
+        HarnessKind::CopilotCli => providers::COPILOT_ID,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

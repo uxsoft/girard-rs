@@ -1,7 +1,9 @@
-//! Getting a conversation that grew too large to send going again: compact
-//! it once on its own and carry on, else offer the user ways out.
+//! Getting a failed conversation going again: one that grew too large to
+//! send is compacted once on its own, else the user is offered ways out;
+//! one whose harness lost its sign-in gets a button to sign in again.
 
 use super::*;
+use agent_core::HarnessKind;
 
 const CONTINUE: &str = "Continue where you left off.";
 
@@ -33,6 +35,34 @@ pub(super) fn oversize(message: &str) -> Option<Oversize> {
     }
 }
 
+/// Whether a failed turn's message is `harness`'s own report that its
+/// sign-in failed. Only how each CLI starts that report counts, so a tool's
+/// error quoted further on (or an MCP server's) never does.
+pub(super) fn auth_failure(harness: HarnessKind, message: &str) -> bool {
+    let message = message.trim_start();
+    let message = message.strip_prefix("Error: ").unwrap_or(message);
+    let starts: &[&str] = match harness {
+        HarnessKind::ClaudeCode => &[
+            "Failed to authenticate",
+            "OAuth token has expired",
+            "OAuth token revoked",
+            "Invalid API key · Please run /login",
+            "Not logged in · Please run /login",
+        ],
+        HarnessKind::Codex => &[
+            "Your access token could not be refreshed",
+            "Your authentication session could not be refreshed",
+        ],
+        HarnessKind::CopilotCli => &[
+            "Could not obtain an authentication token",
+            "Authentication failed due to invalid credentials",
+        ],
+    };
+    starts.iter().any(|start| message.starts_with(start))
+        // Copilot CLI's whole message, not one that merely begins so.
+        || harness == HarnessKind::CopilotCli && message.trim_end() == "You are not logged in."
+}
+
 /// Where automatic recovery from an oversized conversation is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Recovery {
@@ -47,10 +77,42 @@ pub(super) enum Recovery {
 
 impl Session {
     /// Moves recovery along when a turn ends: queues its next automatic step,
-    /// or gives the turn's error notice (item `error_notice`) buttons.
-    pub(super) fn recover(&mut self, info: &agent_core::ResultInfo, error_notice: Option<usize>) {
+    /// or gives the turn's error notice (item `error_notice`) buttons. The
+    /// turn started at item `turn_start`.
+    pub(super) fn recover(
+        &mut self,
+        info: &agent_core::ResultInfo,
+        error_notice: Option<usize>,
+        turn_start: Option<usize>,
+    ) {
         let was = std::mem::take(&mut self.recovery);
         if info.subtype == "interrupted" {
+            return;
+        }
+        if info.is_error
+            && info
+                .result
+                .as_deref()
+                .is_some_and(|r| auth_failure(self.process_harness, r))
+            && let Some(provider) = self.own_sign_in()
+        {
+            if let Some(ChatItem::Notice { action, .. }) =
+                error_notice.and_then(|ix| self.record.items.get_mut(ix))
+            {
+                *action = Some(NoticeAction::ProviderSignIn {
+                    provider: provider.into(),
+                });
+            }
+            self.auth_retry = turn_start.and_then(|ix| {
+                self.turn_message(ix)
+                    .map(|(m, implementation)| (ix, m, implementation))
+            });
+            if provider == providers::CLAUDE_ID {
+                // Reading the Keychain may wait on the user.
+                std::thread::spawn(
+                    || claude_harness::log_auth_failure(providers::sign_in_expiry()),
+                );
+            }
             return;
         }
         if was == Recovery::Compacting {
@@ -93,6 +155,79 @@ impl Session {
                 *action = offer;
             }
         }
+    }
+
+    /// The provider whose sign-in the running harness uses itself: its own,
+    /// not one reached through Girard's gateway.
+    fn own_sign_in(&self) -> Option<&'static str> {
+        let own = crate::harnesses::own_provider(self.process_harness);
+        (self.process_provider == own).then_some(own)
+    }
+
+    /// The notices that offer to sign in to `provider` again; none while
+    /// the conversation isn't loaded.
+    fn sign_in_notices(&self, provider: &str) -> Vec<usize> {
+        if !self.record.items.is_loaded() {
+            return Vec::new();
+        }
+        self.record
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                matches!(item, ChatItem::Notice { action: Some(NoticeAction::ProviderSignIn { provider: p }), .. } if p == provider)
+            })
+            .map(|(ix, _)| ix)
+            .collect()
+    }
+
+    /// The user signed in to `provider` again: its Sign in buttons go, the
+    /// harness restarts with the new sign-in, and the message whose turn
+    /// failed for it is sent again unless another was sent since.
+    pub fn provider_signed_in(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let notices = self.sign_in_notices(provider);
+        if notices.is_empty() {
+            return;
+        }
+        for ix in notices {
+            if let Some(ChatItem::Notice { action, .. }) = self.record.items.get_mut(ix) {
+                *action = None;
+            }
+        }
+        self.configuration_changed(cx);
+        if self.busy {
+            // Once the turn ends, then the harness restarts.
+            self.auth_resend_pending = true;
+        } else {
+            self.resend_after_sign_in(cx);
+        }
+        self.save();
+        self.changed(cx);
+    }
+
+    /// Sends the message whose turn failed for the sign-in again, unless
+    /// another was sent since, or it is gone.
+    pub(super) fn resend_after_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.auth_resend_pending = false;
+        let Some((ix, message, implementation)) = self.auth_retry.take() else {
+            return;
+        };
+        if self.read_only()
+            || self.turn_message(ix) != Some((message.clone(), implementation))
+            || self.record.items.iter().skip(ix + 1).any(|item| {
+                matches!(
+                    item,
+                    ChatItem::User { .. } | ChatItem::ImplementationRequest { .. }
+                )
+            })
+        {
+            return;
+        }
+        // Taken out of the transcript: sending it again shows it again.
+        self.record.items.remove(ix);
+        self.resend = Some((message, implementation));
+        self.queue_ready = true;
+        cx.emit(SessionEvent::SendQueued);
     }
 
     /// Whether the oversized-conversation buttons can act now.
@@ -146,7 +281,60 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{Oversize, oversize};
+    use super::{Oversize, auth_failure, oversize};
+
+    #[test]
+    fn reads_each_clis_sign_in_errors() {
+        use agent_core::HarnessKind::{ClaudeCode, Codex, CopilotCli};
+        for (harness, failed) in [
+            (
+                ClaudeCode,
+                "Failed to authenticate: OAuth session expired and could not be refreshed",
+            ),
+            (
+                ClaudeCode,
+                "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+            ),
+            (
+                ClaudeCode,
+                r#"Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}"#,
+            ),
+            (
+                ClaudeCode,
+                "Failed to authenticate (MCP servers reconnecting)",
+            ),
+            (ClaudeCode, "Invalid API key · Please run /login"),
+            (
+                Codex,
+                "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+            ),
+            (
+                CopilotCli,
+                "Could not obtain an authentication token. Please log out and log in again with /login.",
+            ),
+            (CopilotCli, "You are not logged in."),
+        ] {
+            assert!(auth_failure(harness, failed), "{failed}");
+        }
+        for (harness, other) in [
+            (ClaudeCode, "Request too large (max 32MB)."),
+            (
+                ClaudeCode,
+                "MCP OAuth refresh token was rejected; reauthorization required",
+            ),
+            (ClaudeCode, "API Error: 529 overloaded"),
+            (ClaudeCode, "The tool said: Invalid API key"),
+            (CopilotCli, "You are not logged in to npm. Run npm login."),
+            (CopilotCli, "npm: You are not logged in."),
+            // Another CLI's words.
+            (
+                Codex,
+                "Failed to authenticate: OAuth session expired and could not be refreshed",
+            ),
+        ] {
+            assert!(!auth_failure(harness, other), "{other}");
+        }
+    }
 
     #[test]
     fn reads_claude_code_and_api_size_errors() {
