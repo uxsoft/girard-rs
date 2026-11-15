@@ -107,7 +107,8 @@ impl Workspace {
             | ToolCall::WebSearch { .. }
             | ToolCall::AskUser { .. }
             | ToolCall::PublishHomeBrief(_)
-            | ToolCall::Mcp(_) => PeerReply::Now(Err("Not a ticket tool.".into())),
+            | ToolCall::Mcp(_)
+            | ToolCall::Graph(_) => PeerReply::Now(Err("Not a ticket tool.".into())),
         }
     }
 

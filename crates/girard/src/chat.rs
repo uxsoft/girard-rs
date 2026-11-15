@@ -920,6 +920,18 @@ fn render_row(
                 .into_any_element()
         }
 
+        ChatItem::McpRequest { request, .. }
+            if crate::graph_card::GraphRequestView::is(&request) =>
+        {
+            let session = session.clone();
+            let key = SharedString::from(format!("graph-request-{sid}-{ix}"));
+            window
+                .use_keyed_state(key, cx, |_, _| {
+                    crate::graph_card::GraphCard::new(session, ix, &request)
+                })
+                .into_any_element()
+        }
+
         ChatItem::McpRequest { request, .. } => {
             let session = session.clone();
             let key = SharedString::from(format!("mcp-request-{sid}-{ix}"));

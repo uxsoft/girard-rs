@@ -31,6 +31,8 @@ mod git;
 mod git_sync;
 mod github;
 mod graph;
+mod graph_card;
+mod graph_settings;
 mod harness_picker;
 mod harnesses;
 mod home;
@@ -493,6 +495,7 @@ fn main() {
             girard_tools::init(cx);
             search_tool::init(cx);
             skills::init(cx);
+            graph::init(cx);
             sandboxes::init(cx);
             agents::init(cx);
             code_editor::init(cx);

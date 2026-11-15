@@ -5,7 +5,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall, mcp_tools,
+    MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall,
+    graph_tools, mcp_tools,
 };
 use crate::kanban::Stage;
 
@@ -67,7 +68,7 @@ const MAX_OPTIONS: usize = 4;
 /// Longest option preview `ask_user` takes, in characters.
 const MAX_PREVIEW_CHARS: usize = 4000;
 
-pub const TOOL_GROUPS: [ToolGroup; 10] = [
+pub const TOOL_GROUPS: [ToolGroup; 11] = [
     ToolGroup {
         id: "intercom",
         project_only: true,
@@ -508,6 +509,16 @@ the user's Home."
 secret values. Every change needs your approval; agents never see secret values.",
         tools: mcp_tools::TOOLS,
         instructions: |tools| (!tools.is_empty()).then(|| mcp_tools::INSTRUCTIONS.into()),
+    },
+    ToolGroup {
+        id: graph_tools::GROUP,
+        project_only: false,
+        name: "Microsoft 365",
+        description: "Let agents read your Outlook mail and calendar, Teams chats, channels and \
+meeting transcripts, OneDrive and SharePoint files, people and tasks, through the Entra app you set \
+up in Settings › Microsoft 365. Sending, posting and changes need your approval.",
+        tools: graph_tools::TOOLS,
+        instructions: graph_tools::instructions,
     },
 ];
 

@@ -26,9 +26,11 @@ use crate::canvas::browser::host::BrowserHost;
 use crate::kanban::Stage;
 
 mod cdp;
+pub mod graph_tools;
 mod mcp;
 mod mcp_tools;
 mod tools;
+pub use graph_tools::GraphCall;
 pub use mcp_tools::{McpCall, McpChange};
 pub use tools::{BROWSER_GROUP, QUESTIONS_GROUP, SEARCH_GROUP, TOOL_GROUPS, ToolGroup};
 #[cfg(test)]
@@ -241,6 +243,8 @@ pub enum ToolCall {
     },
     /// One of the MCP Servers tools, for the caller's own MCP servers.
     Mcp(McpCall),
+    /// One of the Microsoft 365 tools; writes wait for the user.
+    Graph(GraphCall),
 }
 
 pub struct ToolRequest {

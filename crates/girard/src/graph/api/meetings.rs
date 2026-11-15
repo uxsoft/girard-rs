@@ -80,7 +80,7 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
                 seg(&transcript)
             );
             let vtt = match send(Request::get(&path).query("$format", "text/vtt")).await? {
-                Body::Bytes { bytes, .. } => String::from_utf8_lossy(&bytes).into_owned(),
+                Body::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 Body::Json(value) => value.as_str().unwrap_or_default().to_string(),
             };
             Ok(json!({

@@ -145,9 +145,14 @@ fn pending_request<'a>(
             ..
         } => Some("The agent has a question.".into()),
         ChatItem::McpRequest {
+            request,
             decision: Decision::Pending,
             ..
-        } => Some("Asks to change MCP servers.".into()),
+        } => Some(if crate::graph_card::GraphRequestView::is(request) {
+            "Asks to send or change something in Microsoft 365.".into()
+        } else {
+            "Asks to change MCP servers.".into()
+        }),
         ChatItem::Elicitation {
             request,
             decision: Decision::Pending,

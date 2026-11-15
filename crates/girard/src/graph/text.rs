@@ -53,13 +53,13 @@ pub fn html_to_text(html: &str) -> String {
                     _ => "title",
                 });
             }
-            "br" | "p" | "div" | "tr" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            | "blockquote" | "table" | "ul" | "ol" | "hr" => {
-                if name == "li" && !tag.starts_with('/') {
-                    out.push_str("\n• ");
-                } else {
-                    out.push('\n');
-                }
+            "br" | "tr" | "hr" => out.push('\n'),
+            "li" if !tag.starts_with('/') => out.push_str("\n• "),
+            "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "table"
+            | "ul" | "ol"
+                if tag.starts_with('/') =>
+            {
+                out.push('\n')
             }
             "td" | "th" if tag.starts_with('/') => out.push('\t'),
             _ => {}
@@ -194,7 +194,7 @@ mod tests {
 <br><br><br><div>Best,<br>Jan</div></body></html>";
         assert_eq!(
             html_to_text(html),
-            "Hi Martin,\nWe can start on 11 January & run six weeks.\n• One\n• Two\n\nBest,\nJan"
+            "Hi Martin,\nWe can start on 11 January & run six weeks.\n\n• One\n• Two\n\nBest,\nJan"
         );
         assert_eq!(html_to_text("a &#233; &#xe9; &bogus b"), "a é é &bogus b");
     }

@@ -69,7 +69,7 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
             let content = format!("{path}/content");
             if is_text(&name, mime.as_deref()) {
                 let text = match send(Request::get(&content)).await? {
-                    Body::Bytes { bytes, .. } => String::from_utf8_lossy(&bytes).into_owned(),
+                    Body::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                     Body::Json(value) => value.to_string(),
                 };
                 let text = if matches!(ext.as_str(), "html" | "htm") {
@@ -88,7 +88,7 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
                 (Request::get(&content), name.clone())
             };
             let bytes = match send(request).await? {
-                Body::Bytes { bytes, .. } => bytes,
+                Body::Bytes(bytes) => bytes,
                 Body::Json(value) => value.to_string().into_bytes(),
             };
             let saved = save_download(&saved_name, &bytes)?;

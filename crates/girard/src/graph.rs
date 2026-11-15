@@ -16,7 +16,12 @@ pub mod hub;
 pub mod setup;
 pub mod text;
 
-pub use hub::GraphHub;
+pub use hub::{GraphHub, hub};
+
+/// Loads the user's app and sign-in, so the tools work from the start.
+pub fn init(cx: &mut gpui_kit::App) {
+    hub(cx);
+}
 
 /// A delegated Microsoft Graph permission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -64,6 +64,7 @@ pub struct SettingsDialog {
     skills: Entity<crate::skill_settings::SkillSettings>,
     agents: Entity<crate::agent_settings::AgentSettings>,
     sandboxes: Entity<crate::sandbox_settings::SandboxSettings>,
+    graph: Entity<crate::graph_settings::GraphSettings>,
     /// The section shown, by index in `nav::SECTIONS`.
     tab: usize,
     nav_search: Entity<InputState>,
@@ -132,6 +133,12 @@ impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn preview_appearance(&mut self) {
         self.tab = 12;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_microsoft_365(&mut self) -> Entity<crate::graph_settings::GraphSettings> {
+        self.tab = nav::MICROSOFT_365;
+        self.graph.clone()
     }
 
     #[cfg(test)]
@@ -249,6 +256,7 @@ impl SettingsDialog {
             hub,
             agents,
             sandboxes: cx.new(crate::sandbox_settings::SandboxSettings::new),
+            graph: cx.new(|cx| crate::graph_settings::GraphSettings::new(window, cx)),
             marketplace,
             mcp_hub: mcp.clone(),
             nav_search,
@@ -475,6 +483,7 @@ impl Render for SettingsDialog {
             7 => self.sandboxes.clone().into_any_element(),
             8 => self.render_general(&theme, cx),
             12 => self.render_appearance(&theme, cx),
+            nav::MICROSOFT_365 => self.graph.clone().into_any_element(),
             10 | 11 => self.workspace_tab(cx).unwrap_or_else(|| {
                 div()
                     .text_sm()
@@ -529,7 +538,7 @@ mod bedrock_rows;
 mod endpoints;
 mod general_rows;
 mod harness_rows;
-mod nav;
+pub(crate) mod nav;
 mod provider_rows;
 mod search_rows;
 mod terminal_rows;

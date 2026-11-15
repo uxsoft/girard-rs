@@ -46,10 +46,13 @@ pub fn hub(cx: &mut App) -> Entity<GraphHub> {
 impl GraphHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let path = store::data_dir().join(FILE);
-        let (config, load_error) = match store::load_json::<GraphConfig>(&path) {
+        let (mut config, load_error) = match store::load_json::<GraphConfig>(&path) {
             Ok(config) => (config.unwrap_or_default(), None),
             Err(error) => (GraphConfig::default(), Some(error)),
         };
+        if config.areas.is_empty() && !config.complete() {
+            config.areas = super::default_areas();
+        }
         if config.complete() {
             client::set(Some(config.clone()), None);
             cx.spawn(async move |this, cx| {
@@ -110,10 +113,6 @@ impl GraphHub {
 
     pub fn config(&self) -> &GraphConfig {
         &self.config
-    }
-
-    pub fn ready(&self) -> bool {
-        self.loaded
     }
 
     pub fn load_error(&self) -> Option<&str> {

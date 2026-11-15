@@ -223,6 +223,8 @@ pub struct Workspace {
     home_banner_spinner: Entity<design::SpinnerView>,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
+    /// Agents' Microsoft 365 writes waiting for the user, by request id.
+    pending_graph: HashMap<String, peer_graph::PendingGraph>,
     /// The placeholder last given to the composer.
     composer_placeholder: String,
     /// The send button's ring while the agent works, a view of its own.
@@ -612,6 +614,7 @@ impl Workspace {
             home_spinner: cx.new(|_| design::SpinnerView::new(None)),
             home_banner_spinner: cx.new(|_| design::SpinnerView::new(Some(px(12.)))),
             pending_mcp: HashMap::new(),
+            pending_graph: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
             shown_session: None,
@@ -1120,6 +1123,7 @@ mod completion;
 mod pickers;
 
 mod peer_browser;
+mod peer_graph;
 mod peer_mcp;
 mod peer_tickets;
 mod peers;

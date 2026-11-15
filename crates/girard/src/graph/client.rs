@@ -255,10 +255,7 @@ impl<'a> Request<'a> {
 /// What Graph answered: JSON, or bytes for file content.
 pub enum Body {
     Json(Value),
-    Bytes {
-        bytes: Vec<u8>,
-        content_type: Option<String>,
-    },
+    Bytes(Vec<u8>),
 }
 
 /// Sends `request` with the user's token. JSON answers come back as JSON
@@ -329,10 +326,7 @@ pub async fn send(request: Request<'_>) -> Result<Body, String> {
         return Ok(if json {
             Body::Json(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
         } else {
-            Body::Bytes {
-                bytes: bytes.to_vec(),
-                content_type,
-            }
+            Body::Bytes(bytes.to_vec())
         });
     }
 }
@@ -341,9 +335,7 @@ pub async fn send(request: Request<'_>) -> Result<Body, String> {
 pub async fn json(request: Request<'_>) -> Result<Value, String> {
     match send(request).await? {
         Body::Json(value) => Ok(value),
-        Body::Bytes { .. } => {
-            Err("Microsoft Graph answered with something other than JSON.".into())
-        }
+        Body::Bytes(_) => Err("Microsoft Graph answered with something other than JSON.".into()),
     }
 }
 

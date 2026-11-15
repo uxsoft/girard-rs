@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use super::{
     AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, SessionScope, ToolCall,
-    ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now, home_only, needs_project,
-    session_allows,
+    ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now, graph_tools, home_only,
+    needs_project, session_allows,
     tools::{Tool, instructions, tool},
     without_native_questions,
 };
@@ -99,7 +99,7 @@ pub async fn handle_session_rpc(
     let enabled = || -> Vec<&'static str> {
         enabled_now(disabled)
             .into_iter()
-            .filter(|tool| session_allows(scope, tool))
+            .filter(|tool| session_allows(scope, tool) && graph_tools::ready(tool))
             .collect()
     };
     let id = message.get("id").cloned()?;
@@ -149,6 +149,12 @@ pub async fn handle_session_rpc(
                         Err("Your harness has a question tool of its own; use it.".into())
                     } else if !scope.home_brief && home_only(name) {
                         Err("Only the Home brief automation publishes to Home.".into())
+                    } else if !graph_tools::ready(name) {
+                        Err(
+                            "Microsoft 365 isn't connected for this tool's area. Ask the user to \
+set it up in Girard's Settings › Microsoft 365."
+                                .into(),
+                        )
                     } else {
                         match (tool.parse)(&args) {
                             Ok(call) => request(caller, call, tx).await,
