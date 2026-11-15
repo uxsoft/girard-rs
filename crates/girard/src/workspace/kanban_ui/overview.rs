@@ -65,36 +65,26 @@ pub(super) struct OverviewModel {
     pub canvas_open: bool,
 }
 
-/// The chips in `after` that weren't in their cell in `before`. Lanes new to
-/// `after`, the first model's among them, are just there.
+/// The chips in `after` that moved to a new stage since `before`. Tickets
+/// new to their lane, and lanes new to `after`, the first model's among
+/// them, are just there.
 fn arrivals<'a>(before: &OverviewModel, after: &'a OverviewModel) -> Vec<&'a str> {
-    let mut arrived = Vec::new();
-    for lane in &after.lanes {
-        let Some(previous) = before
-            .lanes
-            .iter()
-            .find(|previous| previous.board.project == lane.board.project)
-        else {
-            continue;
-        };
-        for (cards, previous) in lane.board.columns.iter().zip(&previous.board.columns) {
-            if cards == previous {
-                continue;
-            }
-            arrived.extend(
-                cards
-                    .iter()
-                    .filter(|card| !previous.iter().any(|before| before.id == card.id))
-                    .map(|card| card.id.as_str()),
-            );
-        }
-    }
-    arrived
-}
-
-/// The id `project`'s lane folds by, which its chevron turns by too.
-fn fold_id(project: &str) -> SharedString {
-    SharedString::from(format!("lane-fold-{project}"))
+    after
+        .lanes
+        .iter()
+        .filter_map(|lane| {
+            let previous = before
+                .lanes
+                .iter()
+                .find(|previous| previous.board.project == lane.board.project)?;
+            Some(board::arrivals(
+                &previous.board.columns,
+                &lane.board.columns,
+                false,
+            ))
+        })
+        .flatten()
+        .collect()
 }
 
 /// The chips a cell shows, and how many it hides behind "+N more": the first
@@ -322,7 +312,7 @@ impl AllBoards {
             spinners: cx.new(|_| board::BoardSpinners::new(spinner_slots)),
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
         };
-        this.set_model(model, cx);
+        this.set_model(model, false, cx);
         this
     }
 
@@ -346,7 +336,15 @@ impl AllBoards {
             .into_any_element()
     }
 
-    pub(super) fn set_model(&mut self, model: OverviewModel, cx: &mut Context<Self>) {
+    /// Takes the lanes as they are now. With `animate`, chips that moved
+    /// stage since the last model rise in; without, as when the model was
+    /// left behind while All Boards was hidden, everything is just there.
+    pub(super) fn set_model(
+        &mut self,
+        model: OverviewModel,
+        animate: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.model == model {
             return;
         }
@@ -357,7 +355,12 @@ impl AllBoards {
             .map(|card| &card.id)
             .collect();
         self.focus.retain(|id, _| ids.contains(id));
-        self.stamp_arrivals(&model, cx);
+        let arrived = if animate {
+            arrivals(&self.model, &model)
+        } else {
+            Vec::new()
+        };
+        board::stamp_arrivals(&mut self.arrived, arrived, cx);
         for id in ids {
             self.focus
                 .entry(id.clone())
@@ -377,16 +380,6 @@ impl AllBoards {
         }
         self.model = model;
         cx.notify();
-    }
-
-    /// Stamps the chips that land in a new cell, until they've settled.
-    fn stamp_arrivals(&mut self, model: &OverviewModel, cx: &App) {
-        let now = crate::motion::now(cx);
-        self.arrived
-            .retain(|_, born| !crate::motion::settled(*born, cx));
-        for id in arrivals(&self.model, model) {
-            self.arrived.insert(id.to_owned(), now);
-        }
     }
 
     fn toggle_cell(&mut self, project: &str, stage: Stage, cx: &mut Context<Self>) {
@@ -604,17 +597,12 @@ impl AllBoards {
     }
 
     /// `open` is how far the lane has unfolded, from 0 folded to 1.
-    fn render_gutter(
-        &self,
-        lane: &Lane,
-        open: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn render_gutter(&self, lane: &Lane, open: f32, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let brand = design::brand(cx);
         let project = lane.board.project.clone();
-        let chevron = crate::motion::chevron(fold_id(&project), !lane.collapsed, window, cx);
+        // Turns with the fold, a quarter turn down once open.
+        let chevron = Icon::new(IconName::ChevronRight).rotate(percentage(0.25 * open));
         let toggle = {
             let (workspace, project) = (self.workspace.clone(), project.clone());
             crate::design::compact_button(SharedString::from(format!("lane-toggle-{project}")))
@@ -663,24 +651,29 @@ impl AllBoards {
                 })
         };
         let stats = &lane.stats;
-        let head = h_flex().gap_1().child(toggle).child(title);
-        if lane.collapsed && open <= 0. {
-            return h_flex()
-                .w(px(design::OVERVIEW_GUTTER))
-                .flex_shrink_0()
-                .px_1()
-                .py_1()
-                .gap_1()
-                .child(head.flex_1().min_w_0())
-                .child(
+        // Folded, the head counts what's open; it fades in as the details
+        // below fold away.
+        let head = h_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(toggle)
+                    .child(title),
+            )
+            .when(open < 1., |d| {
+                d.child(
                     div()
                         .flex_shrink_0()
                         .pr_2()
                         .text_xs()
                         .text_color(theme.muted_foreground)
+                        .opacity(1. - open)
                         .child(format!("{} open", stats.open)),
-                );
-        }
+                )
+            });
         let total: usize = stats.counts.iter().sum();
         let mut bar = h_flex()
             .h(px(4.))
@@ -719,12 +712,13 @@ impl AllBoards {
             .w(px(design::OVERVIEW_GUTTER))
             .flex_shrink_0()
             .px_1()
-            .pt_1()
-            .pb_2()
-            .gap_1p5()
+            .py_1()
             .child(head);
-        // Below the head the gutter unfolds with the lane's cells.
+        // Below the head the gutter unfolds with the lane's cells, its
+        // spacing with it, so the row's height eases between the two.
         let details = v_flex()
+            .pt_1p5()
+            .pb_1()
             .gap_1p5()
             .child(div().px_2().child(bar))
             .child(
@@ -904,24 +898,37 @@ impl AllBoards {
                     .absolute()
                     .size_full(),
             );
-        // A folding lane keeps its chips until they've folded away.
-        let folded = lane.collapsed && open <= 0.;
-        if folded || stage == Stage::Done {
-            let count = cards.len();
-            let label = match (stage, count) {
-                (_, 0) => String::new(),
-                (Stage::Done, n) if !folded => format!("{n} done"),
-                (_, n) => n.to_string(),
-            };
+        // Folded, a cell shows its count over its middle. The count fades in
+        // as the chips fold away, and out as they unfold, and takes no room.
+        let count = cards.len();
+        if open < 1. && count > 0 {
+            cell = cell.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .opacity(1. - open)
+                    .child(count.to_string()),
+            );
+        }
+        if open <= 0. {
+            return cell.into_any_element();
+        }
+        let id = SharedString::from(format!("lane-cell-{project}-{}", stage.index()));
+        if stage == Stage::Done {
             return cell
-                .when(folded, |d| d.items_center().justify_center())
-                .child(
-                    div()
+                .when(count > 0, |d| {
+                    let label = div()
                         .px_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(label),
-                )
+                        .child(format!("{count} done"));
+                    d.child(crate::motion::unfold(id, open, label.into_any_element()))
+                })
                 .into_any_element();
         }
         let expanded = self.expanded.contains(&(project.clone(), stage.index()));
@@ -976,7 +983,6 @@ impl AllBoards {
                 ),
             );
         }
-        let id = SharedString::from(format!("lane-cell-{project}-{}", stage.index()));
         cell = cell.child(crate::motion::unfold(id, open, column.into_any_element()));
         cell.into_any_element()
     }
@@ -1008,7 +1014,7 @@ impl Render for AllBoards {
             // How far the lane has unfolded: its gutter and cells unfold
             // together.
             let open = crate::motion::progress(
-                fold_id(&lane.board.project),
+                SharedString::from(format!("lane-fold-{}", lane.board.project)),
                 !lane.collapsed,
                 crate::motion::normal(cx),
                 window,
@@ -1020,7 +1026,7 @@ impl Render for AllBoards {
                 .items_stretch()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(self.render_gutter(lane, open, window, cx));
+                .child(self.render_gutter(lane, open, cx));
             for stage in Stage::ALL {
                 row = row.child(self.render_cell(lane, stage, open, window, cx));
             }
@@ -1309,6 +1315,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Shown again after being hidden: what moved meanwhile is just there.
+        let animate = !std::mem::take(&mut self.workflow.overview_hidden);
+        // Once the fade has run, stop reading the clock for it.
+        let fast = crate::motion::tokens(cx).duration_fast;
+        if self
+            .workflow
+            .overview_opened
+            .is_some_and(|born| crate::motion::settled_over(born, fast, cx))
+        {
+            self.workflow.overview_opened = None;
+        }
         let opened = self.workflow.overview_opened;
         if self.workflow.overview_revision == Some(self.revision)
             && let Some(view) = &self.workflow.overview
@@ -1342,7 +1359,7 @@ impl Workspace {
             .set(Some((self.revision, needs_you)));
         self.workflow.overview_revision = Some(self.revision);
         let view = if let Some(view) = &self.workflow.overview {
-            view.update(cx, |view, cx| view.set_model(model, cx));
+            view.update(cx, |view, cx| view.set_model(model, animate, cx));
             view.clone()
         } else {
             let workspace = cx.weak_entity();
@@ -1454,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn chips_arrive_only_in_a_new_cell_of_a_lane_already_shown() {
+    fn only_chips_that_move_stage_arrive() {
         let model = |lanes: Vec<BoardModel>| OverviewModel {
             lanes: lanes
                 .into_iter()
@@ -1480,6 +1497,7 @@ mod tests {
                 vec![
                     card("moved", Stage::InProgress, TicketActivity::Working),
                     card("stays", Stage::Todo, TicketActivity::Idle),
+                    card("new ticket", Stage::Todo, TicketActivity::Idle),
                 ],
             ),
             lane(

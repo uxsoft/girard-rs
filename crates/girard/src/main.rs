@@ -225,19 +225,26 @@ pub(crate) const NEXT_SESSION_ALT_KEY: &str = "secondary-alt-down";
 pub(crate) const OPEN_HOME_KEY: &str = "secondary-1";
 /// Opens All Boards (Cmd+2 on macOS, Ctrl+2 elsewhere).
 pub(crate) const OPEN_ALL_BOARDS_KEY: &str = "secondary-2";
-/// Opens the sidebar's first to ninth session (Cmd+Alt+1 to 9 on macOS,
-/// Ctrl+Alt+1 to 9 elsewhere).
-pub(crate) const OPEN_SESSION_KEYS: [&str; 9] = [
-    "secondary-alt-1",
-    "secondary-alt-2",
-    "secondary-alt-3",
-    "secondary-alt-4",
-    "secondary-alt-5",
-    "secondary-alt-6",
-    "secondary-alt-7",
-    "secondary-alt-8",
-    "secondary-alt-9",
-];
+/// Opens the sidebar's first to ninth session: Cmd+Alt+1 to 9 on macOS,
+/// Alt+1 to 9 elsewhere, as browsers pick tabs there. Not Ctrl+Alt: Windows
+/// reports AltGr as Ctrl+Alt, and AltGr+digit types `{`, `[` and more.
+pub(crate) const OPEN_SESSION_KEYS: [&str; 9] = if cfg!(target_os = "macos") {
+    [
+        "cmd-alt-1",
+        "cmd-alt-2",
+        "cmd-alt-3",
+        "cmd-alt-4",
+        "cmd-alt-5",
+        "cmd-alt-6",
+        "cmd-alt-7",
+        "cmd-alt-8",
+        "cmd-alt-9",
+    ]
+} else {
+    [
+        "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+    ]
+};
 /// Puts the cursor in the message box.
 pub(crate) const FOCUS_COMPOSER_KEY: &str = "secondary-j";
 
@@ -343,8 +350,6 @@ pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
     NEW_TICKET_KEY,
     FOCUS_COMPOSER_KEY,
     MOVE_TICKET_KEY,
-    OPEN_HOME_KEY,
-    OPEN_ALL_BOARDS_KEY,
 ];
 
 /// The app's own shortcuts, outside session navigation.
