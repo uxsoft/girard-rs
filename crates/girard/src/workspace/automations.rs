@@ -489,6 +489,11 @@ impl Workspace {
         };
         let session_id = session.read(cx).id().to_string();
         self.forget_wakeups(&session_id, cx);
+        self.end_computer_use(
+            &session_id,
+            crate::computer_use::EndReason::SessionClosed,
+            cx,
+        );
         self.forget_draft(&session_id);
         self.forget_canvas_tabs(&format!("session:{session_id}"), cx);
         self.sessions.retain(|s| s != &session);

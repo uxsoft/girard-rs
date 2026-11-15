@@ -5,7 +5,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall, mcp_tools,
+    MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall,
+    computer_tools, mcp_tools,
 };
 use crate::kanban::Stage;
 
@@ -60,6 +61,8 @@ pub const HOME_GROUP: &str = "home";
 /// The group offered only to sessions whose harness has no question tool of
 /// its own.
 pub const QUESTIONS_GROUP: &str = "questions";
+/// The Computer Use group.
+pub const COMPUTER_GROUP: &str = "computer";
 
 /// Most questions `ask_user` takes in one call, and options per question.
 const MAX_QUESTIONS: usize = 4;
@@ -67,7 +70,7 @@ const MAX_OPTIONS: usize = 4;
 /// Longest option preview `ask_user` takes, in characters.
 const MAX_PREVIEW_CHARS: usize = 4000;
 
-pub const TOOL_GROUPS: [ToolGroup; 10] = [
+pub const TOOL_GROUPS: [ToolGroup; 11] = [
     ToolGroup {
         id: "intercom",
         project_only: true,
@@ -508,6 +511,15 @@ the user's Home."
 secret values. Every change needs your approval; agents never see secret values.",
         tools: mcp_tools::TOOLS,
         instructions: |tools| (!tools.is_empty()).then(|| mcp_tools::INSTRUCTIONS.into()),
+    },
+    ToolGroup {
+        id: COMPUTER_GROUP,
+        project_only: false,
+        name: "Computer Use",
+        description: "Let agents see your screen and control the mouse and keyboard in apps you \
+approve for each task. Girard shows while it runs; click or type in Girard to stop it.",
+        tools: computer_tools::TOOLS,
+        instructions: |tools| (!tools.is_empty()).then(|| computer_tools::INSTRUCTIONS.into()),
     },
 ];
 
