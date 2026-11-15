@@ -21,6 +21,9 @@ async fn claude_code_value() -> Option<crate::ApiValue> {
     crate::api_cost::estimate(tally, "Claude Code on this computer".into()).await
 }
 
+/// What the usage says when Claude Code's sign-in no longer works.
+const SIGN_IN_EXPIRED: &str = "Claude Code's sign-in has expired. Sign in again.";
+
 /// Claude Code's stored sign-in (`claudeAiOauth`). Read only: Claude Code
 /// refreshes and rewrites it.
 fn claude_credentials() -> Result<Value> {
@@ -49,6 +52,13 @@ fn claude_credentials() -> Result<Value> {
         .context("Claude Code's sign-in wasn't found; open Claude Code to sign in again")?;
     let v: Value = serde_json::from_slice(&bytes).context("Unreadable Claude Code credentials")?;
     Ok(v["claudeAiOauth"].clone())
+}
+
+/// When Claude Code's access token expires (ms since the epoch), from its
+/// sign-in wherever it keeps it (the Keychain on macOS). Blocks: the
+/// Keychain may ask the user.
+pub fn sign_in_expiry() -> Option<i64> {
+    claude_credentials().ok()?["expiresAt"].as_i64()
 }
 
 /// The Claude subscription's access token, for a Claude Code that can't
@@ -168,7 +178,19 @@ async fn discover_models() -> Result<Vec<ModelInfo>> {
         }
         bail!("Claude closed before reporting model capabilities")
     }).await;
-    let _ = child.kill().await;
+    // End of input ends it. Killed outright it could lose a sign-in it was
+    // refreshing, and this is often the first Claude to start after the
+    // sign-in expired. It ends in the background: a hung one doesn't hold
+    // up the answer.
+    drop(input);
+    tokio::spawn(async move {
+        if tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.kill().await;
+        }
+    });
     result.context("Claude model discovery timed out")?
 }
 
@@ -287,14 +309,21 @@ impl Provider for ClaudeProvider {
                 result.note = Some("Use Claude Code once to refresh its sign-in.".into());
                 return Ok(Some(result));
             }
-            let v: Value = agent_core::http::builder()
+            let response = agent_core::http::builder()
                 .build()?
                 .get(USAGE_URL)
                 .bearer_auth(token)
                 .header("anthropic-beta", "oauth-2025-04-20")
                 .timeout(USAGE_TIMEOUT)
                 .send()
-                .await?
+                .await?;
+            // `claude auth status` still says signed in with a token that
+            // was revoked: this is where that shows.
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                result.note = Some(SIGN_IN_EXPIRED.into());
+                return Ok(Some(result));
+            }
+            let v: Value = response
                 .error_for_status()
                 .context("Could not read Claude usage")?
                 .json()

@@ -117,6 +117,10 @@ struct Observed {
     /// The background tasks Stop ended.
     stopped_tasks: Vec<String>,
     interrupts: usize,
+    /// Processes ended mid-turn.
+    terminations: usize,
+    /// Ended processes are still running.
+    still_ending: bool,
 }
 struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
 struct FakeProcess(
@@ -176,6 +180,13 @@ impl AgentProcess for FakeProcess {
     fn kill(&self) {
         self.0.lock().unwrap().kills += 1;
         self.1.close_channel();
+    }
+    fn terminate(&self) {
+        self.0.lock().unwrap().terminations += 1;
+        self.1.close_channel();
+    }
+    fn ended(&self) -> bool {
+        !self.0.lock().unwrap().still_ending
     }
 }
 impl Harness for FakeHarness {
@@ -1223,7 +1234,9 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
             Some(ChatItem::Notice { text, .. }) if text.contains("didn't respond to Stop")
         ));
     });
-    assert_eq!(observed.lock().unwrap().kills, 1);
+    // Ended now, mid-turn, not left to finish it.
+    assert_eq!(observed.lock().unwrap().kills, 0);
+    assert_eq!(observed.lock().unwrap().terminations, 1);
     assert_eq!(*finished.lock().unwrap(), 2);
 
     // Busy without a process (nothing left to interrupt) clears at once.
@@ -1839,6 +1852,112 @@ fn recovery_session(
         },
     );
     (cx.new(|cx| Session::new(record, cx)), spawn, observed)
+}
+
+#[gpui_kit::test]
+fn a_restart_waits_for_the_process_ending_and_ends_a_turn_now(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, observed) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let sends = Arc::new(Mutex::new(0));
+    let counted = sends.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::SendQueued) {
+                *counted.lock().unwrap() += 1;
+            }
+        })
+    });
+    session.update(cx, |s, cx| {
+        s.send("First", &spawn, cx);
+        // Restarts once the turn ends: idle, it ends at end of input.
+        s.configuration_changed(cx);
+        observed.lock().unwrap().still_ending = true;
+        s.handle_event(result(false), cx);
+        s.send("Second", &spawn, cx);
+        s.send("Third", &spawn, cx);
+    });
+    {
+        let o = observed.lock().unwrap();
+        assert_eq!(o.kills, 1);
+        assert_eq!(o.terminations, 0);
+        // Held back while the old process still runs.
+        assert_eq!(o.messages, ["First"]);
+        assert_eq!(o.requests.len(), 1);
+    }
+    observed.lock().unwrap().still_ending = false;
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(*sends.lock().unwrap(), 1);
+    session.update(cx, |s, cx| {
+        s.send_queued(&spawn, cx);
+        // In order, once it ended.
+        assert_eq!(queued(s), ["Third"]);
+        assert!(s.is_busy());
+        // Mid-turn, ending the process ends the turn now.
+        s.stop(cx);
+    });
+    let o = observed.lock().unwrap();
+    assert_eq!(o.messages, ["First", "Second"]);
+    assert_eq!(o.requests.len(), 2);
+    assert_eq!(o.terminations, 1);
+}
+
+const SIGNED_OUT: &str = "Failed to authenticate: OAuth session expired and could not be refreshed";
+
+#[gpui_kit::test]
+fn a_failed_sign_in_offers_to_sign_in_then_sends_again(cx: &mut TestAppContext) {
+    use crate::store::NoticeAction::ProviderSignIn;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, observed) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        s.record.setup.provider = providers::CLAUDE_ID.into();
+        s.send("Fix the bug", &spawn, cx);
+        s.handle_event(failed_with(SIGNED_OUT), cx);
+        assert_eq!(
+            last_notice(s),
+            Some((
+                SIGNED_OUT,
+                Some(ProviderSignIn {
+                    provider: "claude".into()
+                })
+            ))
+        );
+        // Another provider's sign-in changes nothing here.
+        s.provider_signed_in(providers::CHATGPT_ID, cx);
+        assert!(last_notice(s).unwrap().1.is_some());
+        s.provider_signed_in(providers::CLAUDE_ID, cx);
+        assert_eq!(last_notice(s), Some((SIGNED_OUT, None)));
+        assert!(s.process.is_none(), "restarts with the new sign-in");
+        s.send_queued(&spawn, cx);
+        let users = s
+            .record
+            .items
+            .iter()
+            .filter(|i| matches!(i, ChatItem::User { .. }))
+            .count();
+        assert_eq!(users, 1, "sent again, not shown twice");
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        observed.lock().unwrap().messages,
+        ["Fix the bug", "Fix the bug"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_gateway_sessions_sign_in_failure_has_no_button(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        s.record.setup.provider = providers::COPILOT_ID.into();
+        s.send("Fix the bug", &spawn, cx);
+        s.handle_event(failed_with(SIGNED_OUT), cx);
+        assert_eq!(last_notice(s), Some((SIGNED_OUT, None)));
+    });
 }
 
 #[gpui_kit::test]

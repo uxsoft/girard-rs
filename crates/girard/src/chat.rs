@@ -987,6 +987,23 @@ fn render_row(
                             }),
                     ]
                 }
+                Some(NoticeAction::ProviderSignIn { provider }) => {
+                    let session = session.clone();
+                    let disabled = session.read(cx).read_only();
+                    vec![
+                        crate::design::compact_button(("notice-provider-sign-in", ix))
+                            .label("Sign in")
+                            .xsmall()
+                            .primary()
+                            .disabled(disabled)
+                            .tooltip("Sign in again in your browser, then send the message again")
+                            .on_click(move |_, _, cx| {
+                                let provider = provider.clone();
+                                session
+                                    .update(cx, |s, cx| s.request_provider_sign_in(provider, cx));
+                            }),
+                    ]
+                }
                 Some(NoticeAction::Oversized { compact, clear }) => {
                     let disabled = !session.read(cx).can_recover();
                     let mut buttons = Vec::new();
