@@ -30,6 +30,7 @@ mod girard_tools;
 mod git;
 mod git_sync;
 mod github;
+mod graph;
 mod harness_picker;
 mod harnesses;
 mod home;
