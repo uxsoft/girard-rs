@@ -122,6 +122,23 @@ sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 # Hands the canvas browser its DevTools pipes (fds 3 and 4).
 libc = "0.2"
 
+# Computer use (src/computer_use): the agents' mouse and keyboard. On Linux
+# only its X11 backend, without libxdo; Wayland goes through the portals.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+enigo = { version = "0.6.1", default-features = false, features = ["x11rb"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# Computer use's screenshots and window list. Not on Linux, where it would
+# bring PipeWire.
+xcap = "0.9.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Computer use on X11: screenshots, monitors and the window list.
+x11rb = { version = "0.13", features = ["randr"] }
+# Computer use on Wayland: the RemoteDesktop portal for input, the
+# Screenshot portal for screenshots.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "remote_desktop", "screencast", "screenshot"] }
+
 [build-dependencies]
 # Embeds the icon in Windows builds (see build.rs); unused elsewhere.
 winresource = "0.1"

@@ -148,6 +148,10 @@ fn pending_request<'a>(
             decision: Decision::Pending,
             ..
         } => Some("Asks to change MCP servers.".into()),
+        ChatItem::ComputerAccess {
+            decision: Decision::Pending,
+            ..
+        } => Some("Asks to use your computer.".into()),
         ChatItem::Elicitation {
             request,
             decision: Decision::Pending,

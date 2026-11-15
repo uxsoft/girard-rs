@@ -18,6 +18,7 @@ mod clone_dialog;
 mod code_editor;
 mod code_review;
 mod commands;
+mod computer_use;
 mod confirm;
 mod containers;
 mod context_panel;
@@ -499,6 +500,7 @@ fn main() {
             containers::sessions::init(cx);
             canvas::terminal::font::init(cx);
             notifications::init(cx);
+            computer_use::indicator::init(cx);
             code_review::init(cx);
             pinned_models::init(cx);
             perf::mark("gpui_init");

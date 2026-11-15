@@ -12,9 +12,9 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 use super::{
-    AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, SessionScope, ToolCall,
-    ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now, home_only, needs_project,
-    session_allows,
+    AppState, BROWSER_GROUP, CONTENT_KEY, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME,
+    SessionScope, ToolCall, ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now,
+    home_only, needs_project, session_allows,
     tools::{Tool, instructions, tool},
     without_native_questions,
 };
@@ -179,6 +179,9 @@ async fn request(caller: &str, call: ToolCall, tx: &ToolSender) -> Result<Value,
 
 fn tool_result(outcome: Result<Value, String>) -> Value {
     match outcome {
+        Ok(Value::Object(mut map)) if map.len() == 1 && map.contains_key(CONTENT_KEY) => {
+            json!({ "content": map.remove(CONTENT_KEY).unwrap_or_default() })
+        }
         Ok(value) => json!({
             "content": [{
                 "type": "text",

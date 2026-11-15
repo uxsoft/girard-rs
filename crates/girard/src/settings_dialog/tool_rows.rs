@@ -16,6 +16,7 @@ fn group_icon(id: &str) -> Lucide {
         "search" => Lucide::Search,
         "skills" => Lucide::BookOpen,
         "wakeups" => Lucide::AlarmClock,
+        "computer" => Lucide::Monitor,
         _ => Lucide::Network,
     }
 }

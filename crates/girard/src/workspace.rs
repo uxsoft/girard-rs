@@ -223,6 +223,7 @@ pub struct Workspace {
     home_banner_spinner: Entity<design::SpinnerView>,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
+    pending_computer: HashMap<String, peer_computer::PendingComputer>,
     /// The placeholder last given to the composer.
     composer_placeholder: String,
     /// The send button's ring while the agent works, a view of its own.
@@ -352,6 +353,14 @@ impl Workspace {
             |this, _, event: &crate::agents::AgentsChanged, cx| this.sync_agents(&event.ids, cx),
         ));
         subs.push(cx.observe(&agent_hub, |_, _, cx| cx.notify()));
+        let computer_use = crate::computer_use::hub(cx);
+        subs.push(cx.observe(&computer_use, |_, _, cx| cx.notify()));
+        subs.push(cx.subscribe(
+            &computer_use,
+            |this, _, event: &crate::computer_use::ComputerUseEvent, cx| {
+                this.computer_use_event(event, cx)
+            },
+        ));
         subs.push(Self::start_wakeups(&wakeup_store, window, cx));
         subs.push(cx.observe(&automation_store, |_, _, cx| cx.notify()));
         Self::start_usage_checks(cx);
@@ -612,6 +621,7 @@ impl Workspace {
             home_spinner: cx.new(|_| design::SpinnerView::new(None)),
             home_banner_spinner: cx.new(|_| design::SpinnerView::new(Some(px(12.)))),
             pending_mcp: HashMap::new(),
+            pending_computer: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
             shown_session: None,
@@ -721,6 +731,8 @@ impl Workspace {
                         }
                     }
                     SessionEvent::TurnFinished => {
+                        let id = session.read(cx).id().to_string();
+                        this.end_computer_use(&id, crate::computer_use::EndReason::TurnEnded, cx);
                         if session.read(cx).record.review_of.is_some() {
                             this.review_turn_finished(session, window, cx);
                         }
@@ -753,6 +765,9 @@ impl Workspace {
                         allow,
                         values,
                     } => this.mcp_decided(request_id, *allow, values.clone(), cx),
+                    SessionEvent::ComputerAccessDecision { request_id, allow } => {
+                        this.computer_decided(request_id, *allow, cx)
+                    }
                     SessionEvent::McpSignIn { server } => this.notice_sign_in(session, server, cx),
                     SessionEvent::ProviderSignIn { provider } => {
                         this.provider_sign_in(session, provider, cx)
@@ -938,11 +953,14 @@ impl Render for Workspace {
         let theme = cx.theme().clone();
         // The background leaves holes where web pages show through from
         // under the window.
-        let root = div()
-            .size_full()
-            .relative()
-            .text_color(theme.foreground)
-            .child(gpui_web::HoleBackground::new(theme.background));
+        // A click or key anywhere in the window ends computer use first.
+        let root = crate::computer_use::indicator::guard(
+            div()
+                .size_full()
+                .relative()
+                .text_color(theme.foreground)
+                .child(gpui_web::HoleBackground::new(theme.background)),
+        );
         let banner = self.banner(cx).map(|(text, danger)| {
             h_flex()
                 .px_4()
@@ -1119,7 +1137,10 @@ mod completion;
 
 mod pickers;
 
+#[cfg(test)]
+mod computer_use_tests;
 mod peer_browser;
+mod peer_computer;
 mod peer_mcp;
 mod peer_tickets;
 mod peers;

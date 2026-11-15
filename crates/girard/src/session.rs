@@ -110,6 +110,11 @@ pub enum SessionEvent {
         allow: bool,
         values: Vec<(String, String)>,
     },
+    /// The user answered a computer use request card.
+    ComputerAccessDecision {
+        request_id: String,
+        allow: bool,
+    },
     /// The user asked to sign in to OAuth MCP server `server` from a notice.
     McpSignIn {
         server: String,
