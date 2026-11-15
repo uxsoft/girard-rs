@@ -77,7 +77,7 @@ impl Workspace {
                 && self.settings.home.automation_id.is_some())
     }
 
-    pub(super) fn open_home(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_home(&mut self, cx: &mut Context<Self>) {
         self.settings.home.open = true;
         self.settings.all_boards.open = false;
         self.settings.active_board = None;
@@ -136,6 +136,11 @@ impl Workspace {
                         .text_color(theme.muted_foreground)
                         .child(next),
                 )
+            })
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Home")
+                    .action(&crate::OpenHome, None)
+                    .build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.open_home(cx)))
     }

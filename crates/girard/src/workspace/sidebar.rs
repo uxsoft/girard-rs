@@ -1632,7 +1632,9 @@ impl Workspace {
                         d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                     })
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Home").build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new("Home")
+                            .action(&crate::OpenHome, None)
+                            .build(window, cx)
                     })
                     .child(Icon::new(Lucide::LayoutDashboard).size(px(18.)).text_color(
                         if home_open {
@@ -1659,7 +1661,9 @@ impl Workspace {
                     d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                 })
                 .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("All Boards").build(window, cx)
+                    gpui_kit::component::tooltip::Tooltip::new("All Boards")
+                        .action(&crate::OpenAllBoards, None)
+                        .build(window, cx)
                 })
                 .child(
                     Icon::new(Lucide::Kanban)

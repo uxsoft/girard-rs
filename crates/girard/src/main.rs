@@ -114,6 +114,8 @@ actions!(
         NextSession,
         PreviousSession,
         FocusComposer,
+        OpenHome,
+        OpenAllBoards,
         OpenSession1,
         OpenSession2,
         OpenSession3,
@@ -219,17 +221,22 @@ pub(crate) const NEXT_SESSION_KEY: &str = "secondary-}";
 /// The same, for keyboards where brackets need another modifier.
 pub(crate) const PREVIOUS_SESSION_ALT_KEY: &str = "secondary-alt-up";
 pub(crate) const NEXT_SESSION_ALT_KEY: &str = "secondary-alt-down";
-/// Opens the sidebar's first to ninth session.
+/// Opens Home (Cmd+1 on macOS, Ctrl+1 elsewhere).
+pub(crate) const OPEN_HOME_KEY: &str = "secondary-1";
+/// Opens All Boards (Cmd+2 on macOS, Ctrl+2 elsewhere).
+pub(crate) const OPEN_ALL_BOARDS_KEY: &str = "secondary-2";
+/// Opens the sidebar's first to ninth session (Cmd+Alt+1 to 9 on macOS,
+/// Ctrl+Alt+1 to 9 elsewhere).
 pub(crate) const OPEN_SESSION_KEYS: [&str; 9] = [
-    "secondary-1",
-    "secondary-2",
-    "secondary-3",
-    "secondary-4",
-    "secondary-5",
-    "secondary-6",
-    "secondary-7",
-    "secondary-8",
-    "secondary-9",
+    "secondary-alt-1",
+    "secondary-alt-2",
+    "secondary-alt-3",
+    "secondary-alt-4",
+    "secondary-alt-5",
+    "secondary-alt-6",
+    "secondary-alt-7",
+    "secondary-alt-8",
+    "secondary-alt-9",
 ];
 /// Puts the cursor in the message box.
 pub(crate) const FOCUS_COMPOSER_KEY: &str = "secondary-j";
@@ -285,6 +292,9 @@ fn app_menus() -> Vec<Menu> {
         Menu {
             name: "Go".into(),
             items: vec![
+                MenuItem::action("Home", OpenHome),
+                MenuItem::action("All Boards", OpenAllBoards),
+                MenuItem::separator(),
                 MenuItem::action("Command Palette…", OpenCommandPalette),
                 MenuItem::separator(),
                 MenuItem::action("Next Session", NextSession),
@@ -333,6 +343,8 @@ pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
     NEW_TICKET_KEY,
     FOCUS_COMPOSER_KEY,
     MOVE_TICKET_KEY,
+    OPEN_HOME_KEY,
+    OPEN_ALL_BOARDS_KEY,
 ];
 
 /// The app's own shortcuts, outside session navigation.
@@ -363,6 +375,8 @@ fn navigation_bindings(cx: &App) -> Vec<KeyBinding> {
         crate::key_binding(cx, PREVIOUS_SESSION_ALT_KEY, PreviousSession, None),
         crate::key_binding(cx, NEXT_SESSION_ALT_KEY, NextSession, None),
         crate::key_binding(cx, FOCUS_COMPOSER_KEY, FocusComposer, None),
+        crate::key_binding(cx, OPEN_HOME_KEY, OpenHome, None),
+        crate::key_binding(cx, OPEN_ALL_BOARDS_KEY, OpenAllBoards, None),
         crate::key_binding(cx, OPEN_SESSION_KEYS[0], OpenSession1, None),
         crate::key_binding(cx, OPEN_SESSION_KEYS[1], OpenSession2, None),
         crate::key_binding(cx, OPEN_SESSION_KEYS[2], OpenSession3, None),
@@ -436,6 +450,12 @@ fn register_navigation_actions(
     );
     on_workspace_action(window, workspace, cx, |w, _: &FocusComposer, window, cx| {
         w.focus_composer(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenHome, _, cx| {
+        w.open_home(cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenAllBoards, _, cx| {
+        w.open_all_boards(cx)
     });
 
     macro_rules! open_session {

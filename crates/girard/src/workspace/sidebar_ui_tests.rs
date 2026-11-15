@@ -2206,6 +2206,51 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
     assert!(cx.update(|cx| workspace.read(cx).all_boards_shown()));
 }
 
+/// Cmd/Ctrl+1 opens Home and Cmd/Ctrl+2 All Boards, from anywhere in the
+/// window, without a renderer.
+#[::core::prelude::v1::test]
+fn home_and_all_boards_open_from_their_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1600.), px(1000.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    cx.update(|cx| {
+        cx.bind_keys(crate::navigation_bindings(cx));
+        crate::register_navigation_actions(handle, &workspace.downgrade(), cx);
+    });
+    let mut press = |key: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_keystroke(crate::keystroke(key, cx.platform_info().os).unwrap(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            (w.home_shown(), w.all_boards_shown())
+        })
+    };
+    assert_eq!(press(crate::OPEN_ALL_BOARDS_KEY), (false, true));
+    assert_eq!(press(crate::OPEN_HOME_KEY), (true, false));
+    assert_eq!(press(crate::OPEN_ALL_BOARDS_KEY), (false, true));
+}
+
 /// A ticket in `project`'s `stage`; a started one has its conversation, in
 /// `status`.
 fn board_ticket(

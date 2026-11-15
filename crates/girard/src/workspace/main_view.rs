@@ -72,7 +72,7 @@ impl Workspace {
             return self.render_board(&id, cx);
         }
         if self.settings.all_boards.open {
-            return self.render_all_boards(cx);
+            return self.render_all_boards(window, cx);
         }
         // Home stands in for the empty state once it is set up.
         if self.settings.home.open
