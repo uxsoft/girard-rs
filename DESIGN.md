@@ -217,7 +217,7 @@ tint, is too faint to tell on from off.
     - Group labels are 28px and `text_xs`, muted with their count, except Needs you in `foreground` (600).
   - **Flags** mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip "Flagged") on session, Orchestrator and automation rows, and in a Kanban card's title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** / **Unflag**, then its own action: Delete for sessions and cards, settings for automations. A card's ⋯ button opens the same menu. A ticket keeps the flag, so it shows on the card and its session alike.
   - **Footer.** The active model provider's quota card sits above a 64px footer of provider buttons, 32px squares with centered 20px artwork that scroll horizontally and open the provider's full usage. The card minimizes to a chip in the footer.
-  - **Keyboard.** Cmd/Ctrl+K lists projects first, the last one in view first and the current one last, so Cmd/Ctrl+K then Enter goes back to the previous project; a project named like the query stays on top of the results. Cmd/Ctrl+{ and } and Cmd/Ctrl+1–9 walk the rows in the panel.
+  - **Keyboard.** Cmd/Ctrl+K lists projects first, the last one in view first and the current one last, so Cmd/Ctrl+K then Enter goes back to the previous project; a project named like the query stays on top of the results. Cmd/Ctrl+{ and } and Cmd+Alt+1–9 (Alt+1–9 outside macOS) walk the rows in the panel. Cmd/Ctrl+1 opens Home and Cmd/Ctrl+2 All Boards.
   - **Panel edges.** The sidebar and canvas share one handle.
     - It's a 9px grab area across the edge, drawn over both sides so the scrollbar stays free: a 1px `border` hairline at rest, a full-height 2px `foreground` line at 40% on hover, and 2px `brand.accent` while dragging. A tooltip names what it does.
     - While dragging, a readout beside the pointer gives the width and says when it reaches a limit ("276px, minimum").
@@ -520,7 +520,9 @@ the theme's motion tokens: 120ms (`duration_fast`), 180ms (`duration_normal`) an
   turns as they do (`motion::Grow`, which lays its child out in place and clips it):
   - tool rows, Thinking and "Implementation requested";
   - the sidebar's Automations fold;
-  - the todos strip.
+  - the todos strip;
+  - an All Boards lane, its gutter's details and its cells together;
+  - the chips behind an All Boards cell's "+N more", which fold away again on "Show less".
 - **The conversation slides.** A transcript row added while you watch (your message, a tool
   call, the first words of a reply, a card, the working row) opens to its height, so what's
   above glides up rather than jumping. It fades in while rising the last 12px, over 280ms.
@@ -536,11 +538,13 @@ the theme's motion tokens: 120ms (`duration_fast`), 180ms (`duration_normal`) an
 - **Arrivals rise in.** These fade in while rising the last 4px, over 180ms:
   - a card's summary once it's decided;
   - a queued message;
-  - a Kanban card that lands in a new column.
+  - a Kanban card that lands in a new column;
+  - an All Boards chip that lands in a new stage.
 
   Rows read back from disk are just there.
 - **Switches fade.**
   - A canvas tab fades in over 120ms when chosen.
+  - All Boards fades in over 120ms when opened from elsewhere.
   - A Settings page fades in over 150ms.
   - The find bar and slash-command popup fade in as they open, as gpui-kit's menus and
     dialogs do.

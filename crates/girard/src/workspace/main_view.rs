@@ -69,11 +69,13 @@ impl Workspace {
         self.resource_meter
             .update(cx, |meter, cx| meter.show(board.as_deref(), cx));
         if let Some(id) = board {
+            self.workflow.overview_hidden = true;
             return self.render_board(&id, cx);
         }
         if self.settings.all_boards.open {
-            return self.render_all_boards(cx);
+            return self.render_all_boards(window, cx);
         }
+        self.workflow.overview_hidden = true;
         // Home stands in for the empty state once it is set up.
         if self.settings.home.open
             || (self.active.is_none() && self.settings.home.automation_id.is_some())

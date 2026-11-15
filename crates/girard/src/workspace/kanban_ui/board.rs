@@ -972,6 +972,42 @@ struct DropTarget {
     blocked: Option<String>,
 }
 
+/// The cards in `after` that landed in a column they weren't in `before`:
+/// moved there from another column, or, with `new`, new to the board too.
+pub(super) fn arrivals<'a>(
+    before: &[Vec<Arc<CardPresentation>>],
+    after: &'a [Vec<Arc<CardPresentation>>],
+    new: bool,
+) -> Vec<&'a str> {
+    let on_board = |id: &str| before.iter().flatten().any(|card| card.id == id);
+    before
+        .iter()
+        .zip(after)
+        .filter(|(previous, cards)| previous != cards)
+        .flat_map(|(previous, cards)| {
+            cards
+                .iter()
+                .filter(|card| !previous.iter().any(|before| before.id == card.id))
+        })
+        .map(|card| card.id.as_str())
+        .filter(|id| new || on_board(id))
+        .collect()
+}
+
+/// Lets go of the arrivals that have settled and stamps `ids` as arriving
+/// now.
+pub(super) fn stamp_arrivals<'a>(
+    arrived: &mut HashMap<String, std::time::Instant>,
+    ids: impl IntoIterator<Item = &'a str>,
+    cx: &App,
+) {
+    let now = crate::motion::now(cx);
+    arrived.retain(|_, born| !crate::motion::settled(*born, cx));
+    for id in ids {
+        arrived.insert(id.to_owned(), now);
+    }
+}
+
 pub(crate) struct Board {
     model: BoardModel,
     workspace: WeakEntity<Workspace>,
@@ -1051,9 +1087,12 @@ impl Board {
         if self.model == model {
             return;
         }
-        let now = crate::motion::now(cx);
-        self.arrived
-            .retain(|_, born| !crate::motion::settled(*born, cx));
+        // A new card rises in on its board too.
+        stamp_arrivals(
+            &mut self.arrived,
+            arrivals(&self.model.columns, &model.columns, true),
+            cx,
+        );
         for (index, cards) in model.columns.iter().enumerate() {
             let previous = &self.model.columns[index];
             if previous == cards {
@@ -1063,9 +1102,6 @@ impl Board {
                 self.focus
                     .entry(card.id.clone())
                     .or_insert_with(|| cx.focus_handle());
-                if !previous.iter().any(|before| before.id == card.id) {
-                    self.arrived.insert(card.id.clone(), now);
-                }
             }
             // Keep unchanged rows measured; preserve the visible ticket as anchor.
             let top = self.lists[index].logical_scroll_top();
