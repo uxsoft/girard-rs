@@ -11,7 +11,7 @@ pub(super) struct Section {
     keywords: &'static str,
 }
 
-pub(super) const SECTIONS: [Section; 13] = [
+pub(super) const SECTIONS: [Section; 14] = [
     Section {
         label: "Providers",
         icon: Lucide::Cloud,
@@ -77,18 +77,31 @@ pub(super) const SECTIONS: [Section; 13] = [
         icon: Lucide::Palette,
         keywords: "appearance theme dark light accent color colour highlight",
     },
+    Section {
+        label: "Microsoft 365",
+        icon: Lucide::Mail,
+        keywords: "microsoft 365 m365 outlook mail email calendar teams onedrive sharepoint entra graph transcripts",
+    },
 ];
+
+/// The Microsoft 365 section's index.
+pub const MICROSOFT_365: usize = 13;
 
 /// Sections by group, separated by hairlines in the sidebar. Sections added
 /// later keep their index, so the last one opened stays valid: Analytics and
 /// Disk usage sit above General, Appearance first in its group.
-const GROUPS: [&[usize]; 5] = [&[0, 1], &[2, 3, 4, 5], &[6, 7], &[10, 11], &[12, 8, 9]];
+const GROUPS: [&[usize]; 5] = [&[0, 1], &[2, 3, 4, 5, 13], &[6, 7], &[10, 11], &[12, 8, 9]];
 
 pub(super) const NAV_WIDTH: f32 = 220.;
 
 /// The section Settings last showed, so it reopens there.
 #[derive(Clone, Copy, Default)]
 pub(super) struct LastSection(pub(super) usize);
+
+/// Opens Settings at section `ix` the next time it opens.
+pub fn open_at(ix: usize, cx: &mut App) {
+    cx.set_global(LastSection(ix));
+}
 impl Global for LastSection {}
 
 /// The sections `query` finds, by label or by what they hold, in order.
@@ -178,6 +191,10 @@ impl SettingsDialog {
             ),
             11 => (self.disk.as_ref().and_then(|d| d.read(cx).status()), None),
             12 => (Some(appearance_rows::status(cx)), None),
+            MICROSOFT_365 => {
+                let (status, warn) = crate::graph_settings::status(cx);
+                (Some(status), warn.then_some(Badge::Warning))
+            }
             _ => (None, None),
         }
     }
@@ -331,7 +348,7 @@ mod tests {
 
     #[test]
     fn search_finds_sections_by_label_and_contents() {
-        assert_eq!(matching("").len(), 13);
+        assert_eq!(matching("").len(), 14);
         assert_eq!(matching("cost"), vec![10]);
         assert_eq!(matching("worktrees"), vec![11]);
         assert_eq!(matching("  agents "), vec![6]);

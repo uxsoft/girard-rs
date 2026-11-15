@@ -7788,3 +7788,142 @@ fn appearance_picks_and_types_an_accent() {
         design::ACCENT
     );
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/microsoft-365-ui-test"]
+fn microsoft_365_settings_ui_preview() {
+    use crate::{
+        graph::{self, Area, GraphConfig, hub::Account},
+        settings_dialog::SettingsDialog,
+        store,
+    };
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/microsoft-365-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let app = GraphConfig {
+        tenant: "contoso.onmicrosoft.com".into(),
+        client_id: "3f2c9a41-7d1e-4b8a-9c55-1e0b6f7a2d90".into(),
+        areas: graph::default_areas(),
+    };
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::girard_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(1000.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let page = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let dialog = workspace.update(cx, |w, cx| {
+                    cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+                });
+                let page = dialog.update(cx, |s, _| s.preview_microsoft_365());
+                let shown = dialog.clone();
+                window.open_dialog(cx, move |d, _, _| {
+                    d.title("Settings")
+                        .w(design::layout_px(crate::settings_dialog::WIDTH))
+                        .child(shown.clone())
+                });
+                page
+            })
+            .unwrap();
+        let hub = cx.update(graph::hub);
+        let shot = |name: &str, cx: &mut HeadlessAppContext| {
+            for _ in 0..3 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shot("1-intro", &mut cx);
+        cx.update(|cx| {
+            page.update(cx, |p, cx| {
+                p.preview_step(0);
+                cx.notify();
+            })
+        });
+        shot("2-areas", &mut cx);
+        cx.update(|cx| {
+            page.update(cx, |p, cx| {
+                p.preview_step(2);
+                cx.notify();
+            })
+        });
+        shot("3-permissions", &mut cx);
+        cx.update(|cx| {
+            hub.update(cx, |h, cx| {
+                h.preview(
+                    app.clone(),
+                    None,
+                    None,
+                    Some(graph::auth::explain(
+                        "Signing in didn't work: consent_required: AADSTS65001: The user or \
+administrator has not consented to use the application.",
+                    )),
+                );
+                cx.notify();
+            });
+            page.update(cx, |p, cx| {
+                p.preview_step(3);
+                cx.notify();
+            });
+        });
+        shot("4-admin-consent", &mut cx);
+        let granted = graph::scopes_for(&app.areas)
+            .into_iter()
+            .filter(|s| !s.admin)
+            .map(|s| s.name.to_string())
+            .collect();
+        cx.update(|cx| {
+            hub.update(cx, |h, cx| {
+                h.preview(
+                    app.clone(),
+                    Some(Account {
+                        name: "Jan Dryk".into(),
+                        email: "jan@contoso.com".into(),
+                    }),
+                    Some(granted),
+                    None,
+                );
+                cx.notify();
+            });
+            page.update(cx, |p, cx| {
+                p.preview_done();
+                cx.notify();
+            });
+        });
+        shot("5-connected", &mut cx);
+        // The connected page's switch turns an area off.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(
+                gpui_kit::SharedString::from(format!("m365-on-{:?}", Area::Files)),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!hub.read(cx).config().areas.contains(&Area::Files)));
+    }
+}

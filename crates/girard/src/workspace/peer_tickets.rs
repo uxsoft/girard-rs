@@ -108,6 +108,7 @@ impl Workspace {
             | ToolCall::AskUser { .. }
             | ToolCall::PublishHomeBrief(_)
             | ToolCall::Mcp(_)
+            | ToolCall::Graph(_)
             | ToolCall::Computer(_) => PeerReply::Now(Err("Not a ticket tool.".into())),
         }
     }

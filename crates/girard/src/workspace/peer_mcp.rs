@@ -158,6 +158,9 @@ impl Workspace {
         values: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
+        if request_id.starts_with(super::peer_graph::REQUEST_PREFIX) {
+            return self.graph_decided(request_id, allow, cx);
+        }
         let Some(pending) = self.pending_mcp.remove(request_id) else {
             return;
         };

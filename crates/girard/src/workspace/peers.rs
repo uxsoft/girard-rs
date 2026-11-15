@@ -73,6 +73,7 @@ impl Workspace {
         };
         match call {
             ToolCall::Mcp(call) => self.mcp_call(&caller_session, call, cx),
+            ToolCall::Graph(call) => self.graph_call(&caller_session, call, cx),
             ToolCall::Computer(call) => self.computer_call(&caller_session, call, cx),
             ToolCall::AskUser { questions } => self.question_call(&caller_session, questions, cx),
             ToolCall::WebSearch { query, max_results } => {
@@ -201,6 +202,7 @@ impl Workspace {
             }
             // Answered in `peer_call`.
             ToolCall::Mcp(_)
+            | ToolCall::Graph(_)
             | ToolCall::Computer(_)
             | ToolCall::WebSearch { .. }
             | ToolCall::AskUser { .. }

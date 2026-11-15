@@ -575,6 +575,17 @@ pub async fn sign_in(
     {
         auth.scopes.push("offline_access".into());
     }
+    sign_in_at(auth, client_name, preset, open).await
+}
+
+/// [`sign_in`] at an authorization server already known, such as the
+/// Microsoft Graph tools' Entra tenant ([`crate::graph`]).
+pub async fn sign_in_at(
+    auth: AuthServer,
+    client_name: &str,
+    preset: Option<&PresetClient>,
+    open: impl FnOnce(&str),
+) -> Result<Grant> {
     let port = preset.and_then(|p| p.redirect_port).unwrap_or(0);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await

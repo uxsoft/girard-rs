@@ -211,18 +211,18 @@ pub struct Workspace {
     /// Home's brief and the user's to-do list.
     home: Entity<crate::home::HomeStore>,
     home_setup: home_setup::HomeSetup,
-    _home_setup_task: Option<Task<()>>,
     /// Home's new to-do field, and the to-do being edited in place.
     home_todo_input: Option<Entity<InputState>>,
     home_todo_edit: Option<home_view::TodoEdit>,
     _home_todo_input_subscription: Option<Subscription>,
     /// Moves Home's now line every minute.
     _home_clock: Option<Task<()>>,
-    /// Home's spinners: in its buttons, and in its setup banner.
+    /// Home's spinner, in its buttons.
     home_spinner: Entity<design::SpinnerView>,
-    home_banner_spinner: Entity<design::SpinnerView>,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
+    /// Agents' Microsoft 365 writes waiting for the user, by request id.
+    pending_graph: HashMap<String, peer_graph::PendingGraph>,
     pending_computer: HashMap<String, peer_computer::PendingComputer>,
     /// The placeholder last given to the composer.
     composer_placeholder: String,
@@ -546,7 +546,7 @@ impl Workspace {
                 )
             })
         };
-        let this = Self {
+        let mut this = Self {
             hub,
             mcp,
             mcp_revision: 0,
@@ -613,20 +613,23 @@ impl Workspace {
             automation_retries: HashMap::new(),
             home: home_store,
             home_setup: home_setup::HomeSetup::default(),
-            _home_setup_task: None,
             home_todo_input: None,
             home_todo_edit: None,
             _home_todo_input_subscription: None,
             _home_clock: None,
             home_spinner: cx.new(|_| design::SpinnerView::new(None)),
-            home_banner_spinner: cx.new(|_| design::SpinnerView::new(Some(px(12.)))),
             pending_mcp: HashMap::new(),
+            pending_graph: HashMap::new(),
             pending_computer: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
             shown_session: None,
             _subscriptions: subs,
         };
+        this.migrate_home_brief(cx);
+        let graph = crate::graph::hub(cx);
+        this._subscriptions
+            .push(cx.observe(&graph, |this, _, cx| this.microsoft_365_changed(cx)));
         crate::perf::mark("workspace_new");
         this
     }
@@ -1141,6 +1144,7 @@ mod pickers;
 mod computer_use_tests;
 mod peer_browser;
 mod peer_computer;
+mod peer_graph;
 mod peer_mcp;
 mod peer_tickets;
 mod peers;

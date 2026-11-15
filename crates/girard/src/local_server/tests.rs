@@ -61,6 +61,7 @@ fn echo() -> ToolSender {
                     json!({ "query": query, "max_results": max_results })
                 }
                 ToolCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
+                ToolCall::Graph(call) => json!({ "caller": req.caller, "graph": call.tool, "args": call.args }),
                 ToolCall::Computer(ComputerCall::Screenshot { .. }) => {
                     mcp_content(vec![png_block(b"png"), text_block("A screenshot.")])
                 }
@@ -1478,6 +1479,38 @@ fn ask_user_checks_its_questions() {
     assert_eq!(questions["questions"][0]["header"], "");
     assert_eq!(questions["questions"][0]["multiSelect"], false);
     assert_eq!(questions["questions"][0]["options"][1]["description"], "");
+}
+
+#[tokio::test]
+async fn microsoft_365_tools_wait_for_a_connection() {
+    // Nobody signs in to Microsoft 365 in tests, so its tools stay hidden
+    // and refuse calls, and the server says nothing about them.
+    let tx = echo();
+    let list = handle_rpc(call(1, "tools/list", json!({})), "me", &tx, &none())
+        .await
+        .unwrap();
+    let names = tool_names(&list);
+    assert!(
+        graph_tools::TOOLS.iter().all(|t| !names.contains(&t.name)),
+        "{names:?}"
+    );
+    let result = call_tool("list_mail", json!({}), &tx).await;
+    assert_eq!(result["isError"], true);
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Settings › Microsoft 365")
+    );
+    let init = handle_rpc(call(2, "initialize", json!({})), "me", &tx, &none())
+        .await
+        .unwrap();
+    assert!(
+        !init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Microsoft 365 tools")
+    );
 }
 
 #[tokio::test]

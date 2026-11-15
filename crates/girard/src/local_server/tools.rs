@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall,
-    computer_tools, mcp_tools,
+    computer_tools, graph_tools, mcp_tools,
 };
 use crate::kanban::Stage;
 
@@ -70,7 +70,7 @@ const MAX_OPTIONS: usize = 4;
 /// Longest option preview `ask_user` takes, in characters.
 const MAX_PREVIEW_CHARS: usize = 4000;
 
-pub const TOOL_GROUPS: [ToolGroup; 11] = [
+pub const TOOL_GROUPS: [ToolGroup; 12] = [
     ToolGroup {
         id: "intercom",
         project_only: true,
@@ -490,7 +490,7 @@ you, what to keep an eye on) to Home. Only that automation's runs get it.",
         tools: &[Tool {
             name: "publish_home_brief",
             description: "Publish the user's Home brief, which replaces the one Home shows. Call it \
-once per run, with everything the instructions ask for; on a Work IQ failure, publish with \
+once per run, with everything the instructions ask for; when Microsoft 365 can't be read, publish with \
 status \"error\" and the error. Times are ISO 8601 with an offset.",
             schema: home_brief_schema,
             parse: |args| crate::home::parse_brief(args.clone()).map(ToolCall::PublishHomeBrief),
@@ -513,6 +513,16 @@ secret values. Every change needs your approval; agents never see secret values.
         instructions: |tools| (!tools.is_empty()).then(|| mcp_tools::INSTRUCTIONS.into()),
     },
     ToolGroup {
+        id: graph_tools::GROUP,
+        project_only: false,
+        name: "Microsoft 365",
+        description: "Let agents read your Outlook mail and calendar, Teams chats, channels and \
+meeting transcripts, OneDrive and SharePoint files, people and tasks, through the Entra app you set \
+up in Settings › Microsoft 365. Sending, posting and changes need your approval.",
+        tools: graph_tools::TOOLS,
+        instructions: graph_tools::instructions,
+    },
+    ToolGroup {
         id: COMPUTER_GROUP,
         project_only: false,
         name: "Computer Use",
@@ -529,8 +539,8 @@ fn home_brief_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "status": { "type": "string", "enum": ["ok", "error"], "description": "\"error\" when Work IQ couldn't be read." },
-            "error": text("Why Work IQ couldn't be read; needed with status \"error\"."),
+            "status": { "type": "string", "enum": ["ok", "error"], "description": "\"error\" when Microsoft 365 couldn't be read." },
+            "error": text("Why Microsoft 365 couldn't be read; needed with status \"error\"."),
             "headline": text("One sentence on what matters most today."),
             "events": {
                 "type": "array",
@@ -567,7 +577,7 @@ fn home_brief_schema() -> Value {
                         "at": text("When it arrived, ISO 8601 with offset."),
                         "quote": text("Up to 25 words of the ask."),
                         "due": text("When it's needed, in words: \"before 10:30\"."),
-                        "link": text("The https webLink Work IQ returned."),
+                        "link": text("The https webLink or webUrl the tool returned."),
                     },
                     "required": ["id", "source", "title"],
                 },
