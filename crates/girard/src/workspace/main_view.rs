@@ -69,11 +69,13 @@ impl Workspace {
         self.resource_meter
             .update(cx, |meter, cx| meter.show(board.as_deref(), cx));
         if let Some(id) = board {
+            self.workflow.overview_hidden = true;
             return self.render_board(&id, cx);
         }
         if self.settings.all_boards.open {
-            return self.render_all_boards(cx);
+            return self.render_all_boards(window, cx);
         }
+        self.workflow.overview_hidden = true;
         // Home stands in for the empty state once it is set up.
         if self.settings.home.open
             || (self.active.is_none() && self.settings.home.automation_id.is_some())
@@ -165,6 +167,7 @@ impl Workspace {
         let status = s.status();
         let automation_id = s.record.automation_id.clone();
         let title = s.record.title.clone();
+        let s_id = s.id().to_string();
         let cwd = s.record.cwd.clone();
         let project = s
             .record
@@ -191,7 +194,9 @@ impl Workspace {
         // Idle says nothing; the rest pair their word with the sidebar's
         // shapes: a dot while working, a ring while waiting, red on error.
         let in_background = status == Status::Working && background;
+        let using_computer = crate::computer_use::indicator::is_using(s_id.as_str(), cx);
         let status_badge = match status {
+            _ if using_computer => Some(("Using computer", div().bg(brand.accent))),
             Status::Idle => None,
             Status::Working if in_background => Some(("Background tasks", div().bg(brand.accent))),
             Status::Working => Some(("Working", div().bg(brand.accent))),
@@ -530,6 +535,7 @@ impl Workspace {
                 }
             })
             .child(header)
+            .children(crate::computer_use::indicator::strip(&s_id, cx))
             .children(ticket_strip.flatten())
             .child(transcript)
             .child(if session.read(cx).read_only() {

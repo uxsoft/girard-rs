@@ -18,6 +18,7 @@ mod clone_dialog;
 mod code_editor;
 mod code_review;
 mod commands;
+mod computer_use;
 mod confirm;
 mod containers;
 mod context_panel;
@@ -117,6 +118,8 @@ actions!(
         NextSession,
         PreviousSession,
         FocusComposer,
+        OpenHome,
+        OpenAllBoards,
         OpenSession1,
         OpenSession2,
         OpenSession3,
@@ -222,18 +225,30 @@ pub(crate) const NEXT_SESSION_KEY: &str = "secondary-}";
 /// The same, for keyboards where brackets need another modifier.
 pub(crate) const PREVIOUS_SESSION_ALT_KEY: &str = "secondary-alt-up";
 pub(crate) const NEXT_SESSION_ALT_KEY: &str = "secondary-alt-down";
-/// Opens the sidebar's first to ninth session.
-pub(crate) const OPEN_SESSION_KEYS: [&str; 9] = [
-    "secondary-1",
-    "secondary-2",
-    "secondary-3",
-    "secondary-4",
-    "secondary-5",
-    "secondary-6",
-    "secondary-7",
-    "secondary-8",
-    "secondary-9",
-];
+/// Opens Home (Cmd+1 on macOS, Ctrl+1 elsewhere).
+pub(crate) const OPEN_HOME_KEY: &str = "secondary-1";
+/// Opens All Boards (Cmd+2 on macOS, Ctrl+2 elsewhere).
+pub(crate) const OPEN_ALL_BOARDS_KEY: &str = "secondary-2";
+/// Opens the sidebar's first to ninth session: Cmd+Alt+1 to 9 on macOS,
+/// Alt+1 to 9 elsewhere, as browsers pick tabs there. Not Ctrl+Alt: Windows
+/// reports AltGr as Ctrl+Alt, and AltGr+digit types `{`, `[` and more.
+pub(crate) const OPEN_SESSION_KEYS: [&str; 9] = if cfg!(target_os = "macos") {
+    [
+        "cmd-alt-1",
+        "cmd-alt-2",
+        "cmd-alt-3",
+        "cmd-alt-4",
+        "cmd-alt-5",
+        "cmd-alt-6",
+        "cmd-alt-7",
+        "cmd-alt-8",
+        "cmd-alt-9",
+    ]
+} else {
+    [
+        "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+    ]
+};
 /// Puts the cursor in the message box.
 pub(crate) const FOCUS_COMPOSER_KEY: &str = "secondary-j";
 
@@ -288,6 +303,9 @@ fn app_menus() -> Vec<Menu> {
         Menu {
             name: "Go".into(),
             items: vec![
+                MenuItem::action("Home", OpenHome),
+                MenuItem::action("All Boards", OpenAllBoards),
+                MenuItem::separator(),
                 MenuItem::action("Command Palette…", OpenCommandPalette),
                 MenuItem::separator(),
                 MenuItem::action("Next Session", NextSession),
@@ -366,6 +384,8 @@ fn navigation_bindings(cx: &App) -> Vec<KeyBinding> {
         crate::key_binding(cx, PREVIOUS_SESSION_ALT_KEY, PreviousSession, None),
         crate::key_binding(cx, NEXT_SESSION_ALT_KEY, NextSession, None),
         crate::key_binding(cx, FOCUS_COMPOSER_KEY, FocusComposer, None),
+        crate::key_binding(cx, OPEN_HOME_KEY, OpenHome, None),
+        crate::key_binding(cx, OPEN_ALL_BOARDS_KEY, OpenAllBoards, None),
         crate::key_binding(cx, OPEN_SESSION_KEYS[0], OpenSession1, None),
         crate::key_binding(cx, OPEN_SESSION_KEYS[1], OpenSession2, None),
         crate::key_binding(cx, OPEN_SESSION_KEYS[2], OpenSession3, None),
@@ -440,6 +460,12 @@ fn register_navigation_actions(
     on_workspace_action(window, workspace, cx, |w, _: &FocusComposer, window, cx| {
         w.focus_composer(window, cx)
     });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenHome, _, cx| {
+        w.open_home(cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenAllBoards, _, cx| {
+        w.open_all_boards(cx)
+    });
 
     macro_rules! open_session {
         ($($action:ident => $ix:literal),*) => {$(
@@ -503,6 +529,7 @@ fn main() {
             containers::sessions::init(cx);
             canvas::terminal::font::init(cx);
             notifications::init(cx);
+            computer_use::indicator::init(cx);
             code_review::init(cx);
             pinned_models::init(cx);
             perf::mark("gpui_init");

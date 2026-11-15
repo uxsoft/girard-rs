@@ -116,6 +116,13 @@ pub enum ChatItem {
         request: Value,
         decision: Decision,
     },
+    /// An agent asking to see and control apps on the user's computer.
+    /// `request` is a [`crate::computer_use::card::AccessView`].
+    ComputerAccess {
+        request_id: String,
+        request: Value,
+        decision: Decision,
+    },
     /// An MCP server asking the user for input through the harness: a
     /// form, or a page to complete. `content` is what the user submitted.
     Elicitation {

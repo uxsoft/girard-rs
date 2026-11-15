@@ -546,6 +546,7 @@ in again; the session restarts to load it."
                         | ChatItem::Plan { request_id: id, decision: Decision::Pending, .. }
                         | ChatItem::Question { request_id: id, decision: Decision::Pending, .. }
                         | ChatItem::McpRequest { request_id: id, decision: Decision::Pending, .. }
+                        | ChatItem::ComputerAccess { request_id: id, decision: Decision::Pending, .. }
                         if *id == request_id
                 ) || matches!(
                     item,
@@ -561,6 +562,7 @@ in again; the session restarts to load it."
                 | ChatItem::Plan { decision, .. }
                 | ChatItem::Question { decision, .. }
                 | ChatItem::McpRequest { decision, .. }
+                | ChatItem::ComputerAccess { decision, .. }
                 | ChatItem::Elicitation { decision, .. },
             ) = self.record.items.get_mut(ix)
             {

@@ -67,7 +67,9 @@ impl DigestFlags {
                 ChatItem::ReviewFindings { decision, .. } if *decision == Decision::Pending => {
                     flags.pending_review = true;
                 }
-                ChatItem::McpRequest { decision, .. } | ChatItem::Elicitation { decision, .. }
+                ChatItem::McpRequest { decision, .. }
+                | ChatItem::ComputerAccess { decision, .. }
+                | ChatItem::Elicitation { decision, .. }
                     if *decision == Decision::Pending =>
                 {
                     flags.pending_mcp = true;
@@ -376,6 +378,9 @@ impl Transcript {
                     } | ChatItem::McpRequest {
                         decision: Decision::Pending,
                         ..
+                    } | ChatItem::ComputerAccess {
+                        decision: Decision::Pending,
+                        ..
                     } | ChatItem::Elicitation {
                         decision: Decision::Pending,
                         ..
@@ -390,6 +395,7 @@ impl Transcript {
                 | ChatItem::Plan { decision, .. }
                 | ChatItem::Question { decision, .. }
                 | ChatItem::McpRequest { decision, .. }
+                | ChatItem::ComputerAccess { decision, .. }
                 | ChatItem::Elicitation { decision, .. },
             ) = self.get_mut(ix)
             {

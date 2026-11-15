@@ -932,6 +932,10 @@ fn render_row(
                 .into_any_element()
         }
 
+        ChatItem::ComputerAccess {
+            request, decision, ..
+        } => crate::computer_use::card::render(session, ix, &request, decision, cx),
+
         ChatItem::McpRequest { request, .. } => {
             let session = session.clone();
             let key = SharedString::from(format!("mcp-request-{sid}-{ix}"));

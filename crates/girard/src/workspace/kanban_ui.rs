@@ -1046,6 +1046,12 @@ pub(super) struct WorkflowState {
     /// All Boards, and the workspace revision its model was last built at.
     pub(super) overview: Option<Entity<AllBoards>>,
     pub(super) overview_revision: Option<u64>,
+    /// When All Boards was last opened from elsewhere, which it fades in
+    /// from; `None` until then, so the first draw is just there.
+    pub(super) overview_opened: Option<std::time::Instant>,
+    /// Whether the main pane has shown something else since All Boards was
+    /// last drawn, so its model may have been left behind.
+    pub(super) overview_hidden: bool,
     /// The tickets waiting for the user across projects, and the workspace
     /// revision that count is for.
     pub(super) needs_you: std::cell::Cell<Option<(u64, usize)>>,

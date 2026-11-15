@@ -62,6 +62,12 @@ fn echo() -> ToolSender {
                 }
                 ToolCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
                 ToolCall::Graph(call) => json!({ "caller": req.caller, "graph": call.tool, "args": call.args }),
+                ToolCall::Computer(ComputerCall::Screenshot { .. }) => {
+                    mcp_content(vec![png_block(b"png"), text_block("A screenshot.")])
+                }
+                ToolCall::Computer(call) => {
+                    json!({ "caller": req.caller, "computer": format!("{call:?}") })
+                }
                 ToolCall::AskUser { questions } => json!({ "caller": req.caller, "ask": questions }),
                 ToolCall::PublishHomeBrief(brief) => {
                     json!({ "caller": req.caller, "headline": brief.headline })
@@ -143,6 +149,16 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "request_mcp_secrets",
             "request_mcp_sign_in",
             "test_mcp_server",
+            "list_apps",
+            "request_computer_access",
+            "screenshot",
+            "click",
+            "move_mouse",
+            "drag",
+            "scroll",
+            "type_text",
+            "press_keys",
+            "stop_computer_use",
         ]
     );
 
@@ -288,6 +304,16 @@ async fn leaves_out_disabled_tool_groups() {
             "request_mcp_secrets",
             "request_mcp_sign_in",
             "test_mcp_server",
+            "list_apps",
+            "request_computer_access",
+            "screenshot",
+            "click",
+            "move_mouse",
+            "drag",
+            "scroll",
+            "type_text",
+            "press_keys",
+            "stop_computer_use",
         ]
     );
 
@@ -313,7 +339,7 @@ async fn leaves_out_disabled_tool_groups() {
     assert!(listed["result"].get("isError").is_none());
 
     let all_off = disabling(&[
-        "intercom", "tickets", "canvas", "search", "skills", "wakeups", "mcp",
+        "intercom", "tickets", "canvas", "search", "skills", "wakeups", "mcp", "computer",
     ]);
     let list = handle_rpc(call(5, "tools/list", json!({})), "me", &tx, &all_off)
         .await
@@ -353,6 +379,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
         "wakeups",
         "mcp",
         "browser",
+        "computer",
     ]);
     let init = handle_rpc(call(3, "initialize", json!({})), "me", &tx, &intercom_off)
         .await
@@ -1483,5 +1510,79 @@ async fn microsoft_365_tools_wait_for_a_connection() {
             .as_str()
             .unwrap()
             .contains("Microsoft 365 tools")
+    );
+}
+
+#[tokio::test]
+async fn computer_use_tools_return_images_and_turn_off_as_a_group() {
+    let tx = echo();
+    let names = |list: Value| -> Vec<String> {
+        list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let list = handle_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none())
+        .await
+        .unwrap();
+    let all = names(list);
+    for tool in [
+        "list_apps",
+        "request_computer_access",
+        "screenshot",
+        "click",
+        "stop_computer_use",
+    ] {
+        assert!(all.iter().any(|n| n == tool), "{tool}");
+    }
+
+    let shot = handle_rpc(
+        call(
+            2,
+            "tools/call",
+            json!({ "name": "screenshot", "arguments": {} }),
+        ),
+        "s1",
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    let content = &shot["result"]["content"];
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["mimeType"], "image/png");
+    assert_eq!(content[0]["data"], "cG5n");
+    assert_eq!(content[1]["text"], "A screenshot.");
+    assert!(shot["result"].get("isError").is_none());
+
+    let off = disabling(&[tools::COMPUTER_GROUP]);
+    let list = handle_rpc(call(3, "tools/list", json!({})), "s1", &tx, &off)
+        .await
+        .unwrap();
+    assert!(!names(list).iter().any(|n| n == "screenshot"));
+    let refused = handle_rpc(
+        call(
+            4,
+            "tools/call",
+            json!({ "name": "click", "arguments": { "x": 1, "y": 1 } }),
+        ),
+        "s1",
+        &tx,
+        &off,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+
+    let init = handle_rpc(call(5, "initialize", json!({})), "s1", &tx, &none())
+        .await
+        .unwrap();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("request_computer_access")
     );
 }

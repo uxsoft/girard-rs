@@ -26,10 +26,12 @@ use crate::canvas::browser::host::BrowserHost;
 use crate::kanban::Stage;
 
 mod cdp;
+mod computer_tools;
 pub mod graph_tools;
 mod mcp;
 mod mcp_tools;
 mod tools;
+pub use computer_tools::ComputerCall;
 pub use graph_tools::GraphCall;
 pub use mcp_tools::{McpCall, McpChange};
 pub use tools::{BROWSER_GROUP, QUESTIONS_GROUP, SEARCH_GROUP, TOOL_GROUPS, ToolGroup};
@@ -245,6 +247,32 @@ pub enum ToolCall {
     Mcp(McpCall),
     /// One of the Microsoft 365 tools; writes wait for the user.
     Graph(GraphCall),
+    /// One of the Computer Use tools.
+    Computer(ComputerCall),
+}
+
+/// The key under which a tool's result carries MCP content blocks as they
+/// are, such as a screenshot, instead of being sent as JSON text.
+const CONTENT_KEY: &str = "$mcp_content";
+
+/// A tool result made of these MCP content `blocks`.
+pub fn mcp_content(blocks: Vec<Value>) -> Value {
+    json!({ CONTENT_KEY: blocks })
+}
+
+/// An MCP image content block of a PNG.
+pub fn png_block(png: &[u8]) -> Value {
+    use base64::Engine as _;
+    json!({
+        "type": "image",
+        "data": base64::engine::general_purpose::STANDARD.encode(png),
+        "mimeType": "image/png",
+    })
+}
+
+/// An MCP text content block.
+pub fn text_block(text: impl Into<String>) -> Value {
+    json!({ "type": "text", "text": text.into() })
 }
 
 pub struct ToolRequest {

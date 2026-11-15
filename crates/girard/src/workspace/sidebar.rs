@@ -163,7 +163,7 @@ impl Tree {
             let orchestrator = groups
                 .orchestrator
                 .clone()
-                .filter(|o| urgency(o.read(cx).status()) == 2)
+                .filter(|o| listed_on_top(o, cx))
                 .map(ProjectRow::plain);
             for row in orchestrator
                 .into_iter()
@@ -196,7 +196,7 @@ fn tree_rows(groups: &ProjectGroups, cx: &App) -> Vec<ListedRow> {
     let orchestrator = groups
         .orchestrator
         .clone()
-        .filter(|o| urgency(o.read(cx).status()) < 2)
+        .filter(|o| !listed_on_top(o, cx))
         .map(|session| ListedRow {
             session,
             nested: false,
@@ -242,6 +242,13 @@ enum Group {
 }
 
 /// How much a status asks of you.
+/// Whether a project's orchestrator goes in the Needs you list: it waits
+/// for you, or it is using your computer.
+fn listed_on_top(session: &Entity<Session>, cx: &App) -> bool {
+    let s = session.read(cx);
+    urgency(s.status()) == 2 || crate::computer_use::indicator::is_using(s.id(), cx)
+}
+
 fn urgency(status: Status) -> u8 {
     match status {
         Status::NeedsInput | Status::Error => 2,
@@ -1367,6 +1374,11 @@ impl Workspace {
                 None => s.record.ticket == Some(crate::session::TicketPhase::Done),
             };
             let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
+            // A session using the computer stays in sight, on top.
+            if crate::computer_use::indicator::is_using(s.id(), cx) {
+                groups.needs_you.push(row);
+                continue;
+            }
             match group_of(s.status(), reviewer, done) {
                 Group::NeedsYou => groups.needs_you.push(row),
                 Group::Working => groups.working.push(row),
@@ -1632,7 +1644,9 @@ impl Workspace {
                         d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                     })
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Home").build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new("Home")
+                            .action(&crate::OpenHome, None)
+                            .build(window, cx)
                     })
                     .child(Icon::new(Lucide::LayoutDashboard).size(px(18.)).text_color(
                         if home_open {
@@ -1659,7 +1673,9 @@ impl Workspace {
                     d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                 })
                 .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("All Boards").build(window, cx)
+                    gpui_kit::component::tooltip::Tooltip::new("All Boards")
+                        .action(&crate::OpenAllBoards, None)
+                        .build(window, cx)
                 })
                 .child(
                     Icon::new(Lucide::Kanban)
@@ -2948,6 +2964,7 @@ impl Workspace {
         let needs_input = badge && status == Status::NeedsInput;
         let id = s.id().to_string();
         let wakeups = self.wakeup_indicator(&id, cx);
+        let computer_use = crate::computer_use::indicator::sidebar_mark(&id, cx);
         let menu = self.session_menu(session, delete_reason, cx);
         let s = session.read(cx);
         let flag = self
@@ -3043,6 +3060,7 @@ impl Workspace {
                     .child(self.titled(title.to_string(), theme, cx)),
             )
             .children(flag)
+            .children(computer_use)
             .children(wakeups)
             // Swap the age for a delete button on hover. Toggle visibility, not
             // display: GPUI resolves hover styles only at paint time, so a

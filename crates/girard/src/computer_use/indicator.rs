@@ -1,0 +1,363 @@
+//! Where a running computer use session shows: a strip in its chat, a mark
+//! on its sidebar row, a pill above every other window, and desktop
+//! notifications as it starts and ends. Clicking or typing in any of
+//! Girard's windows stops it.
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
+};
+use std::cell::Cell;
+
+use gpui_kit::*;
+
+use super::{ComputerUse, ComputerUseEvent, EndReason, hub};
+use crate::design;
+
+/// The pill's window, while one is open.
+#[derive(Default)]
+struct Pill(Option<AnyWindowHandle>);
+impl Global for Pill {}
+
+pub const PILL_SIZE: Size<Pixels> = Size {
+    width: px(380.),
+    height: px(44.),
+};
+
+/// Shows the pill and the notifications as sessions start and end.
+pub fn init(cx: &mut App) {
+    let hub = hub(cx);
+    cx.subscribe(&hub, |hub, event: &ComputerUseEvent, cx| match event {
+        ComputerUseEvent::Started { .. } => {
+            if let Some(active) = hub.read(cx).active() {
+                notify(
+                    "Girard is using your computer".into(),
+                    format!(
+                        "\"{}\" controls {}. Click Stop in Girard to take over.",
+                        active.session_title,
+                        active.scope_label()
+                    ),
+                );
+            }
+            open_pill(cx);
+        }
+        ComputerUseEvent::Ended { title, reason, .. } => {
+            notify(
+                "Girard stopped using your computer".into(),
+                format!("\"{title}\": {}.", reason.label()),
+            );
+            close_pill(cx);
+        }
+    })
+    .detach();
+}
+
+/// A safety notice: shown even while notifications are off or Girard has focus.
+fn notify(title: String, body: String) {
+    #[cfg(not(test))]
+    crate::notifications::show(title, body);
+    #[cfg(test)]
+    let _ = (title, body);
+}
+
+thread_local! {
+    /// A mouse-down while a session ran, whose mouse-up the guard judges.
+    static PRESSED: Cell<bool> = const { Cell::new(false) };
+    /// That mouse-down landed on an [`exempt`] element.
+    static EXEMPT: Cell<bool> = const { Cell::new(false) };
+}
+
+fn running(cx: &App) -> Option<Entity<ComputerUse>> {
+    crate::hub::try_get::<ComputerUse>(cx).filter(|hub| hub.read(cx).active().is_some())
+}
+
+/// Ends the running session because the user typed in Girard; the key does
+/// nothing else.
+fn stop_on_key(cx: &mut App) {
+    if let Some(hub) = running(cx) {
+        hub.update(cx, |hub, cx| hub.end(EndReason::GirardInput, cx));
+        cx.stop_propagation();
+    }
+}
+
+/// Makes `root`, a window's root element, stop computer use on any click or
+/// key while a session runs, so you take over by touching Girard, and an
+/// agent clicking Girard's own buttons only stops itself.
+///
+/// Whether a press lands on an [`exempt`] element is known only once the
+/// elements under the pointer have seen the mouse-down, so the guard judges
+/// the mouse-up, which completes clicks: unless the press was exempt, it
+/// ends the session and swallows the mouse-up, so the click does nothing.
+pub fn guard<E: InteractiveElement>(root: E) -> E {
+    root.capture_any_mouse_down(|_, _, cx| {
+        PRESSED.set(running(cx).is_some());
+        EXEMPT.set(false);
+    })
+    .capture_any_mouse_up(|_, _, cx| {
+        if !PRESSED.replace(false) || EXEMPT.replace(false) {
+            return;
+        }
+        if let Some(hub) = running(cx) {
+            hub.update(cx, |hub, cx| hub.end(EndReason::GirardInput, cx));
+        }
+        cx.stop_propagation();
+    })
+    .capture_key_down(|_, _, cx| stop_on_key(cx))
+}
+
+/// Lets clicks on `element` through the [`guard`] without ending the
+/// session: the Stop buttons, which end it themselves as stopped by you, and
+/// the access card's answers, which only you can give (Girard's windows are
+/// out of the agent's reach wherever it asks for more apps).
+pub fn exempt<E: InteractiveElement>(element: E) -> E {
+    element.capture_any_mouse_down(|_, _, _| EXEMPT.set(true))
+}
+
+fn open_pill(cx: &mut App) {
+    if cx.try_global::<Pill>().is_some_and(|p| p.0.is_some()) {
+        return;
+    }
+    let bounds = pill_bounds(cx);
+    let options = |kind| WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        show: true,
+        kind,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        app_id: Some(crate::APP_ID.into()),
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let build = |window: &mut Window, cx: &mut App| {
+        crate::design::follow_system_appearance(window);
+        let hub = hub(cx);
+        cx.new(|cx| PillView {
+            _hub: cx.observe(&hub, |_, _, cx| cx.notify()),
+        })
+    };
+    // Above every window: a layer-shell overlay on Wayland where the
+    // compositor has one, a pop-up window elsewhere.
+    #[cfg(target_os = "linux")]
+    let opened = if super::desktop::Kind::current() == super::desktop::Kind::Wayland {
+        use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+        let layer = WindowKind::LayerShell(LayerShellOptions {
+            namespace: "girard-computer-use".into(),
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP,
+            exclusive_zone: None,
+            exclusive_edge: None,
+            margin: Some((px(12.), px(0.), px(0.), px(0.))),
+            keyboard_interactivity: KeyboardInteractivity::None,
+        });
+        gpui_kit::open_window(options(layer), cx, build)
+            .or_else(|_| gpui_kit::open_window(options(WindowKind::PopUp), cx, build))
+    } else {
+        gpui_kit::open_window(options(WindowKind::PopUp), cx, build)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let opened = gpui_kit::open_window(options(WindowKind::PopUp), cx, build);
+    match opened {
+        Ok((window, _)) => cx.set_global(Pill(Some(window))),
+        Err(e) => tracing::warn!("computer use pill: {e:#}"),
+    }
+}
+
+fn close_pill(cx: &mut App) {
+    let Some(window) = cx.try_global::<Pill>().and_then(|p| p.0) else {
+        return;
+    };
+    cx.set_global(Pill(None));
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .ok();
+}
+
+/// Top centre of the primary display.
+fn pill_bounds(cx: &App) -> Bounds<Pixels> {
+    let display = cx.primary_display();
+    match display {
+        Some(display) => {
+            let screen = display.bounds();
+            Bounds {
+                origin: point(
+                    screen.origin.x + (screen.size.width - PILL_SIZE.width) / 2.,
+                    screen.origin.y + px(12.),
+                ),
+                size: PILL_SIZE,
+            }
+        }
+        None => Bounds {
+            origin: point(px(0.), px(0.)),
+            size: PILL_SIZE,
+        },
+    }
+}
+
+/// The pill's content.
+pub struct PillView {
+    _hub: Subscription,
+}
+
+impl Render for PillView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hub = hub(cx);
+        let title = hub
+            .read(cx)
+            .active()
+            .map(|a| a.session_title.clone())
+            .unwrap_or_default();
+        pill(title, cx)
+    }
+}
+
+/// The pill, apart from its window, for previews.
+pub fn pill(title: String, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let brand = design::brand(cx);
+    let title = if title.trim().is_empty() {
+        "An agent".to_string()
+    } else {
+        format!("\"{}\"", crate::text::excerpt(&title, 40))
+    };
+    guard(
+        h_flex()
+            .id("computer-use-pill")
+            .size_full()
+            .gap_2()
+            .pl_3()
+            .pr_1p5()
+            .rounded_full()
+            .border_1()
+            .border_color(brand.accent.opacity(0.6))
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .shadow_md()
+            .child(div().size(px(8.)).rounded_full().bg(brand.accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .truncate()
+                    .child(format!("{title} is using your computer")),
+            )
+            .child(
+                exempt(div()).child(
+                    design::button("computer-use-pill-stop")
+                        .label("Stop")
+                        .small()
+                        .primary()
+                        .on_click(|_, _, cx| {
+                            let hub = hub(cx);
+                            hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));
+                        }),
+                ),
+            ),
+    )
+}
+
+/// The strip under the header of the session using the computer.
+pub fn strip(session_id: &str, cx: &App) -> Option<AnyElement> {
+    let hub = crate::hub::try_get::<ComputerUse>(cx)?;
+    let active = hub
+        .read(cx)
+        .active()
+        .filter(|a| a.session_id == session_id)?;
+    let scope = active.scope_label();
+    let since = active.started_at.format("%H:%M").to_string();
+    Some(strip_view(&scope, &since, cx).into_any_element())
+}
+
+/// The strip's content, for previews.
+pub fn strip_view(scope: &str, since: &str, cx: &App) -> Div {
+    let theme = cx.theme();
+    let brand = design::brand(cx);
+    h_flex()
+        .w_full()
+        .h(px(design::TICKET_STRIP_HEIGHT))
+        .flex_shrink_0()
+        .px_3()
+        .gap_2()
+        .bg(theme.background)
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .size(px(24.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .bg(brand.accent_soft)
+                .child(
+                    Icon::new(Lucide::Monitor)
+                        .xsmall()
+                        .text_color(brand.accent_text),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .text_color(brand.accent_text)
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(format!("Using your computer · {scope}")),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("since {since}")),
+        )
+        .child(
+            exempt(div()).child(
+                design::band_button("computer-use-strip-stop", cx)
+                    .label("Stop")
+                    .on_click(|_, _, cx| {
+                        let hub = hub(cx);
+                        hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));
+                    }),
+            ),
+        )
+}
+
+/// The mark on the sidebar row of the session using the computer.
+pub fn sidebar_mark(session_id: &str, cx: &App) -> Option<AnyElement> {
+    let hub = crate::hub::try_get::<ComputerUse>(cx)?;
+    hub.read(cx).is_active_for(session_id).then(|| {
+        mark(
+            SharedString::from(format!("computer-use-mark-{session_id}")),
+            cx,
+        )
+        .into_any_element()
+    })
+}
+
+fn mark(id: SharedString, cx: &App) -> impl IntoElement {
+    let brand = design::brand(cx);
+    exempt(div().id(id))
+        .flex_shrink_0()
+        .child(Icon::new(Lucide::Monitor).xsmall().text_color(brand.accent))
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Using your computer — click to stop")
+                .build(window, cx)
+        })
+        .on_click(|_, _, cx| {
+            let hub = hub(cx);
+            hub.update(cx, |hub, cx| hub.end(EndReason::UserStopped, cx));
+        })
+}
+
+/// Whether `session_id` is using the computer, for its header.
+pub fn is_using(session_id: &str, cx: &App) -> bool {
+    crate::hub::try_get::<ComputerUse>(cx).is_some_and(|hub| hub.read(cx).is_active_for(session_id))
+}
