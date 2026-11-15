@@ -277,6 +277,7 @@ impl Workspace {
                 failures.push(error);
             }
             self.forget_wakeups(&id, cx);
+            self.end_computer_use(&id, crate::computer_use::EndReason::SessionClosed, cx);
             self.forget_draft(&id);
             self.sessions.retain(|s| s != &session);
             if self.active.as_ref() == Some(&session) {
@@ -782,6 +783,7 @@ impl Workspace {
     ) -> bool {
         self.sessions.retain(|s| s != session);
         self.forget_wakeups(id, cx);
+        self.end_computer_use(id, crate::computer_use::EndReason::SessionClosed, cx);
         self.forget_draft(id);
         self.forget_canvas_tabs(&format!("session:{id}"), cx);
         if self.settings.active_session.as_deref() == Some(id) {
