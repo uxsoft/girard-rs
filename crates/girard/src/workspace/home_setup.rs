@@ -50,10 +50,15 @@ impl Workspace {
             .is_some_and(|s| Self::automation_busy(&s, cx))
     }
 
-    /// Whether the Microsoft 365 tools can read mail and calendar.
+    /// Whether the Microsoft 365 tools can read mail and calendar: both
+    /// areas are on, and the app is approved for reading them.
     pub(super) fn microsoft_365_connected(&self) -> bool {
-        let areas = crate::graph::client::connected_areas();
-        areas.contains(&crate::graph::Area::Mail) && areas.contains(&crate::graph::Area::Calendar)
+        use crate::graph::{api, client};
+        let areas = client::connected_areas();
+        ["list_mail", "list_events"].into_iter().all(|name| {
+            api::spec(name)
+                .is_some_and(|spec| areas.contains(&spec.area) && client::allows(spec.needs))
+        })
     }
 
     /// Opens Settings at Microsoft 365.

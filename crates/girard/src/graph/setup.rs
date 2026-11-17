@@ -59,24 +59,6 @@ pub fn permission_list(areas: &BTreeSet<Area>) -> String {
         .join("\n")
 }
 
-/// Of `areas`, those with a permission only an admin can approve.
-pub fn admin_areas(areas: &BTreeSet<Area>) -> Vec<Area> {
-    areas
-        .iter()
-        .copied()
-        .filter(|a| a.scopes().iter().any(|s| s.admin))
-        .collect()
-}
-
-/// The permissions `areas` need that `granted` lacks.
-pub fn missing_scopes(areas: &BTreeSet<Area>, granted: &BTreeSet<String>) -> Vec<&'static str> {
-    scopes_for(areas)
-        .into_iter()
-        .filter(|s| !granted.iter().any(|g| g.eq_ignore_ascii_case(s.name)))
-        .map(|s| s.name)
-        .collect()
-}
-
 /// Whether `id` looks like a GUID, as Entra's tenant and client ids are.
 pub fn is_guid(id: &str) -> bool {
     let id = id.trim();
@@ -121,21 +103,11 @@ mod tests {
     }
 
     #[test]
-    fn lists_and_checks_permissions() {
+    fn lists_permissions() {
         let areas = BTreeSet::from([Area::Mail, Area::Meetings]);
         let list = permission_list(&areas);
         assert!(list.starts_with("Mail.ReadWrite\nMail.Send\n"));
         assert!(list.contains("OnlineMeetingTranscript.Read.All (needs admin approval)"));
-        assert_eq!(admin_areas(&areas), vec![Area::Meetings]);
-        let granted = BTreeSet::from(["mail.readwrite".to_string(), "Mail.Send".into()]);
-        assert_eq!(
-            missing_scopes(&areas, &granted),
-            [
-                "OnlineMeetings.Read",
-                "OnlineMeetingTranscript.Read.All",
-                "OnlineMeetingRecording.Read.All"
-            ]
-        );
     }
 
     #[test]

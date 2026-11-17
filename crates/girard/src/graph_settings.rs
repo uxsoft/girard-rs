@@ -15,7 +15,7 @@ use gpui_kit::component::{Disableable as _, StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::graph::{self, Area, GraphHub, auth, setup};
+use crate::graph::{self, Area, GraphHub, auth, hub::Access, setup};
 
 /// The setup steps, in order.
 const STEPS: [&str; 4] = [
@@ -342,7 +342,8 @@ with this redirect URI, then set “Allow public client flows” to Yes and save
                     .child(Self::muted(
                         format!(
                             "In API permissions, choose Add a permission › Microsoft Graph › \
-Delegated permissions and add these {}{}:",
+Delegated permissions and add these {}{}. Girard asks for what the app is approved for, and an area \
+missing some gets only the tools they allow:",
                             scopes.len(),
                             match admin {
                                 0 => String::new(),
@@ -440,9 +441,7 @@ Delegated permissions and add these {}{}:",
                     .when_some(error.filter(|_| !consent), |d, error| {
                         d.child(div().text_xs().text_color(theme.danger).child(error))
                     })
-                    .when(consent, |d| {
-                        d.child(self.render_consent(&config, theme, cx))
-                    })
+                    .when(consent, |d| d.child(Self::render_consent(&config, theme)))
                     .child(
                         h_flex()
                             .gap_2()
@@ -486,14 +485,7 @@ Delegated permissions and add these {}{}:",
     }
 
     /// What to do when an admin has to approve permissions first.
-    fn render_consent(
-        &self,
-        config: &graph::GraphConfig,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let areas = config.areas.clone();
-        let admin_areas = setup::admin_areas(&areas);
+    fn render_consent(config: &graph::GraphConfig, theme: &Theme) -> AnyElement {
         v_flex()
             .gap_2()
             .p_3()
@@ -516,10 +508,10 @@ Delegated permissions and add these {}{}:",
                     ),
             )
             .child(Self::muted(
-                "Send your IT admin this link; once they approve, sign in again. Some organizations \
-need an admin to approve every permission of a new app; add all the permissions from setup to the \
-app first, since the link approves only those. Where users may approve permissions themselves, \
-turning off the areas marked “admin” also works.",
+                "Send your IT admin this link; once they approve, sign in again. Girard asks only for \
+what the app is approved for, so in organizations where only admins approve apps, an app nobody \
+approved yet needs an admin first. The link approves the permissions added to the app, so add all \
+of them from setup first.",
                 theme,
             ))
             .child(Self::copy_row(
@@ -527,29 +519,6 @@ turning off the areas marked “admin” also works.",
                 setup::admin_consent_url(&config.tenant, &config.client_id),
                 theme,
             ))
-            .when(!admin_areas.is_empty(), |d| {
-                d.child(
-                    h_flex().gap_2().child(
-                        crate::design::button("m365-without-admin")
-                            .label(format!(
-                                "Turn off {}",
-                                admin_areas
-                                    .iter()
-                                    .map(|a| a.label())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ))
-                            .small()
-                            .secondary()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                for area in &admin_areas {
-                                    this.set_area(*area, false, window, cx);
-                                }
-                                this.hub.update(cx, |h, cx| h.clear_error(cx));
-                            })),
-                    ),
-                )
-            })
             .into_any_element()
     }
 
@@ -710,6 +679,7 @@ may register apps, or an IT admin who does it for you.",
         let account = hub.account().cloned();
         let missing = hub.missing_scopes();
         let needs_admin = hub.needs_admin();
+        let access: Vec<Access> = Area::ALL.into_iter().map(|a| hub.access(a)).collect();
         let error = hub.error().map(str::to_owned);
         let brand = crate::design::brand(cx);
         let initials: String = account
@@ -798,30 +768,22 @@ may register apps, or an IT admin who does it for you.",
                         cx.listener(|this, _, _, cx| this.hub.update(cx, |h, cx| h.sign_out(cx))),
                     ),
             );
-        let rows = Area::ALL.into_iter().map(|area| {
+        let rows = Area::ALL.into_iter().zip(access).map(|(area, access)| {
             let on = config.areas.contains(&area);
-            let lacking: Vec<&str> = area
-                .scopes()
-                .iter()
-                .map(|s| s.name)
-                .filter(|s| missing.contains(s))
-                .collect();
-            let admin_lacking = area
-                .scopes()
-                .iter()
-                .any(|s| s.admin && lacking.contains(&s.name));
-            let note = if on && admin_lacking {
-                Some((
+            let note = match access {
+                _ if !on => None,
+                Access::Full => None,
+                Access::Limited(missing) => Some((
+                    theme.muted_foreground,
+                    format!("Limited: the app isn't approved for {}", missing.join(", ")),
+                )),
+                Access::None(missing) => Some((
                     theme.warning,
-                    "Waiting for an admin to approve its permissions".to_string(),
-                ))
-            } else if on && !lacking.is_empty() {
-                Some((
-                    theme.warning,
-                    "Sign in again to grant its permissions".to_string(),
-                ))
-            } else {
-                None
+                    format!(
+                        "The app isn't approved for it (needs {})",
+                        missing.join(", ")
+                    ),
+                )),
             };
             h_flex()
                 .gap_3()
@@ -865,7 +827,8 @@ may register apps, or an IT admin who does it for you.",
                         .border_1()
                         .border_color(theme.warning)
                         .child(div().text_sm().child(format!(
-                            "The sign-in lacks {} for the areas turned on.",
+                            "The app isn't approved for {}. Agents get only the tools it allows. \
+An admin can approve more with this link; then sign in again.",
                             missing.join(", ")
                         )))
                         .when(needs_admin, |d| {
@@ -902,8 +865,9 @@ may register apps, or an IT admin who does it for you.",
                     .children(rows),
             )
             .child(Self::muted(
-                "An area turned on later needs its permissions in the app, and a new sign-in. \
-Single tools turn on and off under Girard tools › Microsoft 365.",
+                "Girard uses the permissions the app is approved for. Permissions added to the app \
+later work once an admin approves them and you sign in again. Single tools turn on and off under \
+Girard tools › Microsoft 365.",
                 theme,
             ))
             .into_any_element()
@@ -931,9 +895,15 @@ pub fn status(cx: &App) -> (String, bool) {
     let hub = hub.read(cx);
     if hub.signed_in() {
         let on = hub.config().areas.len();
+        // A limited area works; one with no tool the app allows needs an admin.
+        let blocked = hub
+            .config()
+            .areas
+            .iter()
+            .any(|area| matches!(hub.access(*area), Access::None(_)));
         (
             format!("Connected · {}", crate::text::count(on, "area", "areas")),
-            !hub.missing_scopes().is_empty(),
+            blocked,
         )
     } else if hub.config().complete() {
         ("Not signed in".into(), true)

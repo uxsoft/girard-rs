@@ -30,6 +30,28 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(20);
 struct Connection {
     config: GraphConfig,
     grant: Option<Grant>,
+    /// The permissions `grant`'s token carries; `None` when it can't be
+    /// read.
+    granted: Option<BTreeSet<String>>,
+}
+
+impl Connection {
+    fn new(config: GraphConfig, grant: Option<Grant>) -> Self {
+        let mut connection = Self {
+            config,
+            grant: None,
+            granted: None,
+        };
+        connection.set_grant(grant);
+        connection
+    }
+
+    fn set_grant(&mut self, grant: Option<Grant>) {
+        self.granted = grant
+            .as_ref()
+            .and_then(|g| super::auth::granted_scopes(&g.access_token));
+        self.grant = grant;
+    }
 }
 
 struct Shared {
@@ -70,7 +92,7 @@ fn http() -> &'static reqwest::Client {
 /// Sets the app and sign-in the tools use; `None` disconnects them.
 pub fn set(config: Option<GraphConfig>, grant: Option<Grant>) {
     let mut state = shared().state.write().unwrap_or_else(|e| e.into_inner());
-    *state = config.map(|config| Connection { config, grant });
+    *state = config.map(|config| Connection::new(config, grant));
     shared().generation.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -95,7 +117,7 @@ fn replace_grant(generation: u64, grant: Option<Grant>) -> bool {
     }
     match state.as_mut() {
         Some(c) => {
-            c.grant = grant;
+            c.set_grant(grant);
             shared().generation.fetch_add(1, Ordering::SeqCst);
             true
         }
@@ -136,7 +158,19 @@ pub fn connected_areas() -> BTreeSet<Area> {
 
 /// The permissions the current token carries, when it can be read.
 pub fn granted_scopes() -> Option<BTreeSet<String>> {
-    super::auth::granted_scopes(&grant().ok()?.access_token)
+    shared()
+        .state
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|c| c.granted.clone())
+}
+
+/// Whether the sign-in carries any of `needs`, or can't be told
+/// ([`super::api::allows`]).
+pub fn allows(needs: &[&str]) -> bool {
+    let state = shared().state.read().unwrap_or_else(|e| e.into_inner());
+    super::api::allows(needs, state.as_ref().and_then(|c| c.granted.as_ref()))
 }
 
 fn grant() -> Result<Grant, String> {
@@ -407,6 +441,32 @@ mod tests {
         assert!(request.query.is_empty());
         let first = Request::get("me/messages").query("$top", "20");
         assert_eq!(first.query, vec![("$top", "20".to_string())]);
+    }
+
+    #[test]
+    fn a_connection_keeps_what_its_token_carries() {
+        use base64::Engine as _;
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"scp":"Mail.Read Chat.Read User.Read"}"#);
+        let grant = Grant {
+            client_id: "app".into(),
+            client_secret: None,
+            token_endpoint: "https://login.microsoftonline.com/t/oauth2/v2.0/token".into(),
+            resource: None,
+            access_token: format!("eyJhbGciOiJub25lIn0.{payload}.sig"),
+            refresh_token: None,
+            expires_at: 0,
+        };
+        let mut connection = Connection::new(GraphConfig::default(), Some(grant));
+        let granted = connection.granted.clone().unwrap();
+        assert!(granted.contains("Mail.Read") && granted.contains("Chat.Read"));
+        assert!(super::super::api::allows(
+            &["Mail.ReadWrite", "Mail.Read"],
+            Some(&granted)
+        ));
+        assert!(!super::super::api::allows(&["Mail.Send"], Some(&granted)));
+        connection.set_grant(None);
+        assert!(connection.granted.is_none());
     }
 
     #[test]
