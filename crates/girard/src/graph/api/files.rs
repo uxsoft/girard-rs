@@ -4,8 +4,8 @@
 
 use serde_json::{Value, json};
 
-use super::{arg_str, is_text, list, opt_str, pick, save_download, seg, top};
-use crate::graph::client::{Body, Request, json, send};
+use super::{FILES_ALL, arg_str, is_text, list, odata, opt_str, pick, save_download, seg, top};
+use crate::graph::client::{self, Body, Request, json, send};
 use crate::graph::text::{MAX_TEXT_CHARS, cap, html_to_text};
 
 /// Files Graph converts to PDF on download.
@@ -22,6 +22,28 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
                 .and_then(Value::as_u64)
                 .unwrap_or(15)
                 .clamp(1, 25);
+            if !client::allows(FILES_ALL) {
+                // Microsoft Search needs every file the user can open; with
+                // only their own, their OneDrive is searched.
+                let path = onedrive_search(&query);
+                let value = json(Request::get(&path).query("$top", size.to_string())).await?;
+                let hits: Vec<Value> = value["value"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|meta| {
+                        let mut hit = item(meta);
+                        hit["kind"] = "driveItem".into();
+                        hit
+                    })
+                    .collect();
+                return Ok(json!({
+                    "count": hits.len(),
+                    "items": hits,
+                    "note": "Searched only the user's OneDrive: the app isn't approved for \
+                files shared with them or SharePoint.",
+                }));
+            }
             let hits = super::search::query_kinds(&query, &["driveItem"], size).await?;
             Ok(json!({ "count": hits.len(), "items": hits }))
         }
@@ -103,6 +125,12 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
+/// Where to search the user's OneDrive by name and content, which
+/// `Files.Read` allows.
+fn onedrive_search(query: &str) -> String {
+    format!("me/drive/root/search(q='{}')", seg(&odata(query)))
+}
+
 /// The item `id` (in drive `drive_id`, or the user's own) or at `path`
 /// in the user's OneDrive.
 fn item_path(args: &Value) -> Result<String, String> {
@@ -150,4 +178,17 @@ fn item(meta: &Value) -> Value {
         out["folder"] = true.into();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn searches_onedrive_by_an_encoded_literal() {
+        assert_eq!(
+            onedrive_search("O'Neil plan/v2"),
+            "me/drive/root/search(q='O%27%27Neil%20plan%2Fv2')"
+        );
+    }
 }

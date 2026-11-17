@@ -7963,11 +7963,18 @@ administrator has not consented to use the application.",
             });
         });
         shot("4-admin-consent", &mut cx);
-        let granted = graph::scopes_for(&app.areas)
-            .into_iter()
-            .filter(|s| !s.admin)
-            .map(|s| s.name.to_string())
-            .collect();
+        // An app approved for reading only, as Contoso's shared one is: Mail and
+        // Files are limited, Calendar and Tasks get no tools.
+        let granted = [
+            "User.Read",
+            "User.ReadBasic.All",
+            "Files.Read",
+            "Chat.Read",
+            "Mail.Read",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         cx.update(|cx| {
             hub.update(cx, |h, cx| {
                 h.preview(

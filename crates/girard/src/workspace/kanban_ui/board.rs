@@ -676,7 +676,8 @@ fn reorder_entries(card: &CardPresentation, edges: Edges) -> ReorderEntries {
 
 /// A card's menu, from its ⋯ button or a right-click: the workflow actions the
 /// band doesn't offer, Move to top or bottom of its column, Flag or Unflag,
-/// then its delete action. A disabled item says why under it.
+/// then its delete action. A disabled item that has a reason ends in a muted
+/// info icon whose tooltip says why.
 pub(super) fn card_menu(
     card: &CardPresentation,
     edges: Edges,
@@ -697,13 +698,11 @@ pub(super) fn card_menu(
             })
         };
         for (action, disabled, reason) in &others {
-            menu = menu.item(item(
-                action.clone(),
-                PopupMenuItem::new(action.label()).disabled(*disabled),
-            ));
-            if let Some(reason) = reason {
-                menu = menu.item(PopupMenuItem::label(reason.clone()));
-            }
+            let entry = match reason {
+                Some(reason) => blocked_item(action.label().into(), reason.into()),
+                None => PopupMenuItem::new(action.label()).disabled(*disabled),
+            };
+            menu = menu.item(item(action.clone(), entry));
         }
         if !others.is_empty() {
             menu = menu.separator();
@@ -721,9 +720,11 @@ pub(super) fn card_menu(
                 continue;
             }
             let (workspace, id) = (workspace.clone(), id.clone());
-            let item = PopupMenuItem::new(label)
-                .icon(Icon::new(icon))
-                .disabled(reorder.blocked.is_some());
+            let item = match &reorder.blocked {
+                Some(reason) => blocked_item(label.into(), reason.into()),
+                None => PopupMenuItem::new(label),
+            }
+            .icon(Icon::new(icon));
             menu = menu.item(item.on_click(move |_, window, cx| {
                 workspace
                     .update(cx, |workspace, cx| {
@@ -731,11 +732,6 @@ pub(super) fn card_menu(
                     })
                     .ok();
             }));
-        }
-        if let Some(reason) = &reorder.blocked
-            && (reorder.top || reorder.bottom)
-        {
-            menu = menu.item(PopupMenuItem::label(reason.clone()));
         }
         let (flag_workspace, flag_id) = (workspace.clone(), id.clone());
         menu = menu.item(crate::workspace::flags::flag_menu_item(
@@ -751,15 +747,24 @@ pub(super) fn card_menu(
         let Some((action, disabled, reason)) = delete.clone() else {
             return menu;
         };
-        menu = menu.separator().item(item(
+        menu.separator().item(item(
             action.clone(),
-            crate::design::danger_menu_item(delete_item_label(&action), disabled, cx),
-        ));
-        if let Some(reason) = reason {
-            menu = menu.item(PopupMenuItem::label(reason));
-        }
-        menu
+            crate::design::danger_menu_item(
+                delete_item_label(&action),
+                disabled,
+                reason.map(SharedString::from),
+                cx,
+            ),
+        ))
     }
+}
+
+/// A disabled card menu item whose info icon gives `reason` on hover.
+fn blocked_item(label: SharedString, reason: SharedString) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        crate::design::blocked_menu_row(label.clone(), reason.clone(), cx)
+    })
+    .disabled(true)
 }
 
 /// The card menu's last item: Delete, whether the ticket is Done and goes at

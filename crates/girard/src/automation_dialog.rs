@@ -370,13 +370,12 @@ impl Render for AutomationDialog {
                     )
                     .separator()
                     .item(
-                        crate::design::danger_menu_item("Delete automation…", false, cx).on_click(
-                            move |_, _, cx| {
+                        crate::design::danger_menu_item("Delete automation…", false, None, cx)
+                            .on_click(move |_, _, cx| {
                                 delete
                                     .update(cx, |_, cx| cx.emit(AutomationDialogEvent::Delete))
                                     .ok();
-                            },
-                        ),
+                            }),
                     )
                 })
         });

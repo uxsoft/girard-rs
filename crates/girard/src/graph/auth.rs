@@ -9,7 +9,7 @@ use anyhow::Result;
 use base64::Engine as _;
 use serde_json::Value;
 
-use super::{GraphConfig, requested_scopes};
+use super::{GraphConfig, SIGN_IN_SCOPES};
 use crate::mcp_oauth::{self, AuthServer, Grant, PresetClient};
 
 /// Where Entra signs users of `tenant` in.
@@ -20,15 +20,15 @@ pub fn authority(tenant: &str) -> String {
     )
 }
 
-/// The authorization server of the app in `config`, asking for what its
-/// areas need.
+/// The authorization server of the app in `config`, asking for what the
+/// app has been approved for.
 pub fn auth_server(config: &GraphConfig) -> AuthServer {
     let authority = authority(&config.tenant);
     AuthServer {
         authorization_endpoint: format!("{authority}/oauth2/v2.0/authorize"),
         token_endpoint: format!("{authority}/oauth2/v2.0/token"),
         registration_endpoint: None,
-        scopes: requested_scopes(&config.areas),
+        scopes: SIGN_IN_SCOPES.iter().map(|s| s.to_string()).collect(),
         // Entra reads the audience from the scopes.
         resource: None,
         offline_access: true,
@@ -154,8 +154,10 @@ mod tests {
         );
         assert!(auth.token_endpoint.ends_with("/oauth2/v2.0/token"));
         assert!(auth.resource.is_none());
-        assert!(auth.scopes.contains(&"Mail.Send".to_string()));
-        assert!(auth.scopes.contains(&"offline_access".to_string()));
+        assert_eq!(
+            auth.scopes,
+            ["https://graph.microsoft.com/.default", "offline_access"]
+        );
     }
 
     #[test]

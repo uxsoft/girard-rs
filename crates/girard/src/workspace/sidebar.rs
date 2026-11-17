@@ -2820,7 +2820,7 @@ impl Workspace {
                 menu.item(flags::flag_menu_item(flag.0, flag.1.clone()))
                     .separator()
                     .item(
-                        crate::design::danger_menu_item("Delete chat", false, cx).on_click(
+                        crate::design::danger_menu_item("Delete chat", false, None, cx).on_click(
                             move |_, window, cx| {
                                 this.update(cx, |this, cx| {
                                     this.delete_session(session.clone(), window, cx)
@@ -3205,14 +3205,18 @@ impl Workspace {
                 );
             };
             menu.separator().item(
-                crate::design::danger_menu_item(label, delete_reason.is_some(), cx).on_click(
-                    move |_, window, cx| {
-                        this.update(cx, |this, cx| {
-                            this.delete_session(session.clone(), window, cx)
-                        })
-                        .ok();
-                    },
-                ),
+                crate::design::danger_menu_item(
+                    label,
+                    delete_reason.is_some(),
+                    delete_reason.map(SharedString::from),
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.delete_session(session.clone(), window, cx)
+                    })
+                    .ok();
+                }),
             )
         }
     }

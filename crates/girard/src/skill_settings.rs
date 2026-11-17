@@ -552,7 +552,7 @@ impl SkillSettings {
                             })
                             .separator()
                             .item(
-                                crate::design::danger_menu_item("Delete skill…", false, cx)
+                                crate::design::danger_menu_item("Delete skill…", false, None, cx)
                                     .on_click(move |_, window, cx| {
                                         this.update(cx, |this, cx| {
                                             this.confirm_delete(delete.clone(), window, cx);

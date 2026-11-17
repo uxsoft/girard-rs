@@ -31,8 +31,12 @@ pub struct Scope {
     pub admin: bool,
 }
 
-/// What every sign-in asks for: the user's profile, and a refresh token.
-pub const BASE_SCOPES: [&str; 2] = ["User.Read", "offline_access"];
+/// What every sign-in asks for: every Microsoft Graph permission the app
+/// has been approved for (`.default`), and a refresh token. Asking only for
+/// what is approved never sends users to Entra's "Need admin approval"
+/// page in organizations that let only admins approve apps; the tools then
+/// follow what the token carries ([`api::usable`]).
+pub const SIGN_IN_SCOPES: [&str; 2] = ["https://graph.microsoft.com/.default", "offline_access"];
 
 /// A part of Microsoft 365 the user lets agents use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -194,15 +198,6 @@ pub fn scopes_for(areas: &BTreeSet<Area>) -> Vec<Scope> {
     scopes
 }
 
-/// What sign-in asks for, for `areas`.
-pub fn requested_scopes(areas: &BTreeSet<Area>) -> Vec<String> {
-    scopes_for(areas)
-        .into_iter()
-        .map(|s| s.name.to_string())
-        .chain(BASE_SCOPES.iter().map(|s| s.to_string()))
-        .collect()
-}
-
 /// The user's Entra app and the areas agents may use, saved in
 /// `graph.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -258,9 +253,6 @@ mod tests {
                 .filter(|s| s.admin)
                 .all(|s| s.name.ends_with(".All"))
         );
-        let requested = requested_scopes(&areas);
-        assert!(requested.contains(&"offline_access".to_string()));
-        assert!(requested.contains(&"User.Read".to_string()));
     }
 
     #[test]

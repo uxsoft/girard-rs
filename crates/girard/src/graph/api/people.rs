@@ -3,10 +3,13 @@
 
 use serde_json::{Value, json};
 
-use super::{arg_str, list, odata, opt_str, page, pick, seg, strings, top};
-use crate::graph::client::{Request, json};
+use super::{PEOPLE, USERS, arg_str, list, odata, opt_str, page, pick, seg, strings, top};
+use crate::graph::client::{self, Request, json};
 
 const PERSON: &str = "id,displayName,mail,userPrincipalName,jobTitle,department,officeLocation,businessPhones,mobilePhone";
+
+/// What `User.ReadBasic.All` lets anyone read of others in the directory.
+const BASIC_PERSON: &str = "id,displayName,mail,userPrincipalName";
 
 const PERSON_KEYS: [&str; 9] = [
     "id",
@@ -20,6 +23,32 @@ const PERSON_KEYS: [&str; 9] = [
     "mobilePhone",
 ];
 
+/// What of another user the app may read: everything Girard shows with
+/// `User.Read.All` (or when that can't be told), only the basics with
+/// `User.ReadBasic.All`.
+fn user_fields() -> &'static str {
+    if client::allows(&USERS[1..]) {
+        PERSON
+    } else {
+        BASIC_PERSON
+    }
+}
+
+/// Searching the directory by name or address, which `User.ReadBasic.All`
+/// allows.
+fn directory_search(query: &str, top: String) -> Request<'static> {
+    let query = query.replace('"', "");
+    Request::get("users")
+        .query(
+            "$search",
+            format!("\"displayName:{query}\" OR \"mail:{query}\""),
+        )
+        .query("$select", BASIC_PERSON)
+        .query("$top", top)
+        .query("$count", "true")
+        .header("ConsistencyLevel", "eventual")
+}
+
 pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "get_me" => {
@@ -28,6 +57,11 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
         }
         "find_people" => {
             let query = arg_str(args, "query")?;
+            if !client::allows(PEOPLE) {
+                // Without People.Read, the directory: names and addresses.
+                let value = json(directory_search(&query, top(args, 10, 25))).await?;
+                return Ok(list(&value, |p| pick(p, &PERSON_KEYS)));
+            }
             let value = json(
                 Request::get("me/people")
                     .query("$search", format!("\"{}\"", query.replace('"', "")))
@@ -53,9 +87,10 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
         }
         "get_user" => {
             let user = arg_str(args, "user")?;
-            let found =
-                json(Request::get(&format!("users/{}", seg(&user))).query("$select", PERSON))
-                    .await?;
+            let found = json(
+                Request::get(&format!("users/{}", seg(&user))).query("$select", user_fields()),
+            )
+            .await?;
             Ok(pick(&found, &PERSON_KEYS))
         }
         "get_manager" => {
@@ -168,4 +203,25 @@ fn presence(p: &Value, name: &str) -> Value {
         "activity": p["activity"],
         "statusMessage": p["statusMessage"]["message"]["content"],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_search_asks_for_names_and_addresses() {
+        let request = directory_search("Eva \"N\"", "10".into());
+        assert_eq!(request.path, "users");
+        assert!(request.query.contains(&(
+            "$search",
+            "\"displayName:Eva N\" OR \"mail:Eva N\"".to_string()
+        )));
+        assert!(
+            request
+                .query
+                .contains(&("$select", BASIC_PERSON.to_string()))
+        );
+        assert_eq!(request.headers, [("ConsistencyLevel", "eventual")]);
+    }
 }
