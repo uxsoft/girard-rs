@@ -263,7 +263,10 @@ impl GraphHub {
                             .detach();
                         this.verify(cx);
                     }
-                    Err(err) => this.error = Some(format!("{err:#}")),
+                    Err(err) => {
+                        tracing::warn!("Microsoft 365 sign-in failed: {err:#}");
+                        this.error = Some(format!("{err:#}"));
+                    }
                 }
                 cx.notify();
             })
@@ -298,7 +301,10 @@ impl GraphHub {
                         this.granted = client::granted_scopes().or(this.granted.take());
                         this.error = None;
                     }
-                    Err(err) => this.error = Some(format!("{err:#}")),
+                    Err(err) => {
+                        tracing::warn!("Microsoft 365 check failed: {err:#}");
+                        this.error = Some(format!("{err:#}"));
+                    }
                 }
                 cx.notify();
             })
