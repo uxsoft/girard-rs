@@ -568,6 +568,7 @@ fn main() {
                 let main_window = main_window.clone();
                 move |cx, closed| {
                     if cx.windows().is_empty() || main_window.get() == Some(closed) {
+                        crash::mark_quitting();
                         cx.quit();
                     }
                 }
@@ -603,6 +604,17 @@ fn main() {
             }) {
                 Ok((window, workspace)) => {
                     main_window.set(Some(window.window_id()));
+                    // Closing the main window quits with it still open, so
+                    // the workspace's quit work (saving sessions, closing
+                    // the browser, marking the quit expected) still runs.
+                    window
+                        .update(cx, |_, window, cx| {
+                            window.on_window_should_close(cx, |_, cx| {
+                                cx.quit();
+                                false
+                            });
+                        })
+                        .ok();
                     if perf::enabled() {
                         // The second frame starts once the first is shown.
                         window

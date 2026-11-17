@@ -131,12 +131,11 @@ fn open_pill(cx: &mut App) {
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
-    let build = |window: &mut Window, cx: &mut App| {
-        crate::design::follow_system_appearance(window);
-        let hub = hub(cx);
-        cx.new(|cx| PillView {
-            _hub: cx.observe(&hub, |_, _, cx| cx.notify()),
-        })
+    // Without gpui-component's root (`gpui_kit::open_window`), which fills
+    // the window with the theme's background around the pill's round ends.
+    let open = |kind, cx: &mut App| {
+        cx.open_window(options(kind), pill_view)
+            .map(AnyWindowHandle::from)
     };
     // Above every window: a layer-shell overlay on Wayland where the
     // compositor has one, a pop-up window elsewhere.
@@ -152,17 +151,31 @@ fn open_pill(cx: &mut App) {
             margin: Some((px(12.), px(0.), px(0.), px(0.))),
             keyboard_interactivity: KeyboardInteractivity::None,
         });
-        gpui_kit::open_window(options(layer), cx, build)
-            .or_else(|_| gpui_kit::open_window(options(WindowKind::PopUp), cx, build))
+        open(layer, cx).or_else(|_| open(WindowKind::PopUp, cx))
     } else {
-        gpui_kit::open_window(options(WindowKind::PopUp), cx, build)
+        open(WindowKind::PopUp, cx)
     };
     #[cfg(not(target_os = "linux"))]
-    let opened = gpui_kit::open_window(options(WindowKind::PopUp), cx, build);
+    let opened = open(WindowKind::PopUp, cx);
     match opened {
-        Ok((window, _)) => cx.set_global(Pill(Some(window))),
+        Ok(window) => {
+            #[cfg(target_os = "macos")]
+            window
+                .update(cx, |_, window, _| strip_window_chrome(window))
+                .ok();
+            cx.set_global(Pill(Some(window)))
+        }
         Err(e) => tracing::warn!("computer use pill: {e:#}"),
     }
+}
+
+/// The pill's window content.
+pub fn pill_view(window: &mut Window, cx: &mut App) -> Entity<PillView> {
+    crate::design::follow_system_appearance(window);
+    let hub = hub(cx);
+    cx.new(|cx| PillView {
+        _hub: cx.observe(&hub, |_, _, cx| cx.notify()),
+    })
 }
 
 fn close_pill(cx: &mut App) {
@@ -173,6 +186,29 @@ fn close_pill(cx: &mut App) {
     window
         .update(cx, |_, window, _| window.remove_window())
         .ok();
+}
+
+/// Takes macOS's frame and shadow off the pill's window, whose rounded
+/// rectangle wouldn't follow the pill's round ends: GPUI opens a pop-up
+/// without a titlebar as a titled panel.
+#[cfg(target_os = "macos")]
+fn strip_window_chrome(window: &Window) {
+    use objc2_app_kit::{NSView, NSWindowStyleMask};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI's handle is the window's content view, alive while the
+    // window is, and this runs on the main thread inside its update.
+    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+    let Some(ns_window) = view.window() else {
+        return;
+    };
+    ns_window.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
+    ns_window.setHasShadow(false);
 }
 
 /// Top centre of the primary display.
@@ -226,6 +262,8 @@ pub fn pill(title: String, cx: &App) -> Stateful<Div> {
         h_flex()
             .id("computer-use-pill")
             .size_full()
+            // Its window has no gpui-component root to give it the theme's.
+            .font_family(theme.font_family.clone())
             .gap_2()
             .pl_3()
             .pr_1p5()

@@ -3640,6 +3640,7 @@ dependencies = [
  "copilot_harness",
  "croner",
  "dirs 6.0.0",
+ "dispatch2",
  "enigo",
  "filetime",
  "futures",
@@ -3656,9 +3657,12 @@ dependencies = [
  "markdown",
  "merman",
  "notify-rust",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "open",
  "percent-encoding",
  "providers",
+ "raw-window-handle",
  "reflink-copy",
  "reqwest",
  "resvg 0.46.0",
@@ -4761,7 +4765,7 @@ checksum = "85701631a9bbecf47e6d19f145e85e57767e7c50f7192d5b1bf65b5ef43cb373"
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/uxsoft/gpui-web?rev=344a88b621fdcdf943272a4a3b73363a44e7e531#344a88b621fdcdf943272a4a3b73363a44e7e531"
+source = "git+https://github.com/uxsoft/gpui-web?rev=fab3c8b4f8a27ba09327f66a3ceabf5519ce1066#fab3c8b4f8a27ba09327f66a3ceabf5519ce1066"
 dependencies = [
  "anyhow",
  "async-channel",

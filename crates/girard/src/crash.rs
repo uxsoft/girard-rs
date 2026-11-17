@@ -152,12 +152,23 @@ fn record(dir: &Path, report: &str, fatal: bool) -> std::io::Result<()> {
 }
 
 /// The report for a run ending without a panic: `what` happened to it.
+/// Called while the process exits, so it uses no thread-locals, which panic
+/// once the thread's are gone: not `std::thread::current`, nor local time.
 fn native_report(what: &str, backtrace: &str) -> String {
-    let thread = std::thread::current();
+    #[cfg(unix)]
+    let name = {
+        let (name, len) = native::thread_name();
+        String::from_utf8_lossy(&name[..len]).into_owned()
+    };
+    #[cfg(not(unix))]
+    let name = std::thread::current()
+        .name()
+        .unwrap_or_default()
+        .to_string();
     format!(
         "=== {} {what} in thread '{}' (girard {})\n\n{backtrace}\n",
-        chrono::Local::now().to_rfc3339(),
-        thread.name().unwrap_or("<unnamed>"),
+        chrono::Utc::now().to_rfc3339(),
+        if name.is_empty() { "<unnamed>" } else { &name },
         env!("CARGO_PKG_VERSION"),
     )
 }
@@ -185,12 +196,15 @@ mod native {
     /// the exit that follows needs none.
     pub static CRASHING: AtomicBool = AtomicBool::new(false);
 
-    const SIGNALS: [libc::c_int; 5] = [
+    const SIGNALS: [libc::c_int; 6] = [
         libc::SIGSEGV,
         libc::SIGBUS,
         libc::SIGILL,
         libc::SIGFPE,
         libc::SIGABRT,
+        // A trap instruction: failed assertions in libdispatch and
+        // Chromium, and Rust's own on arm64.
+        libc::SIGTRAP,
     ];
 
     struct Paths {
@@ -272,13 +286,14 @@ mod native {
         }
     }
 
-    fn signal_name(signal: libc::c_int) -> &'static str {
+    pub fn signal_name(signal: libc::c_int) -> &'static str {
         match signal {
             libc::SIGSEGV => "SIGSEGV",
             libc::SIGBUS => "SIGBUS",
             libc::SIGILL => "SIGILL",
             libc::SIGFPE => "SIGFPE",
             libc::SIGABRT => "SIGABRT",
+            libc::SIGTRAP => "SIGTRAP",
             _ => "signal",
         }
     }
@@ -325,8 +340,18 @@ mod native {
         // (`abort`, `kill`) doesn't, so it gets its default action: the
         // handler before might just return, as Rust's does.
         unsafe {
+            // macOS can't tell a sent SIGSEGV from a fault (both code 2):
+            // one sent goes to the handler before, which may just return,
+            // as without this one.
             let sent = info.is_null() || (*info).si_code <= 0;
-            if sent {
+            if signal == libc::SIGTRAP {
+                // Raised again for the handler before either way: on x86 a
+                // trap comes after its instruction, which won't run again.
+                if let Some(previous) = PREVIOUS.get() {
+                    libc::sigaction(signal, &previous.0[ix], std::ptr::null_mut());
+                }
+                libc::raise(signal);
+            } else if sent {
                 libc::signal(signal, libc::SIG_DFL);
                 libc::raise(signal);
             } else if let Some(previous) = PREVIOUS.get() {
@@ -334,6 +359,34 @@ mod native {
             }
         }
     }
+
+    /// The calling thread's name and its length, with system calls only:
+    /// safe in a signal handler and while the process exits. Linux keeps 15
+    /// bytes of it, macOS 63.
+    pub fn thread_name() -> ([u8; 64], usize) {
+        let mut name = [0u8; 64];
+        // SAFETY: plain system calls; PR_GET_NAME writes at most 16 bytes,
+        // and the macOS/BSD call is told one byte less than the buffer so
+        // the name stays NUL-terminated.
+        unsafe {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            libc::pthread_getname_np(
+                libc::pthread_self(),
+                name.as_mut_ptr().cast(),
+                name.len() - 1,
+            );
+        }
+        let len = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+        (name, len)
+    }
+
+    /// Where the backtrace of a native crash is kept.
+    #[cfg(target_vendor = "apple")]
+    const BACKTRACE_HINT: &[u8] = b"macOS keeps the backtrace in ~/Library/Logs/DiagnosticReports";
+    #[cfg(not(target_vendor = "apple"))]
+    const BACKTRACE_HINT: &[u8] = b"the core dump has the backtrace (coredumpctl)";
 
     /// A line built on the stack, cut short rather than allocating.
     struct Line {
@@ -379,22 +432,9 @@ mod native {
     /// `=== <unix time> native crash: <signal> in thread '<name>' (girard
     /// <version>)`, with system calls only.
     fn crash_line(line: &mut Line, signal: libc::c_int) {
-        // SAFETY: time and the thread-name lookup are plain system calls; the
-        // name buffer is the 16 bytes PR_GET_NAME needs, and the macOS/BSD
-        // call is told one byte less so the name stays NUL-terminated.
-        let (now, name) = unsafe {
-            let mut name = [0u8; 16];
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
-            libc::pthread_getname_np(
-                libc::pthread_self(),
-                name.as_mut_ptr().cast(),
-                name.len() - 1,
-            );
-            (libc::time(std::ptr::null_mut()), name)
-        };
-        let name_len = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+        // SAFETY: a plain system call.
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        let (name, name_len) = thread_name();
         line.push(b"=== ");
         line.push_number(now.max(0) as u64);
         line.push(b" (unix time) native crash: ");
@@ -403,11 +443,15 @@ mod native {
         line.push(&name[..name_len]);
         line.push(b"' (girard ");
         line.push(env!("CARGO_PKG_VERSION").as_bytes());
-        line.push(b"); the core dump has the backtrace (coredumpctl)\n\n");
+        line.push(b"); ");
+        line.push(BACKTRACE_HINT);
+        line.push(b"\n\n");
     }
 
+    /// Records an exit that skipped quitting. The exiting thread's locals
+    /// may be gone, so nothing here logs (tracing formats in thread-local
+    /// buffers) or prints: a panic here would abort the exit.
     extern "C" fn at_exit() {
-        crate::log_repeat::flush_all();
         if QUITTING.load(Ordering::Relaxed) || CRASHING.load(Ordering::Relaxed) {
             return;
         }
@@ -418,10 +462,7 @@ mod native {
             "exit without quitting",
             &std::backtrace::Backtrace::force_capture().to_string(),
         );
-        tracing::error!("{report}");
-        if let Err(err) = super::record(&paths.dir, &report, true) {
-            eprintln!("could not write crash log: {err}");
-        }
+        super::record(&paths.dir, &report, true).ok();
     }
 }
 
@@ -518,7 +559,19 @@ mod tests {
                     assert!(!native::reinstall());
                     libc::raise(libc::SIGSEGV)
                 }
-                "exit" => libc::exit(3),
+                "exit" => {
+                    // As the app: the thread has its handle and local time.
+                    let _ = (std::thread::current(), chrono::Local::now());
+                    libc::exit(3)
+                }
+                "breakpoint" => {
+                    // As a failed assertion in libdispatch or Chromium.
+                    #[cfg(target_arch = "aarch64")]
+                    std::arch::asm!("brk #0xf000");
+                    #[cfg(target_arch = "x86_64")]
+                    std::arch::asm!("int3");
+                    libc::raise(libc::SIGTRAP)
+                }
                 "panic" => panic!("boom on purpose"),
                 _ => {
                     mark_quitting();
@@ -550,20 +603,36 @@ mod tests {
         };
         let run = |how: &str| run_with(how, b"");
 
+        // macOS can't tell a sent SIGSEGV from a fault, and lets the
+        // handler before (Rust's) have it, which returns.
+        let sent_segv_ends = !cfg!(target_vendor = "apple");
         let (status, log, marked) = run("segv");
         // The signal still ends the process as before.
-        assert_eq!(status.signal(), Some(libc::SIGSEGV));
+        if sent_segv_ends {
+            assert_eq!(status.signal(), Some(libc::SIGSEGV));
+        }
         assert!(log.contains("native crash: SIGSEGV in thread '"), "{log}");
         assert!(marked);
 
+        // macOS calls a write to a page that allows none a bus error.
         let (status, log, marked) = run("fault");
-        assert_eq!(status.signal(), Some(libc::SIGSEGV));
-        assert!(log.contains("native crash: SIGSEGV"), "{log}");
+        let fault = if cfg!(target_vendor = "apple") {
+            libc::SIGBUS
+        } else {
+            libc::SIGSEGV
+        };
+        assert_eq!(status.signal(), Some(fault));
+        assert!(
+            log.contains(&format!("native crash: {}", native::signal_name(fault))),
+            "{log}"
+        );
         assert!(marked);
 
         // Put back after something replaced them.
         let (status, log, marked) = run("reset");
-        assert_eq!(status.signal(), Some(libc::SIGSEGV));
+        if sent_segv_ends {
+            assert_eq!(status.signal(), Some(libc::SIGSEGV));
+        }
         assert!(log.contains("native crash: SIGSEGV"), "{log}");
         assert!(marked);
 
@@ -578,9 +647,16 @@ mod tests {
         assert!(!log.contains("exit without quitting"), "{log}");
         assert!(marked);
 
+        // Its report doesn't crash as the thread's locals go (on macOS).
         let (status, log, marked) = run("exit");
-        assert_eq!(status.code(), Some(3));
+        assert_eq!(status.code(), Some(3), "{log}");
         assert!(log.contains("exit without quitting"), "{log}");
+        assert!(marked);
+
+        // Failed assertions in libdispatch and Chromium trap.
+        let (status, log, marked) = run("breakpoint");
+        assert_eq!(status.signal(), Some(libc::SIGTRAP));
+        assert!(log.contains("native crash: SIGTRAP"), "{log}");
         assert!(marked);
 
         let (status, log, marked) = run("quit");
