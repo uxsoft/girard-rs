@@ -68,8 +68,9 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
 }
 
 /// A destructive menu item, such as Delete: a trash icon and `label` in
-/// `danger`, muted like any other item while `disabled`. Callers attach the
-/// click handler.
+/// `danger`, muted like any other item while `disabled`. A `reason` says why
+/// it is disabled, as in [`blocked_menu_row`]. Callers attach the click
+/// handler.
 ///
 /// gpui-component's items take no color, so the label is a custom element.
 /// It still has an accessible name: AccessKit names a menu item from the
@@ -78,15 +79,18 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
 pub fn danger_menu_item(
     label: impl Into<SharedString>,
     disabled: bool,
+    reason: Option<SharedString>,
     cx: &App,
 ) -> gpui_kit::component::menu::PopupMenuItem {
     let label = label.into();
-    gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| {
+    gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| match &reason {
+        Some(reason) => blocked_menu_row(label.clone(), reason.clone(), cx).into_any_element(),
         // `flex_1` as a plain item's label, so it lines up with its neighbours.
-        div()
+        None => div()
             .flex_1()
             .when_some(danger_tint(disabled, cx), |d, color| d.text_color(color))
             .child(label.clone())
+            .into_any_element(),
     })
     .icon(
         gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Trash)
@@ -95,6 +99,29 @@ pub fn danger_menu_item(
             }),
     )
     .disabled(disabled)
+}
+
+/// A disabled menu item's content: `label`, then a muted info icon at the
+/// trailing edge, with `reason` in a tooltip while the pointer is on the row.
+/// The reason stays out of the menu itself, so a long one can't run past
+/// its edge. Use it inside a disabled `PopupMenuItem::element`; the menu
+/// mutes the label like any other disabled item.
+pub fn blocked_menu_row(label: SharedString, reason: SharedString, cx: &App) -> Stateful<Div> {
+    gpui_kit::component::h_flex()
+        // Unique within a menu, whose items have distinct labels.
+        .id(SharedString::from(format!("blocked-menu-row-{label}")))
+        // `flex_1` as a plain item's label, so it lines up with its neighbours.
+        .flex_1()
+        .gap_3()
+        .items_center()
+        .justify_between()
+        .child(label)
+        .child(
+            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Info)
+                .xsmall()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .tooltip(multiline_tooltip(reason))
 }
 
 /// The color a [`danger_menu_item`] draws in: none while disabled, so the
