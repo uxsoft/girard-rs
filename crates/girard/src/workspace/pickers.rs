@@ -1,9 +1,12 @@
 use super::*;
-use crate::agent_picker::{AgentPicker, CustomPick};
+use std::rc::Rc;
+
+use crate::agent_picker::{AgentPicker, CustomPick, EffortSection};
 
 impl Workspace {
-    /// Ghost buttons picking the active session's agent (or harness and
-    /// model), effort and mode.
+    /// The composer's caption controls: one chip picking the active
+    /// session's agent (or harness and model) and effort, and a switch of
+    /// the harness's modes.
     pub(super) fn render_pickers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(session) = &self.active else {
             return Vec::new();
@@ -23,7 +26,31 @@ impl Workspace {
             format!("Set by agent “{name}”").into()
         });
         let this = cx.entity().downgrade();
-        let agent_button = AgentPicker::new(
+        let hub = self.hub.read(cx);
+        // The model's efforts go in the chip's menu, after who answers.
+        let effort = hub
+            .effort_capabilities(
+                harness,
+                &record.setup.provider,
+                record.setup.model.as_deref(),
+            )
+            .filter(|c| !c.levels.is_empty())
+            .map(|caps| {
+                let this = this.clone();
+                EffortSection {
+                    levels: caps
+                        .levels
+                        .iter()
+                        .map(|l| (l.id.clone(), l.label.clone().into()))
+                        .collect(),
+                    selected: record.setup.effort.clone(),
+                    locked: agent_lock.clone(),
+                    on_select: Rc::new(move |id, _, cx| {
+                        this.update(cx, |this, cx| this.apply_effort(id, cx)).ok();
+                    }),
+                }
+            });
+        let setup_chip = AgentPicker::new(
             "agent-picker",
             record.setup.agent.clone(),
             agent_hub.as_ref(),
@@ -34,6 +61,9 @@ impl Workspace {
             !Self::takes_agent(session.read(cx)),
             AgentPicker::without_agents,
         )
+        .with_harness_name()
+        .effort(effort)
+        .compact()
         .ghost()
         .when(record.setup.agent.is_some(), |p| {
             p.tooltip(if started {
@@ -54,103 +84,50 @@ impl Workspace {
                 this.update(cx, |this, cx| this.apply_custom(pick, cx)).ok();
             }
         });
-        let hub = self.hub.read(cx);
+
         let modes = harnesses::modes_for(
             harness,
             &hub.unsupported_modes(&record.setup.provider, record.setup.model.as_deref()),
         );
-        let mode_label = modes
-            .iter()
-            .find(|m| m.id == mode)
-            .map(|m| m.label.clone())
-            .unwrap_or_else(|| mode.clone());
+        let plan = harnesses::get(harness).plan_mode();
+        // Planning a ticket keeps plan mode until it moves on.
+        let planning = record.ticket == Some(crate::session::TicketPhase::Planning);
+        let segments = modes.into_iter().enumerate().map(|(ix, m)| {
+            let selected = m.id == mode;
+            let is_plan = plan.as_deref() == Some(m.id.as_str());
+            let tooltip: SharedString = if planning {
+                "Planning keeps plan mode".into()
+            } else if m.description.is_empty() {
+                format!("{} mode", m.label).into()
+            } else {
+                m.description.clone().into()
+            };
+            let this = this.clone();
+            let id = m.id.clone();
+            // Plan mode changes what the agent does next: it takes the
+            // primary tint, as the box does.
+            if selected && is_plan {
+                crate::design::accent_segment(("mode", ix), cx)
+            } else {
+                crate::design::segment(("mode", ix), selected, cx)
+            }
+            .icon(mode_icon(&m.id).xsmall())
+            .label(m.label.clone())
+            .disabled(planning)
+            .tooltip(tooltip)
+            .on_click(move |_, _, cx| {
+                let id = id.clone();
+                this.update(cx, |this, cx| this.apply_mode(id, cx)).ok();
+            })
+            .into_any_element()
+        });
+        let mode_switch = crate::design::segmented(cx)
+            .id("mode-switch")
+            .children(segments);
 
-        let mode_button = crate::design::button("mode-picker")
-            .disabled(record.ticket == Some(crate::session::TicketPhase::Planning))
-            .ghost()
-            .small()
-            .icon(mode_icon(&mode))
-            .label(mode_label)
-            .dropdown_caret(true)
-            .tooltip("Mode")
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.check_side(Side::Right);
-                for m in &modes {
-                    let (this, id) = (this.clone(), m.id.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(m.label.clone())
-                            .icon(mode_icon(&m.id))
-                            .checked(m.id == mode)
-                            .on_click(move |_, _, cx| {
-                                let id = id.clone();
-                                this.update(cx, |this, cx| this.apply_mode(id, cx)).ok();
-                            }),
-                    );
-                }
-                menu
-            });
-
-        let mut pickers = vec![agent_button.into_any_element()];
-        if let Some(caps) = hub
-            .effort_capabilities(
-                harness,
-                &record.setup.provider,
-                record.setup.model.as_deref(),
-            )
-            .filter(|c| !c.levels.is_empty())
-        {
-            let selected = record.setup.effort.clone();
-            let label = selected
-                .as_deref()
-                .map(|e| caps.label(e))
-                .unwrap_or_else(|| "Default".into());
-            let weak = cx.entity().downgrade();
-            let busy = session.read(cx).is_busy();
-            pickers.push(
-                crate::design::button("effort-picker")
-                    .ghost()
-                    .small()
-                    .label(format!("Effort: {label}"))
-                    .dropdown_caret(true)
-                    .disabled(agent_lock.is_some())
-                    .tooltip(if let Some(lock) = agent_lock.clone() {
-                        lock
-                    } else if busy {
-                        "Applies to next turn".into()
-                    } else {
-                        "Model effort".into()
-                    })
-                    .dropdown_menu(move |mut menu, _, _| {
-                        let weak_default = weak.clone();
-                        menu = menu.check_side(Side::Right).item(
-                            PopupMenuItem::new("Default")
-                                .checked(selected.is_none())
-                                .on_click(move |_, _, cx| {
-                                    weak_default
-                                        .update(cx, |this, cx| this.apply_effort(None, cx))
-                                        .ok();
-                                }),
-                        );
-                        for level in &caps.levels {
-                            let weak = weak.clone();
-                            let id = level.id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(level.label.clone())
-                                    .checked(selected.as_deref() == Some(level.id.as_str()))
-                                    .on_click(move |_, _, cx| {
-                                        weak.update(cx, |this, cx| {
-                                            this.apply_effort(Some(id.clone()), cx)
-                                        })
-                                        .ok();
-                                    }),
-                            );
-                        }
-                        menu
-                    })
-                    .into_any_element(),
-            );
-        }
-        pickers.push(mode_button.into_any_element());
-        pickers
+        vec![
+            setup_chip.into_any_element(),
+            mode_switch.into_any_element(),
+        ]
     }
 }

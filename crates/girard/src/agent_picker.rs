@@ -8,7 +8,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 use agent_core::{HarnessKind, ModelInfo};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    Icon, Side, Sizable as _,
+    ActiveTheme as _, Icon, Side, Sizable as _,
     button::{Button, ButtonVariants as _},
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
 };
@@ -27,6 +27,31 @@ use crate::{
 
 type OnSelect = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 type OnCustom = Rc<dyn Fn(&CustomPick, &mut Window, &mut App)>;
+type OnEffort = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
+
+/// The model efforts the composer's chip offers under its choices, and the
+/// one picked (`None`: the model's default).
+pub struct EffortSection {
+    /// Each level's id and label.
+    pub levels: Vec<(String, SharedString)>,
+    pub selected: Option<String>,
+    /// Why the effort can't change here: an agent preset sets it.
+    pub locked: Option<SharedString>,
+    pub on_select: OnEffort,
+}
+
+impl EffortSection {
+    /// The picked level's label, or `None` for the default.
+    fn selected_label(&self) -> Option<SharedString> {
+        let id = self.selected.as_deref()?;
+        Some(
+            self.levels
+                .iter()
+                .find(|(level, _)| level == id)
+                .map_or_else(|| id.to_string().into(), |(_, label)| label.clone()),
+        )
+    }
+}
 
 /// A harness, provider and model picked without an agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +179,11 @@ pub struct AgentPicker {
     tooltip: Option<SharedString>,
     on_select: Option<OnSelect>,
     on_custom: Option<OnCustom>,
+    /// Lists the model's efforts after the choices; the button says the
+    /// picked one.
+    effort: Option<EffortSection>,
+    /// A custom choice reads "Harness · Model", not just the model.
+    harness_name: bool,
 }
 
 impl AgentPicker {
@@ -188,6 +218,8 @@ impl AgentPicker {
             tooltip: None,
             on_select: None,
             on_custom: None,
+            effort: None,
+            harness_name: false,
         }
     }
 
@@ -239,6 +271,29 @@ impl AgentPicker {
         self.on_custom = Some(Rc::new(f));
         self
     }
+
+    /// Offers the model's efforts in the same menu, after the choices.
+    pub fn effort(mut self, effort: Option<EffortSection>) -> Self {
+        self.effort = effort;
+        self
+    }
+
+    /// Names the harness of a custom choice on the button, as the composer
+    /// does: "Claude Code · Opus 4.5".
+    pub fn with_harness_name(mut self) -> Self {
+        self.harness_name = true;
+        self
+    }
+}
+
+/// The button's label for a custom choice: with `harness_name`, the
+/// harness ahead of the model.
+fn custom_label(label: SharedString, harness: HarnessKind, harness_name: bool) -> SharedString {
+    if harness_name {
+        format!("{} · {label}", harness.label()).into()
+    } else {
+        label
+    }
 }
 
 /// What the button shows next to its label, at `size`, on its own.
@@ -271,6 +326,8 @@ impl RenderOnce for AgentPicker {
             tooltip,
             on_select,
             on_custom,
+            effort,
+            harness_name,
         } = self;
         let (label, icon) = label_for(
             selected.as_deref(),
@@ -280,6 +337,11 @@ impl RenderOnce for AgentPicker {
                 .map(|(providers, pick)| (pick, providers.read(cx))),
             none_label.unwrap_or("No agent"),
         );
+        let label = match (&custom, &selected) {
+            (Some((_, pick)), None) => custom_label(label, pick.harness, harness_name),
+            _ => label,
+        };
+        let effort_label = effort.as_ref().and_then(EffortSection::selected_label);
         // A custom choice says where its model comes from.
         let tooltip = tooltip.or_else(|| {
             let (providers, pick) = custom.as_ref().filter(|_| selected.is_none())?;
@@ -298,10 +360,19 @@ impl RenderOnce for AgentPicker {
             current: selected.is_none().then_some(pick),
             on_custom,
         });
+        let muted = cx.theme().muted_foreground;
         (if compact {
-            compact_button(id, label, icon)
+            compact_button(id, label.clone(), icon)
         } else {
-            button(id, label, icon)
+            button(id, label.clone(), icon)
+        })
+        .when_some(effort_label, |b, effort| {
+            b.accessibility_label(format!("{label} · {effort}")).child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(muted)
+                    .child(format!("· {effort}")),
+            )
         })
         .map(|b| if ghost { b.ghost() } else { b.secondary() })
         .dropdown_caret(true)
@@ -354,9 +425,38 @@ impl RenderOnce for AgentPicker {
                     move |menu, window, cx| custom.build(menu, &layout, window, cx),
                 );
             }
+            if let Some(effort) = &effort {
+                menu = effort_items(menu.separator(), effort);
+            }
             menu
         })
     }
+}
+
+/// The Effort section of the menu: the model's default, then each level,
+/// disabled while an agent sets it.
+fn effort_items(menu: PopupMenu, effort: &EffortSection) -> PopupMenu {
+    let title = match &effort.locked {
+        Some(lock) => format!("Effort · {lock}"),
+        None => "Effort".to_string(),
+    };
+    let mut menu = menu.label(title);
+    let rows = std::iter::once((None, SharedString::from("Default"))).chain(
+        effort
+            .levels
+            .iter()
+            .map(|(id, label)| (Some(id.clone()), label.clone())),
+    );
+    for (id, label) in rows {
+        let on_select = effort.on_select.clone();
+        menu = menu.item(
+            PopupMenuItem::new(label)
+                .checked(effort.selected == id)
+                .disabled(effort.locked.is_some())
+                .on_click(move |_, window, cx| on_select(id.clone(), window, cx)),
+        );
+    }
+    menu
 }
 
 /// What Custom lists: the pinned models, then each provider's models, each
@@ -545,10 +645,38 @@ impl CustomMenu {
 
 #[cfg(test)]
 mod tests {
-    use super::{CustomPick, apply_custom, custom_layout};
+    use super::{CustomPick, EffortSection, apply_custom, custom_label, custom_layout};
     use crate::{pinned_models::PinnedModel, provider_hub::ModelChoice, store::AgentSetup};
     use agent_core::{HarnessKind, ModelInfo};
     use std::sync::Arc;
+
+    #[test]
+    fn composer_names_the_harness_of_a_custom_pick() {
+        assert_eq!(
+            custom_label("Opus 4.5".into(), HarnessKind::ClaudeCode, true).as_ref(),
+            "Claude Code · Opus 4.5"
+        );
+        assert_eq!(
+            custom_label("Opus 4.5".into(), HarnessKind::ClaudeCode, false).as_ref(),
+            "Opus 4.5"
+        );
+    }
+
+    #[test]
+    fn only_a_picked_effort_is_named() {
+        let effort = |selected: Option<&str>| EffortSection {
+            levels: vec![("high".into(), "High".into())],
+            selected: selected.map(str::to_string),
+            locked: None,
+            on_select: std::rc::Rc::new(|_, _, _| {}),
+        };
+        assert_eq!(effort(None).selected_label(), None);
+        assert_eq!(
+            effort(Some("high")).selected_label().as_deref(),
+            Some("High")
+        );
+        assert_eq!(effort(Some("odd")).selected_label().as_deref(), Some("odd"));
+    }
 
     fn choice(provider: &str, model: &str) -> ModelChoice {
         ModelChoice {

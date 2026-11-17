@@ -378,6 +378,10 @@ impl Workspace {
             || !self.composer_attachments.is_empty();
         let draft_attachments = self.render_draft_attachments(cx);
         let workspace = cx.entity().downgrade();
+        let plan_tint = {
+            let setup = &session.read(cx).record.setup;
+            harnesses::get(setup.harness).plan_mode().as_deref() == Some(setup.mode.as_str())
+        };
         let composer = div()
             .w_full()
             .flex()
@@ -396,12 +400,18 @@ impl Workspace {
                         v_flex()
                             .relative()
                             .w_full()
-                            .gap_2()
-                            .p_2()
+                            .gap_1p5()
+                            .p_1p5()
                             .rounded(theme.radius_lg)
                             .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.background)
+                            .map(|d| {
+                                if plan_tint {
+                                    d.border_color(brand.accent.opacity(0.55))
+                                        .bg(brand.accent_soft.opacity(0.35))
+                                } else {
+                                    d.border_color(theme.border).bg(theme.background)
+                                }
+                            })
                             .group("composer")
                             .drag_over::<ExternalPaths>(|style, _, _, cx| {
                                 style.border_color(cx.theme().ring)
@@ -438,52 +448,51 @@ impl Workspace {
                                 }
                             }))
                             .when_some(completion, |d, popup| d.child(popup))
-                            .children(draft_attachments)
-                            .child(
-                                Textarea::new(&self.composer)
-                                    .appearance(false)
-                                    .token(|token, _, cx| {
-                                        let brand = design::brand(cx);
-                                        InputToken::new(token)
-                                            .font_family(cx.theme().mono_font_family.clone())
-                                            .when(!token.is_selected(), |t| {
-                                                t.text_color(brand.accent_text)
-                                                    .bg(brand.accent_soft)
-                                                    .border_color(brand.accent_soft)
-                                            })
-                                    })
-                                    // Files and pictures become attachments, not text.
-                                    .on_paste(move |item, window, cx| {
-                                        workspace
-                                            .update(cx, |this, cx| {
-                                                this.paste_attachments(item, window, cx)
-                                            })
-                                            .unwrap_or(false)
-                                    }),
-                            )
+                            .when_some(draft_attachments, |d, tray| {
+                                d.child(div().px_0p5().pt_0p5().child(tray))
+                            })
+                            // One row: Attach, the text, and Send at the bottom
+                            // as the text grows.
                             .child(
                                 h_flex()
-                                    .gap_1()
+                                    .w_full()
+                                    .gap_1p5()
                                     .items_end()
                                     .child(
-                                        h_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex_wrap()
-                                            .gap_1()
-                                            .child(
-                                                crate::design::button("attach")
-                                                    .icon(Lucide::Plus)
-                                                    .ghost()
-                                                    .accessibility_label("Attach files")
-                                                    .tooltip("Attach files")
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.pick_attachments(window, cx)
-                                                        },
-                                                    )),
-                                            )
-                                            .children(self.render_pickers(cx)),
+                                        crate::design::button("attach")
+                                            .icon(Lucide::Plus)
+                                            .ghost()
+                                            .accessibility_label("Attach files")
+                                            .tooltip("Attach files")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.pick_attachments(window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Textarea::new(&self.composer)
+                                                .appearance(false)
+                                                .token(|token, _, cx| {
+                                                    let brand = design::brand(cx);
+                                                    InputToken::new(token)
+                                                        .font_family(
+                                                            cx.theme().mono_font_family.clone(),
+                                                        )
+                                                        .when(!token.is_selected(), |t| {
+                                                            t.text_color(brand.accent_text)
+                                                                .bg(brand.accent_soft)
+                                                                .border_color(brand.accent_soft)
+                                                        })
+                                                })
+                                                // Files and pictures become attachments, not text.
+                                                .on_paste(move |item, window, cx| {
+                                                    workspace
+                                                        .update(cx, |this, cx| {
+                                                            this.paste_attachments(item, window, cx)
+                                                        })
+                                                        .unwrap_or(false)
+                                                }),
+                                        ),
                                     )
                                     .child(
                                         // Background tasks alone can be stopped, but
@@ -519,6 +528,26 @@ impl Workspace {
                                     .text_color(brand.accent_text)
                                     .child(Icon::new(Lucide::Paperclip).xsmall())
                                     .child("Drop to attach"),
+                            ),
+                    )
+                    // The caption: who answers and how, then what the keys do.
+                    // The hint gives way first; on narrow panes the mode switch
+                    // wraps under the setup chip.
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_1p5()
+                            .px_0p5()
+                            .items_center()
+                            .flex_wrap()
+                            .children(self.render_pickers(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .justify_end()
+                                    .children(composer_hint(busy, has_draft, &theme)),
                             ),
                     ),
             );
@@ -566,4 +595,44 @@ impl Workspace {
             })
             .into_any_element()
     }
+}
+
+/// What the keys do in the composer, under it: how to start a command and a
+/// new line, or, while the agent works, that Enter queues the draft. Nothing
+/// while it works and there is no draft: Send is Stop then.
+fn composer_hint(busy: bool, has_draft: bool, theme: &Theme) -> Option<AnyElement> {
+    let key = |k: &'static str| {
+        div()
+            .flex_shrink_0()
+            .px_1()
+            .rounded(px(4.))
+            .bg(theme.muted)
+            .font_family(theme.mono_font_family.clone())
+            .child(k)
+    };
+    let parts: Vec<AnyElement> = match (busy, has_draft) {
+        (true, false) => return None,
+        (true, true) => vec![
+            key("↵").into_any_element(),
+            "queues it for after this turn".into_any_element(),
+        ],
+        (false, _) => vec![
+            key("/").into_any_element(),
+            "commands ·".into_any_element(),
+            key("⇧↵").into_any_element(),
+            "new line".into_any_element(),
+        ],
+    };
+    Some(
+        h_flex()
+            .id("composer-hint")
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .gap_1()
+            .text_xs()
+            .text_color(theme.muted_foreground.opacity(0.8))
+            .children(parts)
+            .into_any_element(),
+    )
 }

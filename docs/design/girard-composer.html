@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Girard · composer (variant E)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+/* The composer, variant E (quiet line + setup chip), chosen from five directions:
+   A refined box, B docked tray, C quiet line, D setup chip + mode switch, and E, which is C's
+   layout with D's controls. Tokens match DESIGN.md and girard-main.html. */
+:root {
+  --accent: #FFA500; --bg: #FFFFFF; --side: #F9F9F9; --active: #ECECEC; --surface: #F4F4F4;
+  --text: #0D0D0D; --muted: #5D5D5D; --faint: #8C8C8C; --line: #E6E6E6; --border: #DADADA;
+  --accent-soft: #FFF2DB; --accent-text: #9A5800; --on-accent: #1A1100;
+  --b-p-bg: #FFE6BA; --b-p-fg: #7A4500; --b-s-bg: #F0F0F0; --b-s-hover: #E6E6E6;
+  --hover: rgba(0,0,0,.05); --success: #1A7F37;
+  --pop-shadow: 0 8px 24px rgba(0,0,0,.12), 0 0 0 1px rgba(0,0,0,.08);
+}
+:root[data-theme="dark"] {
+  --bg: #1F1F1F; --side: #171717; --active: #2C2C2C; --surface: #2A2A2A;
+  --text: #ECECEC; --muted: #B4B4B4; --faint: #8A8A8A; --line: #333333; --border: #3D3D3D;
+  --accent-soft: #3A2A0E; --accent-text: #FFB733;
+  --b-p-bg: #45310C; --b-p-fg: #FFC266; --b-s-bg: #2F2F2F; --b-s-hover: #3A3A3A;
+  --hover: rgba(255,255,255,.08); --success: #5BD38B;
+  --pop-shadow: 0 8px 24px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.1);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--side); color: var(--text); font: 15.4px/1.5 Figtree, system-ui, sans-serif; }
+button { font-family: inherit; }
+svg { flex-shrink: 0; }
+.bar { position: sticky; top: 0; z-index: 20; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 24px; background: var(--side); border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.bar b { color: var(--text); font-size: 14px; margin-right: auto; }
+.seg { display: inline-flex; flex-shrink: 0; padding: 2px; gap: 2px; border-radius: 8px; background: var(--active); }
+.seg button { height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.seg button.on { background: var(--bg); color: var(--text); }
+.seg button.on.plan { background: var(--accent-soft); color: var(--accent-text); }
+.seg button:disabled { opacity: .5; cursor: default; }
+main { max-width: 1000px; margin: 0 auto; padding: 24px; }
+.pane { background: var(--bg); border: 1px solid var(--line); border-radius: 11px; }
+.chat { padding: 18px 16px 4px; display: flex; flex-direction: column; gap: 10px; font-size: 14.5px; }
+.toolrow { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
+code, .mono { font-family: 'Geist Mono', ui-monospace, Menlo, monospace; }
+.toolrow code { font-size: 12px; color: var(--text); }
+.dock { padding: 8px 16px 14px; display: flex; flex-direction: column; gap: 8px; }
+.box { border: 1px solid var(--border); border-radius: 11px; background: var(--bg); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.box.plan { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent-soft) 35%, var(--bg)); }
+.row { display: flex; align-items: flex-end; gap: 6px; }
+.ta { flex: 1; min-width: 0; min-height: 32px; max-height: 220px; overflow: auto; padding: 4px 2px; outline: 0; word-break: break-word; }
+.ta:empty::before { content: attr(data-ph); color: var(--faint); }
+.tok { font: 13px 'Geist Mono', ui-monospace, monospace; color: var(--accent-text); background: var(--accent-soft); padding: 1px 4px; border-radius: 4px; }
+.ghost { height: 32px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; }
+.ghost.ic { width: 32px; }
+.ghost:hover { background: var(--hover); color: var(--text); }
+.chip { height: 28px; padding: 0 8px; font-size: 12.5px; white-space: nowrap; }
+.chip.open { background: var(--hover); color: var(--text); }
+.send { position: relative; width: 32px; height: 32px; border: 0; border-radius: 7px; background: var(--accent); color: var(--on-accent); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; }
+.send.stop { background: var(--b-s-bg); color: var(--text); }
+:root[data-theme="dark"] .send.stop { background: var(--b-s-hover); }
+.send.busy::before { content: ''; position: absolute; inset: 0; border: 2px solid var(--accent); border-radius: 9px; pointer-events: none; animation: ring 1.4s cubic-bezier(.22,1,.36,1) infinite; }
+@keyframes ring { from { transform: scale(1); opacity: .7; } to { transform: scale(1.25); opacity: 0; } }
+.att { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 2px 0; }
+.card { display: flex; align-items: center; gap: 8px; height: 44px; padding: 4px 10px 4px 4px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); font-size: 12.5px; }
+.card .th { width: 36px; height: 36px; border-radius: 6px; background: linear-gradient(135deg, #FFD58A, #FF9F45 55%, #7A4500); }
+.card .fi { width: 36px; height: 36px; border-radius: 6px; background: var(--surface); display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.card small { display: block; color: var(--faint); font-size: 11.5px; line-height: 1.2; }
+.caption { display: flex; align-items: center; gap: 6px; padding: 0 2px; flex-wrap: wrap; position: relative; }
+.hint { flex: 1; min-width: 0; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--faint); }
+.hint kbd { font: 11px 'Geist Mono', ui-monospace, monospace; padding: 1px 4px; border-radius: 4px; background: var(--surface); color: var(--muted); }
+.qrow { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 3px 4px 3px 10px; border-radius: 9px; background: var(--surface); font-size: 13.48px; }
+.qrow .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pb { height: 28px; padding: 0 9px; border: 0; border-radius: 7px; background: var(--b-p-bg); color: var(--b-p-fg); font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.pop { position: absolute; bottom: calc(100% + 6px); left: 0; width: 300px; background: var(--bg); border-radius: 11px; box-shadow: var(--pop-shadow); padding: 6px; z-index: 10; font-size: 13.48px; }
+.pop .lbl { margin: 6px 8px 2px; font-size: 11.5px; font-weight: 600; color: var(--faint); }
+.pop .it { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 7px; cursor: pointer; }
+.pop .it:hover { background: var(--hover); }
+.pop .it .r { margin-left: auto; color: var(--faint); }
+.pop hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+</style>
+</head>
+<body>
+<div class="bar" role="group" aria-label="Preview controls">
+  <b>Composer · variant E</b>
+  <span>State</span><div class="seg" id="state"></div>
+  <span>Theme</span><div class="seg" id="theme"></div>
+</div>
+<main>
+  <div class="pane">
+    <div class="chat">
+      <div class="toolrow"><code>ticket_strip.rs</code><span style="color: var(--success)">+42</span></div>
+      <div>Done — the strip now ends with the verdict. Want me to run the UI tests?</div>
+    </div>
+    <div class="dock" id="dock"></div>
+  </div>
+</main>
+<script>
+const P = {
+  plus: '<path d="M12 5v14M5 12h14"/>', up: '<path d="M12 19V5m-7 7 7-7 7 7"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+  down: '<path d="m6 9 6 6 6-6"/>', upc: '<path d="m18 15-6-6-6 6"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  list: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>', file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+  claude: '<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M5.6 18.4 18.4 5.6"/>', steer: '<path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/>', x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>', bot: '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4M9 14h.01M15 14h.01"/>', check: '<path d="M20 6 9 17l-5-5"/>',
+  manual: '<path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8a8 8 0 0 0 16 0v-2a2 2 0 0 0-4 0"/>',
+  acceptEdits: '<path d="M12 22h6a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v10"/><path d="M10.4 12.6a2 2 0 1 1 3 3L8 21l-4 1 1-4z"/>',
+  plan: '<path d="M3 5h8M3 12h8M3 19h8M15 5l2 2 4-4M15 12h6M15 19h6"/>', auto: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>'
+};
+function icon(name, size, width) {
+  return '<svg width="' + (size || 16) + '" height="' + (size || 16) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (width || 2) + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[name] + '</svg>';
+}
+const MODES = [['manual', 'Manual'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']];
+const STATES = [['idle', 'Empty'], ['draft', 'Draft + files'], ['queue', 'Working + draft'], ['stop', 'Working, empty'], ['planning', 'Planning a ticket']];
+const S = { state: 'draft', mode: 'auto', theme: 'light', menu: false };
+
+function render() {
+  document.documentElement.dataset.theme = S.theme;
+  const draft = S.state === 'draft' || S.state === 'queue';
+  const busy = S.state === 'queue' || S.state === 'stop';
+  const planning = S.state === 'planning';
+  const mode = planning ? 'plan' : S.mode;
+  let h = '';
+  if (busy) {
+    h += '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+      '<div class="qrow" style="flex:0 1 auto;max-width:45%">' + icon('list', 14) + '<span style="color:var(--muted);font-size:12.5px">3 of 7</span><span class="t">Running cargo test -p girard</span><button class="ghost" style="width:24px;height:24px">' + icon('upc', 13) + '</button></div>' +
+      '<div class="qrow" style="flex:1 1 260px">' + icon('clock', 14) + '<span class="t">Also update DESIGN.md with the new composer rules</span><button class="pb">' + icon('steer', 13) + 'Steer</button><button class="ghost" style="height:28px;padding:0 8px;font-size:12px">Edit</button><button class="ghost" style="width:28px;height:28px" title="Cancel">' + icon('x', 13) + '</button></div></div>';
+  }
+  h += '<div class="box' + (mode === 'plan' ? ' plan' : '') + '">';
+  if (draft) {
+    h += '<div class="att"><div class="card"><div class="th"></div><div>verdict-strip.png<small>1440 × 900</small></div></div><div class="card"><div class="fi">' + icon('file') + '</div><div>review.log<small>12 KB</small></div></div></div>';
+  }
+  const send = S.state === 'stop'
+    ? '<button class="send stop busy" title="Stop">' + icon('stop', 14) + '</button>'
+    : '<button class="send' + (S.state === 'queue' ? ' busy' : '') + '" title="' + (S.state === 'queue' ? 'Queue' : 'Send') + '">' + icon('up', 16, 2.4) + '</button>';
+  h += '<div class="row"><button class="ghost ic" title="Attach files">' + icon('plus') + '</button>' +
+    '<div class="ta" contenteditable data-ph="' + (planning ? 'Answer or refine the plan…' : 'Ask Claude Code…') + '">' +
+    (draft ? '<span class="tok">/review</span> the ticket strip so it shows the reviewer’s verdict next to the stage, and keep the 948px width' : '') +
+    '</div>' + send + '</div></div>';
+  const menu = S.menu ? '<div class="pop"><div class="it">' + icon('bot', 15) + 'Code Reviewer</div><div class="it">' + icon('bot', 15) + 'Planner</div><hr>' +
+    '<div class="it">' + icon('sliders', 15) + 'Custom<span class="r">›</span></div><hr><div class="lbl">Effort</div>' +
+    ['Default', 'Low', 'Medium', 'High'].map(function (e) { return '<div class="it">' + e + (e === 'High' ? '<span class="r">' + icon('check', 14) + '</span>' : '') + '</div>'; }).join('') + '</div>' : '';
+  const segs = MODES.map(function (m) {
+    const on = m[0] === mode;
+    return '<button class="' + (on ? 'on ' : '') + (m[0] === 'plan' ? 'plan' : '') + '" data-mode="' + m[0] + '"' + (planning ? ' disabled title="Planning keeps plan mode"' : ' title="' + m[1] + ' mode"') + '>' + icon(m[0], 11) + m[1] + '</button>';
+  }).join('');
+  const hint = S.state === 'stop' ? '' : S.state === 'queue' ? '<kbd>↵</kbd> queues it for after this turn' : '<kbd>/</kbd> commands · <kbd>⇧↵</kbd> new line';
+  h += '<div class="caption"><div style="position:relative"><button class="ghost chip' + (S.menu ? ' open' : '') + '" id="chip">' + icon('claude', 13) + 'Claude Code · Opus 4.5<span style="color:var(--faint)">· High</span>' + icon('down', 10, 2.4) + '</button>' + menu + '</div>' +
+    '<div class="seg" id="modes">' + segs + '</div><span class="hint">' + hint + '</span></div>';
+  document.getElementById('dock').innerHTML = h;
+  document.getElementById('chip').onclick = function () { S.menu = !S.menu; render(); };
+  document.querySelectorAll('#modes button').forEach(function (b) { b.onclick = function () { S.mode = b.dataset.mode; render(); }; });
+  toolbar('state', STATES, 'state');
+  toolbar('theme', [['light', 'Light'], ['dark', 'Dark']], 'theme');
+}
+function toolbar(id, items, key) {
+  const el = document.getElementById(id);
+  el.innerHTML = items.map(function (i) { return '<button class="' + (S[key] === i[0] ? 'on' : '') + '" data-k="' + i[0] + '">' + i[1] + '</button>'; }).join('');
+  el.querySelectorAll('button').forEach(function (b) { b.onclick = function () { S[key] = b.dataset.k; S.menu = false; render(); }; });
+}
+render();
+</script>
+</body>
+</html>

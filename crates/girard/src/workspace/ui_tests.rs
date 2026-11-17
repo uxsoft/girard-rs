@@ -7,6 +7,17 @@ use gpui_kit::{
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+/// The open menus' rows labelled `label`. A Custom row keeps its submenu's
+/// menu registered, so rows are looked up across every menu.
+fn menu_rows(window: &mut gpui_kit::Window, label: &str) -> Vec<gpui_kit::test::ElementSnapshot> {
+    (0..64usize)
+        .flat_map(|ix| window.find_all(ix))
+        .filter(|row| {
+            row.label() == Some(label) && row.path().iter().any(|id| *id == "popup-menu".into())
+        })
+        .collect()
+}
+
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/effort-ui-test"]
 fn effort_ui_preview() {
@@ -75,11 +86,12 @@ fn effort_ui_preview() {
             cx.run_until_parked();
             cx.update_window(handle.into(), |_, window, cx| {
                 window.render_frame(cx);
+                // The default effort adds nothing to the setup chip.
                 assert_eq!(
-                    window.find("effort-picker").label(),
-                    Some("Effort: Default")
+                    window.find("agent-picker").label(),
+                    Some("Codex · Reasoning model")
                 );
-                window.click("effort-picker", cx);
+                window.click("agent-picker", cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -88,10 +100,17 @@ fn effort_ui_preview() {
                 .save(output.join(format!("composer-menu-{appearance}-{width}.png")))
                 .unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
-                // A menu opening above its trigger can already have a hovered row.
-                let mut menu = window.within("popup-menu");
-                assert_eq!(menu.find(2usize).label(), Some("High"));
-                menu.click(2usize, cx);
+                // The pointer may already rest on a row: step to High, then pick it.
+                assert_eq!(menu_rows(window, "High").len(), 1);
+                for _ in 0..8 {
+                    if menu_rows(window, "High")[0].selected() == Some(true) {
+                        break;
+                    }
+                    window.press("up", cx);
+                    window.render_frame(cx);
+                }
+                assert_eq!(menu_rows(window, "High")[0].selected(), Some(true));
+                window.press("enter", cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -135,7 +154,35 @@ fn effort_ui_preview() {
                     assert!(w.defaults(cx).effort.is_none());
                 });
                 window.render_frame(cx);
-                assert_eq!(window.find("effort-picker").label(), Some("Effort: High"));
+                assert_eq!(
+                    window.find("agent-picker").label(),
+                    Some("Codex · Reasoning model · High")
+                );
+                // The mode switch sets the session's mode; Plan tints the box.
+                window.click(("mode", 1usize), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                workspace.update(cx, |w, cx| {
+                    let setup = &w.active.as_ref().unwrap().read(cx).record.setup;
+                    let modes = crate::harnesses::modes_for(setup.harness, &[]);
+                    assert_eq!(setup.mode, modes[1].id);
+                    // Planning a ticket keeps plan mode: the switch is off.
+                    w.active.as_ref().unwrap().update(cx, |s, _| {
+                        s.record.ticket = Some(crate::session::TicketPhase::Planning)
+                    });
+                });
+                window.render_frame(cx);
+                assert_eq!(window.find(("mode", 0usize)).disabled(), Some(true));
+                workspace.update(cx, |w, cx| {
+                    w.active
+                        .as_ref()
+                        .unwrap()
+                        .update(cx, |s, _| s.record.ticket = None);
+                });
+                window.render_frame(cx);
             })
             .unwrap();
             cx.capture_screenshot(handle.into())
@@ -216,7 +263,15 @@ fn effort_ui_preview() {
             cx.run_until_parked();
             cx.update_window(handle.into(), |_, window, cx| {
                 window.render_frame(cx);
-                assert!(window.try_find("effort-picker").is_none());
+                // A model without efforts: the chip's menu has no Effort rows.
+                window.click("agent-picker", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert!(menu_rows(window, "Default").is_empty());
+                window.press("escape", cx);
             })
             .unwrap();
             // A ticket dialog dragged taller: the document fills it and the
@@ -1056,7 +1111,10 @@ fn agent_composer_preview() {
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             // Without an agent, the picker shows the custom model.
-            assert_eq!(window.find("agent-picker").label(), Some("Basic model"));
+            assert_eq!(
+                window.find("agent-picker").label(),
+                Some("Codex · Basic model")
+            );
             // The icon survives the start-up migrations.
             let icon = agents::hub(cx)
                 .read(cx)
@@ -1093,13 +1151,27 @@ fn agent_composer_preview() {
                 assert_eq!(setup.effort.as_deref(), Some("high"));
             });
             window.render_frame(cx);
-            assert_eq!(window.find("agent-picker").label(), Some("Code Reviewer"));
-            // The agent locks the effort: its menu doesn't open.
-            window.click("effort-picker", cx);
-            window.render_frame(cx);
-            assert!(window.try_find("popup-menu").is_none());
+            assert_eq!(
+                window.find("agent-picker").label(),
+                Some("Code Reviewer · High")
+            );
+            // The agent locks the effort: the chip's Effort rows are disabled.
+            window.click("agent-picker", cx);
         })
         .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(menu_rows(window, "High").len(), 1);
+            // The section says why its rows can't be picked.
+            assert_eq!(
+                menu_rows(window, "Effort · Set by agent “Code Reviewer”").len(),
+                1
+            );
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
         shoot(&mut cx, "composer-agent");
         // A deleted agent stops the session from starting until another is picked.
         cx.update_window(handle.into(), |_, _, cx| {

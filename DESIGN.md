@@ -7,6 +7,7 @@ Orange is the only brand color, and it means "live" or "do this".
 Mockups:
 - [`docs/design/girard-main.html`](docs/design/girard-main.html): the main screen in light and dark (appearance controls in the preview toolbar).
 - [`docs/design/girard-buttons.html`](docs/design/girard-buttons.html): every button variant and state.
+- [`docs/design/girard-composer.html`](docs/design/girard-composer.html): the composer, variant E (quiet line + setup chip) of five, in each state and mode.
 
 They're standalone HTML, with tokens as CSS variables matching this document, so edit them directly
 to iterate. Earlier rounds and the rejected directions are on the design canvas, the header band
@@ -176,15 +177,19 @@ Rules:
   `secondary` gray fill with a square (one step lighter, `secondary.hover`, in dark mode so it
   reads against the composer). If the agent ignores the interrupt for 3s, Girard ends the process. A rounded ring in `brand.accent` ripples out to 40px while
   the agent works. The ring is an overlay: all three states keep the same 32px bounds, aligned
-  with the composer pickers. Pickers wrap on narrow windows while Send/Stop stays at the right.
+  with the Attach button in the composer's input row. The pickers sit in the caption under the
+  box, so Send/Stop never moves.
 
 ## Segmented choices
 
-A choice between two or three modes, such as the board's Manual | Autopilot, is a
+A choice between two to four modes, such as the board's Manual | Autopilot or the composer's
+mode switch, is a
 `design::segmented` track (28px, `sidebar.accent.background`, 8px corners, 2px inset) of
 `design::segment`s (24px, 6px corners, `text_xs` 600). The chosen segment is lifted on
 `background` in `foreground`, the others are `muted.foreground`. A mode that means live work
-marks itself chosen with `accent_text` and a 7px `brand.accent` dot. Each segment has a tooltip
+marks itself chosen with `accent_text` and a 7px `brand.accent` dot; one that changes what
+happens next, such as plan mode, is a `design::accent_segment`, `accent_text` on `accent_soft`
+like a primary button. Each segment has a tooltip
 saying what it does. Use a switch for a plain on/off setting.
 
 ## Switches
@@ -345,10 +350,27 @@ tint, is too faint to tell on from off.
   `accent_soft` fill and an `accent_text` indicator.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
   Steer is primary; Edit and Cancel are ghost.
-- **Composer.**
-  - A `background` box with a 1px `border` and 11px corners.
+- **Composer.** Chosen from five directions (variant E, quiet line + setup chip).
+  - A `background` box with a 1px `border`, 11px corners and a 6px inset. It holds the
+    attachment tray, if any, then one row: Attach (`+`, ghost), the text, which starts at one
+    line and grows to 12, and Send, both buttons at the bottom of the row.
+  - The placeholder says only who answers: "Ask Codex…", or "Answer or refine the plan…"
+    while planning a ticket.
   - Slash-command tokens are mono `accent_text` on `accent_soft`.
-  - Pickers are ghost buttons, and Send sits at the right.
+  - A caption under the box holds the controls:
+    - The **setup chip** (compact, ghost): the agent's picture or the harness's mark, then the
+      agent's name or "Harness · Model", then the picked effort after a muted `·` (nothing for
+      the model's default). One menu lists the agents, Custom (provider ▸ model ▸ harness) and,
+      under an "Effort" label, Default and the model's levels. An agent preset that sets the
+      effort disables those rows and says so in the label.
+    - The **mode switch**: a `design::segmented` track with the harness's own modes, each an
+      icon and its label, its description in the tooltip. Chosen Plan is a
+      `design::accent_segment`. Planning a ticket disables the switch.
+    - A faint key hint at the right, `text_xs`, keys in mono on `muted`: "/ commands · ⇧↵ new
+      line", or "↵ queues it for after this turn" while the agent works on a draft. It truncates
+      first; on narrow panes the switch then wraps under the chip.
+  - **Plan mode tints the box:** a `brand.accent` border at 55% on `accent_soft` at 35%.
+  - Todo progress and queued messages stay as their own rows above the box.
 - **Dialogs.** Drag the title to move one. Drag its right edge, bottom edge or bottom-right
   corner to resize it, down to 320×160px and up to the window less its margin; the left edge
   stays put. Settings stretches its content to the new height. The

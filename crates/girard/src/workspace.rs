@@ -10,7 +10,7 @@ use std::{
 use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, Theme,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme,
     button::ButtonVariants as _,
     h_flex,
     input::{
@@ -66,8 +66,8 @@ fn mode_icon(id: &str) -> Icon {
     })
 }
 
-/// How to use the composer, after whom it addresses.
-const COMPOSER_HINT: &str = "/ for commands · Shift+Enter for a new line";
+/// The composer's placeholder before a conversation is in view.
+const COMPOSER_PLACEHOLDER: &str = "Ask…";
 
 /// `path` as headers show it, with the home folder as `~`.
 pub(crate) fn display_path(path: &std::path::Path) -> String {
@@ -281,8 +281,8 @@ impl Workspace {
         let home_store = cx.new(crate::home::HomeStore::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(2, 12)
-                .placeholder(COMPOSER_HINT)
+                .auto_grow(1, 12)
+                .placeholder(COMPOSER_PLACEHOLDER)
                 .submit_on_enter(true)
         });
         let browser_hub = crate::canvas::browser::hub::hub(cx);
@@ -621,7 +621,7 @@ impl Workspace {
             pending_mcp: HashMap::new(),
             pending_graph: HashMap::new(),
             pending_computer: HashMap::new(),
-            composer_placeholder: COMPOSER_HINT.into(),
+            composer_placeholder: COMPOSER_PLACEHOLDER.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
             shown_session: None,
             _subscriptions: subs,

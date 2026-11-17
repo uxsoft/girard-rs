@@ -145,6 +145,24 @@ pub fn segment(id: impl Into<ElementId>, selected: bool, cx: &App) -> Button {
     } else {
         (theme.muted_foreground, theme.sidebar_accent)
     };
+    segment_in(id, foreground, fill, selected, cx)
+}
+
+/// A chosen [`segment`] that changes what happens next, such as plan mode:
+/// accent text on the soft accent, like a primary button.
+pub fn accent_segment(id: impl Into<ElementId>, cx: &App) -> Button {
+    let brand = brand(cx);
+    segment_in(id, brand.accent_text, brand.accent_soft, true, cx)
+}
+
+fn segment_in(
+    id: impl Into<ElementId>,
+    foreground: Hsla,
+    fill: Hsla,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    let theme = cx.theme();
     Button::new(id)
         .xsmall()
         .h(px(24.))
@@ -154,8 +172,12 @@ pub fn segment(id: impl Into<ElementId>, selected: bool, cx: &App) -> Button {
         .custom(
             ButtonCustomVariant::new(cx)
                 .foreground(foreground)
-                .hover(theme.background.opacity(if selected { 1. } else { 0.5 }))
-                .active(theme.background),
+                .hover(if selected {
+                    fill
+                } else {
+                    theme.background.opacity(0.5)
+                })
+                .active(if selected { fill } else { theme.background }),
         )
         // A custom variant's own colour comes out at 20%.
         .bg(fill)
