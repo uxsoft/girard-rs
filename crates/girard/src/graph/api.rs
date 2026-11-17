@@ -3,6 +3,7 @@
 //! area each tool belongs to and whether it changes anything
 //! ([`SPECS`]); writes reach [`run`] only once the user approved them.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
@@ -18,84 +19,213 @@ mod search;
 mod tasks;
 mod teams;
 
-/// A tool's area and whether it sends, posts or changes something.
+/// A tool's area, whether it sends, posts or changes something, and the
+/// delegated permissions that let it work: any one of them is enough.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spec {
     pub name: &'static str,
     pub area: Area,
     pub write: bool,
+    /// The permissions any one of which lets the tool work, the one to ask
+    /// an admin for first.
+    pub needs: &'static [&'static str],
 }
 
-const fn read(name: &'static str, area: Area) -> Spec {
+const fn read(name: &'static str, area: Area, needs: &'static [&'static str]) -> Spec {
     Spec {
         name,
         area,
         write: false,
+        needs,
     }
 }
 
-const fn write(name: &'static str, area: Area) -> Spec {
+const fn write(name: &'static str, area: Area, needs: &'static [&'static str]) -> Spec {
     Spec {
         name,
         area,
         write: true,
+        needs,
     }
 }
 
+// The permissions that let tools work, the least one first: the one to ask
+// an admin for. Each also accepts the one its area's setup lists
+// ([`Area::scopes`]), so apps set up that way keep every tool.
+pub(super) const MAIL_READ: &[&str] = &["Mail.Read", "Mail.ReadWrite"];
+const MAIL_WRITE: &[&str] = &["Mail.ReadWrite"];
+const MAIL_SEND: &[&str] = &["Mail.Send"];
+pub(super) const CALENDAR_READ: &[&str] = &[
+    "Calendars.ReadBasic",
+    "Calendars.Read",
+    "Calendars.ReadWrite",
+];
+const CALENDAR_SHARED: &[&str] = &[
+    "Calendars.Read.Shared",
+    "Calendars.ReadWrite.Shared",
+    "Calendars.Read",
+    "Calendars.ReadWrite",
+];
+const CALENDAR_WRITE: &[&str] = &["Calendars.ReadWrite"];
+const MEETINGS: &[&str] = &["OnlineMeetings.Read", "OnlineMeetings.ReadWrite"];
+const TRANSCRIPTS: &[&str] = &["OnlineMeetingTranscript.Read.All"];
+const RECORDINGS: &[&str] = &["OnlineMeetingRecording.Read.All"];
+pub(super) const CHAT_READ: &[&str] = &["Chat.Read", "Chat.ReadWrite"];
+const CHAT_SEND: &[&str] = &["ChatMessage.Send", "Chat.ReadWrite"];
+const TEAMS: &[&str] = &["Team.ReadBasic.All"];
+const CHANNELS: &[&str] = &["Channel.ReadBasic.All"];
+const CHANNEL_READ: &[&str] = &["ChannelMessage.Read.All"];
+const CHANNEL_SEND: &[&str] = &["ChannelMessage.Send"];
+/// The user's own files, or more.
+pub(super) const FILES_OWN: &[&str] = &[
+    "Files.Read",
+    "Files.ReadWrite",
+    "Files.Read.All",
+    "Files.ReadWrite.All",
+    "Sites.Read.All",
+    "Sites.ReadWrite.All",
+];
+/// Every file the user can open, which Microsoft Search needs.
+pub(super) const FILES_ALL: &[&str] = &[
+    "Files.Read.All",
+    "Files.ReadWrite.All",
+    "Sites.Read.All",
+    "Sites.ReadWrite.All",
+];
+const SITES_READ: &[&str] = &["Sites.Read.All", "Sites.ReadWrite.All"];
+const ME: &[&str] = &["User.Read"];
+pub(super) const USERS: &[&str] = &["User.ReadBasic.All", "User.Read.All"];
+pub(super) const PEOPLE: &[&str] = &["People.Read", "People.Read.All"];
+const PEOPLE_OR_USERS: &[&str] = &[
+    "People.Read",
+    "People.Read.All",
+    "User.ReadBasic.All",
+    "User.Read.All",
+];
+const PRESENCE: &[&str] = &["Presence.Read", "Presence.Read.All"];
+const CONTACTS: &[&str] = &["Contacts.Read", "Contacts.ReadWrite"];
+const TASKS_READ: &[&str] = &["Tasks.Read", "Tasks.ReadWrite"];
+const TASKS_WRITE: &[&str] = &["Tasks.ReadWrite"];
+/// Mail, chats, events or files: what each of Microsoft Search's kinds needs.
+pub(super) const SEARCH: &[&str] = &[
+    "Mail.Read",
+    "Mail.ReadWrite",
+    "Chat.Read",
+    "Chat.ReadWrite",
+    "Calendars.Read",
+    "Calendars.ReadWrite",
+    "Files.Read.All",
+    "Files.ReadWrite.All",
+    "Sites.Read.All",
+    "Sites.ReadWrite.All",
+];
+
 pub const SPECS: &[Spec] = &[
-    read("search_mail", Area::Mail),
-    read("list_mail", Area::Mail),
-    read("get_mail", Area::Mail),
-    read("get_attachment", Area::Mail),
+    read("search_mail", Area::Mail, MAIL_READ),
+    read("list_mail", Area::Mail, MAIL_READ),
+    read("get_mail", Area::Mail, MAIL_READ),
+    read("get_attachment", Area::Mail, MAIL_READ),
     // Drafts stay in the user's Drafts folder until sent, so they need no
     // approval.
-    read("create_draft", Area::Mail),
-    read("reply_draft", Area::Mail),
-    write("send_draft", Area::Mail),
-    write("send_mail", Area::Mail),
-    write("reply_mail", Area::Mail),
-    write("move_mail", Area::Mail),
-    write("flag_mail", Area::Mail),
-    read("list_events", Area::Calendar),
-    read("get_event", Area::Calendar),
-    read("find_meeting_times", Area::Calendar),
-    read("get_schedule", Area::Calendar),
-    write("create_event", Area::Calendar),
-    write("update_event", Area::Calendar),
-    write("respond_event", Area::Calendar),
-    write("cancel_event", Area::Calendar),
-    read("get_online_meeting", Area::Meetings),
-    read("list_transcripts", Area::Meetings),
-    read("get_transcript", Area::Meetings),
-    read("list_recordings", Area::Meetings),
-    read("list_chats", Area::Chats),
-    read("get_chat_messages", Area::Chats),
-    write("send_chat_message", Area::Chats),
-    read("list_teams", Area::Channels),
-    read("list_channels", Area::Channels),
-    read("get_channel_messages", Area::Channels),
-    write("post_channel_message", Area::Channels),
-    write("reply_channel_message", Area::Channels),
-    read("search_files", Area::Files),
-    read("list_recent_files", Area::Files),
-    read("list_shared_files", Area::Files),
-    read("get_file", Area::Files),
-    read("read_file", Area::Files),
-    read("get_me", Area::People),
-    read("find_people", Area::People),
-    read("get_user", Area::People),
-    read("get_manager", Area::People),
-    read("get_direct_reports", Area::People),
-    read("get_presence", Area::People),
-    read("list_contacts", Area::People),
-    read("list_todo_lists", Area::Tasks),
-    read("list_todo_tasks", Area::Tasks),
-    write("create_todo_task", Area::Tasks),
-    write("update_todo_task", Area::Tasks),
-    read("list_planner_tasks", Area::Tasks),
-    write("create_planner_task", Area::Tasks),
-    read("m365_search", Area::Search),
+    read("create_draft", Area::Mail, MAIL_WRITE),
+    read("reply_draft", Area::Mail, MAIL_WRITE),
+    write("send_draft", Area::Mail, MAIL_SEND),
+    write("send_mail", Area::Mail, MAIL_SEND),
+    write("reply_mail", Area::Mail, MAIL_SEND),
+    write("move_mail", Area::Mail, MAIL_WRITE),
+    write("flag_mail", Area::Mail, MAIL_WRITE),
+    read("list_events", Area::Calendar, CALENDAR_READ),
+    read("get_event", Area::Calendar, CALENDAR_READ),
+    read("find_meeting_times", Area::Calendar, CALENDAR_SHARED),
+    read("get_schedule", Area::Calendar, CALENDAR_READ),
+    write("create_event", Area::Calendar, CALENDAR_WRITE),
+    write("update_event", Area::Calendar, CALENDAR_WRITE),
+    write("respond_event", Area::Calendar, CALENDAR_WRITE),
+    write("cancel_event", Area::Calendar, CALENDAR_WRITE),
+    read("get_online_meeting", Area::Meetings, MEETINGS),
+    read("list_transcripts", Area::Meetings, TRANSCRIPTS),
+    read("get_transcript", Area::Meetings, TRANSCRIPTS),
+    read("list_recordings", Area::Meetings, RECORDINGS),
+    read("list_chats", Area::Chats, CHAT_READ),
+    read("get_chat_messages", Area::Chats, CHAT_READ),
+    write("send_chat_message", Area::Chats, CHAT_SEND),
+    read("list_teams", Area::Channels, TEAMS),
+    read("list_channels", Area::Channels, CHANNELS),
+    read("get_channel_messages", Area::Channels, CHANNEL_READ),
+    write("post_channel_message", Area::Channels, CHANNEL_SEND),
+    write("reply_channel_message", Area::Channels, CHANNEL_SEND),
+    read("search_files", Area::Files, FILES_OWN),
+    read("list_recent_files", Area::Files, FILES_OWN),
+    read("list_shared_files", Area::Files, SITES_READ),
+    read("get_file", Area::Files, FILES_OWN),
+    read("read_file", Area::Files, FILES_OWN),
+    read("get_me", Area::People, ME),
+    read("find_people", Area::People, PEOPLE_OR_USERS),
+    read("get_user", Area::People, USERS),
+    read("get_manager", Area::People, ME),
+    read("get_direct_reports", Area::People, ME),
+    read("get_presence", Area::People, PRESENCE),
+    read("list_contacts", Area::People, CONTACTS),
+    read("list_todo_lists", Area::Tasks, TASKS_READ),
+    read("list_todo_tasks", Area::Tasks, TASKS_READ),
+    write("create_todo_task", Area::Tasks, TASKS_WRITE),
+    write("update_todo_task", Area::Tasks, TASKS_WRITE),
+    read("list_planner_tasks", Area::Tasks, TASKS_READ),
+    write("create_planner_task", Area::Tasks, TASKS_WRITE),
+    read("m365_search", Area::Search, SEARCH),
 ];
+
+/// Whether `granted` has any of `needs`; permissions that can't be told
+/// (`None`, an unreadable token) let everything through, and Graph then
+/// says what it refuses.
+pub fn allows(needs: &[&str], granted: Option<&BTreeSet<String>>) -> bool {
+    match granted {
+        None => true,
+        Some(granted) => needs
+            .iter()
+            .any(|need| granted.iter().any(|g| g.eq_ignore_ascii_case(need))),
+    }
+}
+
+/// Whether the tool of `spec` can work with the permissions `granted`.
+pub fn usable(spec: &Spec, granted: Option<&BTreeSet<String>>) -> bool {
+    allows(spec.needs, granted)
+}
+
+/// The tools of `area`: those that work with `granted`, and those that
+/// don't.
+pub fn area_tools(area: Area, granted: Option<&BTreeSet<String>>) -> (Vec<Spec>, Vec<Spec>) {
+    SPECS
+        .iter()
+        .copied()
+        .filter(|s| s.area == area)
+        .partition(|s| usable(s, granted))
+}
+
+/// The permission to ask an admin for so the tool of `spec` works: the
+/// least that does, its first.
+pub fn ask_for(spec: &Spec) -> &'static str {
+    spec.needs[0]
+}
+
+/// The permissions to ask an admin for so that every tool of `areas`
+/// works ([`ask_for`]), without duplicates, in tool order. Empty when
+/// `granted` can't be told.
+pub fn missing_for(
+    areas: &BTreeSet<Area>,
+    granted: Option<&BTreeSet<String>>,
+) -> Vec<&'static str> {
+    let mut missing: Vec<&'static str> = Vec::new();
+    for spec in SPECS {
+        if areas.contains(&spec.area) && !usable(spec, granted) {
+            let need = ask_for(spec);
+            if !missing.contains(&need) {
+                missing.push(need);
+            }
+        }
+    }
+    missing
+}
 
 pub fn spec(name: &str) -> Option<Spec> {
     SPECS.iter().copied().find(|s| s.name == name)
@@ -103,13 +233,19 @@ pub fn spec(name: &str) -> Option<Spec> {
 
 /// Runs tool `name` with `args`. Must run on the tokio runtime.
 pub async fn run(name: &str, args: Value) -> Result<Value, String> {
-    let area = spec(name)
-        .ok_or_else(|| format!("Unknown Microsoft 365 tool: {name}"))?
-        .area;
+    let spec = spec(name).ok_or_else(|| format!("Unknown Microsoft 365 tool: {name}"))?;
+    let area = spec.area;
     if !super::client::connected_areas().contains(&area) {
         return Err(format!(
             "{} isn't turned on for agents. The user can turn it on in Settings › Microsoft 365.",
             area.label()
+        ));
+    }
+    if !super::client::allows(spec.needs) {
+        return Err(format!(
+            "The user's Microsoft 365 app isn't approved for {}, which {name} needs. An admin \
+can approve it; the user finds the link in Girard's Settings › Microsoft 365.",
+            ask_for(&spec)
         ));
     }
     let args = &args;
@@ -509,6 +645,103 @@ mod tests {
         assert_eq!(names.len(), SPECS.len());
         assert!(spec("send_mail").unwrap().write);
         assert!(!spec("create_draft").unwrap().write);
+    }
+
+    /// What Contoso's shared data-agents app is approved for.
+    fn data_agents() -> BTreeSet<String> {
+        [
+            "User.Read",
+            "User.ReadBasic.All",
+            "Files.Read",
+            "Files.ReadWrite",
+            "Chat.Read",
+            "Mail.Read",
+            "OnlineMeetings.Read",
+            "OnlineMeetingTranscript.Read.All",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    #[test]
+    fn tools_follow_the_approved_permissions() {
+        let granted = data_agents();
+        let usable_in = |area| -> Vec<&str> {
+            area_tools(area, Some(&granted))
+                .0
+                .iter()
+                .map(|s| s.name)
+                .collect()
+        };
+        assert_eq!(
+            usable_in(Area::Mail),
+            ["search_mail", "list_mail", "get_mail", "get_attachment"]
+        );
+        assert!(usable_in(Area::Calendar).is_empty());
+        assert!(usable_in(Area::Tasks).is_empty());
+        assert_eq!(usable_in(Area::Chats), ["list_chats", "get_chat_messages"]);
+        assert_eq!(
+            usable_in(Area::Files),
+            ["search_files", "list_recent_files", "get_file", "read_file"]
+        );
+        assert_eq!(
+            usable_in(Area::People),
+            [
+                "get_me",
+                "find_people",
+                "get_user",
+                "get_manager",
+                "get_direct_reports"
+            ]
+        );
+        assert_eq!(
+            usable_in(Area::Meetings),
+            ["get_online_meeting", "list_transcripts", "get_transcript"]
+        );
+        assert_eq!(usable_in(Area::Search), ["m365_search"]);
+        // Case doesn't matter, and an unreadable token lets everything through.
+        let lower: BTreeSet<String> = ["mail.send".to_string()].into();
+        assert!(usable(&spec("send_mail").unwrap(), Some(&lower)));
+        assert!(SPECS.iter().all(|s| usable(s, None)));
+    }
+
+    #[test]
+    fn missing_permissions_are_the_least_that_work() {
+        let granted = data_agents();
+        let areas = BTreeSet::from([Area::Mail, Area::Calendar, Area::Chats, Area::Tasks]);
+        assert_eq!(
+            missing_for(&areas, Some(&granted)),
+            [
+                "Mail.ReadWrite",
+                "Mail.Send",
+                "Calendars.ReadBasic",
+                "Calendars.Read.Shared",
+                "Calendars.ReadWrite",
+                "ChatMessage.Send",
+                "Tasks.Read",
+                "Tasks.ReadWrite"
+            ]
+        );
+        assert_eq!(
+            ask_for(&spec("get_schedule").unwrap()),
+            "Calendars.ReadBasic"
+        );
+        assert!(missing_for(&areas, None).is_empty());
+        // Apps given the permissions setup lists keep every tool of the area.
+        for spec in SPECS {
+            let listed: BTreeSet<String> = spec
+                .area
+                .scopes()
+                .iter()
+                .map(|s| s.name.to_string())
+                .collect();
+            assert!(
+                usable(spec, Some(&listed)) || spec.area == Area::Search || spec.needs == ME,
+                "{} works with none of its area's permissions",
+                spec.name
+            );
+        }
     }
 
     #[test]

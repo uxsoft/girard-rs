@@ -1,7 +1,8 @@
 //! The Microsoft 365 tools: what agents see of them. They reach Graph
 //! through the user's Entra app ([`crate::graph`]); only the tools of the
-//! areas the user turned on and signed in to are offered, and every write
-//! waits for the user's approval in the caller's chat.
+//! areas the user turned on and signed in to, that the app is approved
+//! for, are offered, and every write waits for the user's approval in the
+//! caller's chat.
 
 use serde_json::{Value, json};
 
@@ -36,9 +37,11 @@ pub fn area(name: &str) -> Option<Area> {
 }
 
 /// Whether `name` is offered now: it isn't one of these, or its area is
-/// turned on and signed in to.
+/// turned on and signed in to, and the app is approved for what it needs.
 pub fn ready(name: &str) -> bool {
-    area(name).is_none_or(|area| graph::client::connected_areas().contains(&area))
+    graph::api::spec(name).is_none_or(|spec| {
+        graph::client::connected_areas().contains(&spec.area) && graph::client::allows(spec.needs)
+    })
 }
 
 macro_rules! tool {

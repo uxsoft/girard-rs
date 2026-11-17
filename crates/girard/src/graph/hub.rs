@@ -10,10 +10,22 @@ use anyhow::{Context as _, Result};
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::{Area, GraphConfig, auth, client, setup};
+use super::{Area, GraphConfig, api, auth, client, setup};
 use crate::{mcp_oauth, runtime, store};
 
 pub const FILE: &str = "graph.json";
+
+/// What agents get of an area with the permissions the app is approved
+/// for, and the ones to ask an admin for otherwise.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Access {
+    /// Every tool works, or it can't be told.
+    Full,
+    /// Some tools work.
+    Limited(Vec<&'static str>),
+    /// No tool works.
+    None(Vec<&'static str>),
+}
 
 /// Who is signed in, from Graph's `/me`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -144,29 +156,43 @@ impl GraphHub {
         self.error.as_deref()
     }
 
-    pub fn clear_error(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        cx.notify();
-    }
-
-    /// The permissions the turned-on areas need that the sign-in lacks;
-    /// empty when they can't be told.
+    /// The permissions to ask an admin for so that every tool of the
+    /// turned-on areas works; empty when they can't be told.
     pub fn missing_scopes(&self) -> Vec<&'static str> {
         match &self.granted {
-            Some(granted) if self.signed_in() => setup::missing_scopes(&self.config.areas, granted),
+            Some(granted) if self.signed_in() => {
+                api::missing_for(&self.config.areas, Some(granted))
+            }
             _ => Vec::new(),
         }
     }
 
-    /// Whether the user's last sign-in error was Entra asking for an
-    /// admin, or permissions only an admin grants are still missing.
+    /// What agents get of `area` with the app's approved permissions.
+    pub fn access(&self, area: Area) -> Access {
+        if !self.signed_in() {
+            return Access::Full;
+        }
+        let (usable, unusable) = api::area_tools(area, self.granted.as_ref());
+        let mut missing: Vec<&'static str> = Vec::new();
+        for spec in &unusable {
+            let need = api::ask_for(spec);
+            if !missing.contains(&need) {
+                missing.push(need);
+            }
+        }
+        match (usable.is_empty(), unusable.is_empty()) {
+            (_, true) => Access::Full,
+            (true, false) => Access::None(missing),
+            (false, false) => Access::Limited(missing),
+        }
+    }
+
+    /// Whether an admin has to approve something: Entra asked for one at
+    /// sign-in, or the app isn't approved for what turned-on areas need.
+    /// Girard asks only for what the app is approved for, so an admin
+    /// approves the rest.
     pub fn needs_admin(&self) -> bool {
-        self.error.as_deref().is_some_and(auth::needs_consent)
-            || self.missing_scopes().iter().any(|name| {
-                super::scopes_for(&self.config.areas)
-                    .iter()
-                    .any(|s| s.admin && s.name == *name)
-            })
+        self.error.as_deref().is_some_and(auth::needs_consent) || !self.missing_scopes().is_empty()
     }
 
     fn write(&self) -> Result<()> {
