@@ -389,6 +389,7 @@ impl SandboxSettings {
                                             crate::design::danger_menu_item(
                                                 "Delete sandbox…",
                                                 false,
+                                                None,
                                                 cx,
                                             )
                                             .on_click(
