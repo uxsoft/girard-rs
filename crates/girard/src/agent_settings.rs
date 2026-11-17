@@ -899,7 +899,7 @@ impl AgentSettings {
                         .separator()
                     })
                     .item(
-                        crate::design::danger_menu_item("Delete agent…", false, cx).on_click(
+                        crate::design::danger_menu_item("Delete agent…", false, None, cx).on_click(
                             move |_, window, cx| {
                                 let id = id.clone();
                                 delete

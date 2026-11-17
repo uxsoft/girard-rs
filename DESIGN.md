@@ -340,7 +340,7 @@ tint, is too faint to tell on from off.
     "Queued" after. It offers no move, which stays in `⋯`. The ticket autopilot is on has the
     waiting card's border, `ACCENT` at 55%.
   - At most one step button ends the band, a 24px `design::band_button` (`background` fill, 6px corners, 600), and only when there is something to do now. A waiting ticket offers Open review, or Answer, which opens its conversation. Then come recoveries (retrying a review, merge, setup or deletion, resuming a stopped agent), then the next move: a stuck ticket never offers only to move past what's wrong, even while its recovery is blocked. Moves read `Planning →`. Done offers none, and neither Delete nor Remove anyway, which skips a teardown, is ever the step.
-  - Everything else is in the `⋯` menu (20px, ghost), which right-click also opens: the other workflow actions, a disabled one with its reason under it, then Flag and a red **Delete** (Retry deletion… once a deletion failed).
+  - Everything else is in the `⋯` menu (20px, ghost), which right-click also opens: the other workflow actions (a disabled one ends in a muted info icon whose tooltip says why), then Flag and a red **Delete** (Retry deletion… once a deletion failed).
 - **Question options.** 1px `border` rows. A selected option gets an `ACCENT` border, an
   `accent_soft` fill and an `accent_text` indicator.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
