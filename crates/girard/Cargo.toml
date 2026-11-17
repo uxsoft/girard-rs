@@ -132,6 +132,15 @@ enigo = { version = "0.6.1", default-features = false, features = ["x11rb"] }
 # bring PipeWire.
 xcap = "0.9.10"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Computer use: keyboard input on the main queue, which macOS 27 requires
+# for reading the keyboard layout.
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+# Computer use's pill: its window without macOS's frame and shadow.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSResponder", "NSView", "NSWindow"] }
+raw-window-handle = "0.6"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Computer use on X11: screenshots, monitors and the window list.
 x11rb = { version = "0.13", features = ["randr"] }
@@ -146,7 +155,7 @@ winresource = "0.1"
 [dev-dependencies]
 gpui-kit = { version = "0.9", features = ["test-support", "gpui-fast"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 gpui-wgpu = { package = "gpui-fast-wgpu", version = "=0.1.15" }
 
 # `cargo deb -p girard` (scripts/package-linux.sh), from the tree

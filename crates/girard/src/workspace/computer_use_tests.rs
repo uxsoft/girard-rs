@@ -248,6 +248,34 @@ fn computer_use_asks_runs_and_stops_on_input_to_girard() {
     assert!(!f.active());
     assert_eq!(f.last_notice(), "Computer use ended: you stopped it.");
 
+    // So does the pill's, in a window as Girard opens it: without
+    // gpui-component's root.
+    let answer = f.request(&["Kate"]);
+    let ix = f.last().1;
+    f.decide(ix, true);
+    f.wait(answer).unwrap();
+    let pill: AnyWindowHandle =
+        f.cx.open_window(
+            computer_use::indicator::PILL_SIZE,
+            computer_use::indicator::pill_view,
+        )
+        .unwrap()
+        .into();
+    for _ in 0..3 {
+        f.cx.run_until_parked();
+        f.cx.update_window(pill, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    f.cx.update_window(pill, |_, window, cx| {
+        window.click("computer-use-pill-stop", cx)
+    })
+    .unwrap();
+    f.cx.update_window(pill, |_, window, _| window.remove_window())
+        .unwrap();
+    f.settle();
+    assert!(!f.active());
+    assert_eq!(f.last_notice(), "Computer use ended: you stopped it.");
+
     // The end of the agent's turn ends it too.
     let answer = f.request(&["Kate"]);
     let ix = f.last().1;
@@ -378,13 +406,12 @@ fn computer_use_ui_preview() {
         f.wait(answer).unwrap();
         shot(&mut f, "running");
 
-        // The pill, in a window of its own.
+        // The pill, in a window of its own, as Girard opens it.
         let pill =
-            f.cx.open_window(computer_use::indicator::PILL_SIZE, |window, cx| {
-                crate::design::follow_system_appearance(window);
-                let host = cx.new(|_| PillHost);
-                cx.new(|cx| gpui_kit::base::Root::new(host, window, cx))
-            })
+            f.cx.open_window(
+                computer_use::indicator::PILL_SIZE,
+                computer_use::indicator::pill_view,
+            )
             .unwrap();
         for _ in 0..4 {
             f.cx.run_until_parked();
@@ -399,17 +426,5 @@ fn computer_use_ui_preview() {
         let session = f.session.clone();
         f.cx.update(|cx| session.update(cx, |_, cx| cx.emit(SessionEvent::TurnFinished)));
         shot(&mut f, "ended");
-    }
-}
-
-struct PillHost;
-
-impl gpui_kit::Render for PillHost {
-    fn render(
-        &mut self,
-        _: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::Context<Self>,
-    ) -> impl gpui_kit::IntoElement {
-        computer_use::indicator::pill("Check the build".into(), cx)
     }
 }
