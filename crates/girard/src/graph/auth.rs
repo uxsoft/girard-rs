@@ -54,6 +54,9 @@ pub fn needs_consent(error: &str) -> bool {
         "aadsts65001",
         "aadsts90094",
         "aadsts90008",
+        // Leaving Entra's "Need admin approval" page without approval.
+        "aadsts65004",
+        "declined to consent",
         "admin approval",
         "consent_required",
         "needs an admin",
@@ -67,12 +70,22 @@ pub fn needs_consent(error: &str) -> bool {
 pub fn explain(error: &str) -> String {
     let lower = error.to_lowercase();
     let hint = if lower.contains("aadsts65001")
+        || lower.contains("aadsts65004")
         || lower.contains("aadsts90094")
         || lower.contains("aadsts90008")
     {
         Some(
-            "Your organization needs an admin to approve some of the app's permissions. \
-Send them the admin approval link, or turn off the areas marked “admin”.",
+            "Your organization needs an admin to approve the app's permissions. Send them \
+the admin approval link. Where users may approve permissions themselves, turning off the areas \
+marked “admin” also works.",
+        )
+    } else if lower.contains("aadsts53003")
+        || lower.contains("aadsts53000")
+        || lower.contains("aadsts530003")
+    {
+        Some(
+            "Your organization's access policies blocked this sign-in (for example, the device \
+must be managed). Ask IT to allow the app, or sign in from a compliant device.",
         )
     } else if lower.contains("aadsts700016") {
         Some(
@@ -151,6 +164,15 @@ mod tests {
             "Signing in didn't work: consent_required: AADSTS65001: The user or administrator has not consented"
         ));
         assert!(needs_consent("AADSTS90094: Need admin approval"));
+        assert!(needs_consent(
+            "Signing in didn't work: access_denied: AADSTS65004: User declined to consent to access the app."
+        ));
+        assert!(explain("AADSTS65004: User declined to consent").contains("admin approval link"));
+        assert!(
+            explain("access_denied: AADSTS53003: Access has been blocked by Conditional Access policies.")
+                .contains("access policies")
+        );
+        assert!(!needs_consent("AADSTS53003: blocked by Conditional Access"));
         assert!(!needs_consent(
             "Nobody finished signing in within 5 minutes"
         ));

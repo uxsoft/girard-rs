@@ -512,12 +512,14 @@ Delegated permissions and add these {}{}:",
                         div()
                             .text_sm()
                             .font_semibold()
-                            .child("Your admin needs to approve some permissions"),
+                            .child("Your admin needs to approve the app's permissions"),
                     ),
             )
             .child(Self::muted(
-                "Send your IT admin this link; once they approve, sign in again. Or turn off the \
-areas marked “admin” and sign in without them.",
+                "Send your IT admin this link; once they approve, sign in again. Some organizations \
+need an admin to approve every permission of a new app; add all the permissions from setup to the \
+app first, since the link approves only those. Where users may approve permissions themselves, \
+turning off the areas marked “admin” also works.",
                 theme,
             ))
             .child(Self::copy_row(
