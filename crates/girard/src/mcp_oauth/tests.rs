@@ -295,7 +295,7 @@ fn browser(page: &str) {
 #[tokio::test]
 async fn signs_in_with_pkce_and_a_loopback_redirect() {
     let (url, mock) = mock_auth_server().await;
-    let grant = sign_in(&format!("{url}/mcp"), "Girard", None, browser)
+    let grant = sign_in(&format!("{url}/mcp"), "Docs", "Girard", None, browser)
         .await
         .unwrap();
     assert_eq!(grant.client_id, "girard-client");
@@ -334,7 +334,15 @@ async fn signs_in_as_a_preset_client_on_its_port() {
                 client_id: "entra-public".into(),
                 redirect_port: Some(port),
             };
-            match sign_in(&format!("{url}/mcp"), "Girard", Some(&preset), browser).await {
+            match sign_in(
+                &format!("{url}/mcp"),
+                "Docs",
+                "Girard",
+                Some(&preset),
+                browser,
+            )
+            .await
+            {
                 Ok(grant) => break 'tries (port, grant),
                 Err(e) if format!("{e:#}").contains("Couldn't listen") => continue,
                 Err(e) => panic!("{e:#}"),
@@ -403,18 +411,119 @@ async fn a_preset_client_hears_the_redirect_on_the_ipv6_loopback() {
             assert!(reqwest::get(target).await.unwrap().status().is_success());
         });
     };
-    let grant = sign_in(&format!("{url}/mcp"), "Girard", Some(&preset), v6_browser)
+    let grant = sign_in(
+        &format!("{url}/mcp"),
+        "Docs",
+        "Girard",
+        Some(&preset),
+        v6_browser,
+    )
+    .await
+    .unwrap();
+    assert_eq!(grant.access_token, "a1");
+}
+
+#[tokio::test]
+async fn the_redirect_lands_on_a_page_naming_the_server() {
+    let (url, _) = mock_auth_server().await;
+    let visits = Arc::new(std::sync::Mutex::new(None));
+    let browser = {
+        let visits = visits.clone();
+        move |page: &str| {
+            let page = page.to_string();
+            *visits.lock().unwrap() = Some(tokio::spawn(async move {
+                let q: HashMap<String, String> = Url::parse(&page)
+                    .unwrap()
+                    .query_pairs()
+                    .into_owned()
+                    .collect();
+                let no_redirects = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap();
+                no_redirects.get(&page).send().await.unwrap();
+                let redirect = &q["redirect_uri"];
+                let stale = reqwest::get(format!("{redirect}?code=old&state=earlier"))
+                    .await
+                    .unwrap();
+                let stale = (stale.status().as_u16(), stale.text().await.unwrap());
+                let signed_in =
+                    reqwest::get(format!("{redirect}?code=the-code&state={}", q["state"]))
+                        .await
+                        .unwrap();
+                let signed_in = (signed_in.status().as_u16(), signed_in.text().await.unwrap());
+                (stale, signed_in)
+            }));
+        }
+    };
+    let grant = sign_in(&format!("{url}/mcp"), "Docs", "Girard", None, browser)
         .await
         .unwrap();
     assert_eq!(grant.access_token, "a1");
+    let visit = visits.lock().unwrap().take().unwrap();
+    let ((stale_status, stale), (status, signed_in)) = visit.await.unwrap();
+    assert_eq!(stale_status, 400);
+    assert!(stale.contains("This link is out of date"), "{stale}");
+    assert_eq!(status, 200);
+    assert!(signed_in.contains("Signed in to Docs"), "{signed_in}");
+}
+
+#[test]
+fn the_sign_in_page_says_how_it_went() {
+    let render = |server: &str, shown: PageState| page(server, &shown).0;
+
+    let signed_in = render("Atlassian", PageState::SignedIn);
+    assert!(signed_in.contains("<title>Signed in to Atlassian · Girard</title>"));
+    assert!(signed_in.contains("<b>Atlassian</b>"));
+    assert!(signed_in.contains(r#"<main class="ok">"#));
+    assert!(signed_in.contains(r#"<div class="end server">A</div>"#));
+    assert!(!signed_in.contains("{{"), "every placeholder is filled");
+    assert!(
+        !signed_in.contains("orbiting-light"),
+        "the icon's tooltip is gone"
+    );
+
+    let failed = render(
+        "Atlassian",
+        PageState::Failed("access_denied: <b>no</b>".into()),
+    );
+    assert!(failed.contains("Couldn't sign in to Atlassian"));
+    assert!(failed.contains("access_denied: &lt;b&gt;no&lt;/b&gt;"));
+    assert!(failed.contains(r#"<main class="err">"#));
+
+    assert!(render("Docs", PageState::WrongLink).contains("This link is out of date"));
+    let done = render("Docs", PageState::AlreadyDone);
+    assert!(done.contains("Already done") && done.contains(r#"<main class="info">"#));
+    assert!(
+        !signed_in.contains(r#"class="detail"#) && !done.contains(r#"class="detail"#),
+        "only a failure shows a detail"
+    );
+}
+
+#[test]
+fn the_sign_in_page_escapes_the_server_name() {
+    let html = page(r#"<script>"x"</script>{{title}}"#, &PageState::SignedIn).0;
+    assert!(!html.contains("<script>\""), "{html}");
+    assert!(html.contains("&lt;script&gt;&quot;x&quot;&lt;/script&gt;{{title}}"));
+
+    let unnamed = page("  ", &PageState::SignedIn).0;
+    assert!(unnamed.contains("Signed in to the server"));
+    assert!(unnamed.contains(r#"<div class="end server">?</div>"#));
+
+    let lower = page("élan", &PageState::SignedIn).0;
+    assert!(lower.contains(r#"<div class="end server">É</div>"#));
 }
 
 #[tokio::test]
 async fn names_the_client_name_a_server_refused() {
     let (url, _) = mock_auth_server().await;
-    let err = sign_in(&format!("{url}/mcp"), "Unlisted", None, |_: &str| {
-        panic!("no sign-in page after a refused registration")
-    })
+    let err = sign_in(
+        &format!("{url}/mcp"),
+        "Docs",
+        "Unlisted",
+        None,
+        |_: &str| panic!("no sign-in page after a refused registration"),
+    )
     .await
     .unwrap_err()
     .to_string();
@@ -441,20 +550,26 @@ fn registers_as_a_listed_app_with_figma() {
 #[tokio::test]
 async fn ignores_a_redirect_with_the_wrong_state() {
     let (url, _) = mock_auth_server().await;
-    let grant = sign_in(&format!("{url}/mcp"), "Girard", None, |page: &str| {
-        let page = page.to_string();
-        tokio::spawn(async move {
-            let q: HashMap<String, String> = Url::parse(&page)
-                .unwrap()
-                .query_pairs()
-                .into_owned()
-                .collect();
-            let forged = format!("{}?code=evil&state=nope", q["redirect_uri"]);
-            let answer = reqwest::get(forged).await.unwrap();
-            assert_eq!(answer.status(), 400);
-            reqwest::get(page).await.unwrap();
-        });
-    })
+    let grant = sign_in(
+        &format!("{url}/mcp"),
+        "Docs",
+        "Girard",
+        None,
+        |page: &str| {
+            let page = page.to_string();
+            tokio::spawn(async move {
+                let q: HashMap<String, String> = Url::parse(&page)
+                    .unwrap()
+                    .query_pairs()
+                    .into_owned()
+                    .collect();
+                let forged = format!("{}?code=evil&state=nope", q["redirect_uri"]);
+                let answer = reqwest::get(forged).await.unwrap();
+                assert_eq!(answer.status(), 400);
+                reqwest::get(page).await.unwrap();
+            });
+        },
+    )
     .await
     .unwrap();
     assert_eq!(grant.access_token, "a1");

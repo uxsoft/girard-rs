@@ -498,6 +498,8 @@ type Callback = Result<String, String>;
 
 struct CallbackState {
     state: String,
+    /// The server's display name, for the page the browser lands on.
+    server: String,
     done: Mutex<Option<oneshot::Sender<Callback>>>,
 }
 
@@ -508,7 +510,7 @@ async fn callback(
     if query.get("state") != Some(&waiting.state) {
         return (
             StatusCode::BAD_REQUEST,
-            page("This sign-in link doesn't match the one Girard is waiting for. Start signing in again from Girard."),
+            page(&waiting.server, &PageState::WrongLink),
         )
             .into_response();
     }
@@ -520,30 +522,148 @@ async fn callback(
         (Some(code), None) => Ok(code.clone()),
         (None, None) => Err("The authorization server sent no code".into()),
     };
-    let message = match &outcome {
-        Ok(_) => "Signed in. You can close this tab and return to Girard.".to_string(),
-        Err(why) => format!("Signing in didn't work: {why}. You can close this tab."),
+    let shown = match &outcome {
+        Ok(_) => PageState::SignedIn,
+        Err(why) => PageState::Failed(why.clone()),
     };
     match waiting.done.lock().await.take() {
         Some(done) => {
             done.send(outcome).ok();
-            page(&message).into_response()
+            page(&waiting.server, &shown).into_response()
         }
-        None => page("Girard already has the answer to this sign-in. You can close this tab.")
-            .into_response(),
+        None => page(&waiting.server, &PageState::AlreadyDone).into_response(),
     }
 }
 
-fn page(message: &str) -> Html<String> {
-    let message = message
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    Html(format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Girard</title>\
-<body style=\"font-family: system-ui, sans-serif; margin: 4rem auto; max-width: 32rem\">\
-<h2>Girard</h2><p>{message}</p></body>"
+/// What the page the sign-in redirect lands on says.
+#[derive(Debug)]
+enum PageState {
+    SignedIn,
+    /// Why not, as the authorization server put it.
+    Failed(String),
+    /// The redirect's `state` isn't the one this sign-in sent.
+    WrongLink,
+    /// The redirect came again after Girard had its answer.
+    AlreadyDone,
+}
+
+const PAGE: &str = include_str!("mcp_oauth/page.html");
+const GIRARD_ICON: &str = include_str!("../assets/app/icon.svg");
+const CHECK_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"#;
+const CROSS_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>"#;
+const LINK_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>"#;
+const INFO_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 11v6M12 7.5v.01"/></svg>"#;
+
+/// The page the sign-in redirect lands on: Girard and `server` joined by a
+/// line, with how the sign-in went on it.
+fn page(server: &str, shown: &PageState) -> Html<String> {
+    let server = server.trim();
+    let name = escape(if server.is_empty() {
+        "the server"
+    } else {
+        server
+    });
+    let monogram = server
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().collect());
+    let (tone, icon, title, body, detail) = match shown {
+        PageState::SignedIn => (
+            "ok",
+            CHECK_ICON,
+            format!("Signed in to {name}"),
+            format!(
+                "Girard has your sign-in to <b>{name}</b>. You can close this tab and return to Girard."
+            ),
+            None,
+        ),
+        PageState::Failed(why) => (
+            "err",
+            CROSS_ICON,
+            format!("Couldn't sign in to {name}"),
+            "Start signing in again from Girard.".to_string(),
+            Some(why.as_str()),
+        ),
+        PageState::WrongLink => (
+            "err",
+            LINK_ICON,
+            "This link is out of date".to_string(),
+            "It isn't the sign-in Girard is waiting for, maybe an earlier one. \
+             Start signing in again from Girard."
+                .to_string(),
+            None,
+        ),
+        PageState::AlreadyDone => (
+            "info",
+            INFO_ICON,
+            "Already done".to_string(),
+            "Girard already has the answer to this sign-in. You can close this tab.".to_string(),
+            None,
+        ),
+    };
+    let detail = detail.map_or_else(String::new, |why| {
+        format!("<div class=\"detail mono\">{}</div>", escape(why))
+    });
+    // The icon's own <title> would show as a tooltip.
+    let girard_icon = match (GIRARD_ICON.find("<title>"), GIRARD_ICON.find("</title>")) {
+        (Some(start), Some(end)) => {
+            format!(
+                "{}{}",
+                &GIRARD_ICON[..start],
+                &GIRARD_ICON[end + "</title>".len()..]
+            )
+        }
+        _ => GIRARD_ICON.to_string(),
+    };
+    let names = if server.is_empty() {
+        "Server".to_string()
+    } else {
+        escape(server)
+    };
+    Html(fill(
+        PAGE,
+        &[
+            ("page_title", &title),
+            ("tone", tone),
+            ("girard_icon", &girard_icon),
+            ("status_icon", icon),
+            ("monogram", &escape(&monogram)),
+            ("server", &names),
+            ("title", &title),
+            ("body", &body),
+            ("detail", &detail),
+        ],
     ))
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Puts `values` in for the `{{key}}`s of `template` in one pass, so a
+/// value that reads like a placeholder stays as it is.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() * 2);
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after
+            .find("}}")
+            .expect("an unclosed placeholder in the page");
+        let key = &after[..end];
+        let value = values
+            .iter()
+            .find(|(k, _)| *k == key)
+            .unwrap_or_else(|| panic!("no value for {{{{{key}}}}} in the page"));
+        out.push_str(value.1);
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A client registered with the authorization server ahead of time, for
@@ -561,9 +681,11 @@ pub struct PresetClient {
 /// Signs in to the MCP server at `server_url`: registers Girard with its
 /// authorization server as `client_name`, or uses `preset`, calls `open`
 /// with the page where the user signs in, and waits for the redirect back.
-/// Dropping the future stops waiting. Must run on the tokio runtime.
+/// The page that redirect lands on names the server `server`. Dropping the
+/// future stops waiting. Must run on the tokio runtime.
 pub async fn sign_in(
     server_url: &str,
+    server: &str,
     client_name: &str,
     preset: Option<&PresetClient>,
     open: impl FnOnce(&str),
@@ -575,13 +697,14 @@ pub async fn sign_in(
     {
         auth.scopes.push("offline_access".into());
     }
-    sign_in_at(auth, client_name, preset, open).await
+    sign_in_at(auth, server, client_name, preset, open).await
 }
 
 /// [`sign_in`] at an authorization server already known, such as the
 /// Microsoft Graph tools' Entra tenant ([`crate::graph`]).
 pub async fn sign_in_at(
     auth: AuthServer,
+    server: &str,
     client_name: &str,
     preset: Option<&PresetClient>,
     open: impl FnOnce(&str),
@@ -636,6 +759,7 @@ pub async fn sign_in_at(
         .route("/callback", get(callback))
         .with_state(Arc::new(CallbackState {
             state,
+            server: server.to_string(),
             done: Mutex::new(Some(done)),
         }));
     let server_v6 = ipv6.map(|listener| {
