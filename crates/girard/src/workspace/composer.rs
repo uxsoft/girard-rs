@@ -614,18 +614,17 @@ impl Workspace {
     }
 
     /// The composer's placeholder for the conversation in view: who it talks
-    /// to, then [`COMPOSER_HINT`].
+    /// to. What the keys do is in the caption under it.
     fn placeholder_for_view(&self, cx: &App) -> String {
         let Some(session) = &self.active else {
-            return COMPOSER_HINT.into();
+            return COMPOSER_PLACEHOLDER.into();
         };
         let r = &session.read(cx).record;
-        let lead = if r.ticket == Some(crate::session::TicketPhase::Planning) {
-            "Answer or refine the plan".to_string()
+        if r.ticket == Some(crate::session::TicketPhase::Planning) {
+            "Answer or refine the plan…".to_string()
         } else {
-            format!("Ask {}", r.setup.harness.label())
-        };
-        format!("{lead}…  {COMPOSER_HINT}")
+            format!("Ask {}…", r.setup.harness.label())
+        }
     }
 
     /// Keeps the composer's placeholder in step with the conversation in
