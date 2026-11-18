@@ -336,9 +336,9 @@ impl McpHub {
             .unwrap_or_else(|| mcp_oauth::default_client_name(&server.url));
         let preset = server.oauth_client.clone();
         cx.spawn(async move |this, cx| {
-            let url = server.url.clone();
+            let (url, name) = (server.url.clone(), server.name.clone());
             let grant = runtime::on_tokio_cancellable(async move {
-                mcp_oauth::sign_in(&url, &client_name, preset.as_ref(), |page| {
+                mcp_oauth::sign_in(&url, &name, &client_name, preset.as_ref(), |page| {
                     crate::launch::open_url(page)
                 })
                 .await

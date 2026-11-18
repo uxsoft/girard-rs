@@ -8,6 +8,7 @@ Mockups:
 - [`docs/design/girard-main.html`](docs/design/girard-main.html): the main screen in light and dark (appearance controls in the preview toolbar).
 - [`docs/design/girard-buttons.html`](docs/design/girard-buttons.html): every button variant and state.
 - [`docs/design/girard-composer.html`](docs/design/girard-composer.html): the composer, variant E (quiet line + setup chip) of five, in each state and mode.
+- [`docs/design/girard-oauth-page.html`](docs/design/girard-oauth-page.html): the page an OAuth sign-in redirect lands on, variant D (connection) of four (A quiet note, B status card, C brand band, D connection), in each state and appearance. The shipped page is `crates/girard/src/mcp_oauth/page.html`.
 
 They're standalone HTML, with tokens as CSS variables matching this document, so edit them directly
 to iterate. Earlier rounds and the rejected directions are on the design canvas, the header band

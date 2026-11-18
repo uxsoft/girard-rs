@@ -42,9 +42,15 @@ pub async fn sign_in(config: &GraphConfig, open: impl FnOnce(&str)) -> Result<Gr
         client_id: config.client_id.trim().to_string(),
         redirect_port: None,
     };
-    mcp_oauth::sign_in_at(auth_server(config), "Girard", Some(&preset), open)
-        .await
-        .map_err(|err| anyhow::anyhow!(explain(&format!("{err:#}"))))
+    mcp_oauth::sign_in_at(
+        auth_server(config),
+        "Microsoft 365",
+        "Girard",
+        Some(&preset),
+        open,
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!(explain(&format!("{err:#}"))))
 }
 
 /// Whether a sign-in error is Entra asking for an admin's approval.
