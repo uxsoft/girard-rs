@@ -97,7 +97,7 @@ fn add_server(rig: &mut LiveRig, draft: McpDraft) -> Result<String, String> {
     rig.ws(|w, _, cx| {
         let saving = w.mcp.update(cx, |m, cx| m.save(None, draft, cx));
         cx.spawn(async move |_, _| {
-            *slot.borrow_mut() = Some(saving.await.map_err(|e| format!("{e:#}")));
+            *slot.borrow_mut() = Some(saving.await.map(drop).map_err(|e| format!("{e:#}")));
         })
         .detach();
     });

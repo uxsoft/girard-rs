@@ -9,7 +9,7 @@ use super::peer_mcp::PeerReply;
 use super::*;
 use crate::{
     computer_use::{self, EndReason, card::AccessView, desktop::Preflight, policy},
-    local_server::{ComputerCall, DECISION_TIMEOUT},
+    local_server::{ComputerCall, decision_timeout},
 };
 
 /// A computer use request waiting for the user's answer.
@@ -25,6 +25,7 @@ impl Workspace {
         &mut self,
         caller: &Entity<Session>,
         call: ComputerCall,
+        patient: bool,
         cx: &mut Context<Self>,
     ) -> PeerReply {
         let hub = computer_use::hub(cx);
@@ -43,7 +44,7 @@ impl Workspace {
                 )
             }
             ComputerCall::RequestAccess { apps, reason } => {
-                self.computer_access(caller, apps, reason, cx)
+                self.computer_access(caller, apps, reason, patient, cx)
             }
             ComputerCall::Stop => {
                 let running = hub.read(cx).is_active_for(&session_id);
@@ -65,6 +66,7 @@ impl Workspace {
         caller: &Entity<Session>,
         apps: Vec<String>,
         reason: String,
+        patient: bool,
         cx: &mut Context<Self>,
     ) -> PeerReply {
         let hub = computer_use::hub(cx);
@@ -137,7 +139,7 @@ once it's done."
             s.push_computer_access(request_id.clone(), view.to_value(), cx)
         });
         cx.spawn(async move |this, cx| {
-            let timer = cx.background_executor().timer(DECISION_TIMEOUT);
+            let timer = cx.background_executor().timer(decision_timeout(patient));
             let expired = matches!(
                 futures::future::select(abandoned, timer).await,
                 futures::future::Either::Right(_)

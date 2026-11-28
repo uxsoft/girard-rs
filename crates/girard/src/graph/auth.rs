@@ -25,6 +25,9 @@ pub fn authority(tenant: &str) -> String {
 pub fn auth_server(config: &GraphConfig) -> AuthServer {
     let authority = authority(&config.tenant);
     AuthServer {
+        issuer: None,
+        sends_iss: false,
+        takes_cimd: false,
         authorization_endpoint: format!("{authority}/oauth2/v2.0/authorize"),
         token_endpoint: format!("{authority}/oauth2/v2.0/token"),
         registration_endpoint: None,

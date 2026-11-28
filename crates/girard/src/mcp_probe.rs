@@ -1,7 +1,9 @@
-//! Checks whether an MCP server works: starts it (or connects to it), runs
-//! the MCP handshake and lists its tools, then shuts it down. [`probe`]
-//! sums that up for Settings; [`report`] details it for an agent, with
-//! secret values hidden.
+//! Checks whether an MCP server works: starts it (or connects to it), learns
+//! which protocol era it speaks, lists its tools, prompts and skills, then
+//! shuts it down. It asks with the stateless revision's `server/discover`
+//! first and falls back to the `initialize` handshake, as the spec has
+//! clients do. [`probe`] sums that up for Settings; [`report`] details it for
+//! an agent, with secret values hidden.
 
 use std::{sync::Arc, sync::OnceLock, time::Duration};
 
@@ -14,11 +16,26 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::{local_server::PROTOCOL_VERSIONS, mcp::McpCheck};
+use crate::{
+    mcp::{McpCheck, Offered, ServerReport},
+    mcp_protocol::{self as protocol, LEGACY, MODERN},
+};
 
-/// Generous, since `npx -y` downloads the package on its first run.
-const TIMEOUT: Duration = Duration::from_secs(30);
-/// Stops following `tools/list` cursors after this many pages.
+/// Generous, since `npx -y` downloads the package on its first run, and a
+/// server that never answers `server/discover` waits out
+/// [`DISCOVER_TIMEOUT`] before the handshake.
+const TIMEOUT: Duration = Duration::from_secs(45);
+/// How long a stdio server gets to answer `server/discover` before it is
+/// taken for one that only speaks the handshake. Long enough for `npx -y`'s
+/// first download: a server that speaks only the handshake answers the
+/// unknown method with an error at once, so only one that stays silent,
+/// against JSON-RPC, waits this out.
+const DISCOVER_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(25)
+};
+/// Stops following list cursors after this many pages.
 const MAX_PAGES: u64 = 20;
 
 /// The server asked for credentials Girard doesn't have.
@@ -33,6 +50,44 @@ impl std::fmt::Display for NeedsAuth {
 
 impl std::error::Error for NeedsAuth {}
 
+/// An HTTP server answered with an error status, and maybe a JSON-RPC error.
+#[derive(Debug)]
+struct HttpStatus {
+    status: u16,
+    body: Option<Value>,
+}
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self
+            .body
+            .as_ref()
+            .and_then(|b| b["error"]["message"].as_str())
+        {
+            Some(message) => write!(f, "HTTP {}: {message}", self.status),
+            None => write!(f, "HTTP {}", self.status),
+        }
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
+/// A JSON-RPC error a server answered with.
+#[derive(Debug)]
+struct RpcError {
+    code: i64,
+    message: String,
+    data: Value,
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RpcError {}
+
 /// Longest tool description [`report`] passes on, in characters.
 const MAX_DESCRIPTION_CHARS: usize = 300;
 /// Most tools [`report`] lists.
@@ -41,26 +96,21 @@ const MAX_TOOLS: usize = 200;
 /// Checks `server`. Must run on the tokio runtime.
 pub async fn probe(server: McpServer) -> McpCheck {
     match connect(server).await {
-        Ok(handshake) => McpCheck::Connected {
-            tools: handshake
-                .tools
-                .iter()
-                .filter_map(|tool| tool["name"].as_str().map(str::to_string))
-                .collect(),
-        },
+        Ok(found) => McpCheck::Connected(found.summary()),
         Err(err) if err.is::<NeedsAuth>() => McpCheck::NeedsAuth,
         Err(err) => McpCheck::Failed(format!("{err:#}")),
     }
 }
 
-/// What an agent testing `server` learns: its name and tools, or why it
-/// failed. Every secret value of the server is replaced by `[secret NAME]`.
-/// Must run on the tokio runtime.
+/// What an agent testing `server` learns: its name, protocol, extensions and
+/// tools, or why it failed. Every secret value of the server is replaced by
+/// `[secret NAME]`. Must run on the tokio runtime.
 pub async fn report(server: McpServer) -> Value {
     let secrets = server.values().to_vec();
     let mut report = match connect(server).await {
-        Ok(Handshake { server_info, tools }) => {
-            let mut listed: Vec<Value> = tools
+        Ok(found) => {
+            let mut listed: Vec<Value> = found
+                .tools
                 .iter()
                 .take(MAX_TOOLS)
                 .map(|t| {
@@ -73,10 +123,21 @@ pub async fn report(server: McpServer) -> Value {
                     })
                 })
                 .collect();
-            if tools.len() > MAX_TOOLS {
-                listed.push(json!({ "more": tools.len() - MAX_TOOLS }));
+            if found.tools.len() > MAX_TOOLS {
+                listed.push(json!({ "more": found.tools.len() - MAX_TOOLS }));
             }
-            json!({ "ok": true, "server_info": server_info, "tools": listed })
+            let names = |items: &[Offered]| -> Vec<String> {
+                items.iter().map(|i| i.name.clone()).collect()
+            };
+            json!({
+                "ok": true,
+                "server_info": found.server_info,
+                "protocol_version": found.protocol,
+                "extensions": found.extensions,
+                "tools": listed,
+                "prompts": names(&found.prompts),
+                "skills": names(&found.skills),
+            })
         }
         Err(err) if err.is::<NeedsAuth>() => json!({
             "ok": false,
@@ -89,13 +150,37 @@ pub async fn report(server: McpServer) -> Value {
     report
 }
 
-/// The server's answer to the handshake.
-struct Handshake {
+/// What the server said about itself.
+struct Found {
     server_info: Value,
+    protocol: Option<String>,
+    modern: bool,
+    extensions: Vec<String>,
     tools: Vec<Value>,
+    prompts: Vec<Offered>,
+    skills: Vec<Offered>,
 }
 
-async fn connect(server: McpServer) -> Result<Handshake> {
+impl Found {
+    fn summary(&self) -> ServerReport {
+        let has = |id: &str| self.extensions.iter().any(|e| e == id);
+        ServerReport {
+            protocol: self.protocol.clone(),
+            modern: self.modern,
+            tools: self
+                .tools
+                .iter()
+                .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+                .collect(),
+            prompts: self.prompts.clone(),
+            skills: self.skills.clone(),
+            tasks: has(protocol::EXT_TASKS),
+            apps: has(protocol::EXT_UI),
+        }
+    }
+}
+
+async fn connect(server: McpServer) -> Result<Found> {
     tokio::time::timeout(TIMEOUT, async {
         match server.transport {
             McpTransport::Stdio { command, args, env } => {
@@ -104,9 +189,9 @@ async fn connect(server: McpServer) -> Result<Handshake> {
             }
             McpTransport::Http { url, headers } => {
                 let mut rpc = HttpRpc::new(url, headers);
-                let tools = handshake(&mut rpc).await;
+                let found = handshake(&mut rpc).await;
                 rpc.close().await;
-                tools
+                found
             }
         }
     })
@@ -155,39 +240,189 @@ fn redact_with(value: &mut Value, needles: &[(&str, &str)]) {
 trait Rpc {
     async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value>;
     async fn notify(&mut self, method: &str) -> Result<()>;
+    /// How long `server/discover` may take before the server is taken for
+    /// a legacy one; `None` waits as long as the whole check.
+    fn discover_timeout(&self) -> Option<Duration>;
 }
 
-/// Initializes the session and lists the server's tools.
-async fn handshake(rpc: &mut impl Rpc) -> Result<Handshake> {
+/// How `server/discover` went.
+enum Discovered {
+    /// The server speaks the stateless revision; its discover result.
+    Modern(Value),
+    /// It doesn't: fall back to the handshake.
+    Legacy,
+}
+
+/// The modern JSON-RPC error `err` carries, if the server sent one: a sign
+/// that it speaks the stateless revision.
+fn modern_error(err: &anyhow::Error) -> Option<RpcError> {
+    let (code, message, data) = if let Some(rpc) = err.downcast_ref::<RpcError>() {
+        (rpc.code, rpc.message.clone(), rpc.data.clone())
+    } else {
+        let error = &err.downcast_ref::<HttpStatus>()?.body.as_ref()?["error"];
+        (
+            error["code"].as_i64()?,
+            error["message"].as_str().unwrap_or_default().to_string(),
+            error["data"].clone(),
+        )
+    };
+    protocol::is_modern_error(code).then_some(RpcError {
+        code,
+        message,
+        data,
+    })
+}
+
+/// `fut`'s output, unless `limit` passes first.
+async fn rpc_timeout<T>(
+    fut: impl std::future::Future<Output = T>,
+    limit: Option<Duration>,
+) -> Option<T> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, fut).await.ok(),
+        None => Some(fut.await),
+    }
+}
+
+/// Learns the server's era and lists what it offers.
+async fn handshake(rpc: &mut impl Rpc) -> Result<Found> {
+    match discover_with_timeout(rpc).await? {
+        Discovered::Modern(discovered) => {
+            let capabilities = &discovered["capabilities"];
+            let mut found = Found {
+                server_info: discovered["_meta"][protocol::META_SERVER_INFO].clone(),
+                protocol: Some(MODERN.to_string()),
+                modern: true,
+                extensions: extensions_of(capabilities),
+                tools: Vec::new(),
+                prompts: Vec::new(),
+                skills: Vec::new(),
+            };
+            let meta = |params| protocol::with_meta(params, json!({}));
+            if capabilities.get("tools").is_some() {
+                found.tools = list_all(rpc, 10, "tools/list", "tools", meta).await?;
+            }
+            if capabilities.get("prompts").is_some() {
+                found.prompts = offered(list_all(rpc, 40, "prompts/list", "prompts", meta).await?);
+            }
+            if found.extensions.iter().any(|e| e == protocol::EXT_SKILLS) {
+                let skills = list_all(rpc, 70, "skills/list", "skills", meta).await?;
+                found.skills = skills
+                    .iter()
+                    .map(|s| Offered {
+                        name: s["frontmatter"]["name"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| skill_name(s["uri"].as_str().unwrap_or_default())),
+                        description: s["frontmatter"]["description"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    })
+                    .collect();
+            }
+            Ok(found)
+        }
+        Discovered::Legacy => legacy_handshake(rpc).await,
+    }
+}
+
+async fn discover_with_timeout(rpc: &mut impl Rpc) -> Result<Discovered> {
+    let limit = rpc.discover_timeout();
+    let params = protocol::with_meta(json!({}), json!({}));
+    let answer = match rpc_timeout(rpc.request(1, "server/discover", params), limit).await {
+        Some(answer) => answer,
+        None => return Ok(Discovered::Legacy),
+    };
+    classify(answer)
+}
+
+/// Whether a `server/discover` `answer` shows a modern server.
+fn classify(answer: Result<Value>) -> Result<Discovered> {
+    match answer {
+        Ok(result)
+            if result["supportedVersions"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|v| v == MODERN)) =>
+        {
+            Ok(Discovered::Modern(result))
+        }
+        Ok(_) => Ok(Discovered::Legacy),
+        Err(err) if err.is::<NeedsAuth>() => Err(err),
+        Err(err) => match modern_error(&err) {
+            // It speaks the stateless revision, but not ours.
+            Some(rpc) if rpc.code == protocol::UNSUPPORTED_VERSION => {
+                let supported = rpc.data["supported"]
+                    .as_array()
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                bail!("It speaks MCP {supported}, which Girard doesn't yet")
+            }
+            Some(rpc) => bail!("{}", rpc.message),
+            // It answered, with an error of the handshake era.
+            None if err.is::<RpcError>() || err.is::<HttpStatus>() => Ok(Discovered::Legacy),
+            // It couldn't answer at all, such as having exited.
+            None => Err(err),
+        },
+    }
+}
+
+/// The handshake of 2025-11-25 and earlier.
+async fn legacy_handshake(rpc: &mut impl Rpc) -> Result<Found> {
     let init = rpc
         .request(
-            1,
+            2,
             "initialize",
             json!({
-                "protocolVersion": PROTOCOL_VERSIONS[0],
+                "protocolVersion": LEGACY[0],
                 "capabilities": {},
-                "clientInfo": { "name": "girard", "version": env!("CARGO_PKG_VERSION") },
+                "clientInfo": protocol::girard_info(),
             }),
         )
         .await?;
     rpc.notify("notifications/initialized").await?;
-    let mut handshake = Handshake {
+    let capabilities = &init["capabilities"];
+    let mut found = Found {
         server_info: init["serverInfo"].clone(),
+        protocol: init["protocolVersion"].as_str().map(str::to_owned),
+        modern: false,
+        extensions: extensions_of(capabilities),
         tools: Vec::new(),
+        prompts: Vec::new(),
+        skills: Vec::new(),
     };
-    if init["capabilities"].get("tools").is_none() {
-        return Ok(handshake);
+    if capabilities.get("tools").is_some() {
+        found.tools = list_all(rpc, 10, "tools/list", "tools", |p| p).await?;
     }
+    if capabilities.get("prompts").is_some() {
+        found.prompts = offered(list_all(rpc, 40, "prompts/list", "prompts", |p| p).await?);
+    }
+    Ok(found)
+}
+
+/// Every item of a paginated list, following `nextCursor` for up to
+/// [`MAX_PAGES`] pages; `params` adds what each request carries.
+async fn list_all(
+    rpc: &mut impl Rpc,
+    first_id: u64,
+    method: &str,
+    key: &str,
+    params: impl Fn(Value) -> Value,
+) -> Result<Vec<Value>> {
+    let mut items = Vec::new();
     let mut cursor: Option<String> = None;
     for page in 0..MAX_PAGES {
-        let params = match &cursor {
+        let base = match &cursor {
             Some(cursor) => json!({ "cursor": cursor }),
             None => json!({}),
         };
-        let list = rpc.request(2 + page, "tools/list", params).await?;
-        handshake
-            .tools
-            .extend(list["tools"].as_array().cloned().unwrap_or_default());
+        let list = rpc.request(first_id + page, method, params(base)).await?;
+        items.extend(list[key].as_array().cloned().unwrap_or_default());
         cursor = list["nextCursor"]
             .as_str()
             .filter(|c| !c.is_empty())
@@ -196,7 +431,34 @@ async fn handshake(rpc: &mut impl Rpc) -> Result<Handshake> {
             break;
         }
     }
-    Ok(handshake)
+    Ok(items)
+}
+
+/// The extension ids in `capabilities`.
+fn extensions_of(capabilities: &Value) -> Vec<String> {
+    capabilities["extensions"]
+        .as_object()
+        .map(|e| e.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+fn offered(items: Vec<Value>) -> Vec<Offered> {
+    items
+        .iter()
+        .filter_map(|item| {
+            Some(Offered {
+                name: item["name"].as_str()?.to_string(),
+                description: item["description"].as_str().unwrap_or_default().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// A skill's name from its `skill://<name>/SKILL.md` URI.
+fn skill_name(uri: &str) -> String {
+    let path = uri.split_once("://").map_or(uri, |(_, rest)| rest);
+    let path = path.trim_end_matches("/SKILL.md");
+    path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
 fn message(id: u64, method: &str, params: Value) -> Value {
@@ -211,12 +473,14 @@ fn answers(msg: &Value, id: u64) -> bool {
 /// The result of a response, or its error.
 fn outcome(msg: Value) -> Result<Value> {
     match msg.get("error") {
-        Some(err) => bail!(
-            "{}",
-            err["message"]
+        Some(err) => Err(RpcError {
+            code: err["code"].as_i64().unwrap_or_default(),
+            message: err["message"]
                 .as_str()
-                .map_or_else(|| err.to_string(), str::to_owned)
-        ),
+                .map_or_else(|| err.to_string(), str::to_owned),
+            data: err["data"].clone(),
+        }
+        .into()),
         None => Ok(msg["result"].clone()),
     }
 }
@@ -298,7 +562,7 @@ impl Rpc for StdioRpc {
                         Ok(value) => Ok(value),
                         // The process is gone; say why.
                         Err(_) if self.rpc.is_closed() => Err(self.exited().await),
-                        Err(err) => Err(anyhow!("{}", err.root_cause())),
+                        Err(err) => Err(rpc_error(&err)),
                     };
                 }
                 msg = self.incoming.recv() => {
@@ -313,6 +577,27 @@ impl Rpc for StdioRpc {
     async fn notify(&mut self, method: &str) -> Result<()> {
         self.rpc.notify(method, Value::Null);
         Ok(())
+    }
+
+    fn discover_timeout(&self) -> Option<Duration> {
+        Some(DISCOVER_TIMEOUT)
+    }
+}
+
+/// An [`RpcClient`] error as an [`RpcError`] when it carries the server's
+/// JSON-RPC error.
+fn rpc_error(err: &anyhow::Error) -> anyhow::Error {
+    match err
+        .chain()
+        .find_map(|e| e.downcast_ref::<agent_core::rpc::RpcError>())
+    {
+        Some(rpc) => RpcError {
+            code: rpc.code,
+            message: rpc.message.clone(),
+            data: rpc.data.clone(),
+        }
+        .into(),
+        None => anyhow!("{}", err.root_cause()),
     }
 }
 
@@ -354,20 +639,34 @@ impl HttpRpc {
     }
 
     async fn post(&self, body: &Value) -> Result<reqwest::Response> {
-        let req = client()
+        let mut req = client()
             .post(&self.url)
             .header(
                 reqwest::header::ACCEPT,
                 "application/json, text/event-stream",
             )
             .json(body);
+        // A modern request names its version, method and target in headers.
+        let params = &body["params"];
+        if let Some(version) = protocol::version_of(params) {
+            let method = body["method"].as_str().unwrap_or_default();
+            req = req
+                .header("MCP-Protocol-Version", version)
+                .header("Mcp-Method", method);
+            if let Some(name) = protocol::name_of(method, params) {
+                req = req.header("Mcp-Name", protocol::header_value_encode(&name));
+            }
+        }
         let response = self.with_headers(req).send().await.map_err(|e| {
             let err = anyhow::Error::from(e);
             anyhow!("Couldn't connect: {}", err.root_cause())
         })?;
         match response.status().as_u16() {
             401 | 403 => Err(NeedsAuth.into()),
-            _ if !response.status().is_success() => bail!("HTTP {}", response.status().as_u16()),
+            status if !response.status().is_success() => {
+                let body = response.json::<Value>().await.ok();
+                Err(HttpStatus { status, body }.into())
+            }
             _ => Ok(response),
         }
     }
@@ -430,12 +729,16 @@ impl Rpc for HttpRpc {
             .await
             .map(drop)
     }
+
+    fn discover_timeout(&self) -> Option<Duration> {
+        None
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{probe, redact, report};
-    use crate::mcp::McpCheck;
+    use crate::mcp::{McpCheck, Offered, ServerReport};
     use agent_core::{McpServer, McpTransport};
     use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
     use serde_json::{Value, json};
@@ -471,20 +774,90 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn lists_tools_of_a_stdio_server() {
-        let script = r#"
+        let script = format!(
+            r#"
+            {LEGACY_DISCOVER}
             read l
-            echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}}'
+            echo '{{"jsonrpc":"2.0","id":2,"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"t","version":"1"}}}}}}'
             read l; read l
             echo 'starting up'
-            echo '{"jsonrpc":"2.0","method":"notifications/message","params":{}}'
-            echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a"},{"name":"b"}]}}'
+            echo '{{"jsonrpc":"2.0","method":"notifications/message","params":{{}}}}'
+            echo '{{"jsonrpc":"2.0","id":3,"result":{{"tools":[{{"name":"a"}},{{"name":"b"}}]}}}}'
+            read l
+        "#
+        );
+        assert_eq!(
+            probe(stdio("sh", &["-c", &script])).await,
+            McpCheck::Connected(ServerReport {
+                protocol: Some("2025-06-18".into()),
+                ..ServerReport::with_tools(&["a", "b"])
+            })
+        );
+    }
+
+    /// A legacy stdio server's answer to `server/discover`, request 1.
+    const LEGACY_DISCOVER: &str = r#"read l
+            echo '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}'"#;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn learns_what_a_modern_stdio_server_offers() {
+        let script = r#"
+            read l
+            case "$l" in *'"server/discover"'*'io.modelcontextprotocol/protocolVersion'*) ;; *) exit 9 ;; esac
+            echo '{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{},"prompts":{},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/skills":{},"io.modelcontextprotocol/ui":{}}},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"m","version":"2"}},"ttlMs":0,"cacheScope":"public"}}'
+            read l
+            case "$l" in *'"tools/list"'*'protocolVersion'*) ;; *) exit 8 ;; esac
+            echo '{"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","tools":[{"name":"a"}],"nextCursor":"p2"}}'
+            read l
+            echo '{"jsonrpc":"2.0","id":3,"result":{"resultType":"complete","tools":[{"name":"b"}]}}'
+            read l
+            echo '{"jsonrpc":"2.0","id":4,"result":{"resultType":"complete","prompts":[{"name":"review","description":"Reviews a diff"}]}}'
+            read l
+            echo '{"jsonrpc":"2.0","id":5,"result":{"resultType":"complete","skills":[{"uri":"skill://triage/SKILL.md","frontmatter":{"name":"triage","description":"Sorts bugs"},"resources":[]}]}}'
+            read l
+        "#;
+        let server = stdio("sh", &["-c", script]);
+        assert_eq!(
+            probe(server.clone()).await,
+            McpCheck::Connected(ServerReport {
+                protocol: Some("2026-07-28".into()),
+                modern: true,
+                tools: vec!["a".into(), "b".into()],
+                prompts: vec![Offered {
+                    name: "review".into(),
+                    description: "Reviews a diff".into()
+                }],
+                skills: vec![Offered {
+                    name: "triage".into(),
+                    description: "Sorts bugs".into()
+                }],
+                tasks: true,
+                apps: true,
+            })
+        );
+        let detailed = report(server).await;
+        assert_eq!(detailed["server_info"]["name"], "m");
+        assert_eq!(detailed["protocol_version"], "2026-07-28");
+        assert_eq!(detailed["skills"], json!(["triage"]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn falls_back_when_a_stdio_server_ignores_discover() {
+        // It never answers request 1, so the handshake follows.
+        let script = r#"
+            read l
+            read l
+            echo '{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}'
             read l
         "#;
         assert_eq!(
             probe(stdio("sh", &["-c", script])).await,
-            McpCheck::Connected {
-                tools: vec!["a".into(), "b".into()]
-            }
+            McpCheck::Connected(ServerReport {
+                protocol: Some("2025-03-26".into()),
+                ..ServerReport::default()
+            })
         );
     }
 
@@ -515,6 +888,14 @@ mod tests {
     async fn lists_tools_of_an_http_server() {
         async fn handle(Json(msg): Json<Value>) -> axum::response::Response {
             match msg["method"].as_str() {
+                // As a legacy server without a session answers.
+                Some("server/discover") => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"jsonrpc": "2.0", "id": msg["id"], "error": {
+                        "code": -32000, "message": "Bad Request: No valid session ID provided"
+                    }})),
+                )
+                    .into_response(),
                 Some("initialize") => (
                     [("mcp-session-id", "s1")],
                     Json(json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
@@ -536,9 +917,67 @@ mod tests {
         let server = serve(Router::new().route("/mcp", post(handle).delete(|| async {}))).await;
         assert_eq!(
             probe(server).await,
-            McpCheck::Connected {
-                tools: vec!["a".into()]
-            }
+            McpCheck::Connected(ServerReport {
+                protocol: Some("2025-06-18".into()),
+                ..ServerReport::with_tools(&["a"])
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn speaks_the_stateless_revision_over_http() {
+        async fn handle(
+            headers: axum::http::HeaderMap,
+            Json(msg): Json<Value>,
+        ) -> axum::response::Response {
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+            };
+            assert_eq!(header("mcp-protocol-version"), "2026-07-28");
+            assert_eq!(header("mcp-method"), msg["method"].as_str().unwrap());
+            assert!(headers.get("mcp-session-id").is_none());
+            let result = match msg["method"].as_str() {
+                Some("server/discover") => json!({
+                    "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}}, "ttlMs": 0, "cacheScope": "public",
+                }),
+                Some("tools/list") => json!({"resultType": "complete", "tools": [{"name": "a"}]}),
+                other => panic!("unexpected {other:?}"),
+            };
+            Json(json!({"jsonrpc": "2.0", "id": msg["id"], "result": result})).into_response()
+        }
+        let server = serve(Router::new().route("/mcp", post(handle))).await;
+        assert_eq!(
+            probe(server).await,
+            McpCheck::Connected(ServerReport {
+                protocol: Some("2026-07-28".into()),
+                modern: true,
+                ..ServerReport::with_tools(&["a"])
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn says_which_revisions_a_newer_server_speaks() {
+        let server = serve(Router::new().route(
+            "/mcp",
+            post(|Json(msg): Json<Value>| async move {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"jsonrpc": "2.0", "id": msg["id"], "error": {
+                        "code": -32022, "message": "Unsupported protocol version",
+                        "data": {"supported": ["2027-03-30"], "requested": "2026-07-28"}
+                    }})),
+                )
+            }),
+        ))
+        .await;
+        assert_eq!(
+            probe(server).await,
+            McpCheck::Failed("It speaks MCP 2027-03-30, which Girard doesn't yet".into())
         );
     }
 
@@ -555,14 +994,17 @@ mod tests {
             tool_timeout_secs: None,
             trusted: false,
         };
-        let script = r#"
+        let script = format!(
+            r#"
+            {LEGACY_DISCOVER}
             read l
-            echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}}'
+            echo '{{"jsonrpc":"2.0","id":2,"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"t","version":"1"}}}}}}'
             read l; read l
-            echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search","description":"Uses key '"$TOKEN"'"}]}}'
+            echo '{{"jsonrpc":"2.0","id":3,"result":{{"tools":[{{"name":"search","description":"Uses key '"$TOKEN"'"}}]}}}}'
             read l
-        "#;
-        let ok = report(with_token(script)).await;
+        "#
+        );
+        let ok = report(with_token(&script)).await;
         assert_eq!(ok["ok"], true, "{ok}");
         assert_eq!(ok["server_info"]["name"], "t");
         assert_eq!(ok["tools"][0]["name"], "search");

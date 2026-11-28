@@ -379,7 +379,7 @@ impl MarketplaceSettings {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         this.form = None;
                         cx.emit(MarketplaceEvent::Added);
                     }

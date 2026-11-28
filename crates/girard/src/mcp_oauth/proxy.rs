@@ -132,8 +132,24 @@ pub struct Proxy {
     /// Each server's key by scoped id; kept for the life of the process,
     /// so a server's proxied URL stays the same across sign-ins.
     keys: RwLock<HashMap<String, String>>,
+    /// What each server, by scoped id, asked a wider sign-in for, until
+    /// it is signed in again.
+    wider: RwLock<HashMap<String, WiderSignIn>>,
     /// Bumped whenever a server is signed in or out.
     changed: watch::Sender<u64>,
+    /// Bumped whenever a server asks for a scope it didn't ask for before.
+    wider_changed: watch::Sender<u64>,
+}
+
+/// A server turned a call down for want of scope (`insufficient_scope`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WiderSignIn {
+    /// The scopes it asked for since it was signed in to, space-separated;
+    /// may be empty.
+    pub scope: String,
+    /// The tool, prompt or resource the first call turned down named, if
+    /// it said.
+    pub tool: Option<String>,
 }
 
 impl Default for Proxy {
@@ -148,7 +164,9 @@ impl Proxy {
             endpoint: OnceLock::new(),
             targets: RwLock::default(),
             keys: RwLock::default(),
+            wider: RwLock::default(),
             changed: watch::Sender::new(0),
+            wider_changed: watch::Sender::new(0),
         }
     }
 
@@ -210,7 +228,57 @@ impl Proxy {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, target);
+        self.wider
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(scoped);
         self.changed.send_modify(|n| *n += 1);
+    }
+
+    /// What server `scoped` asked a wider sign-in for, if it did since it
+    /// was last signed in to.
+    pub fn wider_sign_in(&self, scoped: &str) -> Option<WiderSignIn> {
+        self.wider
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(scoped)
+            .cloned()
+    }
+
+    /// Notes that `target` turned a call down for want of `wider`'s scope.
+    /// The scopes add up; whoever watches hears of it only when one is new,
+    /// so calls to other tools turned down for the same scope change nothing.
+    fn asks_for_more(&self, target: &Target, wider: WiderSignIn) {
+        let mut all = self.wider.write().unwrap_or_else(|e| e.into_inner());
+        let grown = match all.get_mut(&target.scoped) {
+            None => {
+                all.insert(target.scoped.clone(), wider);
+                true
+            }
+            Some(known) => {
+                let mut grown = false;
+                for scope in wider.scope.split_whitespace() {
+                    if !known.scope.split_whitespace().any(|s| s == scope) {
+                        if !known.scope.is_empty() {
+                            known.scope.push(' ');
+                        }
+                        known.scope.push_str(scope);
+                        grown = true;
+                    }
+                }
+                grown
+            }
+        };
+        if grown {
+            tracing::info!("MCP server {} asks for a wider sign-in", target.scoped);
+            drop(all);
+            self.wider_changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Changes whenever a server asks for a scope it didn't before.
+    pub fn subscribe_wider(&self) -> watch::Receiver<u64> {
+        self.wider_changed.subscribe()
     }
 
     /// Signs server `scoped` out, here only; the caller clears the keychain.
@@ -362,6 +430,16 @@ async fn forward(
                 );
             }
         };
+        if response.status().as_u16() == 403
+            && let Some(scope) = super::bearer_challenge(response.headers())
+                .and_then(|c| super::insufficient_scope(&c))
+        {
+            let tool = headers
+                .get("mcp-name")
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::mcp_protocol::header_value_decode);
+            proxy.asks_for_more(&target, WiderSignIn { scope, tool });
+        }
         if response.status().as_u16() == 401 {
             if attempt == 0 {
                 rejected = Some(token);
@@ -389,4 +467,46 @@ fn relay(response: reqwest::Response) -> Response {
     builder
         .body(Body::from_stream(response.bytes_stream()))
         .unwrap_or_else(|err| error(StatusCode::BAD_GATEWAY, &err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wider_scopes_add_up_and_only_new_ones_are_heard() {
+        let proxy = Proxy::new();
+        let mut heard = proxy.subscribe_wider();
+        let target = Target {
+            scoped: "docs".into(),
+            upstream: "https://mcp.example.com".into(),
+            service: None,
+            grant: Mutex::new(Grant {
+                issuer: None,
+                client_id: "c".into(),
+                client_secret: None,
+                token_endpoint: "https://auth.example.com/token".into(),
+                resource: None,
+                access_token: "a".into(),
+                refresh_token: None,
+                expires_at: 0,
+            }),
+        };
+        let ask = |scope: &str, tool: &str| WiderSignIn {
+            scope: scope.into(),
+            tool: Some(tool.into()),
+        };
+        proxy.asks_for_more(&target, ask("issues:write", "create_issue"));
+        assert!(heard.has_changed().unwrap());
+        heard.mark_unchanged();
+        // Another tool turned down for the same scope changes nothing.
+        proxy.asks_for_more(&target, ask("issues:write", "edit_issue"));
+        assert!(!heard.has_changed().unwrap());
+        proxy.asks_for_more(&target, ask("pages:write", "edit_page"));
+        assert!(heard.has_changed().unwrap());
+        assert_eq!(
+            proxy.wider_sign_in("docs"),
+            Some(ask("issues:write pages:write", "create_issue"))
+        );
+    }
 }

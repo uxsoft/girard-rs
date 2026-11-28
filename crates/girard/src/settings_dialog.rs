@@ -154,6 +154,28 @@ impl SettingsDialog {
         }
     }
 
+    /// Opens the MCP add form at `url` as its lookup left it: still
+    /// looking (`looking`), or having found `found`.
+    #[cfg(test)]
+    pub(crate) fn preview_mcp_lookup(
+        &mut self,
+        url: &str,
+        looking: bool,
+        found: Option<crate::server_card::Found>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.tab = 2;
+        self.mcp.update(cx, |m, cx| {
+            m.preview_lookup(url, looking, found, window, cx)
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mcp_settings(&self) -> Entity<crate::mcp_settings::McpSettings> {
+        self.mcp.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn preview_skills(&mut self) {
         self.tab = 4;

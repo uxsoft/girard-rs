@@ -647,8 +647,8 @@ mod tests {
         assert!(!spec("create_draft").unwrap().write);
     }
 
-    /// What Contoso's shared data-agents app is approved for.
-    fn data_agents() -> BTreeSet<String> {
+    /// What a shared app an admin approved for only some areas grants.
+    fn partly_approved() -> BTreeSet<String> {
         [
             "User.Read",
             "User.ReadBasic.All",
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn tools_follow_the_approved_permissions() {
-        let granted = data_agents();
+        let granted = partly_approved();
         let usable_in = |area| -> Vec<&str> {
             area_tools(area, Some(&granted))
                 .0
@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn missing_permissions_are_the_least_that_work() {
-        let granted = data_agents();
+        let granted = partly_approved();
         let areas = BTreeSet::from([Area::Mail, Area::Calendar, Area::Chats, Area::Tasks]);
         assert_eq!(
             missing_for(&areas, Some(&granted)),
