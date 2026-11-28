@@ -7963,7 +7963,7 @@ administrator has not consented to use the application.",
             });
         });
         shot("4-admin-consent", &mut cx);
-        // An app approved for reading only, as Contoso's shared one is: Mail and
+        // An app approved mostly for reading, as shared org apps often are: Mail and
         // Files are limited, Calendar and Tasks get no tools.
         let granted = [
             "User.Read",
