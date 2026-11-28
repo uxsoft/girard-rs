@@ -377,7 +377,10 @@ impl Workspace {
         } else {
             crate::skills::context_for(cx, allowed_skills.as_ref(), readable.as_deref())
         };
-        if !skills.is_empty() {
+        // One reading its skills over MCP may still get their paths in
+        // Girard's server instructions, if its harness falls back to the
+        // handshake.
+        if !skills.is_empty() || mcp_skills.as_ref().is_some_and(|s| !s.is_empty()) {
             ctx.read_dirs = match &readable {
                 Some(names) => names.iter().map(|n| crate::skills::dir().join(n)).collect(),
                 None => vec![crate::skills::dir()],

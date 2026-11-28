@@ -106,8 +106,14 @@ struct McpForm {
     lookup: Lookup,
     /// Its server card chose OAuth.
     oauth_from_card: bool,
-    /// The headers its server card asks for, which must get a value.
+    /// The headers its server card asks for, which must get a value while
+    /// their rows are there.
     card_headers: Vec<String>,
+    /// The name the lookup filled in, while it is still that.
+    card_name: Option<String>,
+    /// The rows the lookup added, by row id, with the value each started
+    /// with, so a different URL can take back the untouched ones.
+    card_rows: Vec<(usize, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -200,6 +206,31 @@ impl McpSettings {
             self.apply_lookup(url.to_string(), found, window, cx);
         }
         cx.notify();
+    }
+
+    /// Types `url` into the open form's URL, as the user would.
+    #[cfg(test)]
+    pub(crate) fn type_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &self.form {
+            form.url
+                .update(cx, |i, cx| i.set_value(url.to_string(), window, cx));
+        }
+        // As the input's change event would.
+        self.url_changed(window, cx);
+    }
+
+    /// The open form's header names, and those its server card asks for.
+    #[cfg(test)]
+    pub(crate) fn form_headers(&self, cx: &App) -> (Vec<String>, Vec<String>, bool) {
+        let form = self.form.as_ref().expect("a form");
+        (
+            form.values
+                .iter()
+                .map(|r| r.name.read(cx).value().to_string())
+                .collect(),
+            form.card_headers.clone(),
+            form.oauth,
+        )
     }
 
     pub fn new(hub: Entity<McpHub>, cx: &mut Context<Self>) -> Self {
@@ -366,6 +397,8 @@ impl McpSettings {
             lookup: Lookup::Idle,
             oauth_from_card: false,
             card_headers: Vec::new(),
+            card_name: None,
+            card_rows: Vec::new(),
             _subscriptions: subscriptions,
         });
         cx.notify();
@@ -384,6 +417,8 @@ impl McpSettings {
         if form.lookup.url() == Some(url.as_str()) {
             return;
         }
+        // What the last URL's card filled in doesn't hold for this one.
+        Self::forget_card(form, window, cx);
         if !lookup_worthy(&url) {
             form.lookup = Lookup::Idle;
             cx.notify();
@@ -406,6 +441,30 @@ impl McpSettings {
         });
         form.lookup = Lookup::Looking { url, _task: task };
         cx.notify();
+    }
+
+    /// Takes back what a lookup filled in and the user left as it was: the
+    /// name, OAuth, and header rows still at their starting value.
+    fn forget_card(form: &mut McpForm, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = form.card_name.take()
+            && form.name.read(cx).value().trim() == name
+        {
+            form.name
+                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+        if std::mem::take(&mut form.oauth_from_card) {
+            form.oauth = false;
+        }
+        form.card_headers.clear();
+        for (row_id, start) in std::mem::take(&mut form.card_rows) {
+            let Some(ix) = form.row_ids.iter().position(|id| *id == row_id) else {
+                continue;
+            };
+            if form.values[ix].value.read(cx).value() == start {
+                form.values.remove(ix);
+                form.row_ids.remove(ix);
+            }
+        }
     }
 
     /// Fills in what the lookup of `url` found, keeping what the user typed.
@@ -432,6 +491,7 @@ impl McpSettings {
         {
             form.name
                 .update(cx, |i, cx| i.set_value(title.clone(), window, cx));
+            form.card_name = Some(title.clone());
         }
         if found.oauth && !form.oauth {
             form.oauth = true;
@@ -439,7 +499,7 @@ impl McpSettings {
         }
         let mut new_rows = Vec::new();
         for header in &found.headers {
-            if header.required {
+            if header.required && !form.card_headers.contains(&header.name) {
                 form.card_headers.push(header.name.clone());
             }
             let listed = form
@@ -460,6 +520,7 @@ impl McpSettings {
             if let Some(form) = &mut self.form {
                 form.values.push(row);
                 form.row_ids.push(form.next_row);
+                form.card_rows.push((form.next_row, header.prefix));
                 form.next_row += 1;
             }
         }
@@ -532,12 +593,14 @@ impl McpSettings {
             let keep = value.is_empty() && row.stored.as_deref() == Some(row_name.as_str());
             values.push((row_name, (!keep).then_some(value)));
         }
+        // A header the card asks for needs a value while its row is there;
+        // removing the row says the user knows better.
         for header in &form.card_headers {
-            let filled = form.values.iter().any(|row| {
+            let empty = form.values.iter().any(|row| {
                 let value = row.value.read(cx).value().to_string();
-                text(&row.name) == *header && !value.trim().is_empty() && !value.ends_with(' ')
+                text(&row.name) == *header && (value.trim().is_empty() || value.ends_with(' '))
             });
-            if form.kind == McpKind::Http && !filled {
+            if form.kind == McpKind::Http && empty {
                 return Err(format!(
                     "Enter the value of {header}; its server card asks for it."
                 ));
@@ -597,23 +660,16 @@ impl McpSettings {
         form.saving = true;
         let id = form.id.clone();
         // A new OAuth server signs in right away.
-        let sign_in_url = (id.is_none() && draft.oauth).then(|| draft.url.clone());
+        let sign_in_after = id.is_none() && draft.oauth;
         let task = self.hub.update(cx, |hub, cx| hub.save(id, draft, cx));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(added) => {
                         this.form = None;
-                        let added = sign_in_url.and_then(|url| {
-                            let hub = this.hub.read(cx);
-                            hub.servers()
-                                .iter()
-                                .find(|s| s.url == url)
-                                .map(|s| s.id.clone())
-                        });
-                        if let Some(id) = added {
-                            this.sign_in(id, cx);
+                        if sign_in_after {
+                            this.sign_in(added, cx);
                         }
                     }
                     Err(err) => {

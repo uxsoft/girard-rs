@@ -6593,6 +6593,24 @@ fn mcp_settings_ui_preview() {
             })
             .unwrap();
             shoot(&mut cx, name);
+            if name == "add-url-header" {
+                // Another URL takes back the untouched row and what the card
+                // asked for.
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let mcp = settings.read(cx).mcp_settings();
+                    assert_eq!(
+                        mcp.read(cx).form_headers(cx),
+                        (
+                            vec!["X-Api-Key".to_string()],
+                            vec!["X-Api-Key".to_string()],
+                            false
+                        )
+                    );
+                    mcp.update(cx, |m, cx| m.type_url("http://localhost:1/mcp", window, cx));
+                    assert_eq!(mcp.read(cx).form_headers(cx), (vec![], vec![], false));
+                })
+                .unwrap();
+            }
         }
     }
 }

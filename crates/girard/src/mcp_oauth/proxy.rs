@@ -135,16 +135,20 @@ pub struct Proxy {
     /// What each server, by scoped id, asked a wider sign-in for, until
     /// it is signed in again.
     wider: RwLock<HashMap<String, WiderSignIn>>,
-    /// Bumped whenever a server is signed in or out, or asks for more.
+    /// Bumped whenever a server is signed in or out.
     changed: watch::Sender<u64>,
+    /// Bumped whenever a server asks for a scope it didn't ask for before.
+    wider_changed: watch::Sender<u64>,
 }
 
 /// A server turned a call down for want of scope (`insufficient_scope`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WiderSignIn {
-    /// The scope it asked for, space-separated; may be empty.
+    /// The scopes it asked for since it was signed in to, space-separated;
+    /// may be empty.
     pub scope: String,
-    /// The tool, prompt or resource the call named, if it said.
+    /// The tool, prompt or resource the first call turned down named, if
+    /// it said.
     pub tool: Option<String>,
 }
 
@@ -162,6 +166,7 @@ impl Proxy {
             keys: RwLock::default(),
             wider: RwLock::default(),
             changed: watch::Sender::new(0),
+            wider_changed: watch::Sender::new(0),
         }
     }
 
@@ -240,18 +245,40 @@ impl Proxy {
             .cloned()
     }
 
+    /// Notes that `target` turned a call down for want of `wider`'s scope.
+    /// The scopes add up; whoever watches hears of it only when one is new,
+    /// so calls to other tools turned down for the same scope change nothing.
     fn asks_for_more(&self, target: &Target, wider: WiderSignIn) {
         let mut all = self.wider.write().unwrap_or_else(|e| e.into_inner());
-        if all.get(&target.scoped) != Some(&wider) {
-            tracing::info!(
-                "MCP server {} asks for a wider sign-in: {}",
-                target.scoped,
-                wider.scope
-            );
-            all.insert(target.scoped.clone(), wider);
+        let grown = match all.get_mut(&target.scoped) {
+            None => {
+                all.insert(target.scoped.clone(), wider);
+                true
+            }
+            Some(known) => {
+                let mut grown = false;
+                for scope in wider.scope.split_whitespace() {
+                    if !known.scope.split_whitespace().any(|s| s == scope) {
+                        if !known.scope.is_empty() {
+                            known.scope.push(' ');
+                        }
+                        known.scope.push_str(scope);
+                        grown = true;
+                    }
+                }
+                grown
+            }
+        };
+        if grown {
+            tracing::info!("MCP server {} asks for a wider sign-in", target.scoped);
             drop(all);
-            self.changed.send_modify(|n| *n += 1);
+            self.wider_changed.send_modify(|n| *n += 1);
         }
+    }
+
+    /// Changes whenever a server asks for a scope it didn't before.
+    pub fn subscribe_wider(&self) -> watch::Receiver<u64> {
+        self.wider_changed.subscribe()
     }
 
     /// Signs server `scoped` out, here only; the caller clears the keychain.
@@ -440,4 +467,46 @@ fn relay(response: reqwest::Response) -> Response {
     builder
         .body(Body::from_stream(response.bytes_stream()))
         .unwrap_or_else(|err| error(StatusCode::BAD_GATEWAY, &err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wider_scopes_add_up_and_only_new_ones_are_heard() {
+        let proxy = Proxy::new();
+        let mut heard = proxy.subscribe_wider();
+        let target = Target {
+            scoped: "docs".into(),
+            upstream: "https://mcp.example.com".into(),
+            service: None,
+            grant: Mutex::new(Grant {
+                issuer: None,
+                client_id: "c".into(),
+                client_secret: None,
+                token_endpoint: "https://auth.example.com/token".into(),
+                resource: None,
+                access_token: "a".into(),
+                refresh_token: None,
+                expires_at: 0,
+            }),
+        };
+        let ask = |scope: &str, tool: &str| WiderSignIn {
+            scope: scope.into(),
+            tool: Some(tool.into()),
+        };
+        proxy.asks_for_more(&target, ask("issues:write", "create_issue"));
+        assert!(heard.has_changed().unwrap());
+        heard.mark_unchanged();
+        // Another tool turned down for the same scope changes nothing.
+        proxy.asks_for_more(&target, ask("issues:write", "edit_issue"));
+        assert!(!heard.has_changed().unwrap());
+        proxy.asks_for_more(&target, ask("pages:write", "edit_page"));
+        assert!(heard.has_changed().unwrap());
+        assert_eq!(
+            proxy.wider_sign_in("docs"),
+            Some(ask("issues:write pages:write", "create_issue"))
+        );
+    }
 }

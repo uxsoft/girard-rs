@@ -979,3 +979,20 @@ fn the_client_id_metadata_document_names_itself() {
     let redirects = document["redirect_uris"].as_array().unwrap();
     assert!(redirects.contains(&json!("http://127.0.0.1/callback")));
 }
+
+#[tokio::test]
+async fn a_grant_is_dropped_once_its_server_signs_in_elsewhere() {
+    let (url, mock) = mock_auth_server().await;
+    mock.seen.lock().unwrap().extra_meta = json!({ "issuer": url });
+    let server = format!("{url}/mcp");
+    let issued_by = |issuer: Option<&str>| Grant {
+        issuer: issuer.map(str::to_owned),
+        ..grant(format!("{url}/token"), "a1", "r1", 0)
+    };
+    assert_eq!(moved_issuer(&server, &issued_by(Some(&url))).await, None);
+    assert_eq!(
+        moved_issuer(&server, &issued_by(Some("https://old.example"))).await,
+        Some(url.clone())
+    );
+    assert_eq!(moved_issuer(&server, &issued_by(None)).await, None);
+}

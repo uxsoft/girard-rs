@@ -1911,3 +1911,79 @@ async fn sessions_that_read_skills_over_mcp_are_offered_them() {
     .unwrap();
     assert_eq!(elsewhere["error"]["code"], -32601);
 }
+
+#[tokio::test]
+async fn a_batch_cant_carry_stateless_requests_past_the_header_checks() {
+    let server = LocalServer::start(echo(), none()).unwrap();
+    let McpTransport::Http { url, headers } = server.mcp_server("s1").transport else {
+        panic!()
+    };
+    let batch = json!([modern(
+        1,
+        "tools/call",
+        json!({ "name": "delete_mcp_server", "arguments": { "id": "x" } }),
+        json!({})
+    )]);
+    let response = reqwest::Client::new()
+        .post(&url)
+        .header(&headers[0].0, &headers[0].1)
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "ask_user")
+        .json(&batch)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["code"],
+        -32600
+    );
+    // Batches of the handshake still work.
+    let legacy = reqwest::Client::new()
+        .post(&url)
+        .header(&headers[0].0, &headers[0].1)
+        .json(&json!([call(1, "tools/list", json!({}))]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), 200);
+}
+
+#[tokio::test]
+async fn skills_meant_for_mcp_come_with_the_handshake_instructions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _dir = crate::store::TestDataDir::new(tmp.path().into());
+    crate::skills::save("alpha", "Does A", "Do A").unwrap();
+    let tx = echo();
+    let scope = SessionScope {
+        mcp_skills: Some(vec!["alpha".into()]),
+        ..SessionScope::default()
+    };
+    let init = handle_session_rpc(
+        call(1, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+        "s1",
+        &tx,
+        &none(),
+        &scope,
+    )
+    .await
+    .unwrap();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("- alpha: Does A ("), "{instructions}");
+    // Not for sessions that read them in their context.
+    let plain = handle_rpc(
+        call(2, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+        "s1",
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !plain["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("alpha")
+    );
+}

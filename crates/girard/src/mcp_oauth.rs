@@ -49,8 +49,10 @@ pub const CIMD_URL: &str = "https://uxsoft.github.io/girard-marketplace/oauth/cl
 /// tokens. Kept in the keychain as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grant {
-    /// The authorization server that issued it; credentials are never used
-    /// with another one. Missing from grants saved before Girard kept it.
+    /// The authorization server that issued it. Its tokens only ever go to
+    /// that server's token endpoint, kept here; once the MCP server names
+    /// another authorization server, the grant is dropped
+    /// ([`moved_issuer`]). Missing from grants saved before Girard kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
     pub client_id: String,
@@ -206,6 +208,16 @@ pub async fn discover(server_url: &str) -> Result<AuthServer> {
         .map(str::to_owned)
         .unwrap_or_else(|| canonical(&url));
     auth_server(&meta, scopes, (!is_entra(&issuer)).then_some(resource))
+}
+
+/// The authorization server the MCP server at `server_url` names now, when
+/// it differs from `grant`'s issuer: the grant must not be used with it.
+/// `None` when it is the same, the grant predates issuers, or the server
+/// couldn't be asked.
+pub async fn moved_issuer(server_url: &str, grant: &Grant) -> Option<String> {
+    let kept = grant.issuer.as_deref()?;
+    let now = discover(server_url).await.ok()?.issuer?;
+    (now != kept).then_some(now)
 }
 
 /// Whether `issuer` is Microsoft Entra ID, which doesn't take RFC 8707

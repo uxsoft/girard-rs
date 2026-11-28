@@ -248,7 +248,7 @@ impl McpHub {
                 .await;
             this.update(cx, |this, cx| {
                 this.values.extend(loaded.values);
-                this.sign_in_loaded(loaded.grants);
+                this.sign_in_loaded(loaded.grants, cx);
                 this.loaded = true;
                 this.revision += 1;
                 cx.notify();
@@ -268,6 +268,19 @@ impl McpHub {
             }
         })
         .detach();
+        // A server asking for a wider sign-in changes only what Settings
+        // shows, not what sessions get, so it redraws the checks.
+        let checks = cx.new(|_| McpChecks::default());
+        let mut wider = oauth.subscribe_wider();
+        let redraw = checks.downgrade();
+        cx.spawn(async move |_, cx| {
+            while wider.changed().await.is_ok() {
+                if redraw.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             path,
             servers,
@@ -275,7 +288,7 @@ impl McpHub {
             values: HashMap::new(),
             loaded: false,
             revision: 0,
-            checks: cx.new(|_| McpChecks::default()),
+            checks,
             oauth,
         }
     }
@@ -349,13 +362,43 @@ impl McpHub {
     }
 
     /// Hands the sign-ins read from the keychain to the proxy.
-    fn sign_in_loaded(&self, grants: Vec<(String, mcp_oauth::Grant)>) {
+    /// Then signs out of any whose server names another authorization
+    /// server than the one that issued its grant.
+    fn sign_in_loaded(&self, grants: Vec<(String, mcp_oauth::Grant)>, cx: &mut Context<Self>) {
+        let mut issued = Vec::new();
         for (id, grant) in grants {
             if let Some(s) = self.server(&id).filter(|s| s.oauth) {
                 let service = secret_service(&id);
+                if grant.issuer.is_some() {
+                    issued.push((id.clone(), s.url.clone(), grant.clone()));
+                }
                 self.oauth.set(&id, &s.url, Some(service), grant);
             }
         }
+        if issued.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for (id, url, grant) in issued {
+                let checked_url = url.clone();
+                let moved = runtime::on_tokio(async move {
+                    Ok(mcp_oauth::moved_issuer(&checked_url, &grant).await)
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(moved) = moved else { continue };
+                tracing::warn!("MCP server {id} now signs in at {moved}; signing out of it");
+                this.update(cx, |this, cx| {
+                    // Unless it was changed or signed in again meanwhile.
+                    if this.server(&id).is_some_and(|s| s.url == url) {
+                        this.sign_out(&id, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Signs in to server `id` in the system browser, turning OAuth on for
@@ -623,14 +666,14 @@ isn't running.",
         }
     }
 
-    /// Adds (`id` = `None`) or updates a server. The keychain is written in
-    /// the background, since it may prompt to unlock.
+    /// Adds (`id` = `None`) or updates a server, answering with its id. The
+    /// keychain is written in the background, since it may prompt to unlock.
     pub fn save(
         &mut self,
         id: Option<String>,
         draft: McpDraft,
         cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
+    ) -> Task<Result<String>> {
         if let Err(error) = self.writable() {
             return Task::ready(Err(error));
         }
@@ -689,11 +732,11 @@ isn't running.",
                 if sign_out {
                     this.sign_out(&id, cx);
                 }
-                this.values.insert(id, Ok(values));
+                this.values.insert(id.clone(), Ok(values));
                 this.revision += 1;
                 cx.notify();
                 this.write()?;
-                Ok(())
+                Ok(id)
             })?
         })
     }

@@ -172,6 +172,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn mcp_settings(&self) -> Entity<crate::mcp_settings::McpSettings> {
+        self.mcp.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_skills(&mut self) {
         self.tab = 4;
     }

@@ -21,14 +21,19 @@ use crate::{
     mcp_protocol::{self as protocol, LEGACY, MODERN},
 };
 
-/// Generous, since `npx -y` downloads the package on its first run.
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// Generous, since `npx -y` downloads the package on its first run, and a
+/// server that never answers `server/discover` waits out
+/// [`DISCOVER_TIMEOUT`] before the handshake.
+const TIMEOUT: Duration = Duration::from_secs(45);
 /// How long a stdio server gets to answer `server/discover` before it is
-/// taken for one that only speaks the handshake.
+/// taken for one that only speaks the handshake. Long enough for `npx -y`'s
+/// first download: a server that speaks only the handshake answers the
+/// unknown method with an error at once, so only one that stays silent,
+/// against JSON-RPC, waits this out.
 const DISCOVER_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_millis(300)
 } else {
-    Duration::from_secs(10)
+    Duration::from_secs(25)
 };
 /// Stops following list cursors after this many pages.
 const MAX_PAGES: u64 = 20;

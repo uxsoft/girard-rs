@@ -55,6 +55,23 @@ pub(super) async fn project_mcp(
                 .into_response();
         }
     };
+    // The stateless revision takes no batches, so a modern request can't
+    // slip past the header checks inside one.
+    if let Value::Array(batch) = &message
+        && batch
+            .iter()
+            .any(|m| m.get("params").and_then(protocol::version_of).is_some())
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(error(
+                Value::Null,
+                -32600,
+                "Requests of the 2026-07-28 revision can't be batched.",
+            )),
+        )
+            .into_response();
+    }
     if let Some(mismatch) = header_mismatch(&headers, &message) {
         return (StatusCode::BAD_REQUEST, axum::Json(mismatch)).into_response();
     }
@@ -192,6 +209,21 @@ impl Rpc<'_> {
         )
     }
 
+    /// [`Self::instructions`] for a harness on the handshake. A session set
+    /// up to read its skills over MCP has none in its context, and the
+    /// handshake doesn't serve them, so they come with the instructions.
+    fn legacy_instructions(&self) -> String {
+        let mut text = self.instructions();
+        if let Some(names) = &self.scope.mcp_skills {
+            let skills: Vec<_> = names.iter().filter_map(|n| crate::skills::get(n)).collect();
+            let block = crate::skills::context_block(&skills);
+            if !block.is_empty() {
+                text = format!("{text}\n\n{block}");
+            }
+        }
+        text
+    }
+
     fn tool_definitions(&self) -> Vec<Value> {
         self.enabled()
             .into_iter()
@@ -225,7 +257,7 @@ impl Rpc<'_> {
                         "protocolVersion": version,
                         "capabilities": { "tools": {} },
                         "serverInfo": server_info(),
-                        "instructions": self.instructions(),
+                        "instructions": self.legacy_instructions(),
                     }),
                 )
             }
