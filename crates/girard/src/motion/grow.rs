@@ -114,14 +114,6 @@ impl GlideState {
     }
 }
 
-impl IntoElement for Grow {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Grow {
     /// The child's layout, and whether the block's height was set.
     type RequestLayoutState = (LayoutId, bool);

@@ -1193,6 +1193,18 @@ pub fn flush_session_saves() {
     finished.recv().ok();
 }
 
+/// [`flush_session_saves`] for a crash: waits at most `timeout`, and not at
+/// all on the writer's own thread, which would wait on itself. Whether the
+/// saves are on disk.
+pub fn flush_session_saves_within(timeout: std::time::Duration) -> bool {
+    if std::thread::current().name() == Some(SESSION_WRITER_THREAD) {
+        return false;
+    }
+    let (done, finished) = std::sync::mpsc::channel();
+    session_writer().send(WriteOp::Flush(done));
+    finished.recv_timeout(timeout).is_ok()
+}
+
 /// Deletes the session's file after any saves of it queued before, so a
 /// late save can't bring it back.
 pub fn delete_session(id: &str) -> Result<()> {
@@ -1261,6 +1273,8 @@ enum WriteOp {
     Flush(std::sync::mpsc::Sender<()>),
 }
 
+const SESSION_WRITER_THREAD: &str = "girard-session-writer";
+
 struct SessionWriter(std::sync::mpsc::Sender<WriteOp>);
 
 impl SessionWriter {
@@ -1275,7 +1289,7 @@ fn session_writer() -> &'static SessionWriter {
     WRITER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<WriteOp>();
         std::thread::Builder::new()
-            .name("girard-session-writer".into())
+            .name(SESSION_WRITER_THREAD.into())
             .spawn(move || {
                 while let Ok(op) = rx.recv() {
                     let mut batch = vec![op];
@@ -1675,6 +1689,22 @@ pub fn project_dir(id: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_crash_flush_never_waits_on_itself() {
+        let timeout = std::time::Duration::from_secs(30);
+        assert!(super::flush_session_saves_within(timeout));
+        // A panic on the writer's own thread: its flush would never come.
+        let started = std::time::Instant::now();
+        let flushed = std::thread::Builder::new()
+            .name(super::SESSION_WRITER_THREAD.into())
+            .spawn(move || super::flush_session_saves_within(timeout))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!flushed);
+        assert!(started.elapsed() < timeout);
+    }
+
     #[test]
     fn worktree_setup_items_and_hooks_round_trip() {
         let item = ChatItem::WorktreeSetup {
