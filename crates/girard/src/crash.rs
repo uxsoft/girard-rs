@@ -23,10 +23,10 @@ fn marker_path() -> PathBuf {
     store::data_dir().join("crash-pending")
 }
 
-/// How long a panic ending the app waits for the session saves queued.
+/// How long a panic on the app's thread waits for the session saves queued.
 const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The thread [`install`] ran on: the app's, whose panics end it.
+/// The thread [`install`] ran on: the app's, whose panics most often end it.
 static APP_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
 /// Installs the panic hook; call before anything else can panic, on the
@@ -51,18 +51,10 @@ pub fn install() {
         }
         previous(info);
         if APP_THREAD.get() == Some(&std::thread::current().id()) {
-            // Nothing catches a panic on the main thread, so the app ends,
-            // and quitting's work doesn't run: the saves queued would be lost.
+            // A panic on the main thread most often ends the app, and then
+            // the saves queued would be lost. It goes on unwinding after, so
+            // a `catch_unwind` on the way still recovers from it.
             store::flush_session_saves_within(SAVE_GRACE);
-            // Unwinding only tears down windows, often on what panicked: a
-            // lost GPU device or Wayland connection, where dropping the
-            // swapchain panicked again and then crashed in libwayland.
-            #[cfg(unix)]
-            {
-                crate::log_repeat::flush_all();
-                // SAFETY: ends the process without running more of it.
-                unsafe { libc::_exit(101) };
-            }
         }
     }));
 }
@@ -552,7 +544,7 @@ mod tests {
         ) else {
             return;
         };
-        if how == "panic" || how == "teardown" {
+        if how == "panic" || how == "caught" {
             // The panic hook records under the data folder: `dir` here.
             install();
         }
@@ -595,16 +587,12 @@ mod tests {
                     libc::raise(libc::SIGTRAP)
                 }
                 "panic" => panic!("boom on purpose"),
-                "teardown" => {
-                    // As a window whose swapchain panics as it is dropped.
-                    struct Window;
-                    impl Drop for Window {
-                        fn drop(&mut self) {
-                            panic!("teardown ran");
-                        }
-                    }
-                    let _window = Window;
-                    panic!("boom on purpose")
+                "caught" => {
+                    // As Markdown that its parser can't take.
+                    let caught = std::panic::catch_unwind(|| panic!("caught on purpose"));
+                    assert!(caught.is_err());
+                    mark_quitting();
+                    libc::exit(0)
                 }
                 _ => {
                     mark_quitting();
@@ -675,19 +663,15 @@ mod tests {
 
         // A panic's report is the only one: the exit after it isn't another.
         let (status, log, marked) = run("panic");
-        assert_eq!(status.code(), Some(101), "{log}");
+        assert!(!status.success());
         assert!(log.contains("boom on purpose"), "{log}");
         assert!(!log.contains("exit without quitting"), "{log}");
         assert!(marked);
 
-        // A panic on the app's thread ends it there, without the teardown
-        // that unwinding would run.
-        let (status, log, marked) = run("teardown");
-        assert_eq!(status.code(), Some(101), "{log}");
-        assert!(log.contains("boom on purpose"), "{log}");
-        assert!(!log.contains("teardown ran"), "{log}");
-        assert!(!log.contains("native crash"), "{log}");
-        assert!(marked);
+        // One on the app's thread that is caught leaves the app running.
+        let (status, log, _) = run("caught");
+        assert_eq!(status.code(), Some(0), "{log}");
+        assert!(log.contains("caught on purpose"), "{log}");
 
         // Its report doesn't crash as the thread's locals go (on macOS).
         let (status, log, marked) = run("exit");

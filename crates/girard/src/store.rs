@@ -1193,15 +1193,15 @@ pub fn flush_session_saves() {
     finished.recv().ok();
 }
 
-/// [`flush_session_saves`] for a crash: waits at most `timeout`, and not at
-/// all on the writer's own thread, which would wait on itself. Whether the
+/// [`flush_session_saves`] for a panic: waits at most `timeout`, and never
+/// starts the writer, as the panic may be its start failing. Whether the
 /// saves are on disk.
 pub fn flush_session_saves_within(timeout: std::time::Duration) -> bool {
-    if std::thread::current().name() == Some(SESSION_WRITER_THREAD) {
-        return false;
-    }
+    let Some(writer) = SESSION_WRITER.get() else {
+        return true;
+    };
     let (done, finished) = std::sync::mpsc::channel();
-    session_writer().send(WriteOp::Flush(done));
+    writer.send(WriteOp::Flush(done));
     finished.recv_timeout(timeout).is_ok()
 }
 
@@ -1273,8 +1273,6 @@ enum WriteOp {
     Flush(std::sync::mpsc::Sender<()>),
 }
 
-const SESSION_WRITER_THREAD: &str = "girard-session-writer";
-
 struct SessionWriter(std::sync::mpsc::Sender<WriteOp>);
 
 impl SessionWriter {
@@ -1284,12 +1282,13 @@ impl SessionWriter {
     }
 }
 
+static SESSION_WRITER: std::sync::OnceLock<SessionWriter> = std::sync::OnceLock::new();
+
 fn session_writer() -> &'static SessionWriter {
-    static WRITER: std::sync::OnceLock<SessionWriter> = std::sync::OnceLock::new();
-    WRITER.get_or_init(|| {
+    SESSION_WRITER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<WriteOp>();
         std::thread::Builder::new()
-            .name(SESSION_WRITER_THREAD.into())
+            .name("girard-session-writer".into())
             .spawn(move || {
                 while let Ok(op) = rx.recv() {
                     let mut batch = vec![op];
@@ -1690,19 +1689,11 @@ pub fn project_dir(id: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_crash_flush_never_waits_on_itself() {
-        let timeout = std::time::Duration::from_secs(30);
-        assert!(super::flush_session_saves_within(timeout));
-        // A panic on the writer's own thread: its flush would never come.
-        let started = std::time::Instant::now();
-        let flushed = std::thread::Builder::new()
-            .name(super::SESSION_WRITER_THREAD.into())
-            .spawn(move || super::flush_session_saves_within(timeout))
-            .unwrap()
-            .join()
-            .unwrap();
-        assert!(!flushed);
-        assert!(started.elapsed() < timeout);
+    fn a_panic_flush_waits_for_the_writer() {
+        super::session_writer();
+        assert!(super::flush_session_saves_within(
+            std::time::Duration::from_secs(30)
+        ));
     }
 
     #[test]
