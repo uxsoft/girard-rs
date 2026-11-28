@@ -64,14 +64,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Subagent calls nest under their launcher",
         mechanism: "`parent_tool_use_id` (Codex: `collabAgentToolCall` and the subagent's thread)",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_AGENTS),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Partial,
-                "ACP tool calls carry no parent or agent (CLI 1.0.105): the findings arrive, the subagent's calls aren't nested",
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Partial,
+            "ACP tool calls carry no parent or agent (CLI 1.0.105): the findings arrive, the subagent's calls aren't nested",
+        )],
         run: subagents,
     },
 ];

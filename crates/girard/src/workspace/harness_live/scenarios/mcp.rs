@@ -24,7 +24,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Add and test an MCP server through Girard's tools",
         mechanism: "`create_mcp_server` → approval card → `test_mcp_server`",
-        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
+        expected: &[],
         run: mcp_manage,
     },
     Scenario {
@@ -32,7 +32,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "A local MCP server gets its secret, kept off command lines",
         mechanism: "stdio server env (`${GIRARD_MCP_…}` refs, renamed `env_vars`, private file)",
-        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
+        expected: &[],
         run: mcp_stdio_secret,
     },
     Scenario {
@@ -40,7 +40,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "A remote MCP server gets its secret header",
         mechanism: "HTTP server headers (`headers`, `env_http_headers`)",
-        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
+        expected: &[],
         run: mcp_http_secret,
     },
     Scenario {
@@ -58,14 +58,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "Trusting an MCP server from its permission card",
         mechanism: "`PermissionRequest.mcp_server` → Trust button → `McpServerConfig::trusted` \
                     (Codex: `mcpServer/elicitation/request` with `codex_approval_kind`)",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                "ACP's `session/request_permission` doesn't name the MCP server, so the card has only Always allow (copilot_harness/src/events.rs)",
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            "ACP's `session/request_permission` doesn't name the MCP server, so the card has only Always allow (copilot_harness/src/events.rs)",
+        )],
         run: mcp_trust,
     },
 ];

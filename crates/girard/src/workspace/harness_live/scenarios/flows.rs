@@ -41,14 +41,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Run a project automation now",
         mechanism: "`AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                super::COPILOT_READ_KIND,
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            super::COPILOT_READ_KIND,
+        )],
         run: automation,
     },
     Scenario {
@@ -57,7 +54,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "An automation without a project has Girard's tools",
         mechanism: "`girard` MCP server for every non-review session; project-only tools \
                     hidden (`LocalServer` session scope)",
-        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
+        expected: &[],
         run: automation_no_project,
     },
 ];

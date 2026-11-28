@@ -14,7 +14,7 @@ mod sse;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use agent_core::WireApi;
 use anyhow::Result;
@@ -42,6 +42,35 @@ pub struct ClientContext {
     pub custom_tools: HashSet<String>,
     /// The client offered the built-in `local_shell` tool.
     pub local_shell: bool,
+    /// Functions the client offered inside a Responses `namespace` tool
+    /// (Codex's MCP servers and multi-agent tools), by the flat name they go
+    /// upstream as: their namespace and their own name, which their calls
+    /// go back to the client with.
+    pub namespaced: HashMap<String, (String, String)>,
+}
+
+/// The longest tool name OpenAI's and Anthropic's APIs accept.
+const MAX_TOOL_NAME: usize = 64;
+
+/// The flat name a function in a Responses `namespace` tool goes by on
+/// wires without namespaces: `<namespace>__<name>`, shortened with a hash
+/// of the whole when it is too long. It depends on nothing else, so calls
+/// replayed in later requests get the same name.
+fn namespaced_name(namespace: &str, name: &str) -> String {
+    let full = format!("{namespace}__{name}");
+    if full.len() <= MAX_TOOL_NAME {
+        return full;
+    }
+    // FNV-1a: stable across processes, unlike `DefaultHasher`.
+    let hash = full.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    let suffix = format!("_{hash:08x}");
+    let mut cut = MAX_TOOL_NAME - suffix.len();
+    while !full.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{suffix}", &full[..cut])
 }
 
 pub trait Codec: Send + Sync {

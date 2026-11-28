@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     ByteStream, ClientContext, Codec, EventStream, LOCAL_SHELL, carrier_from_encrypted,
-    carrier_to_encrypted, chat::push, client_call, joined_text, new_id,
+    carrier_to_encrypted, chat::push, client_call, joined_text, namespaced_name, new_id,
 };
 use crate::{
     RESPONSES_PATH,
@@ -89,8 +89,13 @@ fn reasoning_text(item: &Value) -> String {
 fn call_of(item: &Value) -> Option<ir::ToolCall> {
     let str_of = |key: &str| item[key].as_str().unwrap_or_default().to_string();
     let (name, kind) = match item["type"].as_str()? {
+        // Codex replays calls of namespaced functions with their namespace:
+        // they go upstream under the flat name they were offered as.
         "function_call" => (
-            str_of("name"),
+            match item["namespace"].as_str() {
+                Some(namespace) => namespaced_name(namespace, &str_of("name")),
+                None => str_of("name"),
+            },
             CallKind::Function {
                 arguments: item["arguments"].as_str().unwrap_or("{}").into(),
             },
@@ -161,10 +166,17 @@ fn reasoning_item(text: &str, carrier: Option<&Carrier>) -> Value {
 fn tool_item(call: &ir::ToolCall, ctx: &ClientContext) -> Value {
     let id = new_id("fc");
     match client_call(&call.name, call.kind.clone(), ctx) {
-        CallKind::Function { arguments } => json!({
-            "type": "function_call", "id": id, "call_id": call.id,
-            "name": call.name, "arguments": arguments, "status": "completed",
-        }),
+        CallKind::Function { arguments } => {
+            let mut item = json!({
+                "type": "function_call", "id": id, "call_id": call.id,
+                "name": call.name, "arguments": arguments, "status": "completed",
+            });
+            if let Some((namespace, name)) = ctx.namespaced.get(&call.name) {
+                item["namespace"] = json!(namespace);
+                item["name"] = json!(name);
+            }
+            item
+        }
         CallKind::Custom { input } => json!({
             "type": "custom_tool_call", "id": id, "call_id": call.id,
             "name": call.name, "input": input, "status": "completed",
@@ -240,6 +252,35 @@ fn stop_of(resp: &Value, called: bool) -> Stop {
         };
     }
     if called { Stop::ToolUse } else { Stop::EndTurn }
+}
+
+/// The tools a request's tool stands for: one, none, or a `namespace`
+/// tool's functions under their flat names.
+fn tools_of(tool: &Value, ctx: &mut ClientContext) -> Vec<ir::Tool> {
+    if tool["type"] != "namespace" {
+        return tool_of(tool, ctx).into_iter().collect();
+    }
+    let Some(namespace) = tool["name"].as_str() else {
+        return Vec::new();
+    };
+    tool["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["type"] == "function")
+        .filter_map(|t| {
+            let inner = t["name"].as_str()?;
+            let name = namespaced_name(namespace, inner);
+            ctx.namespaced
+                .insert(name.clone(), (namespace.to_string(), inner.to_string()));
+            Some(ir::Tool {
+                name,
+                description: t["description"].as_str().unwrap_or_default().to_string(),
+                schema: t["parameters"].clone(),
+                kind: ToolKind::Function,
+            })
+        })
+        .collect()
 }
 
 fn tool_of(tool: &Value, ctx: &mut ClientContext) -> Option<ir::Tool> {
@@ -411,7 +452,7 @@ impl Codec for Responses {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|t| tool_of(t, &mut ctx))
+            .flat_map(|t| tools_of(t, &mut ctx))
             .collect();
         out.tool_choice = match &req["tool_choice"] {
             Value::String(s) => match s.as_str() {
