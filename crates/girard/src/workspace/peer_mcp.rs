@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    local_server::{DECISION_TIMEOUT, McpCall, McpChange},
+    local_server::{McpCall, McpChange, decision_timeout},
     mcp::{McpDraft, McpFile, McpKind, McpServerConfig, validate_file},
     mcp_card::{FieldChange, McpAction, McpRequestView},
 };
@@ -62,6 +62,7 @@ impl Workspace {
         &mut self,
         caller: &Entity<Session>,
         call: McpCall,
+        patient: bool,
         cx: &mut Context<Self>,
     ) -> PeerReply {
         let hub = self.mcp.read(cx);
@@ -77,7 +78,7 @@ impl Workspace {
             McpCall::RequestSignIn { id, reason } => sign_in_request(hub, &id, reason),
         };
         match request {
-            Ok((view, change)) => self.ask_user(caller, view, change, cx),
+            Ok((view, change)) => self.ask_user(caller, view, change, patient, cx),
             Err(err) => PeerReply::Now(Err(err)),
         }
     }
@@ -89,6 +90,7 @@ impl Workspace {
         caller: &Entity<Session>,
         view: McpRequestView,
         change: PlannedChange,
+        patient: bool,
         cx: &mut Context<Self>,
     ) -> PeerReply {
         let request_id = format!("mcp-{}", uuid::Uuid::new_v4().simple());
@@ -106,7 +108,7 @@ impl Workspace {
             s.push_mcp_request(request_id.clone(), view.to_value(), cx)
         });
         cx.spawn(async move |this, cx| {
-            let timer = cx.background_executor().timer(DECISION_TIMEOUT);
+            let timer = cx.background_executor().timer(decision_timeout(patient));
             let expired = matches!(
                 futures::future::select(abandoned, timer).await,
                 futures::future::Either::Right(_)

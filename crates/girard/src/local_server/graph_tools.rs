@@ -36,6 +36,12 @@ pub fn area(name: &str) -> Option<Area> {
     graph::api::spec(name).map(|s| s.area)
 }
 
+/// Whether `name` is one of these and writes, so it waits for the user's
+/// approval.
+pub fn writes(name: &str) -> bool {
+    graph::api::spec(name).is_some_and(|s| s.write)
+}
+
 /// Whether `name` is offered now: it isn't one of these, or its area is
 /// turned on and signed in to, and the app is approved for what it needs.
 pub fn ready(name: &str) -> bool {

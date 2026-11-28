@@ -295,6 +295,26 @@ impl Workspace {
         let ask_user = !crate::harnesses::get(r.setup.harness).asks_questions();
         let home_brief =
             r.automation_id.is_some() && r.automation_id == self.settings.home.automation_id;
+        // Every session but a reviewer gets Girard's tools; one without a
+        // project only those that don't need one. A reviewer only reads the
+        // ticket's worktree, so it gets none.
+        let offers_girard = r.review_of.is_none()
+            && self.peers.is_some()
+            && crate::girard_tools::any_enabled_for(
+                agent_tools,
+                has_project,
+                ask_user,
+                home_brief,
+                cx,
+            );
+        // A Claude Code that reads skills over MCP gets them from Girard's
+        // server instead of in its context; one in a container keeps the
+        // skills mounted there.
+        let mcp_skills = (offers_girard
+            && r.setup.harness == agent_core::HarnessKind::ClaudeCode
+            && ctx.container.is_none()
+            && crate::harnesses::claude_reads_mcp_skills())
+        .then(|| crate::skills::names_for(cx, allowed_skills.as_ref()));
         if let Some(peers) = &self.peers {
             peers.set_session_tools(
                 &r.id,
@@ -302,22 +322,11 @@ impl Workspace {
                 has_project,
                 ask_user,
                 home_brief,
+                mcp_skills.clone(),
             );
         }
-        // Every session but a reviewer gets Girard's tools; one without a
-        // project only those that don't need one. A reviewer only reads the
-        // ticket's worktree, so it gets none.
         let mut offers_ask_user = false;
-        if r.review_of.is_none()
-            && crate::girard_tools::any_enabled_for(
-                agent_tools,
-                has_project,
-                ask_user,
-                home_brief,
-                cx,
-            )
-            && let Some(peers) = &self.peers
-        {
+        if offers_girard && let Some(peers) = &self.peers {
             ctx.mcp_servers.push(peers.mcp_server(&r.id));
             // Agents' lists always let it through (`agent_allows`); settings
             // may still turn it off.
@@ -363,7 +372,11 @@ impl Workspace {
                 .filter(|name| allowed_skills.as_ref().is_none_or(|a| a.contains(name)))
                 .collect()
         });
-        let skills = crate::skills::context_for(cx, allowed_skills.as_ref(), readable.as_deref());
+        let skills = if mcp_skills.is_some() {
+            String::new()
+        } else {
+            crate::skills::context_for(cx, allowed_skills.as_ref(), readable.as_deref())
+        };
         if !skills.is_empty() {
             ctx.read_dirs = match &readable {
                 Some(names) => names.iter().map(|n| crate::skills::dir().join(n)).collect(),

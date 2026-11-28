@@ -30,6 +30,8 @@ mod computer_tools;
 pub mod graph_tools;
 mod mcp;
 mod mcp_tools;
+mod skill_server;
+mod tasks;
 mod tools;
 pub use computer_tools::ComputerCall;
 pub use graph_tools::GraphCall;
@@ -58,8 +60,19 @@ pub const TOOL_TIMEOUT_SECS: u64 = 60 * 60;
 /// How long a tool call waits for the user's answer, a little under
 /// [`TOOL_TIMEOUT_SECS`] so the harness gets the outcome.
 pub const DECISION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(55 * 60);
+/// How long a call waits for the user when it runs as an MCP task, which the
+/// harness polls without a tool timeout.
+pub const TASK_DECISION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-pub(crate) const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+/// How long a call waits for the user's answer: [`TASK_DECISION_TIMEOUT`]
+/// when it is `patient` (a task), else [`DECISION_TIMEOUT`].
+pub fn decision_timeout(patient: bool) -> std::time::Duration {
+    if patient {
+        TASK_DECISION_TIMEOUT
+    } else {
+        DECISION_TIMEOUT
+    }
+}
 
 /// The chrome-devtools-mcp release agents get.
 pub const CHROME_DEVTOOLS_MCP: &str = "chrome-devtools-mcp@1.10.1";
@@ -98,6 +111,9 @@ pub struct SessionScope {
     /// The session is the Home brief automation's, so it gets the Home
     /// Brief group.
     pub home_brief: bool,
+    /// The global skills the session reads over MCP (Skills over MCP),
+    /// instead of in its context; `None` when it reads them there.
+    pub mcp_skills: Option<Vec<String>>,
 }
 
 /// Each session's scope, by session id. Sessions without an entry belong to
@@ -133,6 +149,21 @@ pub fn without_native_questions(tool: &str) -> bool {
     TOOL_GROUPS
         .iter()
         .any(|g| g.id == QUESTIONS_GROUP && (g.id == tool || g.has(tool)))
+}
+
+/// Whether tool `name` waits for the user, so that harnesses that take MCP
+/// tasks get it as one.
+pub fn waits_for_user(name: &str) -> bool {
+    matches!(
+        name,
+        "ask_user"
+            | "create_mcp_server"
+            | "update_mcp_server"
+            | "delete_mcp_server"
+            | "request_mcp_secrets"
+            | "request_mcp_sign_in"
+            | "request_computer_access"
+    ) || graph_tools::writes(name)
 }
 
 /// Whether `tool` (a tool name, or a group id) is only for the Home brief
@@ -279,6 +310,9 @@ pub struct ToolRequest {
     /// The calling session's id.
     pub caller: String,
     pub call: ToolCall,
+    /// The call runs as an MCP task, so it may wait for the user for
+    /// [`TASK_DECISION_TIMEOUT`].
+    pub patient: bool,
     pub reply: oneshot::Sender<Result<Value, String>>,
 }
 
@@ -356,12 +390,13 @@ impl LocalServer {
         has_project: bool,
         ask_user: bool,
         home_brief: bool,
+        mcp_skills: Option<Vec<String>>,
     ) {
         let mut map = self
             .session_tools
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        if allowed.is_none() && has_project && !ask_user && !home_brief {
+        if allowed.is_none() && has_project && !ask_user && !home_brief && mcp_skills.is_none() {
             map.remove(session_id);
         } else {
             map.insert(
@@ -371,6 +406,7 @@ impl LocalServer {
                     no_project: !has_project,
                     ask_user,
                     home_brief,
+                    mcp_skills,
                 },
             );
         }
@@ -441,6 +477,7 @@ struct AppState {
     browser: Arc<OnceLock<BrowserSender>>,
     cdp_tokens: CdpTokens,
     session_tools: SessionTools,
+    tasks: tasks::TaskStore,
 }
 
 fn router(
@@ -466,6 +503,7 @@ fn router(
             browser,
             cdp_tokens,
             session_tools,
+            tasks: tasks::TaskStore::default(),
         }))
 }
 

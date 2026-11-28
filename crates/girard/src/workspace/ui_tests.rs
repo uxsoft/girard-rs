@@ -1374,7 +1374,7 @@ fn mcp_card_ui_preview() {
         let ask = |cx: &mut HeadlessAppContext| {
             let reply = cx
                 .update_window(handle.into(), |_, _, cx| {
-                    workspace.update(cx, |w, cx| w.mcp_call(&session, create(), cx))
+                    workspace.update(cx, |w, cx| w.mcp_call(&session, create(), false, cx))
                 })
                 .unwrap();
             let PeerReply::Later(answer) = reply else {
@@ -6374,8 +6374,20 @@ fn mcp_settings_ui_preview() {
 ]}"#,
     )
     .unwrap();
-    let tools = |names: &[&str]| McpCheck::Connected {
-        tools: names.iter().map(|n| n.to_string()).collect(),
+    let tools = |names: &[&str]| {
+        McpCheck::Connected(crate::mcp::ServerReport {
+            protocol: Some("2025-06-18".into()),
+            ..crate::mcp::ServerReport::with_tools(names)
+        })
+    };
+    let offered = |items: &[(&str, &str)]| -> Vec<crate::mcp::Offered> {
+        items
+            .iter()
+            .map(|(name, description)| crate::mcp::Offered {
+                name: name.to_string(),
+                description: description.to_string(),
+            })
+            .collect()
     };
     let checks = [
         (
@@ -6399,7 +6411,28 @@ fn mcp_settings_ui_preview() {
         ),
         (
             "context7",
-            tools(&["resolve-library-id", "get-library-docs"]),
+            McpCheck::Connected(crate::mcp::ServerReport {
+                protocol: Some("2026-07-28".into()),
+                modern: true,
+                skills: offered(&[
+                    (
+                        "find-docs",
+                        "Looks up current library docs before writing code against them.",
+                    ),
+                    (
+                        "upgrade-guide",
+                        "Walks a dependency upgrade through its breaking changes.",
+                    ),
+                    (
+                        "api-examples",
+                        "Finds worked examples for an API in its official docs.",
+                    ),
+                ]),
+                prompts: offered(&[("explain-library", "Explains a library from its docs")]),
+                tasks: true,
+                apps: true,
+                ..crate::mcp::ServerReport::with_tools(&["resolve-library-id", "get-library-docs"])
+            }),
         ),
     ];
     let output =
@@ -6464,6 +6497,23 @@ fn mcp_settings_ui_preview() {
         };
         shoot(&mut cx, "servers");
         cx.update_window(handle.into(), |_, window, cx| {
+            window.click("mcp-tab-Skills-context7", cx);
+            window.render_frame(cx);
+            window.scroll(
+                "mcp-tab-Skills-context7",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-600.))),
+                cx,
+            );
+        })
+        .unwrap();
+        shoot(&mut cx, "servers-skills");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.scroll(
+                "mcp-tab-Skills-context7",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(600.))),
+                cx,
+            );
+            window.render_frame(cx);
             // Postgres failed and GitHub isn't signed in: both need you.
             assert!(window.try_find("mcp-recheck-postgres").is_some());
             assert!(window.try_find("mcp-sign-in-github").is_some());
@@ -6479,6 +6529,71 @@ fn mcp_settings_ui_preview() {
         })
         .unwrap();
         shoot(&mut cx, "add-server");
+        let atlassian = crate::server_card::Found {
+            from_card: true,
+            title: Some("Atlassian Rovo MCP".into()),
+            description: Some(
+                "Jira, Confluence and Compass: search, read and update issues and pages.".into(),
+            ),
+            website: Some("https://support.atlassian.com/rovo/".into()),
+            protocol: Some("2026-07-28".into()),
+            transport: Some("Streamable HTTP".into()),
+            oauth: true,
+            headers: Vec::new(),
+            skills: true,
+            tasks: true,
+        };
+        let crm = crate::server_card::Found {
+            from_card: true,
+            title: Some("Example CRM".into()),
+            description: None,
+            website: None,
+            protocol: Some("2026-07-28".into()),
+            transport: Some("Streamable HTTP".into()),
+            oauth: false,
+            headers: vec![crate::server_card::Header {
+                name: "X-Api-Key".into(),
+                description: None,
+                prefix: String::new(),
+                required: true,
+            }],
+            skills: false,
+            tasks: false,
+        };
+        for (name, url, looking, found) in [
+            (
+                "add-url-looking",
+                "https://mcp.example-crm.com/mcp",
+                true,
+                None,
+            ),
+            (
+                "add-url-found",
+                "https://mcp.atlassian.com/v1/mcp",
+                false,
+                Some(atlassian),
+            ),
+            (
+                "add-url-header",
+                "https://mcp.example-crm.com/mcp",
+                false,
+                Some(crm),
+            ),
+            (
+                "add-url-none",
+                "https://tools.internal.acme.dev/mcp",
+                false,
+                None,
+            ),
+        ] {
+            cx.update_window(handle.into(), |_, window, cx| {
+                settings.update(cx, |s, cx| {
+                    s.preview_mcp_lookup(url, looking, found, window, cx)
+                });
+            })
+            .unwrap();
+            shoot(&mut cx, name);
+        }
     }
 }
 
@@ -7564,7 +7679,7 @@ fn agents_attach_files_to_tickets() {
     cx.run_until_parked();
     let call = |cx: &mut HeadlessAppContext, call: ToolCall| {
         cx.update_window(handle.into(), |_, _, cx| {
-            workspace.update(cx, |w, cx| w.peer_call(&caller, call, cx))
+            workspace.update(cx, |w, cx| w.peer_call(&caller, call, false, cx))
         })
         .unwrap()
     };

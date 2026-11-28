@@ -132,8 +132,20 @@ pub struct Proxy {
     /// Each server's key by scoped id; kept for the life of the process,
     /// so a server's proxied URL stays the same across sign-ins.
     keys: RwLock<HashMap<String, String>>,
-    /// Bumped whenever a server is signed in or out.
+    /// What each server, by scoped id, asked a wider sign-in for, until
+    /// it is signed in again.
+    wider: RwLock<HashMap<String, WiderSignIn>>,
+    /// Bumped whenever a server is signed in or out, or asks for more.
     changed: watch::Sender<u64>,
+}
+
+/// A server turned a call down for want of scope (`insufficient_scope`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WiderSignIn {
+    /// The scope it asked for, space-separated; may be empty.
+    pub scope: String,
+    /// The tool, prompt or resource the call named, if it said.
+    pub tool: Option<String>,
 }
 
 impl Default for Proxy {
@@ -148,6 +160,7 @@ impl Proxy {
             endpoint: OnceLock::new(),
             targets: RwLock::default(),
             keys: RwLock::default(),
+            wider: RwLock::default(),
             changed: watch::Sender::new(0),
         }
     }
@@ -210,7 +223,35 @@ impl Proxy {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, target);
+        self.wider
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(scoped);
         self.changed.send_modify(|n| *n += 1);
+    }
+
+    /// What server `scoped` asked a wider sign-in for, if it did since it
+    /// was last signed in to.
+    pub fn wider_sign_in(&self, scoped: &str) -> Option<WiderSignIn> {
+        self.wider
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(scoped)
+            .cloned()
+    }
+
+    fn asks_for_more(&self, target: &Target, wider: WiderSignIn) {
+        let mut all = self.wider.write().unwrap_or_else(|e| e.into_inner());
+        if all.get(&target.scoped) != Some(&wider) {
+            tracing::info!(
+                "MCP server {} asks for a wider sign-in: {}",
+                target.scoped,
+                wider.scope
+            );
+            all.insert(target.scoped.clone(), wider);
+            drop(all);
+            self.changed.send_modify(|n| *n += 1);
+        }
     }
 
     /// Signs server `scoped` out, here only; the caller clears the keychain.
@@ -362,6 +403,16 @@ async fn forward(
                 );
             }
         };
+        if response.status().as_u16() == 403
+            && let Some(scope) = super::bearer_challenge(response.headers())
+                .and_then(|c| super::insufficient_scope(&c))
+        {
+            let tool = headers
+                .get("mcp-name")
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::mcp_protocol::header_value_decode);
+            proxy.asks_for_more(&target, WiderSignIn { scope, tool });
+        }
         if response.status().as_u16() == 401 {
             if attempt == 0 {
                 rejected = Some(token);

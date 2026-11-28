@@ -137,13 +137,46 @@ type Values = BTreeMap<String, String>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum McpCheck {
     Checking,
-    /// It answered; the names of the tools it lists.
-    Connected {
-        tools: Vec<String>,
-    },
+    /// It answered; what it speaks and offers.
+    Connected(ServerReport),
     /// The server turned the request away (HTTP 401 or 403).
     NeedsAuth,
     Failed(String),
+}
+
+/// What a server that answered speaks and offers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerReport {
+    /// The protocol revision it speaks, such as `2026-07-28`.
+    pub protocol: Option<String>,
+    /// It speaks the stateless revision ([`crate::mcp_protocol::MODERN`]).
+    pub modern: bool,
+    /// The names of its tools.
+    pub tools: Vec<String>,
+    pub prompts: Vec<Offered>,
+    pub skills: Vec<Offered>,
+    /// It runs long tool calls as tasks (`io.modelcontextprotocol/tasks`).
+    pub tasks: bool,
+    /// Its tools come with screens of their own (`io.modelcontextprotocol/ui`).
+    pub apps: bool,
+}
+
+impl ServerReport {
+    /// A legacy server offering only `tools`.
+    #[cfg(test)]
+    pub fn with_tools(tools: &[&str]) -> Self {
+        Self {
+            tools: tools.iter().map(|t| t.to_string()).collect(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A prompt or skill a server offers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offered {
+    pub name: String,
+    pub description: String,
 }
 
 /// The latest check of each server. Kept apart from [`McpHub`], whose
@@ -307,6 +340,14 @@ impl McpHub {
             .is_some_and(|s| self.oauth.signed_in(id, &s.url))
     }
 
+    /// What OAuth server `id` asked a wider sign-in for, since it was last
+    /// signed in to.
+    pub fn wider_sign_in(&self, id: &str) -> Option<mcp_oauth::WiderSignIn> {
+        self.signed_in(id)
+            .then(|| self.oauth.wider_sign_in(id))
+            .flatten()
+    }
+
     /// Hands the sign-ins read from the keychain to the proxy.
     fn sign_in_loaded(&self, grants: Vec<(String, mcp_oauth::Grant)>) {
         for (id, grant) in grants {
@@ -335,12 +376,18 @@ impl McpHub {
             .clone()
             .unwrap_or_else(|| mcp_oauth::default_client_name(&server.url));
         let preset = server.oauth_client.clone();
+        let more = self.wider_sign_in(&id).map(|w| w.scope).unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let (url, name) = (server.url.clone(), server.name.clone());
             let grant = runtime::on_tokio_cancellable(async move {
-                mcp_oauth::sign_in(&url, &name, &client_name, preset.as_ref(), |page| {
-                    crate::launch::open_url(page)
-                })
+                mcp_oauth::sign_in_wider(
+                    &url,
+                    &name,
+                    &client_name,
+                    preset.as_ref(),
+                    &more,
+                    |page| crate::launch::open_url(page),
+                )
                 .await
             })
             .await?;
@@ -960,9 +1007,7 @@ mod tests {
         cx.update(|cx| {
             assert!(hub.has_unchecked(cx));
             let resolved = hub.resolve(&hub.servers[0]).unwrap();
-            let connected = McpCheck::Connected {
-                tools: vec!["search".into()],
-            };
+            let connected = McpCheck::Connected(super::ServerReport::with_tools(&["search"]));
             hub.checks.update(cx, |c, _| {
                 c.results
                     .insert("docs".into(), (resolved, connected.clone()))
@@ -1003,6 +1048,7 @@ mod tests {
         );
 
         let grant = crate::mcp_oauth::Grant {
+            issuer: None,
             client_id: "c".into(),
             client_secret: None,
             token_endpoint: "https://auth.example.com/token".into(),

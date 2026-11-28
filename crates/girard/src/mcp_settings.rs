@@ -18,7 +18,8 @@ use gpui_kit::*;
 use std::collections::HashMap;
 
 use crate::mcp::{
-    McpCheck, McpDraft, McpHub, McpKind, McpServerConfig, SIGN_IN_NEEDED, offers_sign_in,
+    McpCheck, McpDraft, McpHub, McpKind, McpServerConfig, Offered, SIGN_IN_NEEDED, ServerReport,
+    offers_sign_in,
 };
 
 /// A warning when secrets only last until reboot: Linux without a Secret
@@ -101,8 +102,44 @@ struct McpForm {
     row_ids: Vec<usize>,
     error: Option<String>,
     saving: bool,
+    /// What looking up a new remote server's URL found.
+    lookup: Lookup,
+    /// Its server card chose OAuth.
+    oauth_from_card: bool,
+    /// The headers its server card asks for, which must get a value.
+    card_headers: Vec<String>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Looking up the URL of a server being added ([`crate::server_card`]).
+enum Lookup {
+    Idle,
+    Looking {
+        url: String,
+        _task: Task<()>,
+    },
+    Found {
+        url: String,
+        found: crate::server_card::Found,
+    },
+    NotFound {
+        url: String,
+    },
+}
+
+impl Lookup {
+    fn url(&self) -> Option<&str> {
+        match self {
+            Lookup::Idle => None,
+            Lookup::Looking { url, .. } | Lookup::Found { url, .. } | Lookup::NotFound { url } => {
+                Some(url)
+            }
+        }
+    }
+}
+
+/// How long the URL must rest before it is looked up.
+const LOOKUP_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub struct McpSettings {
     hub: Entity<McpHub>,
@@ -113,7 +150,18 @@ pub struct McpSettings {
     signing_in: HashMap<String, Task<()>>,
     /// Why the last sign-in to a server failed, by server id.
     sign_in_errors: HashMap<String, String>,
+    /// What each running server's card shows of what it offers, by id.
+    tabs: HashMap<String, CapTab>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a running server's card lists of what it offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CapTab {
+    #[default]
+    Tools,
+    Skills,
+    Prompts,
 }
 
 impl McpSettings {
@@ -129,6 +177,31 @@ impl McpSettings {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn preview_lookup(
+        &mut self,
+        url: &str,
+        looking: bool,
+        found: Option<crate::server_card::Found>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_form(None, window, cx);
+        if let Some(form) = &mut self.form {
+            form.kind = McpKind::Http;
+            form.url
+                .update(cx, |i, cx| i.set_value(url.to_string(), window, cx));
+            form.lookup = Lookup::Looking {
+                url: url.to_string(),
+                _task: Task::ready(()),
+            };
+        }
+        if !looking {
+            self.apply_lookup(url.to_string(), found, window, cx);
+        }
+        cx.notify();
+    }
+
     pub fn new(hub: Entity<McpHub>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
         let checks = hub.read(cx).checks().clone();
@@ -139,6 +212,7 @@ impl McpSettings {
             read_only: false,
             signing_in: HashMap::new(),
             sign_in_errors: HashMap::new(),
+            tabs: HashMap::new(),
             _subscriptions: vec![observe, observe_checks],
         }
     }
@@ -265,7 +339,13 @@ impl McpSettings {
         ]
         .into_iter()
         .map(|state| Self::watch(state, window, cx))
-        .collect();
+        .collect::<Vec<_>>();
+        let mut subscriptions = subscriptions;
+        subscriptions.push(cx.subscribe_in(&url, window, |this, _, event, window, cx| {
+            if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                this.url_changed(window, cx);
+            }
+        }));
         name.update(cx, |i, cx| i.focus(window, cx));
         let rows = values.len();
         self.form = Some(McpForm {
@@ -283,8 +363,106 @@ impl McpSettings {
             row_ids: (0..rows).collect(),
             error: None,
             saving: false,
+            lookup: Lookup::Idle,
+            oauth_from_card: false,
+            card_headers: Vec::new(),
             _subscriptions: subscriptions,
         });
+        cx.notify();
+    }
+
+    /// Looks up a new remote server's URL once it rests, to fill in the
+    /// rest of the form.
+    fn url_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        if form.id.is_some() || form.kind != McpKind::Http {
+            return;
+        }
+        let url = form.url.read(cx).value().trim().to_string();
+        if form.lookup.url() == Some(url.as_str()) {
+            return;
+        }
+        if !lookup_worthy(&url) {
+            form.lookup = Lookup::Idle;
+            cx.notify();
+            return;
+        }
+        let looked_up = url.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LOOKUP_DELAY).await;
+            let found = crate::runtime::on_tokio_cancellable({
+                let url = looked_up.clone();
+                async move { Ok(crate::server_card::lookup(&url).await) }
+            })
+            .await
+            .ok()
+            .flatten();
+            this.update_in(cx, |this, window, cx| {
+                this.apply_lookup(looked_up, found, window, cx)
+            })
+            .ok();
+        });
+        form.lookup = Lookup::Looking { url, _task: task };
+        cx.notify();
+    }
+
+    /// Fills in what the lookup of `url` found, keeping what the user typed.
+    fn apply_lookup(
+        &mut self,
+        url: String,
+        found: Option<crate::server_card::Found>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        if form.lookup.url() != Some(url.as_str()) {
+            return;
+        }
+        let Some(found) = found else {
+            form.lookup = Lookup::NotFound { url };
+            cx.notify();
+            return;
+        };
+        if let Some(title) = &found.title
+            && form.name.read(cx).value().trim().is_empty()
+        {
+            form.name
+                .update(cx, |i, cx| i.set_value(title.clone(), window, cx));
+        }
+        if found.oauth && !form.oauth {
+            form.oauth = true;
+            form.oauth_from_card = true;
+        }
+        let mut new_rows = Vec::new();
+        for header in &found.headers {
+            if header.required {
+                form.card_headers.push(header.name.clone());
+            }
+            let listed = form
+                .values
+                .iter()
+                .any(|row| row.name.read(cx).value().trim() == header.name);
+            if !listed {
+                new_rows.push(header.clone());
+            }
+        }
+        form.lookup = Lookup::Found { url, found };
+        for header in new_rows {
+            let row = Self::value_row(header.name.clone(), false, window, cx);
+            if !header.prefix.is_empty() {
+                row.value
+                    .update(cx, |i, cx| i.set_value(header.prefix.clone(), window, cx));
+            }
+            if let Some(form) = &mut self.form {
+                form.values.push(row);
+                form.row_ids.push(form.next_row);
+                form.next_row += 1;
+            }
+        }
         cx.notify();
     }
 
@@ -354,6 +532,17 @@ impl McpSettings {
             let keep = value.is_empty() && row.stored.as_deref() == Some(row_name.as_str());
             values.push((row_name, (!keep).then_some(value)));
         }
+        for header in &form.card_headers {
+            let filled = form.values.iter().any(|row| {
+                let value = row.value.read(cx).value().to_string();
+                text(&row.name) == *header && !value.trim().is_empty() && !value.ends_with(' ')
+            });
+            if form.kind == McpKind::Http && !filled {
+                return Err(format!(
+                    "Enter the value of {header}; its server card asks for it."
+                ));
+            }
+        }
         let oauth = form.kind == McpKind::Http && form.oauth;
         let client_name = text(&form.client_name);
         let client_id = text(&form.client_id);
@@ -407,12 +596,26 @@ impl McpSettings {
         };
         form.saving = true;
         let id = form.id.clone();
+        // A new OAuth server signs in right away.
+        let sign_in_url = (id.is_none() && draft.oauth).then(|| draft.url.clone());
         let task = self.hub.update(cx, |hub, cx| hub.save(id, draft, cx));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => this.form = None,
+                    Ok(()) => {
+                        this.form = None;
+                        let added = sign_in_url.and_then(|url| {
+                            let hub = this.hub.read(cx);
+                            hub.servers()
+                                .iter()
+                                .find(|s| s.url == url)
+                                .map(|s| s.id.clone())
+                        });
+                        if let Some(id) = added {
+                            this.sign_in(id, cx);
+                        }
+                    }
                     Err(err) => {
                         if let Some(form) = &mut this.form {
                             form.saving = false;
@@ -530,10 +733,21 @@ impl McpSettings {
             }
             None => {}
         }
+        if let Some(wider) = hub.wider_sign_in(&s.id) {
+            return Health::Attention {
+                note: match wider.tool {
+                    Some(tool) => format!(
+                        "It asks for a wider sign-in to use {tool}. Sign in again to allow it."
+                    ),
+                    None => "It asks for a wider sign-in. Sign in again to allow it.".into(),
+                },
+                action: Some(Action::SignIn),
+            };
+        }
         match hub.check(s, cx) {
             // Not checked yet: a check starts on the next frame.
             None | Some(McpCheck::Checking) => Health::Busy("Checking…".into()),
-            Some(McpCheck::Connected { tools }) => Health::Running(tools),
+            Some(McpCheck::Connected(report)) => Health::Running(report),
             Some(McpCheck::NeedsAuth) if offers_sign_in(s) => Health::Attention {
                 note: "It asks you to sign in. Sign in in your browser; Girard keeps the \
                        token and the agents never see it."
@@ -693,7 +907,16 @@ impl McpSettings {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().font_semibold().child(s.name.clone()))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .child(div().text_sm().font_semibold().child(s.name.clone()))
+                            .children(match health {
+                                Health::Running(report) => protocol_badge(&s.id, report, theme),
+                                _ => None,
+                            }),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -704,11 +927,11 @@ impl McpSettings {
                     ),
             )
             .children(match health {
-                Health::Running(tools) => Some(
+                Health::Running(_) => Some(
                     div()
                         .text_xs()
                         .text_color(theme.success)
-                        .child(crate::text::count(tools.len(), "tool", "tools"))
+                        .child("Connected")
                         .into_any_element(),
                 ),
                 Health::Busy(text) if !self.signing_in.contains_key(&s.id) => Some(
@@ -787,9 +1010,7 @@ impl McpSettings {
                 )
             })
             .children(match health {
-                Health::Running(tools) if !tools.is_empty() => {
-                    Some(tool_chips(&s.id, tools, theme))
-                }
+                Health::Running(report) => self.capabilities(&s.id, report, theme, cx),
                 _ => None,
             })
             .children(notice.map(|(text, color)| {
@@ -813,6 +1034,94 @@ impl McpSettings {
                     .child(div().flex_1().min_w_0().whitespace_normal().child(text))
             }))
             .into_any_element()
+    }
+
+    /// What a running server offers: a Tools · Skills · Prompts switch with
+    /// the Tasks and Apps markers beside it, and the chosen list under it.
+    /// `None` when it offers nothing to list.
+    fn capabilities(
+        &self,
+        id: &str,
+        report: &ServerReport,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tabs: Vec<(CapTab, &str, usize)> = [
+            (CapTab::Tools, "Tools", report.tools.len()),
+            (CapTab::Skills, "Skills", report.skills.len()),
+            (CapTab::Prompts, "Prompts", report.prompts.len()),
+        ]
+        .into_iter()
+        .filter(|(_, _, n)| *n > 0)
+        .collect();
+        let first = tabs.first()?.0;
+        let chosen = self
+            .tabs
+            .get(id)
+            .copied()
+            .filter(|t| tabs.iter().any(|(tab, _, _)| tab == t))
+            .unwrap_or(first);
+        let switch = crate::design::segmented(cx).children(tabs.iter().map(|&(tab, label, n)| {
+            let target = id.to_string();
+            crate::design::segment(
+                SharedString::from(format!("mcp-tab-{label}-{id}")),
+                tab == chosen,
+                cx,
+            )
+            .label(format!("{label} {n}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tabs.insert(target.clone(), tab);
+                cx.notify();
+            }))
+        }));
+        let row = h_flex()
+            .pl(px(30.))
+            .gap_2p5()
+            .child(switch)
+            .child(div().flex_1())
+            .when(report.tasks, |d| {
+                d.child(extension_marker(
+                    format!("mcp-tasks-{id}").into(),
+                    Lucide::Clock,
+                    "Tasks",
+                    "Long tool calls run as tasks",
+                    theme,
+                ))
+            })
+            .when(report.apps, |d| {
+                d.child(extension_marker(
+                    format!("mcp-apps-{id}").into(),
+                    Lucide::AppWindow,
+                    "Apps",
+                    "Its tools come with screens of their own, which Claude's apps can show",
+                    theme,
+                ))
+            });
+        let panel = match chosen {
+            CapTab::Tools => tool_chips(id, &report.tools, theme),
+            CapTab::Prompts => offered_list(id, &report.prompts, theme),
+            CapTab::Skills => v_flex()
+                .gap_2()
+                .child(offered_list(id, &report.skills, theme))
+                .child(
+                    div()
+                        .pl(px(30.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            "Claude Code loads a skill when it fits the task. Codex and Copilot \
+                             don't read MCP skills yet.",
+                        ),
+                )
+                .into_any_element(),
+        };
+        Some(
+            v_flex()
+                .gap_2p5()
+                .child(row)
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
     fn render_form(&self, form: &McpForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -959,42 +1268,96 @@ impl McpSettings {
                 "Add MCP server"
             }))
             .child(transport)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .child(
-                        div()
-                            .w(crate::design::layout_px(200.))
-                            .child(field("Name", None, Input::new(&form.name).small().into_any_element())),
-                    )
-                    .child(div().flex_1().child(match form.kind {
-                        McpKind::Stdio => field(
+            .when(form.kind == McpKind::Stdio, |d| {
+                d.child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(
+                            div()
+                                .w(crate::design::layout_px(200.))
+                                .child(field("Name", None, Input::new(&form.name).small().into_any_element())),
+                        )
+                        .child(div().flex_1().child(field(
                             "Command",
                             Some("With its arguments, as you'd type it in a terminal."),
                             Input::new(&form.command).small().into_any_element(),
-                        ),
-                        McpKind::Http => {
-                            field("URL", None, Input::new(&form.url).small().into_any_element())
-                        }
-                    })),
-            )
+                        ))),
+                )
+            })
             .when(form.kind == McpKind::Http, |d| {
-                d.child(field(
-                    "Sign-in",
-                    None,
-                    h_flex()
-                        .child(
-                            h_flex()
-                                .p_0p5()
-                                .gap_0p5()
-                                .rounded(theme.radius)
-                                .bg(theme.muted)
-                                .child(oauth_choice(false, "Headers only"))
-                                .child(oauth_choice(true, "OAuth in browser")),
+                let adding = form.id.is_none();
+                let looking = matches!(form.lookup, Lookup::Looking { .. });
+                let url_input = Input::new(&form.url).small().when(looking, |i| {
+                    i.suffix(
+                        h_flex()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(Spinner::new().xsmall())
+                            .child("Looking for a server card…"),
+                    )
+                });
+                let url_hint = match &form.lookup {
+                    Lookup::NotFound { .. } => None,
+                    _ if adding => Some(
+                        "Paste the server's address. Girard reads its server card, if it has \
+                         one, and fills in the rest.",
+                    ),
+                    _ => None,
+                };
+                let sign_in = h_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .p_0p5()
+                            .gap_0p5()
+                            .rounded(theme.radius)
+                            .bg(theme.muted)
+                            .child(oauth_choice(false, "Headers only"))
+                            .child(oauth_choice(true, "OAuth in browser")),
+                    )
+                    .when(form.oauth && form.oauth_from_card, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("From its server card"),
                         )
-                        .into_any_element(),
-                ))
+                    });
+                d.child(field("URL", url_hint, url_input.into_any_element()))
+                    .children(match &form.lookup {
+                        Lookup::Found { found, .. } => Some(found_tile(found, theme)),
+                        Lookup::NotFound { .. } => Some(
+                            h_flex()
+                                .gap_1p5()
+                                .mt(px(-6.))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(IconName::Info).size(px(12.)))
+                                .child(
+                                    "No server card at this address, so fill in the rest. \
+                                     Test checks it once it's added.",
+                                )
+                                .into_any_element(),
+                        ),
+                        _ => None,
+                    })
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .child(
+                                div()
+                                    .w(crate::design::layout_px(200.))
+                                    .child(field("Name", None, Input::new(&form.name).small().into_any_element())),
+                            )
+                            .child(div().flex_1().child(field(
+                                "Sign-in",
+                                None,
+                                sign_in.into_any_element(),
+                            ))),
+                    )
                 .when(form.oauth, |d| {
                     d.child(field(
                         "Client name",
@@ -1013,7 +1376,16 @@ impl McpSettings {
                     ))
                 })
             })
-            .child(field(values_label, Some(values_hint), values.into_any_element()))
+            .child(field(
+                values_label,
+                Some(if form.kind == McpKind::Http && !form.card_headers.is_empty() {
+                    "Its server card asks for these headers. Values are kept in the system \
+                     keyring and sent with every request."
+                } else {
+                    values_hint
+                }),
+                values.into_any_element(),
+            ))
             .when_some(form.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(theme.danger).child(err))
             })
@@ -1035,6 +1407,8 @@ impl McpSettings {
                         crate::design::button("mcp-save")
                             .label(if form.id.is_some() {
                                 "Save"
+                            } else if form.kind == McpKind::Http && form.oauth {
+                                "Add and sign in"
                             } else {
                                 "Add server"
                             })
@@ -1047,6 +1421,209 @@ impl McpSettings {
             )
             .into_any_element()
     }
+}
+
+/// Whether `url` is worth looking up: an HTTPS address, or one on this
+/// computer.
+fn lookup_worthy(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some_and(|h| h.contains('.')),
+        "http" => matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    }
+}
+
+/// What the lookup of a new server's URL found: its first letter as the
+/// icon, its name, what it does and the facts.
+fn found_tile(found: &crate::server_card::Found, theme: &Theme) -> AnyElement {
+    let name = found.title.clone().unwrap_or_else(|| "The server".into());
+    let letter = name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().collect());
+    let website = found.website.clone();
+    h_flex()
+        .gap_3()
+        .items_center()
+        .p_2p5()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .child(
+            div()
+                .size(px(36.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .text_base()
+                .font_semibold()
+                .child(letter),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(div().text_sm().font_semibold().child(name))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(theme.success)
+                                .child(Icon::new(IconName::Check).size(px(12.)))
+                                .child(if found.from_card {
+                                    "Server card found"
+                                } else {
+                                    "Server found"
+                                }),
+                        ),
+                )
+                .children(found.description.clone().map(|d| {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .whitespace_normal()
+                        .child(d)
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(found.facts()),
+                ),
+        )
+        .children(website.map(|url| {
+            crate::design::compact_button("mcp-card-docs")
+                .label("Documentation")
+                .xsmall()
+                .ghost()
+                .on_click(move |_, _, _| crate::launch::open_url(&url))
+        }))
+        .into_any_element()
+}
+
+/// The `MCP <revision>` badge beside a running server's name.
+fn protocol_badge(id: &str, report: &ServerReport, theme: &Theme) -> Option<AnyElement> {
+    let version = report.protocol.clone()?;
+    let tip: SharedString = if report.modern {
+        format!("Speaks MCP {version}").into()
+    } else {
+        "An older MCP revision. It works; agents use the 2025 handshake with it.".into()
+    };
+    Some(
+        div()
+            .id(SharedString::from(format!("mcp-protocol-{id}")))
+            .flex_shrink_0()
+            .px(px(5.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(theme.border)
+            .text_xs()
+            .font_family(theme.mono_font_family.clone())
+            .text_color(theme.muted_foreground)
+            .child(format!("MCP {version}"))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .into_any_element(),
+    )
+}
+
+/// A marker for an extension a server speaks, such as Tasks.
+fn extension_marker(
+    id: SharedString,
+    icon: Lucide,
+    label: &'static str,
+    tip: &'static str,
+    theme: &Theme,
+) -> AnyElement {
+    h_flex()
+        .id(id)
+        .gap_1()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(Icon::new(icon).size(px(12.)))
+        .child(label)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+        })
+        .into_any_element()
+}
+
+/// Skills or prompts as a bordered list: the name, then what it does; six,
+/// then how many more, with their names in a tooltip.
+fn offered_list(id: &str, items: &[Offered], theme: &Theme) -> AnyElement {
+    const SHOWN: usize = 6;
+    let rest = items.len().saturating_sub(SHOWN);
+    let more: SharedString = items
+        .iter()
+        .skip(SHOWN)
+        .map(|i| i.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+        .into();
+    let shown = items.len().min(SHOWN);
+    v_flex()
+        .ml(px(30.))
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .children(items.iter().take(SHOWN).enumerate().map(|(ix, item)| {
+            h_flex()
+                .gap_2p5()
+                .items_start()
+                .px_2p5()
+                .py_2()
+                .when(ix + 1 < shown || rest > 0, |d| {
+                    d.border_b_1().border_color(theme.border)
+                })
+                .child(
+                    div()
+                        .w(crate::design::layout_px(160.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .truncate()
+                        .child(item.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .whitespace_normal()
+                        .child(item.description.clone()),
+                )
+        }))
+        .when(rest > 0, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("mcp-offered-more-{id}")))
+                    .px_2p5()
+                    .py_1p5()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("+{rest} more"))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(more.clone()).build(window, cx)
+                    }),
+            )
+        })
+        .into_any_element()
 }
 
 /// The names of a server's tools, the first few as chips.
@@ -1086,7 +1663,7 @@ fn tool_chips(id: &str, tools: &[String], theme: &Theme) -> AnyElement {
 
 /// Where a server stands, for grouping it.
 enum Health {
-    Running(Vec<String>),
+    Running(ServerReport),
     Busy(String),
     Attention {
         note: String,
