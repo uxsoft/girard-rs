@@ -299,6 +299,19 @@
             "sealed"
           ],
           "type": "object"
+        },
+        {
+          "description": "A message from a newer client; the relay ignores it.",
+          "properties": {
+            "type": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -357,6 +370,19 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "description": "A message type from a newer version; ignore it.",
+          "properties": {
+            "type": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -407,6 +433,11 @@
         {
           "const": "unavailable",
           "description": "Girard can't do it right now (the session can't start, …).",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "The host doesn't know the method: it runs an older version.",
           "type": "string"
         }
       ]
@@ -628,6 +659,19 @@
           "properties": {
             "type": {
               "const": "event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A message type from a newer version; ignore it.",
+          "properties": {
+            "type": {
+              "const": "unknown",
               "type": "string"
             }
           },
@@ -869,6 +913,11 @@
           "const": "push_unavailable",
           "description": "Push isn't configured on this relay.",
           "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "A code from a newer relay.",
+          "type": "string"
         }
       ]
     },
@@ -998,6 +1047,19 @@
             "type",
             "code",
             "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A message from a newer relay; ignore it.",
+          "properties": {
+            "type": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }
@@ -1449,6 +1511,19 @@
             "tickets"
           ],
           "type": "object"
+        },
+        {
+          "description": "A reply from a newer version; the request succeeded.",
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1815,7 +1890,12 @@
         },
         {
           "const": "view",
-          "description": "Listing and subscribing only.",
+          "description": "Listing and subscribing, and managing its own push token\n(`device.set_push`), which changes nothing on the host but how it\nreaches this device.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "A role from a newer version: treat it as [`Role::View`].",
           "type": "string"
         }
       ]
@@ -1953,16 +2033,25 @@
     },
     "Stage": {
       "description": "A Kanban column; ids match Girard's.",
-      "enum": [
-        "backlog",
-        "todo",
-        "planning",
-        "in_progress",
-        "code_review",
-        "merge",
-        "done"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "backlog",
+            "todo",
+            "planning",
+            "in_progress",
+            "code_review",
+            "merge",
+            "done"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "A column from a newer version.",
+          "type": "string"
+        }
+      ]
     },
     "TicketSummary": {
       "properties": {

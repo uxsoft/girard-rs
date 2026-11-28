@@ -38,6 +38,8 @@ pub enum Error {
     Noise(#[from] snow::Error),
     #[error("malformed {0}")]
     Malformed(&'static str),
+    #[error("the pairing offer has expired")]
+    Expired,
     #[error("message too large")]
     TooLarge,
     #[error("decryption failed")]

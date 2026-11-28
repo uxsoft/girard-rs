@@ -6,13 +6,12 @@
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
-# Only the relay and its protocol crate: the workspace manifest is cut
-# down to those two members, so the app's dependencies (GPUI, CEF, git
-# crates) are never fetched. Versions still come from Cargo.lock.
+# Only the relay and its protocol crate: the workspace's `crates/*` then
+# matches just these two, so the app's dependencies (GPUI, CEF, git crates)
+# are never fetched. Versions still come from Cargo.lock.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/remote_protocol crates/remote_protocol
 COPY crates/relay crates/relay
-RUN sed -i 's#^members = .*#members = ["crates/relay", "crates/remote_protocol"]#' Cargo.toml
 RUN cargo build --release -p relay --bin girard-relay
 
 FROM gcr.io/distroless/static-debian12:nonroot

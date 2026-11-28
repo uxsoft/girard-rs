@@ -9,9 +9,11 @@
 //! events for whatever the controller has subscribed to.
 //!
 //! These types are a stable view of Girard, not its internal records, so
-//! the app can change without breaking phones. Readers must ignore unknown
-//! fields, and enums with an `unknown` case must accept new values: minor
-//! versions add both.
+//! the app can change without breaking phones. Minor versions only add:
+//! fields, which readers ignore; message types, replies, events and enum
+//! values, which decode as `Unknown`; and methods. A host that can't decode
+//! a request, such as a newer method, still answers it by id
+//! ([`ControllerMessage::decode`]), with [`ErrorCode::Unsupported`].
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -40,8 +42,13 @@ pub struct PeerInfo {
 pub enum Role {
     /// Every v1 method.
     Full,
-    /// Listing and subscribing only.
+    /// Listing and subscribing, and managing its own push token
+    /// (`device.set_push`), which changes nothing on the host but how it
+    /// reaches this device.
     View,
+    /// A role from a newer version: treat it as [`Role::View`].
+    #[serde(other)]
+    Unknown,
 }
 
 /// From a controller to the host.
@@ -56,6 +63,50 @@ pub enum ControllerMessage {
     },
     Pair(PairRequest),
     Request(Request),
+    /// A message type from a newer version; ignore it.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ControllerMessage {
+    /// Decodes a controller message. When it is a request the host can't
+    /// decode, the error still carries its id, so the host can answer it
+    /// rather than leave the controller waiting.
+    pub fn decode(json: &[u8]) -> Result<Self, Undecodable> {
+        serde_json::from_slice(json).map_err(|error| {
+            let request = serde_json::from_slice::<Value>(json)
+                .ok()
+                .filter(|v| v["type"] == "request");
+            let method = request.as_ref().and_then(|v| v["method"].as_str());
+            Undecodable {
+                request_id: request.as_ref().and_then(|v| v["id"].as_u64()),
+                code: match method {
+                    Some(m) if !Call::METHODS.contains(&m) => ErrorCode::Unsupported,
+                    _ => ErrorCode::Invalid,
+                },
+                message: error.to_string(),
+            }
+        })
+    }
+}
+
+/// A controller message [`ControllerMessage::decode`] couldn't read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Undecodable {
+    /// Its id, when it is a request with one.
+    pub request_id: Option<u64>,
+    /// [`ErrorCode::Unsupported`] for a method this version doesn't know,
+    /// [`ErrorCode::Invalid`] otherwise.
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl Undecodable {
+    /// The response to send, when the message was a request.
+    pub fn response(&self) -> Option<Response> {
+        self.request_id
+            .map(|id| Response::error(id, self.code, self.message.clone()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -93,6 +144,9 @@ pub enum HostMessage {
     },
     Response(Response),
     Event(Event),
+    /// A message type from a newer version; ignore it.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -163,7 +217,24 @@ pub enum Call {
 }
 
 impl Call {
-    /// Whether a [`Role::View`] device may make this call.
+    /// Every method this version knows, as sent in `method`.
+    pub const METHODS: &[&str] = &[
+        "ping",
+        "projects.list",
+        "sessions.list",
+        "attention.list",
+        "session.subscribe",
+        "session.unsubscribe",
+        "session.send",
+        "session.stop",
+        "card.respond",
+        "tickets.list",
+        "ticket.move",
+        "device.set_push",
+    ];
+
+    /// Whether a [`Role::View`] device may make this call: reads, and
+    /// `device.set_push`, which only concerns the device itself.
     pub fn is_read_only(&self) -> bool {
         matches!(
             self,
@@ -215,11 +286,22 @@ impl Response {
 pub enum Reply {
     Done,
     Pong,
-    Projects { projects: Vec<ProjectSummary> },
-    Sessions { sessions: Vec<SessionSummary> },
-    Attention { items: Vec<Attention> },
+    Projects {
+        projects: Vec<ProjectSummary>,
+    },
+    Sessions {
+        sessions: Vec<SessionSummary>,
+    },
+    Attention {
+        items: Vec<Attention>,
+    },
     Snapshot(Snapshot),
-    Tickets { tickets: Vec<TicketSummary> },
+    Tickets {
+        tickets: Vec<TicketSummary>,
+    },
+    /// A reply from a newer version; the request succeeded.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -240,6 +322,8 @@ pub enum ErrorCode {
     /// Girard can't do it right now (the session can't start, …).
     Unavailable,
     Internal,
+    /// The host doesn't know the method: it runs an older version.
+    Unsupported,
     #[serde(other)]
     Unknown,
 }
@@ -371,6 +455,9 @@ pub enum Stage {
     CodeReview,
     Merge,
     Done,
+    /// A column from a newer version.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -631,11 +718,80 @@ mod tests {
         assert_eq!(event, HostMessage::Event(Event::Unknown));
         let status: SessionStatus = serde_json::from_str(r#""sleeping""#).unwrap();
         assert_eq!(status, SessionStatus::Unknown);
+        let toast: HostMessage = serde_json::from_str(r#"{"type":"toast","text":"hi"}"#).unwrap();
+        assert_eq!(toast, HostMessage::Unknown);
+        let usage: HostMessage =
+            serde_json::from_str(r#"{"type":"response","id":3,"ok":{"kind":"usage","tokens":9}}"#)
+                .unwrap();
+        assert!(matches!(
+            usage,
+            HostMessage::Response(Response {
+                id: 3,
+                ok: Some(Reply::Unknown),
+                ..
+            })
+        ));
+        let welcome: HostMessage = serde_json::from_str(
+            r#"{"type":"welcome","protocol":{"major":1,"minor":1},"host":{"name":"h","version":"1","platform":"linux"},"role":"auditor"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            welcome,
+            HostMessage::Welcome {
+                role: Role::Unknown,
+                ..
+            }
+        ));
+        let stages: Vec<Stage> = serde_json::from_str(r#"["todo","blocked"]"#).unwrap();
+        assert_eq!(stages, [Stage::Todo, Stage::Unknown]);
+        let code: ErrorCode = serde_json::from_str(r#""teapot""#).unwrap();
+        assert_eq!(code, ErrorCode::Unknown);
+        let message = ControllerMessage::decode(br#"{"type":"bye"}"#).unwrap();
+        assert_eq!(message, ControllerMessage::Unknown);
+    }
+
+    #[test]
+    fn undecodable_requests_are_answered_by_id() {
+        let newer = ControllerMessage::decode(
+            br#"{"type":"request","id":9,"method":"session.fork","params":{"session_id":"s"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(newer.request_id, Some(9));
+        assert_eq!(newer.code, ErrorCode::Unsupported);
+        let response = newer.response().unwrap();
+        assert_eq!(response.id, 9);
+        assert_eq!(response.error.unwrap().code, ErrorCode::Unsupported);
+
+        let bare =
+            ControllerMessage::decode(br#"{"type":"request","id":4,"method":"session.fork"}"#)
+                .unwrap_err();
+        assert_eq!(
+            (bare.request_id, bare.code),
+            (Some(4), ErrorCode::Unsupported)
+        );
+
+        let bad = ControllerMessage::decode(
+            br#"{"type":"request","id":5,"method":"session.send","params":{"text":1}}"#,
+        )
+        .unwrap_err();
+        assert_eq!((bad.request_id, bad.code), (Some(5), ErrorCode::Invalid));
+
+        let no_id =
+            ControllerMessage::decode(br#"{"type":"request","method":"ping"}"#).unwrap_err();
+        assert_eq!(no_id.request_id, None);
+        assert!(no_id.response().is_none());
+        assert!(
+            ControllerMessage::decode(b"not json")
+                .unwrap_err()
+                .response()
+                .is_none()
+        );
     }
 
     #[test]
     fn view_devices_may_only_read() {
         assert!(Call::AttentionList.is_read_only());
+        assert!(Call::DeviceSetPush { apns_token: None }.is_read_only());
         assert!(
             !Call::SessionStop {
                 session_id: "s".into()

@@ -66,8 +66,10 @@ Pairing only starts on the desktop, so a phone can never ask its way in.
    ```
    The host tells the relay only `SHA-256("girard-pair-token/1" || secret)`, as a pending pairing
    token (`relay::ClientMessage::Allow`).
-2. **Connect.** The phone scans the QR code and connects to `/v1/connect/{host}`. It signs the
-   relay's challenge and presents the token hash. The relay lets that hash through once.
+2. **Connect.** The phone scans the QR code. `PairingOffer::parse` refuses an offer that has
+   expired, and a relay that isn't `wss://` (plain `ws://` only to the phone itself, for
+   development; `pairing::check_relay`). The phone then connects to `/v1/connect/{host}`, signs
+   the relay's challenge and presents the token hash. The relay lets that hash through once.
 3. **Handshake.** The phone runs **`Noise_IKpsk2_25519_ChaChaPoly_SHA256`** with the secret as the
    PSK. The host's static key comes from the QR code. Only someone who scanned it can finish the
    handshake, and the host learns the phone's static key. The phone then sends
@@ -107,8 +109,10 @@ Text frames carry JSON control messages.
    all get `unavailable`, so the relay doesn't confirm that a host id exists.
 
 Hardening, enforced by the relay:
-- Frames are capped at 65,539 bytes binary and 64 KiB text, and the challenge must be answered
-  within 10 s.
+- Binary frames are capped at one Noise message (65,535 bytes) on `/v1/connect` and at that plus
+  the 4-byte channel id (65,539) on `/v1/host` (`relay::MAX_CONTROLLER_FRAME`,
+  `MAX_HOST_FRAME`). Text frames are capped at 64 KiB, and the challenge must be answered within
+  10 s.
 - Limits on connections per IP per minute, controller channels per host, and total hosts
   (`RELAY_MAX_*`).
 - Idle pings, and controllers are dropped when their host goes away.
@@ -122,11 +126,20 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 (`remote_protocol::framing`).
 
 - **Framing.** Each frame's plaintext is a flag byte (`0x01` last, `0x00` more) followed by up
-  to 65,518 bytes. A message is at most 16 MiB.
+  to 65,518 bytes. A message is at most 16 MiB: a longer one is refused once and its remaining
+  frames are dropped, so the session carries on. A frame with any other flag means the peer is
+  broken, and the session must be closed (`framing::Reassembler`).
 - **Version check.** The controller sends `Hello { protocol, client, capabilities }`. The host
-  answers `Welcome { protocol, host, role }`, or closes if the major versions differ. Minor
-  versions only add fields, methods and enum values, and readers map unknown values to
-  `unknown`.
+  answers `Welcome { protocol, host, role }`, or closes if the major versions differ.
+- **Newer minor versions.** These only add things, and older readers cope:
+  - Unknown fields are ignored.
+  - Unknown message types, replies, events, relay messages and enum values (roles, stages,
+    statuses, error codes) decode as `unknown`, without failing the message around them. A
+    controller treats an unknown role as *view*.
+  - A host that can't decode a request still answers it by its id
+    (`rpc::ControllerMessage::decode`): `unsupported` for a method it doesn't know, `invalid` for
+    bad parameters.
+  - Examples of each are in `testdata/messages.json` (`newer`, `undecodable`).
 - **Requests.** `{"type":"request","id":7,"method":"session.send","params":{…}}` is answered by
   `{"type":"response","id":7,"ok":{…}}` or `…"error":{"code","message"}`.
 - **Events.** `{"type":"event","event":"items",…}` arrive for whatever the controller subscribed
@@ -139,7 +152,7 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `attention.list` | view | everything waiting for the user, newest first |
 | `session.subscribe{session_id, from_ix?, limit?}` / `session.unsubscribe` | view | a `Snapshot` of the transcript (paged), then `items` upserts (a streaming reply re-sends its index) and `session_changed` |
 | `tickets.list{project_id, stages?}` | view | the board, with the columns each ticket may move to |
-| `device.set_push{apns_token?}` | view | registers or clears this device's push token |
+| `device.set_push{apns_token?}` | view | registers or clears this device's push token; allowed to *view* devices because it only changes how the host reaches that device |
 | `session.send{session_id, text}` | full | sends as the user: steers a running turn or starts one |
 | `session.stop{session_id}` | full | the Stop button |
 | `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id |

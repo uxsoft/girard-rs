@@ -499,6 +499,131 @@
       "type": "event"
     }
   ],
+  "newer": [
+    {
+      "decode_as": "host",
+      "expect": "unknown",
+      "json": {
+        "text": "hi",
+        "type": "toast"
+      }
+    },
+    {
+      "decode_as": "host",
+      "expect": "reply unknown",
+      "json": {
+        "id": 3,
+        "ok": {
+          "kind": "usage",
+          "tokens": 9
+        },
+        "type": "response"
+      }
+    },
+    {
+      "decode_as": "host",
+      "expect": "event unknown",
+      "json": {
+        "event": "weather",
+        "type": "event"
+      }
+    },
+    {
+      "decode_as": "host",
+      "expect": "role unknown",
+      "json": {
+        "host": {
+          "name": "h",
+          "platform": "linux",
+          "version": "1"
+        },
+        "protocol": {
+          "major": 1,
+          "minor": 1
+        },
+        "role": "auditor",
+        "type": "welcome"
+      }
+    },
+    {
+      "decode_as": "host",
+      "expect": "stage unknown",
+      "json": {
+        "event": "ticket_changed",
+        "ticket": {
+          "can_move_to": [
+            "todo",
+            "blocked"
+          ],
+          "flagged": false,
+          "id": "t2",
+          "project_id": "p1",
+          "stage": "blocked",
+          "title": "Blocked one"
+        },
+        "type": "event"
+      }
+    },
+    {
+      "decode_as": "host",
+      "expect": "item unknown",
+      "json": {
+        "event": "items",
+        "session_id": "s",
+        "type": "event",
+        "upserts": [
+          {
+            "item": {
+              "kind": "hologram"
+            },
+            "ix": 0
+          }
+        ]
+      }
+    },
+    {
+      "decode_as": "host",
+      "expect": "error code unknown",
+      "json": {
+        "error": {
+          "code": "teapot",
+          "message": "m"
+        },
+        "id": 4,
+        "type": "response"
+      }
+    },
+    {
+      "decode_as": "controller",
+      "expect": "unknown",
+      "json": {
+        "type": "bye"
+      }
+    },
+    {
+      "decode_as": "relay",
+      "expect": "unknown",
+      "json": {
+        "type": "ping"
+      }
+    },
+    {
+      "decode_as": "relay",
+      "expect": "error code unknown",
+      "json": {
+        "code": "maintenance",
+        "message": "m",
+        "type": "error"
+      }
+    },
+    {
+      "decode_as": "relay_client",
+      "expect": "unknown",
+      "json": {
+        "type": "stats"
+      }
+    }
+  ],
   "push": [
     {
       "kind": "permission",
@@ -575,6 +700,59 @@
       "id": 1,
       "sealed": "AQID",
       "type": "push"
+    }
+  ],
+  "undecodable": [
+    {
+      "json": {
+        "id": 9,
+        "method": "session.fork",
+        "params": {
+          "session_id": "s"
+        },
+        "type": "request"
+      },
+      "response": {
+        "error": {
+          "code": "unsupported",
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`"
+        },
+        "id": 9,
+        "type": "response"
+      }
+    },
+    {
+      "json": {
+        "id": 10,
+        "method": "session.fork",
+        "type": "request"
+      },
+      "response": {
+        "error": {
+          "code": "unsupported",
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`"
+        },
+        "id": 10,
+        "type": "response"
+      }
+    },
+    {
+      "json": {
+        "id": 11,
+        "method": "session.send",
+        "params": {
+          "text": 1
+        },
+        "type": "request"
+      },
+      "response": {
+        "error": {
+          "code": "invalid",
+          "message": "invalid type: integer `1`, expected a string"
+        },
+        "id": 11,
+        "type": "response"
+      }
     }
   ]
 }

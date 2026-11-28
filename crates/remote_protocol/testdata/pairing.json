@@ -25,7 +25,73 @@
     "host_relay_seed": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
     "pairing_secret": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef"
   },
+  "parse": [
+    {
+      "accepted": true,
+      "now": 1799999700,
+      "uri": "girard-pair:v1?relay=wss%3A%2F%2Frelay.example.com%2Fgirard&host=n6tmwecqu2g2p4ontpv6ua6w34&hk=2J47rXlDfb7Z-ENBgwT0YP8Fx_6B_kqVd6gEy5Nn_2Y&hr=i7BOHBuD3d8xH1vN33xQ7ePAgC9H7HluKhMc9BKY2fM&s=0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u8&exp=1800000000"
+    },
+    {
+      "accepted": true,
+      "now": 1800000000,
+      "uri": "girard-pair:v1?relay=wss%3A%2F%2Frelay.example.com%2Fgirard&host=n6tmwecqu2g2p4ontpv6ua6w34&hk=2J47rXlDfb7Z-ENBgwT0YP8Fx_6B_kqVd6gEy5Nn_2Y&hr=i7BOHBuD3d8xH1vN33xQ7ePAgC9H7HluKhMc9BKY2fM&s=0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u8&exp=1800000000"
+    },
+    {
+      "accepted": false,
+      "now": 1800000001,
+      "uri": "girard-pair:v1?relay=wss%3A%2F%2Frelay.example.com%2Fgirard&host=n6tmwecqu2g2p4ontpv6ua6w34&hk=2J47rXlDfb7Z-ENBgwT0YP8Fx_6B_kqVd6gEy5Nn_2Y&hr=i7BOHBuD3d8xH1vN33xQ7ePAgC9H7HluKhMc9BKY2fM&s=0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u8&exp=1800000000"
+    },
+    {
+      "accepted": false,
+      "now": 1799999940,
+      "uri": "girard-pair:v1?relay=ws%3A%2F%2Frelay.example.com%2Fgirard&host=n6tmwecqu2g2p4ontpv6ua6w34&hk=2J47rXlDfb7Z-ENBgwT0YP8Fx_6B_kqVd6gEy5Nn_2Y&hr=i7BOHBuD3d8xH1vN33xQ7ePAgC9H7HluKhMc9BKY2fM&s=0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u8&exp=1800000000"
+    },
+    {
+      "accepted": true,
+      "now": 1799999940,
+      "uri": "girard-pair:v1?relay=ws%3A%2F%2F127.0.0.1%3A8080&host=n6tmwecqu2g2p4ontpv6ua6w34&hk=2J47rXlDfb7Z-ENBgwT0YP8Fx_6B_kqVd6gEy5Nn_2Y&hr=i7BOHBuD3d8xH1vN33xQ7ePAgC9H7HluKhMc9BKY2fM&s=0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u8&exp=1800000000"
+    },
+    {
+      "accepted": false,
+      "now": 1799999940,
+      "uri": "girard-pair:v1?relay=ws%3A%2F%2Flocalhost.example.com&host=n6tmwecqu2g2p4ontpv6ua6w34&hk=2J47rXlDfb7Z-ENBgwT0YP8Fx_6B_kqVd6gEy5Nn_2Y&hr=i7BOHBuD3d8xH1vN33xQ7ePAgC9H7HluKhMc9BKY2fM&s=0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u8&exp=1800000000"
+    }
+  ],
   "relay": "wss://relay.example.com/girard",
+  "relays": [
+    {
+      "accepted": true,
+      "relay": "wss://relay.example.com"
+    },
+    {
+      "accepted": true,
+      "relay": "ws://localhost:8080"
+    },
+    {
+      "accepted": true,
+      "relay": "ws://127.0.0.1:8080"
+    },
+    {
+      "accepted": true,
+      "relay": "ws://[::1]:8080"
+    },
+    {
+      "accepted": false,
+      "relay": "ws://relay.example.com"
+    },
+    {
+      "accepted": false,
+      "relay": "ws://192.168.1.5:8080"
+    },
+    {
+      "accepted": false,
+      "relay": "ws://localhost.example.com"
+    },
+    {
+      "accepted": false,
+      "relay": "https://relay.example.com"
+    }
+  ],
   "token_hash": "e25ac37f1cde536da49e84e85d347d3eda044759dbab89001262bfc10ad0059c",
   "uri": "girard-pair:v1?relay=wss%3A%2F%2Frelay.example.com%2Fgirard&host=n6tmwecqu2g2p4ontpv6ua6w34&hk=2J47rXlDfb7Z-ENBgwT0YP8Fx_6B_kqVd6gEy5Nn_2Y&hr=i7BOHBuD3d8xH1vN33xQ7ePAgC9H7HluKhMc9BKY2fM&s=0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebn6Onq6-zt7u8&exp=1800000000"
 }

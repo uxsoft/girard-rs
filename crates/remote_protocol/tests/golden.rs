@@ -47,3 +47,51 @@ fn example_messages_round_trip() {
     check::<relay::RelayMessage>(&messages["relay"]);
     check::<PushBody>(&messages["push"]);
 }
+
+/// `Call::METHODS` is exactly the methods the examples use, which cover
+/// every `Call` variant, so `ControllerMessage::decode` tells a newer method
+/// from bad parameters correctly.
+#[test]
+fn every_method_is_listed() {
+    use std::collections::BTreeSet;
+
+    let messages: serde_json::Value =
+        serde_json::from_str(&committed("testdata/messages.json")).unwrap();
+    let used: BTreeSet<&str> = messages["controller"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["method"].as_str())
+        .collect();
+    let listed: BTreeSet<&str> = remote_protocol::rpc::Call::METHODS
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(used, listed);
+}
+
+/// Messages from a newer minor version decode rather than fail.
+#[test]
+fn newer_messages_decode() {
+    use remote_protocol::{relay, rpc};
+
+    let messages: serde_json::Value =
+        serde_json::from_str(&committed("testdata/messages.json")).unwrap();
+    for case in messages["newer"].as_array().unwrap() {
+        let json = case["json"].clone();
+        let unknown = case["expect"] == "unknown";
+        let decoded_unknown = match case["decode_as"].as_str().unwrap() {
+            "host" => serde_json::from_value::<rpc::HostMessage>(json)
+                .map(|m| m == rpc::HostMessage::Unknown),
+            "controller" => serde_json::from_value::<rpc::ControllerMessage>(json)
+                .map(|m| m == rpc::ControllerMessage::Unknown),
+            "relay" => serde_json::from_value::<relay::RelayMessage>(json)
+                .map(|m| m == relay::RelayMessage::Unknown),
+            "relay_client" => serde_json::from_value::<relay::ClientMessage>(json)
+                .map(|m| m == relay::ClientMessage::Unknown),
+            other => panic!("unknown decode_as {other}"),
+        };
+        let decoded_unknown = decoded_unknown.unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(decoded_unknown, unknown, "{case}");
+    }
+}

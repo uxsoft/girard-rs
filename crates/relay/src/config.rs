@@ -65,11 +65,6 @@ impl RelayConfig {
     }
 
     pub fn from_lookup(var: impl Fn(&str) -> Option<String>) -> Result<Self> {
-        let parse = |key: &str, default: u64| -> Result<u64> {
-            var(key).map_or(Ok(default), |v| {
-                v.parse().with_context(|| format!("{key} must be a number"))
-            })
-        };
         let required = |key: &str| var(key).with_context(|| format!("{key} is required"));
         let bind = var("RELAY_BIND")
             .unwrap_or_else(|| "0.0.0.0:8080".into())
@@ -91,18 +86,37 @@ impl RelayConfig {
         };
         let defaults = Limits::default();
         let limits = Limits {
-            max_hosts: parse("RELAY_MAX_HOSTS", defaults.max_hosts as u64)? as usize,
-            max_channels_per_host: parse(
+            max_hosts: limit(&var, "RELAY_MAX_HOSTS", defaults.max_hosts)?,
+            max_channels_per_host: limit(
+                &var,
                 "RELAY_MAX_CHANNELS_PER_HOST",
-                defaults.max_channels_per_host as u64,
-            )? as usize,
-            connects_per_ip_minute: parse(
+                defaults.max_channels_per_host,
+            )?,
+            connects_per_ip_minute: limit(
+                &var,
                 "RELAY_MAX_CONNECTS_PER_IP_MINUTE",
-                defaults.connects_per_ip_minute as u64,
-            )? as u32,
-            auth_timeout_secs: parse("RELAY_AUTH_TIMEOUT_SECS", defaults.auth_timeout_secs)?,
+                defaults.connects_per_ip_minute,
+            )?,
+            auth_timeout_secs: limit(&var, "RELAY_AUTH_TIMEOUT_SECS", defaults.auth_timeout_secs)?,
         };
         Ok(Self { bind, apns, limits })
+    }
+}
+
+/// A limit from `key`, parsed straight into its type so a value it can't
+/// hold is an error rather than wrapping around, and at least 1, since a
+/// zero limit would refuse everyone.
+fn limit<T>(var: &impl Fn(&str) -> Option<String>, key: &str, default: T) -> Result<T>
+where
+    T: std::str::FromStr + Default + PartialEq,
+{
+    let Some(text) = var(key) else {
+        return Ok(default);
+    };
+    match text.trim().parse::<T>() {
+        Ok(value) if value != T::default() => Ok(value),
+        Ok(_) => bail!("{key} must be at least 1"),
+        Err(_) => bail!("{key} must be a whole number in range, not {text:?}"),
     }
 }
 
@@ -149,6 +163,11 @@ mod tests {
     fn bad_values_are_errors() {
         assert!(config(&[("RELAY_APNS_MODE", "carrier-pigeon")]).is_err());
         assert!(config(&[("RELAY_MAX_HOSTS", "many")]).is_err());
+        assert!(config(&[("RELAY_MAX_CONNECTS_PER_IP_MINUTE", "4294967296")]).is_err());
+        assert!(config(&[("RELAY_MAX_CHANNELS_PER_HOST", "0")]).is_err());
+        assert!(config(&[("RELAY_AUTH_TIMEOUT_SECS", "-1")]).is_err());
+        let ok = config(&[("RELAY_MAX_CONNECTS_PER_IP_MINUTE", "4294967295")]).unwrap();
+        assert_eq!(ok.limits.connects_per_ip_minute, u32::MAX);
         assert!(config(&[("RELAY_BIND", "localhost")]).is_err());
     }
 }

@@ -33,25 +33,57 @@ pub(crate) fn split_at(message: &[u8], chunk: usize) -> Vec<Vec<u8>> {
 }
 
 /// Collects frame plaintexts back into messages.
+///
+/// A message over [`MAX_MESSAGE`] is refused once with [`Error::TooLarge`],
+/// and the rest of its frames are dropped up to its last one, so the session
+/// carries on with the next message. A malformed frame (empty, or with an
+/// unknown flag) means the peer is broken: it is refused with
+/// [`Error::Malformed`] and so is every frame after it, so callers must close
+/// the session.
 #[derive(Default)]
 pub struct Reassembler {
     buf: Vec<u8>,
+    state: State,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum State {
+    #[default]
+    Collecting,
+    /// Dropping an oversized message's frames up to its last one.
+    Discarding,
+    Broken,
 }
 
 impl Reassembler {
     /// Adds one opened frame; returns the message it completes.
     pub fn push(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
-        let (&flag, data) = frame.split_first().ok_or(Error::Malformed("frame"))?;
+        if self.state == State::Broken {
+            return Err(Error::Malformed("frame after a malformed frame"));
+        }
+        let Some((&flag, data)) = frame
+            .split_first()
+            .filter(|(f, _)| matches!(**f, LAST | MORE))
+        else {
+            self.buf = Vec::new();
+            self.state = State::Broken;
+            return Err(Error::Malformed("frame"));
+        };
+        if self.state == State::Discarding {
+            if flag == LAST {
+                self.state = State::Collecting;
+            }
+            return Ok(None);
+        }
         if self.buf.len() + data.len() > MAX_MESSAGE {
-            self.buf.clear();
+            self.buf = Vec::new();
+            if flag == MORE {
+                self.state = State::Discarding;
+            }
             return Err(Error::TooLarge);
         }
         self.buf.extend_from_slice(data);
-        match flag {
-            LAST => Ok(Some(std::mem::take(&mut self.buf))),
-            MORE => Ok(None),
-            _ => Err(Error::Malformed("frame flag")),
-        }
+        Ok((flag == LAST).then(|| std::mem::take(&mut self.buf)))
     }
 }
 
@@ -81,13 +113,42 @@ mod tests {
     }
 
     #[test]
-    fn oversized_messages_and_bad_flags_are_refused() {
+    fn a_malformed_frame_breaks_the_stream() {
+        for bad in [&[][..], &[7, b'a', b'b', b'c'][..]] {
+            let mut r = Reassembler::default();
+            assert!(r.push(&[MORE, b'x']).unwrap().is_none());
+            assert!(matches!(r.push(bad), Err(Error::Malformed(_))));
+            // Nothing of the broken stream comes out later.
+            assert!(r.push(&[LAST, b'{', b'}']).is_err());
+        }
+    }
+
+    #[test]
+    fn an_oversized_message_is_dropped_whole() {
+        let more = [&[MORE][..], &vec![0; MAX_CHUNK]].concat();
+        let last = [LAST, 1, 1, 1];
         let mut r = Reassembler::default();
-        assert!(r.push(&[]).is_err());
-        assert!(r.push(&[7, 1]).is_err());
-        let big = vec![MORE; MAX_CHUNK + 1];
+        let frames_to_fill = MAX_MESSAGE / MAX_CHUNK;
+        for _ in 0..frames_to_fill {
+            assert_eq!(r.push(&more).unwrap(), None);
+        }
+        assert!(matches!(r.push(&more), Err(Error::TooLarge)));
+        // The rest of that message, its last frame included, is dropped...
+        assert_eq!(r.push(&more).unwrap(), None);
+        assert_eq!(r.push(&last).unwrap(), None);
+        // ...and the next message comes through whole.
+        assert_eq!(r.push(&[LAST, b'o', b'k']).unwrap(), Some(b"ok".to_vec()));
+    }
+
+    #[test]
+    fn an_oversized_last_frame_needs_no_discarding() {
         let mut r = Reassembler::default();
-        let err = (0..=MAX_MESSAGE / MAX_CHUNK).find_map(|_| r.push(&big).err());
-        assert!(matches!(err, Some(Error::TooLarge)));
+        let more = [&[MORE][..], &vec![0; MAX_CHUNK]].concat();
+        for _ in 0..MAX_MESSAGE / MAX_CHUNK {
+            r.push(&more).unwrap();
+        }
+        let last = [&[LAST][..], &vec![0; MAX_CHUNK]].concat();
+        assert!(matches!(r.push(&last), Err(Error::TooLarge)));
+        assert_eq!(r.push(&[LAST, b'o', b'k']).unwrap(), Some(b"ok".to_vec()));
     }
 }

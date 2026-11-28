@@ -151,7 +151,38 @@ fn pairing_vector(f: &Fixture) -> Value {
         secret: f.secret,
         expires_at: 1_800_000_000,
     };
+    let tampered = |relay: &str| {
+        PairingOffer {
+            relay: relay.into(),
+            ..offer.clone()
+        }
+        .to_uri()
+    };
+    let check = |uri: String, now: i64| {
+        let result = PairingOffer::parse(&uri, now);
+        json!({ "uri": uri, "now": now, "accepted": result.is_ok() })
+    };
+    let relays = [
+        "wss://relay.example.com",
+        "ws://localhost:8080",
+        "ws://127.0.0.1:8080",
+        "ws://[::1]:8080",
+        "ws://relay.example.com",
+        "ws://192.168.1.5:8080",
+        "ws://localhost.example.com",
+        "https://relay.example.com",
+    ]
+    .map(|relay| json!({ "relay": relay, "accepted": pairing::check_relay(relay).is_ok() }));
     json!({
+        "parse": [
+            check(offer.to_uri(), offer.expires_at - pairing::OFFER_TTL_SECS),
+            check(offer.to_uri(), offer.expires_at),
+            check(offer.to_uri(), offer.expires_at + 1),
+            check(tampered("ws://relay.example.com/girard"), offer.expires_at - 60),
+            check(tampered("ws://127.0.0.1:8080"), offer.expires_at - 60),
+            check(tampered("ws://localhost.example.com"), offer.expires_at - 60),
+        ],
+        "relays": relays,
         "keys": keys(f),
         "uri": offer.to_uri(),
         "relay": offer.relay,
@@ -597,8 +628,37 @@ fn messages(f: &Fixture) -> Value {
             message: "Host unavailable".into(),
         },
     ];
+    // Messages from a newer minor version: each must decode, as the
+    // `unknown` case named next to it, without failing the message around it.
+    let newer = json!([
+        { "decode_as": "host", "expect": "unknown", "json": { "type": "toast", "text": "hi" } },
+        { "decode_as": "host", "expect": "reply unknown", "json": { "type": "response", "id": 3, "ok": { "kind": "usage", "tokens": 9 } } },
+        { "decode_as": "host", "expect": "event unknown", "json": { "type": "event", "event": "weather" } },
+        { "decode_as": "host", "expect": "role unknown", "json": { "type": "welcome", "protocol": { "major": 1, "minor": 1 }, "host": { "name": "h", "version": "1", "platform": "linux" }, "role": "auditor" } },
+        { "decode_as": "host", "expect": "stage unknown", "json": { "type": "event", "event": "ticket_changed", "ticket": {
+            "id": "t2", "project_id": "p1", "title": "Blocked one", "stage": "blocked", "flagged": false, "can_move_to": ["todo", "blocked"] } } },
+        { "decode_as": "host", "expect": "item unknown", "json": { "type": "event", "event": "items", "session_id": "s", "upserts": [{ "ix": 0, "item": { "kind": "hologram" } }] } },
+        { "decode_as": "host", "expect": "error code unknown", "json": { "type": "response", "id": 4, "error": { "code": "teapot", "message": "m" } } },
+        { "decode_as": "controller", "expect": "unknown", "json": { "type": "bye" } },
+        { "decode_as": "relay", "expect": "unknown", "json": { "type": "ping" } },
+        { "decode_as": "relay", "expect": "error code unknown", "json": { "type": "error", "code": "maintenance", "message": "m" } },
+        { "decode_as": "relay_client", "expect": "unknown", "json": { "type": "stats" } },
+    ]);
+    // Requests a host can't decode: it answers each with this error code
+    // and the request's id (`ControllerMessage::decode`).
+    let undecodable = [
+        json!({ "type": "request", "id": 9, "method": "session.fork", "params": { "session_id": "s" } }),
+        json!({ "type": "request", "id": 10, "method": "session.fork" }),
+        json!({ "type": "request", "id": 11, "method": "session.send", "params": { "text": 1 } }),
+    ]
+    .map(|request| {
+        let error = ControllerMessage::decode(request.to_string().as_bytes()).unwrap_err();
+        json!({ "json": request, "response": HostMessage::Response(error.response().unwrap()) })
+    });
     json!({
         "description": "One example of every message; decoding then re-encoding each must give the same JSON (ignoring key order).",
+        "newer": newer,
+        "undecodable": undecodable,
         "controller": controller,
         "host": host_messages,
         "relay_client": relay_client,

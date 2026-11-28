@@ -8,6 +8,11 @@
 //! percent-encoded. The secret is the Noise pre-shared key, so it never goes
 //! to the relay: the relay gets [`token_hash`] of it instead, which lets the
 //! one scanning device through exactly once.
+//!
+//! [`PairingOffer::parse`] is where both rules a controller must follow are
+//! enforced: an expired offer is refused, and so is a relay that isn't
+//! `wss://` ([`check_relay`]). Other implementations must apply the same
+//! rules there.
 
 use sha2::{Digest as _, Sha256};
 
@@ -30,17 +35,24 @@ pub struct PairingOffer {
 
 impl PairingOffer {
     /// A fresh offer with a random secret, valid for [`OFFER_TTL_SECS`].
-    pub fn new(relay: String, host_noise: [u8; 32], host_relay: [u8; 32], now: i64) -> Self {
+    /// Fails for a relay a controller would refuse ([`check_relay`]).
+    pub fn new(
+        relay: String,
+        host_noise: [u8; 32],
+        host_relay: [u8; 32],
+        now: i64,
+    ) -> Result<Self> {
+        check_relay(&relay)?;
         let mut secret = [0; 32];
         crate::random(&mut secret);
-        Self {
+        Ok(Self {
             relay,
             host: HostId::from_relay_public(&host_relay),
             host_noise,
             host_relay,
             secret,
             expires_at: now + OFFER_TTL_SECS,
-        }
+        })
     }
 
     pub fn to_uri(&self) -> String {
@@ -55,7 +67,10 @@ impl PairingOffer {
         format!("{SCHEME}:v1?{query}")
     }
 
-    pub fn parse(uri: &str) -> Result<Self> {
+    /// Reads an offer scanned at `now` (unix seconds). Refuses a malformed
+    /// or tampered offer, an expired one ([`Error::Expired`]) and a relay
+    /// that isn't `wss://` ([`check_relay`]).
+    pub fn parse(uri: &str, now: i64) -> Result<Self> {
         let query = uri
             .strip_prefix(SCHEME)
             .and_then(|rest| rest.strip_prefix(":v1?"))
@@ -66,9 +81,7 @@ impl PairingOffer {
         }
         let get = |key: &'static str| fields.get(key).ok_or(Error::Malformed(key));
         let relay = get("relay")?.clone();
-        if !(relay.starts_with("wss://") || relay.starts_with("ws://")) {
-            return Err(Error::Malformed("relay"));
-        }
+        check_relay(&relay)?;
         let host_relay = unb64_32(get("hr")?, "hr")?;
         let host = HostId(get("host")?.clone());
         // The id is derived from the key, so a QR can't name one host and
@@ -76,18 +89,40 @@ impl PairingOffer {
         if host != HostId::from_relay_public(&host_relay) {
             return Err(Error::Malformed("host"));
         }
+        let expires_at: i64 = get("exp")?.parse().map_err(|_| Error::Malformed("exp"))?;
+        if now > expires_at {
+            return Err(Error::Expired);
+        }
         Ok(Self {
             relay,
             host,
             host_noise: unb64_32(get("hk")?, "hk")?,
             host_relay,
             secret: unb64_32(get("s")?, "s")?,
-            expires_at: get("exp")?.parse().map_err(|_| Error::Malformed("exp"))?,
+            expires_at,
         })
     }
 
     pub fn token_hash(&self) -> [u8; 32] {
         token_hash(&self.secret)
+    }
+}
+
+/// Whether a relay URL may be used: `wss://` to any host, or plain `ws://`
+/// only to this machine (`localhost`, `127.0.0.0/8`, `::1`) for development,
+/// since a plaintext relay would see who pairs with whom.
+pub fn check_relay(relay: &str) -> Result<()> {
+    let url = url::Url::parse(relay).map_err(|_| Error::Malformed("relay"))?;
+    let loopback = match url.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => return Err(Error::Malformed("relay")),
+    };
+    match url.scheme() {
+        "wss" => Ok(()),
+        "ws" if loopback => Ok(()),
+        _ => Err(Error::Malformed("relay")),
     }
 }
 
@@ -118,34 +153,70 @@ mod tests {
     use super::*;
     use crate::{NoiseKeypair, RelayKey};
 
+    const NOW: i64 = 1_800_000_000;
+
     fn offer() -> PairingOffer {
         let relay = RelayKey::from_seed([1; 32]);
         PairingOffer::new(
             "wss://relay.example.com/base?x=1&y=2".into(),
             NoiseKeypair::from_private([2; 32]).public,
             relay.public(),
-            1_800_000_000,
+            NOW,
         )
+        .unwrap()
     }
 
     #[test]
     fn offers_round_trip_through_their_uri() {
         let offer = offer();
-        assert_eq!(PairingOffer::parse(&offer.to_uri()).unwrap(), offer);
+        assert_eq!(PairingOffer::parse(&offer.to_uri(), NOW).unwrap(), offer);
     }
 
     #[test]
     fn a_host_id_that_does_not_match_its_key_is_rejected() {
         let mut offer = offer();
         offer.host = HostId("aaaaaaaaaaaaaaaaaaaaaaaaaa".into());
-        assert!(PairingOffer::parse(&offer.to_uri()).is_err());
+        assert!(PairingOffer::parse(&offer.to_uri(), NOW).is_err());
     }
 
     #[test]
-    fn non_websocket_relays_are_rejected() {
+    fn expired_offers_are_rejected() {
+        let offer = offer();
+        let last_second = offer.expires_at;
+        assert!(PairingOffer::parse(&offer.to_uri(), last_second).is_ok());
+        assert!(matches!(
+            PairingOffer::parse(&offer.to_uri(), last_second + 1),
+            Err(Error::Expired)
+        ));
+    }
+
+    #[test]
+    fn only_secure_or_local_relays_are_accepted() {
+        for ok in [
+            "wss://relay.example.com",
+            "wss://relay.example.com:8443/girard",
+            "ws://localhost:8080",
+            "ws://127.0.0.1:8080",
+            "ws://[::1]:8080",
+        ] {
+            check_relay(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in [
+            "ws://relay.example.com",
+            "ws://192.168.1.5:8080",
+            "ws://localhost.evil.com",
+            "https://relay.example.com",
+            "relay.example.com",
+        ] {
+            assert!(check_relay(bad).is_err(), "{bad}");
+        }
         let mut offer = offer();
-        offer.relay = "https://relay.example.com".into();
-        assert!(PairingOffer::parse(&offer.to_uri()).is_err());
+        offer.relay = "ws://attacker.example.com".into();
+        assert!(PairingOffer::parse(&offer.to_uri(), NOW).is_err());
+        assert!(
+            PairingOffer::new(offer.relay.clone(), offer.host_noise, offer.host_relay, NOW)
+                .is_err()
+        );
     }
 
     #[test]

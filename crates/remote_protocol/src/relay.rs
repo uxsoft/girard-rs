@@ -4,9 +4,9 @@
 //!
 //! * `GET /v1/host`: one socket per host. Controllers' sessions are
 //!   multiplexed over it as binary frames of `channel (u32, big-endian) ||
-//!   Noise message` ([`HostData`]).
+//!   Noise message` ([`HostData`]), at most [`MAX_HOST_FRAME`] bytes.
 //! * `GET /v1/connect/{host_id}`: one socket per controller session. Its
-//!   binary frames are bare Noise messages.
+//!   binary frames are bare Noise messages, at most [`MAX_CONTROLLER_FRAME`].
 //!
 //! Text frames carry the JSON control messages below. The relay speaks
 //! first with a [`Challenge`](RelayMessage::Challenge); the client answers
@@ -23,8 +23,10 @@ use crate::{Error, HostId, Result, b64_serde, noise};
 
 pub const HOST_PATH: &str = "/v1/host";
 pub const CONNECT_PATH: &str = "/v1/connect/{host_id}";
-/// The largest binary frame either endpoint accepts.
-pub const MAX_FRAME: usize = noise::MAX_MESSAGE + 4;
+/// The largest binary frame on `/v1/connect`: one Noise message.
+pub const MAX_CONTROLLER_FRAME: usize = noise::MAX_MESSAGE;
+/// The largest binary frame on `/v1/host`: a channel id and one Noise message.
+pub const MAX_HOST_FRAME: usize = MAX_CONTROLLER_FRAME + 4;
 /// The largest text frame either endpoint accepts.
 pub const MAX_CONTROL: usize = 64 * 1024;
 
@@ -79,6 +81,9 @@ pub enum RelayMessage {
     },
     /// A refusal; the relay closes the socket after it.
     Error { code: RelayError, message: String },
+    /// A message from a newer relay; ignore it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Who opened a channel, as far as the relay knows. The host must not trust
@@ -106,6 +111,9 @@ pub enum RelayError {
     Protocol,
     /// Push isn't configured on this relay.
     PushUnavailable,
+    /// A code from a newer relay.
+    #[serde(other)]
+    Unknown,
 }
 
 /// From a host or controller to the relay.
@@ -156,6 +164,9 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         collapse_id: Option<String>,
     },
+    /// A message from a newer client; the relay ignores it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A pairing token the relay accepts once, until `expires_at` (unix seconds).
@@ -180,7 +191,7 @@ impl HostData {
     }
 
     pub fn decode(frame: &[u8]) -> Result<Self> {
-        if frame.len() < 4 || frame.len() > MAX_FRAME {
+        if frame.len() < 4 || frame.len() > MAX_HOST_FRAME {
             return Err(Error::Malformed("host frame"));
         }
         let (channel, message) = frame.split_at(4);
@@ -271,6 +282,34 @@ mod tests {
                 message
             );
         }
+    }
+
+    #[test]
+    fn a_controller_frame_fits_a_host_frame() {
+        let largest = HostData {
+            channel: 1,
+            message: vec![0; MAX_CONTROLLER_FRAME],
+        };
+        assert_eq!(largest.encode().len(), MAX_HOST_FRAME);
+        assert!(HostData::decode(&largest.encode()).is_ok());
+        assert!(HostData::decode(&vec![0; MAX_HOST_FRAME + 1]).is_err());
+    }
+
+    #[test]
+    fn newer_relay_messages_decode_as_unknown() {
+        let ping: RelayMessage = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
+        assert_eq!(ping, RelayMessage::Unknown);
+        let error: RelayMessage =
+            serde_json::from_str(r#"{"type":"error","code":"maintenance","message":"m"}"#).unwrap();
+        assert!(matches!(
+            error,
+            RelayMessage::Error {
+                code: RelayError::Unknown,
+                ..
+            }
+        ));
+        let client: ClientMessage = serde_json::from_str(r#"{"type":"stats"}"#).unwrap();
+        assert_eq!(client, ClientMessage::Unknown);
     }
 
     #[test]
