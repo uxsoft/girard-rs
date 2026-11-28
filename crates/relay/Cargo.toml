@@ -21,7 +21,11 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 axum = { version = "0.8", features = ["ws"] }
+futures.workspace = true
+getrandom = "0.3"
+sha2 = "0.10"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tokio-tungstenite = "0.29"

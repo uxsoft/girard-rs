@@ -19,9 +19,12 @@ async fn main() -> Result<()> {
         relay::VERSION,
         config.bind
     );
-    axum::serve(listener, relay::router(&config))
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    axum::serve(
+        listener,
+        relay::router(&config).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
     Ok(())
 }
 
