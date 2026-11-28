@@ -4,12 +4,16 @@
 
 use anyhow::{Context as _, Result};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The health check runs every 30 s and is one blocking request: no
+    // runtime for it.
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
-        let config = relay::RelayConfig::from_env()?;
-        return tokio::task::spawn_blocking(move || relay::healthcheck(config.bind)).await?;
+        return relay::healthcheck(relay::RelayConfig::from_env()?.bind);
     }
+    tokio::runtime::Runtime::new()?.block_on(serve())
+}
+
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),

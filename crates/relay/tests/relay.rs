@@ -628,13 +628,21 @@ async fn healthcheck_passes_against_a_running_relay() {
         .unwrap();
 }
 
-#[tokio::test]
-async fn healthcheck_fails_without_a_relay() {
+#[test]
+fn healthcheck_fails_on_an_unhealthy_answer() {
+    // The listener stays bound, so no other test's relay can take its port.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    drop(listener);
-    let result = tokio::task::spawn_blocking(move || relay::healthcheck(addr))
-        .await
-        .unwrap();
-    assert!(result.is_err());
+    let server = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        let _ = stream.read(&mut request).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n")
+            .unwrap();
+    });
+    let error = relay::healthcheck(addr).unwrap_err();
+    assert!(error.to_string().contains("503"), "{error}");
+    server.join().unwrap();
 }

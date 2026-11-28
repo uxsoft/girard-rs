@@ -80,7 +80,13 @@ impl RelayConfig {
     }
 
     pub fn from_lookup(var: impl Fn(&str) -> Option<String>) -> Result<Self> {
-        let required = |key: &str| var(key).with_context(|| format!("{key} is required"));
+        // An empty value counts as unset: compose's `${VAR:-}` passes one
+        // for a variable nobody set.
+        let required = |key: &str| {
+            var(key)
+                .filter(|value| !value.trim().is_empty())
+                .with_context(|| format!("{key} is required"))
+        };
         let bind = var("RELAY_BIND")
             .unwrap_or_else(|| "0.0.0.0:8080".into())
             .parse()
@@ -239,6 +245,22 @@ mod tests {
     #[test]
     fn direct_push_needs_its_key_settings() {
         assert!(config(&[("RELAY_APNS_MODE", "direct")]).is_err());
+        let error = config(&[
+            ("RELAY_APNS_MODE", "direct"),
+            ("RELAY_APNS_KEY_FILE", "/run/secrets/apns.p8"),
+            ("RELAY_APNS_KEY_ID", "K"),
+            ("RELAY_APNS_TEAM_ID", " "),
+            ("RELAY_APNS_TOPIC", "cz.uxsoft.girard"),
+        ])
+        .unwrap_err();
+        assert_eq!(error.to_string(), "RELAY_APNS_TEAM_ID is required");
+        assert!(
+            config(&[
+                ("RELAY_APNS_MODE", "forward"),
+                ("RELAY_APNS_FORWARD_URL", "")
+            ])
+            .is_err()
+        );
         let config = config(&[
             ("RELAY_APNS_MODE", "direct"),
             ("RELAY_APNS_KEY_FILE", "/run/secrets/apns.p8"),

@@ -275,7 +275,9 @@ services:
       # Behind a proxy that appends X-Forwarded-For (Traefik, Caddy, nginx),
       # so connection limits count clients rather than the proxy.
       # RELAY_TRUST_PROXY: "1"
-      # Push straight to APNs with the app's token key:
+      # Push straight to APNs with the app's token key. Not delivered yet:
+      # the relay answers every push `push_unavailable` (see Push
+      # notifications), so these only prepare for it.
       # RELAY_APNS_MODE: direct
       # RELAY_APNS_KEY_FILE: /run/secrets/apns.p8
       # RELAY_APNS_KEY_ID: ABC123DEFG
@@ -310,14 +312,6 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
        environment:
          RUST_LOG: ${RUST_LOG:-info}
          RELAY_TRUST_PROXY: "1"
-         RELAY_APNS_MODE: ${RELAY_APNS_MODE:-off}
-         RELAY_APNS_KEY_FILE: /run/secrets/apns.p8
-         RELAY_APNS_KEY_ID: ${RELAY_APNS_KEY_ID:-}
-         RELAY_APNS_TEAM_ID: ${RELAY_APNS_TEAM_ID:-}
-         RELAY_APNS_TOPIC: ${RELAY_APNS_TOPIC:-}
-       # Only with RELAY_APNS_MODE=direct, after step 3:
-       # volumes:
-       #   - ../files/apns.p8:/run/secrets/apns.p8:ro
        healthcheck:
          test: ["CMD", "/girard-relay", "--healthcheck"]
          interval: 30s
@@ -327,15 +321,25 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
 
    It has no `ports:`. Traefik reaches the container over Dokploy's network, so nothing is published
    on the host. Pin a version (`:<version>`) instead of `:latest` if you want upgrades to be deliberate.
-2. **Environment.** In the *Environment* tab, set the variables the compose file references, for
-   example `RELAY_APNS_MODE=direct`, `RELAY_APNS_KEY_ID=…`, `RELAY_APNS_TEAM_ID=…` and
-   `RELAY_APNS_TOPIC=cz.uxsoft.girard`. Add any limits from the table below to `environment:`
-   the same way. Leave out the APNs variables to run without push.
-3. **APNs key.** For `direct` mode, go to *Advanced → Mounts → Add Mount → File Mount*, set the
-   path to `apns.p8`, and paste the contents of the `AuthKey_XXXXXXXXXX.p8` from App Store Connect.
-   Dokploy stores it in the service's `files` folder, which the compose file sees as
-   `../files/apns.p8`. Uncomment the `volumes:` lines so it is mounted read-only at
-   `/run/secrets/apns.p8`. The key stays out of the environment and the image.
+2. **Environment.** For settings beyond the defaults, add them to `environment:` as
+   `RELAY_MAX_HOSTS: ${RELAY_MAX_HOSTS}` and set the values in the *Environment* tab. The table
+   below lists every setting. An empty value for a required setting is an error, as is an unset
+   one.
+3. **APNs key (not yet).** The relay doesn't deliver pushes yet: it answers every push
+   `push_unavailable` whatever `RELAY_APNS_MODE` says, so leave APNs out for now. When delivery
+   lands, `direct` mode will read the App Store Connect key (`AuthKey_XXXXXXXXXX.p8`) from a file.
+   To provide it, go to *Advanced → Mounts → Add Mount → File Mount* with path `apns.p8`, and add
+   these lines to the service:
+
+   ```yaml
+   volumes:
+     - ../files/apns.p8:/run/secrets/apns.p8:ro
+   ```
+
+   Dokploy keeps file mounts in the service's `files` folder, which the compose file sees as
+   `../files`. Then set `RELAY_APNS_MODE=direct`, `RELAY_APNS_KEY_FILE=/run/secrets/apns.p8`,
+   `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID` and `RELAY_APNS_TOPIC`. The key stays out of the
+   environment and the image.
 4. **Domain and HTTPS.** In the *Domains* tab, add a domain with these settings:
    - *Service* `relay`
    - *Host* `relay.example.com`, with its DNS A/AAAA record pointing at the server
@@ -359,7 +363,7 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
 |---|---|---|
 | `RELAY_BIND` | `0.0.0.0:8080` | listen address |
 | `RELAY_APNS_MODE` | `off` | `off`, `direct` or `forward` |
-| `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID`, `RELAY_APNS_TOPIC`, `RELAY_APNS_SANDBOX` | — | `direct` mode; mount the `.p8` as a file secret |
+| `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID`, `RELAY_APNS_TOPIC`, `RELAY_APNS_SANDBOX` | — | `direct` mode (read, but pushes aren't delivered yet); mount the `.p8` as a file secret |
 | `RELAY_APNS_FORWARD_URL` | — | `forward` mode |
 | `RELAY_MAX_HOSTS`, `RELAY_MAX_CHANNELS_PER_HOST`, `RELAY_MAX_CONNECTS_PER_IP_MINUTE`, `RELAY_AUTH_TIMEOUT_SECS` | 1000, 16, 30, 10 | limits |
 | `RELAY_PING_SECS`, `RELAY_IDLE_TIMEOUT_SECS` | 30, 75 | ping interval; how long a silent socket stays open (must be longer than the ping interval) |

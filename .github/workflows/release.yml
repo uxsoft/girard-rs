@@ -164,6 +164,8 @@ jobs:
       IMAGE: ghcr.io/uxsoft/girard-relay
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      # The tags, to tell whether this release is the newest.
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: relay-digest-*
@@ -179,7 +181,23 @@ jobs:
           for file in digests/*/relay-digest; do
             sources+=("$IMAGE@$(cat "$file")")
           done
-          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "${sources[@]}"
+          tags=(-t "$IMAGE:$VERSION")
+          # :latest only moves forward: re-running an older release's
+          # workflow leaves it on the newest.
+          newest=$(git ls-remote --tags --refs origin 'refs/tags/v*' \
+            | sed 's|.*refs/tags/v||' | sort -V | tail -1)
+          if [[ "$newest" == "$VERSION" ]]; then
+            tags+=(-t "$IMAGE:latest")
+          else
+            echo "::notice::v$newest is newer than v$VERSION, so :latest stays"
+          fi
+          # GHCR reads a multi-arch package's details from the index.
+          docker buildx imagetools create "${tags[@]}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+            --annotation "index:org.opencontainers.image.description=Girard's remote-control relay" \
+            "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:$VERSION"
 
   release:
