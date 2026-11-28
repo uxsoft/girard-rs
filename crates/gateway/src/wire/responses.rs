@@ -3,7 +3,7 @@
 
 mod stream;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -89,13 +89,8 @@ fn reasoning_text(item: &Value) -> String {
 fn call_of(item: &Value) -> Option<ir::ToolCall> {
     let str_of = |key: &str| item[key].as_str().unwrap_or_default().to_string();
     let (name, kind) = match item["type"].as_str()? {
-        // Codex replays calls of namespaced functions with their namespace:
-        // they go upstream under the flat name they were offered as.
         "function_call" => (
-            match item["namespace"].as_str() {
-                Some(namespace) => namespaced_name(namespace, &str_of("name")),
-                None => str_of("name"),
-            },
+            str_of("name"),
             CallKind::Function {
                 arguments: item["arguments"].as_str().unwrap_or("{}").into(),
             },
@@ -254,33 +249,72 @@ fn stop_of(resp: &Value, called: bool) -> Stop {
     if called { Stop::ToolUse } else { Stop::EndTurn }
 }
 
-/// The tools a request's tool stands for: one, none, or a `namespace`
-/// tool's functions under their flat names.
-fn tools_of(tool: &Value, ctx: &mut ClientContext) -> Vec<ir::Tool> {
-    if tool["type"] != "namespace" {
-        return tool_of(tool, ctx).into_iter().collect();
-    }
-    let Some(namespace) = tool["name"].as_str() else {
-        return Vec::new();
-    };
-    tool["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t["type"] == "function")
-        .filter_map(|t| {
-            let inner = t["name"].as_str()?;
-            let name = namespaced_name(namespace, inner);
+/// A request's tools, with each `namespace` tool's functions under flat
+/// names, and the instructions of those namespaces, which their functions
+/// would otherwise lose.
+///
+/// The other tools keep their names, so a function can't take one of them
+/// or another function's (`namespaced_name`). A function marked
+/// `defer_loading` is offered up front like the rest: the tool search that
+/// would load it later doesn't cross the gateway, so leaving it out would
+/// lose it. (Codex 0.167 sends neither to a custom provider.)
+fn tools_of(tools: &[Value], ctx: &mut ClientContext) -> (Vec<ir::Tool>, Option<String>) {
+    let plain: Vec<Option<ir::Tool>> = tools
+        .iter()
+        .map(|t| {
+            if t["type"] == "namespace" {
+                None
+            } else {
+                tool_of(t, ctx)
+            }
+        })
+        .collect();
+    let mut taken: HashSet<String> = plain.iter().flatten().map(|t| t.name.clone()).collect();
+    let mut out = Vec::new();
+    let mut groups = Vec::new();
+    for (tool, plain) in tools.iter().zip(plain) {
+        if let Some(plain) = plain {
+            out.push(plain);
+            continue;
+        }
+        let Some(namespace) = tool["name"]
+            .as_str()
+            .filter(|_| tool["type"] == "namespace")
+        else {
+            continue;
+        };
+        let mut names = Vec::new();
+        for t in tool["tools"].as_array().into_iter().flatten() {
+            let Some(inner) = t["name"].as_str().filter(|_| t["type"] == "function") else {
+                continue;
+            };
+            let Some(name) = namespaced_name(namespace, inner, &taken) else {
+                tracing::warn!("no free name for {namespace}.{inner}; not offered");
+                continue;
+            };
+            taken.insert(name.clone());
             ctx.namespaced
                 .insert(name.clone(), (namespace.to_string(), inner.to_string()));
-            Some(ir::Tool {
+            names.push(format!("`{name}`"));
+            out.push(ir::Tool {
                 name,
                 description: t["description"].as_str().unwrap_or_default().to_string(),
                 schema: t["parameters"].clone(),
                 kind: ToolKind::Function,
-            })
-        })
-        .collect()
+            });
+        }
+        if let Some(description) = tool["description"].as_str().map(str::trim)
+            && !description.is_empty()
+            && !names.is_empty()
+        {
+            groups.push(format!(
+                "## {namespace}\n\nFor the tools {}:\n\n{description}",
+                names.join(", ")
+            ));
+        }
+    }
+    let groups = (!groups.is_empty()).then(|| format!("# Tool groups\n\n{}", groups.join("\n\n")));
+    (out, groups)
 }
 
 fn tool_of(tool: &Value, ctx: &mut ClientContext) -> Option<ir::Tool> {
@@ -385,6 +419,13 @@ impl Codec for Responses {
         if let Some(instructions) = req["instructions"].as_str().filter(|i| !i.is_empty()) {
             out.system.push(Part::text(instructions));
         }
+        let tools = req["tools"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let (tools, groups) = tools_of(tools, &mut ctx);
+        out.tools = tools;
+        out.system.extend(groups.map(Part::text));
         match &req["input"] {
             Value::String(s) => push(&mut out.messages, Role::User, vec![Part::text(s.as_str())]),
             Value::Array(items) => {
@@ -422,7 +463,13 @@ impl Codec for Responses {
                             }],
                         ),
                         _ => {
-                            if let Some(call) = call_of(item) {
+                            if let Some(mut call) = call_of(item) {
+                                // Codex replays calls of namespaced functions
+                                // with their namespace: they go upstream
+                                // under the flat name they were offered as.
+                                if let Some(namespace) = item["namespace"].as_str() {
+                                    call.name = ctx.flat_name(namespace, &call.name);
+                                }
                                 push(
                                     &mut out.messages,
                                     Role::Assistant,
@@ -448,12 +495,6 @@ impl Codec for Responses {
                 summary: !reasoning["summary"].is_null(),
             });
         }
-        out.tools = req["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|t| tools_of(t, &mut ctx))
-            .collect();
         out.tool_choice = match &req["tool_choice"] {
             Value::String(s) => match s.as_str() {
                 "auto" => Some(ToolChoice::Auto),
@@ -461,10 +502,12 @@ impl Codec for Responses {
                 "none" => Some(ToolChoice::None),
                 _ => None,
             },
-            Value::Object(o) => o
-                .get("name")
-                .and_then(Value::as_str)
-                .map(|name| ToolChoice::Tool(name.into())),
+            Value::Object(o) => o.get("name").and_then(Value::as_str).map(|name| {
+                ToolChoice::Tool(match o.get("namespace").and_then(Value::as_str) {
+                    Some(namespace) => ctx.flat_name(namespace, name),
+                    None => name.into(),
+                })
+            }),
             _ => None,
         };
         Ok((out, ctx))

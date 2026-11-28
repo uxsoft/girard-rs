@@ -108,7 +108,7 @@ says so in the notes.
 | Stop right after sending | `interrupt_early` | `AgentProcess::interrupt`, killed after `STOP_GRACE` | ✅ | ✅ | ✅ |  |
 | Stop a running shell command | `interrupt_mid` | `AgentProcess::interrupt` | ✅ | ⚠️ | ✅ | **Codex:** the 62s command kept running 3s after Stop (parent 42175: /home/dev/.local/share/mise/installs/codex/latest/bin/codex app-server -c featur) — why: the command outlives Stop as a child of `codex app-server` (CLI 0.165) |
 | Send a queued message into the running turn | `steer` | `AgentProcess::steer` (Claude: a stream-json message with priority `next`; Codex: `turn/steer`), else interrupt and resend | ✅ | ✅ | ⚠️ | **Copilot:** delivered by interrupting the turn and resending — why: not built with `.steering()`: interrupt and resend (copilot_harness/src/driver.rs:272) |
-| Switch the model mid-conversation | `model_switch` | `AgentProcess::set_model`, else restart and resume | ✅ | ❌ | ✅ | **Codex:** the conversation didn't survive the switch: OK |
+| Switch the model mid-conversation | `model_switch` | `AgentProcess::set_model`, else restart and resume | ✅ | ❌ | ✅ | **Codex:** the conversation didn't survive the switch: OK — why: the switch restarts Codex, and the next turn is refused while the old process is still ending: "Failed to start Codex: Codex is still ending" (session/lifecycle.rs) |
 | Change reasoning effort | `effort_switch` | `AgentProcess::set_effort`, else restart and resume | ✅ | ✅ | ✅ |  |
 | Change reasoning effort behind Girard's gateway | `effort_switch_gateway` | explicit-effort header (`x-girard-explicit-effort`), so repairs keep it | ✅ | ✅ | ⏸ ✅ |  |
 | `/clear` starts a new conversation | `slash_clear` | slash command → `ConversationReset` (Codex and Copilot: a new thread or session) | ✅ | ✅ | ✅ |  |
@@ -251,11 +251,14 @@ Each item below says which route it applies to.
   had none of Girard's tools, no browser, none of the user's MCP servers and
   no subagents. The gateway now offers each namespace's functions upstream
   as `<namespace>__<name>` (`mcp__girard__list_tickets`,
-  `multi_agent_v1__spawn_agent`), shortened with a hash past 64 characters
-  (`gateway/src/wire.rs`, `namespaced_name`). It turns calls back into
-  `function_call`s with `namespace` and the tool's own name, which is what
-  Codex expects (`gateway/src/wire/responses.rs`, `tool_item`). Calls Codex
-  replays with a `namespace` get the flat name again. The rows from
+  `multi_agent_v1__spawn_agent`) (`gateway/src/wire.rs`, `namespaced_name`).
+  Characters the APIs don't allow in a name become `_`. A name past 64
+  characters, or one another tool already has, is cut and ends in a hash.
+  Each namespace's description (an MCP server's instructions) goes into the
+  system prompt, naming its tools. Calls go back to Codex as `function_call`s
+  with `namespace` and the tool's own name, which is what Codex expects
+  (`gateway/src/wire/responses.rs`, `tool_item`). Calls Codex replays, and a
+  `tool_choice`, with a `namespace` get the flat name again. The rows from
   `girard_tools_trusted` to `automation_no_project` pass, `tool_gating`
   included, which now really checks the switched-off group.
   - **Web search:** Codex's native web search is off on gateway routes

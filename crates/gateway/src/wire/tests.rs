@@ -4,7 +4,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::ir::{Part, Role, Stop};
+use crate::ir::{Part, Role, Stop, ToolChoice};
 
 const WIRES: [WireApi; 3] = [Messages, Responses, Chat];
 
@@ -1021,17 +1021,100 @@ fn flattens_namespace_tools() {
 
 #[test]
 fn shortens_long_namespaced_names() {
+    let none = HashSet::new();
     let namespace = "mcp__a_rather_long_server_name_for_testing";
-    let a = namespaced_name(namespace, "an_equally_long_tool_name_number_one");
-    let b = namespaced_name(namespace, "an_equally_long_tool_name_number_two");
+    let name = |tool| namespaced_name(namespace, tool, &none).unwrap();
+    let a = name("an_equally_long_tool_name_number_one");
+    let b = name("an_equally_long_tool_name_number_two");
     assert!(a.len() <= 64 && b.len() <= 64);
     assert!(a.starts_with("mcp__a_rather_long_server_name"));
     assert_ne!(a, b);
-    assert_eq!(
-        a,
-        namespaced_name(namespace, "an_equally_long_tool_name_number_one")
+    assert_eq!(a, name("an_equally_long_tool_name_number_one"));
+    assert_eq!(namespaced_name("mcp__x", "y", &none).unwrap(), "mcp__x__y");
+}
+
+#[test]
+fn namespaced_names_only_use_allowed_characters() {
+    let name = namespaced_name("mcp__my.server", "files.read/ü x", &HashSet::new()).unwrap();
+    assert_eq!(name, "mcp__my_server__files_read___x");
+    assert!(
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     );
-    assert_eq!(namespaced_name("mcp__x", "y"), "mcp__x__y");
+}
+
+#[test]
+fn namespaced_names_never_collide() {
+    let req = json!({
+        "model": "m",
+        "tools": [
+            {"type": "namespace", "name": "mcp__girard", "tools": [
+                {"type": "function", "name": "list_tickets", "parameters": {"type": "object"}}
+            ]},
+            // A top-level function with the name the one above would get...
+            {"type": "function", "name": "mcp__girard__list_tickets", "parameters": {"type": "object"}},
+            // ...and two namespaced functions that flatten alike.
+            {"type": "namespace", "name": "a__b", "tools": [
+                {"type": "function", "name": "c", "parameters": {"type": "object"}}
+            ]},
+            {"type": "namespace", "name": "a", "tools": [
+                {"type": "function", "name": "b__c", "parameters": {"type": "object"}}
+            ]},
+        ],
+        "input": [
+            {"type": "function_call", "call_id": "c1", "namespace": "mcp__girard",
+             "name": "list_tickets", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "[]"},
+        ],
+        "tool_choice": {"type": "function", "namespace": "a", "name": "b__c"},
+    });
+    let (request, ctx) = codec(Responses).decode_request(&req).unwrap();
+    let names: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+    let unique: HashSet<&str> = names.iter().copied().collect();
+    assert_eq!(names.len(), 4);
+    assert_eq!(unique.len(), 4, "{names:?}");
+    // The top-level function keeps its name; the namespaced one moves.
+    assert_eq!(names[1], "mcp__girard__list_tickets");
+    assert!(!ctx.namespaced.contains_key("mcp__girard__list_tickets"));
+    let girard = ctx.flat_name("mcp__girard", "list_tickets");
+    assert_ne!(girard, "mcp__girard__list_tickets");
+    assert_eq!(names[0], girard);
+    assert_eq!(names[2], "a__b__c");
+    assert_ne!(names[3], "a__b__c");
+    // The replayed call and the forced choice name the moved functions.
+    let Part::ToolCall(call) = &request.messages[0].parts[0] else {
+        panic!("{:?}", request.messages[0]);
+    };
+    assert_eq!(call.name, girard);
+    assert_eq!(
+        request.tool_choice,
+        Some(ToolChoice::Tool(names[3].to_string()))
+    );
+}
+
+#[test]
+fn forces_a_namespaced_function() {
+    let mut req = codex_namespace_request();
+    req["tool_choice"] =
+        json!({"type": "function", "namespace": "multi_agent_v1", "name": "spawn_agent"});
+    let (out, _) = translate(Responses, Chat, &req);
+    assert_eq!(
+        out["tool_choice"]["function"]["name"],
+        "multi_agent_v1__spawn_agent"
+    );
+}
+
+#[test]
+fn keeps_namespace_descriptions() {
+    let (request, _) = codec(Responses)
+        .decode_request(&codex_namespace_request())
+        .unwrap();
+    let system = joined_text(&request.system, "\n\n");
+    assert!(system.contains("## mcp__girard"), "{system}");
+    assert!(system.contains("`mcp__girard__list_tickets`"), "{system}");
+    assert!(system.contains("Girard's tools"), "{system}");
+    // A namespace without a description adds nothing.
+    assert!(!system.contains("multi_agent_v1"), "{system}");
 }
 
 #[test]
