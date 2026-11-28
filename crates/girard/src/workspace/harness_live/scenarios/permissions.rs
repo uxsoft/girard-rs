@@ -82,14 +82,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "Girard's tools run without asking",
         mechanism: "trusted MCP server (`permissions.allow`, `default_tools_approval_mode`, \
                     `--allow-tool`)",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                super::COPILOT_READ_KIND,
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            super::COPILOT_READ_KIND,
+        )],
         run: girard_tools_trusted,
     },
 ];

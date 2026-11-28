@@ -269,6 +269,13 @@ class Context:
         for cand in KINDS[kind]:
             if cand in names:
                 return cand
+        # Codex's namespaced tools reach the model as `<namespace>__<name>`
+        # (`multi_agent_v1__spawn_agent`): match the name exactly first, or
+        # "Agent" would take `multi_agent_v1__close_agent`.
+        for cand in KINDS[kind]:
+            for n in names:
+                if "__" in n and not n.startswith("mcp") and n.rsplit("__", 1)[1] == cand:
+                    return n
         for cand in KINDS[kind]:
             for n in names:
                 if norm(n).endswith("_" + norm(cand)) and not n.startswith("mcp"):

@@ -71,7 +71,12 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Switch the model mid-conversation",
         mechanism: "`AgentProcess::set_model`, else restart and resume",
-        expected: &[],
+        expected: &[(
+            HarnessKind::Codex,
+            Expect::Fail,
+            "the switch restarts Codex, and the next turn is refused while the old process is \
+             still ending: \"Failed to start Codex: Codex is still ending\" (session/lifecycle.rs)",
+        )],
         run: model_switch,
     },
     Scenario {

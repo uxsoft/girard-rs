@@ -22,14 +22,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "List sessions and message one",
         mechanism: "`list_sessions`, `send_message` → `Session::deliver`",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                super::COPILOT_READ_KIND,
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            super::COPILOT_READ_KIND,
+        )],
         run: intercom,
     },
     Scenario {
@@ -37,14 +34,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Create, list and edit tickets",
         mechanism: "`create_ticket`, `list_tickets`, `edit_ticket`",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                super::COPILOT_READ_KIND,
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            super::COPILOT_READ_KIND,
+        )],
         run: tickets,
     },
     Scenario {
@@ -52,7 +46,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Open a Markdown file in the canvas",
         mechanism: "`open_markdown`",
-        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
+        expected: &[],
         run: canvas,
     },
     Scenario {
@@ -60,14 +54,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Web search",
         mechanism: "`web_search` (DuckDuckGo or Serper)",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                super::COPILOT_READ_KIND,
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            super::COPILOT_READ_KIND,
+        )],
         run: web_search,
     },
     Scenario {
@@ -84,14 +75,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "List and save skills",
         mechanism: "`list_skills`, `save_skill`",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                super::COPILOT_READ_KIND,
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            super::COPILOT_READ_KIND,
+        )],
         run: skills_tools,
     },
     Scenario {
@@ -99,14 +87,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Schedule, list, cancel and receive a wake-up call",
         mechanism: "`schedule_wakeup`, `list_wakeups`, `cancel_wakeup` → `Sender::Wakeup`",
-        expected: &[
-            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                super::COPILOT_READ_KIND,
-            ),
-        ],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            super::COPILOT_READ_KIND,
+        )],
         run: wakeups,
     },
     Scenario {
@@ -122,7 +107,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Drive the canvas browser",
         mechanism: "chrome-devtools-mcp over Girard's CDP proxy",
-        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
+        expected: &[],
         run: browser,
     },
 ];

@@ -4,7 +4,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::ir::{Part, Role, Stop};
+use crate::ir::{Part, Role, Stop, ToolChoice};
 
 const WIRES: [WireApi; 3] = [Messages, Responses, Chat];
 
@@ -961,6 +961,238 @@ async fn maps_function_calls_back_to_codex_tools() {
     assert_eq!(output[0]["input"], "P");
     assert_eq!(output[1]["type"], "local_shell_call");
     assert_eq!(output[1]["action"]["command"], json!(["ls"]));
+}
+
+/// A Codex request with namespace tools (an MCP server's and the
+/// multi-agent ones), and an earlier call of a namespaced function.
+fn codex_namespace_request() -> Value {
+    json!({
+        "model": "m", "stream": true,
+        "tools": [
+            {"type": "function", "name": "shell", "description": "run", "parameters": {"type": "object"}},
+            {"type": "namespace", "name": "mcp__girard", "description": "Girard's tools",
+             "tools": [
+                {"type": "function", "name": "list_tickets", "description": "List tickets",
+                 "parameters": {"type": "object", "properties": {"column": {"type": "string"}}}},
+                {"type": "custom", "name": "freeform", "description": "not a function"}
+             ]},
+            {"type": "namespace", "name": "multi_agent_v1",
+             "tools": [
+                {"type": "function", "name": "spawn_agent", "description": "Spawn",
+                 "parameters": {"type": "object"}, "defer_loading": true},
+                {"type": "function", "name": "wait_agent", "description": "Wait",
+                 "parameters": {"type": "object"}}
+             ]}
+        ],
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+            {"type": "function_call", "call_id": "c1", "namespace": "mcp__girard",
+             "name": "list_tickets", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "[]"}
+        ]
+    })
+}
+
+#[test]
+fn flattens_namespace_tools() {
+    let (request, ctx) = codec(Responses)
+        .decode_request(&codex_namespace_request())
+        .unwrap();
+    let names: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "shell",
+            "mcp__girard__list_tickets",
+            "multi_agent_v1__spawn_agent",
+            "multi_agent_v1__wait_agent"
+        ]
+    );
+    let list = &request.tools[1];
+    assert_eq!(list.description, "List tickets");
+    assert_eq!(list.schema["properties"]["column"]["type"], "string");
+    assert!(matches!(list.kind, ir::ToolKind::Function));
+    assert_eq!(
+        ctx.namespaced["multi_agent_v1__spawn_agent"],
+        ("multi_agent_v1".to_string(), "spawn_agent".to_string())
+    );
+    assert_eq!(ctx.namespaced.len(), 3);
+}
+
+#[test]
+fn shortens_long_namespaced_names() {
+    let none = HashSet::new();
+    let namespace = "mcp__a_rather_long_server_name_for_testing";
+    let name = |tool| namespaced_name(namespace, tool, &none).unwrap();
+    let a = name("an_equally_long_tool_name_number_one");
+    let b = name("an_equally_long_tool_name_number_two");
+    assert!(a.len() <= 64 && b.len() <= 64);
+    assert!(a.starts_with("mcp__a_rather_long_server_name"));
+    assert_ne!(a, b);
+    assert_eq!(a, name("an_equally_long_tool_name_number_one"));
+    assert_eq!(namespaced_name("mcp__x", "y", &none).unwrap(), "mcp__x__y");
+}
+
+#[test]
+fn namespaced_names_only_use_allowed_characters() {
+    let name = namespaced_name("mcp__my.server", "files.read/ü x", &HashSet::new()).unwrap();
+    assert_eq!(name, "mcp__my_server__files_read___x");
+    assert!(
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    );
+}
+
+#[test]
+fn namespaced_names_never_collide() {
+    let req = json!({
+        "model": "m",
+        "tools": [
+            {"type": "namespace", "name": "mcp__girard", "tools": [
+                {"type": "function", "name": "list_tickets", "parameters": {"type": "object"}}
+            ]},
+            // A top-level function with the name the one above would get...
+            {"type": "function", "name": "mcp__girard__list_tickets", "parameters": {"type": "object"}},
+            // ...and two namespaced functions that flatten alike.
+            {"type": "namespace", "name": "a__b", "tools": [
+                {"type": "function", "name": "c", "parameters": {"type": "object"}}
+            ]},
+            {"type": "namespace", "name": "a", "tools": [
+                {"type": "function", "name": "b__c", "parameters": {"type": "object"}}
+            ]},
+        ],
+        "input": [
+            {"type": "function_call", "call_id": "c1", "namespace": "mcp__girard",
+             "name": "list_tickets", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "[]"},
+        ],
+        "tool_choice": {"type": "function", "namespace": "a", "name": "b__c"},
+    });
+    let (request, ctx) = codec(Responses).decode_request(&req).unwrap();
+    let names: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+    let unique: HashSet<&str> = names.iter().copied().collect();
+    assert_eq!(names.len(), 4);
+    assert_eq!(unique.len(), 4, "{names:?}");
+    // The top-level function keeps its name; the namespaced one moves.
+    assert_eq!(names[1], "mcp__girard__list_tickets");
+    assert!(!ctx.namespaced.contains_key("mcp__girard__list_tickets"));
+    let girard = ctx.flat_name("mcp__girard", "list_tickets");
+    assert_ne!(girard, "mcp__girard__list_tickets");
+    assert_eq!(names[0], girard);
+    assert_eq!(names[2], "a__b__c");
+    assert_ne!(names[3], "a__b__c");
+    // The replayed call and the forced choice name the moved functions.
+    let Part::ToolCall(call) = &request.messages[0].parts[0] else {
+        panic!("{:?}", request.messages[0]);
+    };
+    assert_eq!(call.name, girard);
+    assert_eq!(
+        request.tool_choice,
+        Some(ToolChoice::Tool(names[3].to_string()))
+    );
+}
+
+#[test]
+fn forces_a_namespaced_function() {
+    let mut req = codex_namespace_request();
+    req["tool_choice"] =
+        json!({"type": "function", "namespace": "multi_agent_v1", "name": "spawn_agent"});
+    let (out, _) = translate(Responses, Chat, &req);
+    assert_eq!(
+        out["tool_choice"]["function"]["name"],
+        "multi_agent_v1__spawn_agent"
+    );
+}
+
+#[test]
+fn keeps_namespace_descriptions() {
+    let (request, _) = codec(Responses)
+        .decode_request(&codex_namespace_request())
+        .unwrap();
+    let system = joined_text(&request.system, "\n\n");
+    assert!(system.contains("## mcp__girard"), "{system}");
+    assert!(system.contains("`mcp__girard__list_tickets`"), "{system}");
+    assert!(system.contains("Girard's tools"), "{system}");
+    // A namespace without a description adds nothing.
+    assert!(!system.contains("multi_agent_v1"), "{system}");
+}
+
+#[test]
+fn translates_a_codex_request_with_namespace_tools_to_messages() {
+    let (out, _) = translate(Responses, Messages, &codex_namespace_request());
+    let tools: Vec<&str> = out["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            "shell",
+            "mcp__girard__list_tickets",
+            "multi_agent_v1__spawn_agent",
+            "multi_agent_v1__wait_agent"
+        ]
+    );
+    let msgs = out["messages"].as_array().unwrap();
+    let call = &msgs[1]["content"][0];
+    assert_eq!(call["type"], "tool_use");
+    assert_eq!(call["name"], "mcp__girard__list_tickets");
+    let result = &msgs[2]["content"][0];
+    assert_eq!(result["type"], "tool_result");
+    assert_eq!(result["tool_use_id"], call["id"]);
+}
+
+#[tokio::test]
+async fn maps_namespaced_calls_back_to_codex() {
+    let (_, ctx) = codec(Responses)
+        .decode_request(&codex_namespace_request())
+        .unwrap();
+    let input = named_body(&[
+        json!({"type": "message_start", "message": {"id": "msg_1"}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "multi_agent_v1__spawn_agent"}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"message\":\"go\"}"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t2", "name": "shell"}}),
+        json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{}"}}),
+        json!({"type": "content_block_stop", "index": 1}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let evs = payloads(&relay(Messages, Responses, input, ctx.clone()).await);
+    let done = evs
+        .iter()
+        .find(|e| e["type"] == "response.output_item.done")
+        .unwrap();
+    let spawn = json!({"type": "function_call", "call_id": "t1", "namespace": "multi_agent_v1",
+                       "name": "spawn_agent", "arguments": "{\"message\":\"go\"}"});
+    let matches = |item: &Value| {
+        spawn
+            .as_object()
+            .unwrap()
+            .iter()
+            .all(|(k, v)| &item[k] == v)
+    };
+    assert!(matches(&done["item"]), "{}", done["item"]);
+    let output = &evs.last().unwrap()["response"]["output"];
+    assert!(matches(&output[0]), "{}", output[0]);
+    assert_eq!(output[1]["name"], "shell");
+    assert!(output[1].get("namespace").is_none());
+
+    // A complete answer too.
+    let resp = ir::Response {
+        parts: vec![Part::ToolCall(ir::ToolCall {
+            id: "t1".into(),
+            name: "multi_agent_v1__spawn_agent".into(),
+            kind: ir::CallKind::Function {
+                arguments: "{\"message\":\"go\"}".into(),
+            },
+        })],
+        ..Default::default()
+    };
+    let out = codec(Responses).encode_response(&resp, &ctx);
+    assert!(matches(&out["output"][0]), "{}", out["output"][0]);
 }
 
 #[tokio::test]

@@ -14,7 +14,7 @@ mod sse;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use agent_core::WireApi;
 use anyhow::Result;
@@ -42,6 +42,65 @@ pub struct ClientContext {
     pub custom_tools: HashSet<String>,
     /// The client offered the built-in `local_shell` tool.
     pub local_shell: bool,
+    /// Functions the client offered inside a Responses `namespace` tool
+    /// (Codex's MCP servers and multi-agent tools), by the flat name they go
+    /// upstream as: their namespace and their own name, which their calls
+    /// go back to the client with.
+    pub namespaced: HashMap<String, (String, String)>,
+}
+
+impl ClientContext {
+    /// The flat name the namespaced function `namespace`.`name` went
+    /// upstream as, for a call or a `tool_choice` naming it. A function the
+    /// request no longer offers gets the name it would have had.
+    fn flat_name(&self, namespace: &str, name: &str) -> String {
+        self.namespaced
+            .iter()
+            .find(|(_, (ns, n))| ns == namespace && n == name)
+            .map(|(flat, _)| flat.clone())
+            .unwrap_or_else(|| {
+                namespaced_name(namespace, name, &HashSet::new()).unwrap_or_default()
+            })
+    }
+}
+
+/// The longest tool name OpenAI's and Anthropic's APIs accept.
+const MAX_TOOL_NAME: usize = 64;
+
+/// The flat name a function in a Responses `namespace` tool goes by on
+/// wires without namespaces: `<namespace>__<name>`, with every character
+/// those APIs don't allow in a name (`^[a-zA-Z0-9_-]{1,64}$`) made `_`. A
+/// name that is too long, or already `taken` by another tool, is cut and
+/// ends in a hash of the namespace and the name. `None` if even that is
+/// taken.
+fn namespaced_name(namespace: &str, name: &str, taken: &HashSet<String>) -> Option<String> {
+    let flat: String = format!("{namespace}__{name}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if flat.len() <= MAX_TOOL_NAME && !taken.contains(&flat) {
+        return Some(flat);
+    }
+    // FNV-1a, stable across processes unlike `DefaultHasher`, of the two
+    // parts apart: `a__b`.`c` and `a`.`b__c` hash differently.
+    let hash = namespace
+        .bytes()
+        .chain([0])
+        .chain(name.bytes())
+        .fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+    let suffix = format!("_{hash:08x}");
+    // `flat` is ASCII, so any cut is a character boundary.
+    let cut = flat.len().min(MAX_TOOL_NAME - suffix.len());
+    let hashed = format!("{}{suffix}", &flat[..cut]);
+    (!taken.contains(&hashed)).then_some(hashed)
 }
 
 pub trait Codec: Send + Sync {
