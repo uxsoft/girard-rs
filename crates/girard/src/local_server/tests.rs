@@ -113,7 +113,10 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
     )
     .await
     .unwrap();
-    assert_eq!(unknown["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
+    assert_eq!(
+        unknown["result"]["protocolVersion"],
+        crate::mcp_protocol::LEGACY[0]
+    );
 
     let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
     assert!(handle_rpc(notification, "s1", &tx, &none()).await.is_none());
@@ -1062,6 +1065,7 @@ async fn agents_narrow_a_sessions_tools() {
         no_project: false,
         ask_user: false,
         home_brief: false,
+        mcp_skills: None,
     };
     let list = handle_session_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none(), &scope)
         .await
@@ -1137,6 +1141,7 @@ async fn only_the_home_brief_session_publishes_to_home() {
         no_project: true,
         ask_user: false,
         home_brief: false,
+        mcp_skills: None,
     };
     let refused = handle_session_rpc(brief(), "s1", &tx, &none(), &other)
         .await
@@ -1199,27 +1204,28 @@ async fn the_server_applies_each_sessions_agent() {
         true,
         false,
         false,
+        None,
     );
     assert_eq!(tool_names(&list("agent").await), ["list_sessions"]);
     assert_eq!(tool_names(&list("free").await).len(), everything);
-    server.set_session_tools("agent", None, true, false, false);
+    server.set_session_tools("agent", None, true, false, false, None);
     assert_eq!(tool_names(&list("agent").await).len(), everything);
     // Without a project, the project's tools go.
-    server.set_session_tools("solo", None, false, false, false);
+    server.set_session_tools("solo", None, false, false, false, None);
     let solo = list("solo").await;
     let solo = tool_names(&solo);
     assert!(solo.contains(&"list_wakeups") && !solo.contains(&"list_tickets"));
-    server.set_session_tools("solo", None, true, false, false);
+    server.set_session_tools("solo", None, true, false, false, None);
     assert_eq!(tool_names(&list("solo").await).len(), everything);
     // A harness without a question tool of its own gets ask_user too.
     assert!(!tool_names(&list("free").await).contains(&"ask_user"));
-    server.set_session_tools("copilot", None, true, true, false);
+    server.set_session_tools("copilot", None, true, true, false, None);
     let copilot = list("copilot").await;
     assert!(tool_names(&copilot).contains(&"ask_user"));
     assert_eq!(tool_names(&copilot).len(), everything + 1);
     // Only the Home brief automation's session publishes to Home.
     assert!(!tool_names(&list("free").await).contains(&"publish_home_brief"));
-    server.set_session_tools("home", None, false, false, true);
+    server.set_session_tools("home", None, false, false, true, None);
     assert!(tool_names(&list("home").await).contains(&"publish_home_brief"));
 }
 
@@ -1255,6 +1261,7 @@ async fn sessions_without_a_project_get_only_project_free_tools() {
         no_project: true,
         ask_user: false,
         home_brief: false,
+        mcp_skills: None,
     };
     let list = handle_session_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none(), &solo)
         .await
@@ -1316,6 +1323,7 @@ async fn sessions_without_a_project_get_only_project_free_tools() {
         no_project: true,
         ask_user: false,
         home_brief: false,
+        mcp_skills: None,
     };
     let list = handle_session_rpc(
         call(5, "tools/list", json!({})),
@@ -1417,6 +1425,7 @@ async fn ask_user_is_only_for_harnesses_without_questions() {
         no_project: false,
         ask_user: true,
         home_brief: false,
+        mcp_skills: None,
     };
     let list = rpc(call(6, "tools/list", json!({})), &narrowed)
         .await
@@ -1584,5 +1593,397 @@ async fn computer_use_tools_return_images_and_turn_off_as_a_group() {
             .as_str()
             .unwrap()
             .contains("request_computer_access")
+    );
+}
+
+/// A modern (2026-07-28) request: its version and capabilities in `_meta`.
+fn modern(id: u64, method: &str, params: Value, capabilities: Value) -> Value {
+    call(
+        id,
+        method,
+        crate::mcp_protocol::with_meta(params, capabilities),
+    )
+}
+
+fn tasks_capability() -> Value {
+    json!({ "extensions": { crate::mcp_protocol::EXT_TASKS: {} } })
+}
+
+#[tokio::test]
+async fn answers_the_stateless_revision() {
+    let tx = echo();
+    let discover = handle_rpc(
+        modern(1, "server/discover", json!({}), json!({})),
+        "s1",
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    let result = &discover["result"];
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["supportedVersions"], json!(["2026-07-28"]));
+    assert!(result["capabilities"]["tools"].is_object());
+    assert!(result["capabilities"]["extensions"][crate::mcp_protocol::EXT_TASKS].is_object());
+    assert!(
+        result["capabilities"]["extensions"][crate::mcp_protocol::EXT_SKILLS].is_null(),
+        "skills only for sessions that read them over MCP"
+    );
+    assert_eq!(
+        result["_meta"][crate::mcp_protocol::META_SERVER_INFO]["name"],
+        SERVER_NAME
+    );
+    assert_eq!(result["cacheScope"], "private");
+    assert!(result["instructions"].is_string());
+
+    let list = handle_rpc(
+        modern(2, "tools/list", json!({}), json!({})),
+        "s1",
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list["result"]["resultType"], "complete");
+    assert_eq!(list["result"]["ttlMs"], 0);
+    assert!(!list["result"]["tools"].as_array().unwrap().is_empty());
+
+    let called = handle_rpc(
+        modern(
+            3,
+            "tools/call",
+            json!({ "name": "list_sessions" }),
+            json!({}),
+        ),
+        "s1",
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(called["result"]["resultType"], "complete");
+    assert!(
+        called["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"caller\"")
+    );
+
+    let mut wrong = modern(4, "tools/list", json!({}), json!({}));
+    wrong["params"]["_meta"][crate::mcp_protocol::META_PROTOCOL_VERSION] = json!("2027-01-01");
+    let refused = handle_rpc(wrong, "s1", &tx, &none()).await.unwrap();
+    assert_eq!(
+        refused["error"]["code"],
+        crate::mcp_protocol::UNSUPPORTED_VERSION
+    );
+    assert_eq!(refused["error"]["data"]["supported"], json!(["2026-07-28"]));
+    assert_eq!(refused["error"]["data"]["requested"], "2027-01-01");
+
+    // Gone from the stateless revision; the handshake keeps it.
+    let ping = handle_rpc(modern(5, "ping", json!({}), json!({})), "s1", &tx, &none())
+        .await
+        .unwrap();
+    assert_eq!(ping["error"]["code"], -32601);
+    let legacy_ping = handle_rpc(call(6, "ping", json!({})), "s1", &tx, &none())
+        .await
+        .unwrap();
+    assert_eq!(legacy_ping["result"], json!({}));
+}
+
+#[tokio::test]
+async fn checks_the_stateless_revisions_headers() {
+    let server = LocalServer::start(echo(), none()).unwrap();
+    let McpTransport::Http { url, headers } = server.mcp_server("s1").transport else {
+        panic!()
+    };
+    let post = |body: Value, extra: Vec<(&'static str, &'static str)>| {
+        let (url, auth) = (url.clone(), headers[0].clone());
+        async move {
+            let mut request = reqwest::Client::new().post(&url).header(auth.0, auth.1);
+            for (name, value) in extra {
+                request = request.header(name, value);
+            }
+            let response = request.json(&body).send().await.unwrap();
+            (
+                response.status().as_u16(),
+                response.json::<Value>().await.unwrap(),
+            )
+        }
+    };
+    let call_list = modern(
+        1,
+        "tools/call",
+        json!({ "name": "list_sessions" }),
+        json!({}),
+    );
+    let good = vec![
+        ("MCP-Protocol-Version", "2026-07-28"),
+        ("Mcp-Method", "tools/call"),
+        ("Mcp-Name", "list_sessions"),
+    ];
+    let (status, ok) = post(call_list.clone(), good.clone()).await;
+    assert_eq!(status, 200, "{ok}");
+    assert_eq!(ok["result"]["resultType"], "complete");
+
+    let (status, wrong_name) = post(
+        call_list.clone(),
+        vec![good[0], good[1], ("Mcp-Name", "send_message")],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        wrong_name["error"]["code"],
+        crate::mcp_protocol::HEADER_MISMATCH
+    );
+    let (status, _) = post(call_list.clone(), vec![good[1], good[2]]).await;
+    assert_eq!(status, 400, "the version header is required");
+
+    let (status, unknown) = post(
+        modern(2, "nope/nope", json!({}), json!({})),
+        vec![good[0], ("Mcp-Method", "nope/nope")],
+    )
+    .await;
+    assert_eq!(
+        (status, unknown["error"]["code"].as_i64()),
+        (404, Some(-32601))
+    );
+
+    // The handshake needs none of them.
+    let (status, init) = post(
+        call(3, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+        vec![],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+}
+
+#[tokio::test]
+async fn waiting_calls_become_tasks_for_harnesses_that_take_them() {
+    let (tx, mut rx) = mpsc::unbounded::<ToolRequest>();
+    let tasks = super::tasks::TaskStore::default();
+    let scope = SessionScope::default();
+    let rpc = super::mcp::Rpc {
+        caller: "s1",
+        tx: &tx,
+        disabled: &none(),
+        scope: &scope,
+        tasks: &tasks,
+    };
+    let delete = json!({ "name": "delete_mcp_server", "arguments": { "id": "github" } });
+
+    let started = rpc
+        .answer(modern(1, "tools/call", delete.clone(), tasks_capability()))
+        .await
+        .unwrap();
+    assert_eq!(started["result"]["resultType"], "task", "{started}");
+    assert_eq!(started["result"]["status"], "working");
+    let task_id = started["result"]["taskId"].as_str().unwrap().to_string();
+    let request = rx.next().await.unwrap();
+    assert!(request.patient, "a task may wait for the user much longer");
+
+    let get = |id: u64| {
+        modern(
+            id,
+            "tasks/get",
+            json!({ "taskId": task_id }),
+            tasks_capability(),
+        )
+    };
+    let working = rpc.answer(get(2)).await.unwrap();
+    assert_eq!(working["result"]["status"], "working");
+    assert_eq!(working["result"]["resultType"], "complete");
+
+    request
+        .reply
+        .send(Ok(json!({ "status": "approved" })))
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let done = rpc.answer(get(3)).await.unwrap();
+    assert_eq!(done["result"]["status"], "completed", "{done}");
+    assert!(
+        done["result"]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("approved")
+    );
+
+    // Cancelling drops the call, which ends its card.
+    let started = rpc
+        .answer(modern(4, "tools/call", delete.clone(), tasks_capability()))
+        .await
+        .unwrap();
+    let second = started["result"]["taskId"].as_str().unwrap().to_string();
+    let mut request = rx.next().await.unwrap();
+    let cancelled = rpc
+        .answer(modern(
+            5,
+            "tasks/cancel",
+            json!({ "taskId": second }),
+            tasks_capability(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancelled["result"]["status"], "cancelled");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        request.reply.cancellation(),
+    )
+    .await
+    .expect("the waiting call was dropped");
+
+    let unknown = rpc
+        .answer(modern(
+            6,
+            "tasks/get",
+            json!({ "taskId": "nope" }),
+            tasks_capability(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(unknown["error"]["code"], -32602);
+
+    // Without the extension, or for a tool that doesn't wait, the call blocks.
+    let blocking = tokio::spawn({
+        let tx = tx.clone();
+        async move {
+            let tasks = super::tasks::TaskStore::default();
+            let scope = SessionScope::default();
+            super::mcp::Rpc {
+                caller: "s1",
+                tx: &tx,
+                disabled: &none(),
+                scope: &scope,
+                tasks: &tasks,
+            }
+            .answer(modern(7, "tools/call", delete, json!({})))
+            .await
+        }
+    });
+    let request = rx.next().await.unwrap();
+    assert!(!request.patient);
+    request.reply.send(Ok(json!("done"))).unwrap();
+    let blocked = blocking.await.unwrap().unwrap();
+    assert_eq!(blocked["result"]["resultType"], "complete");
+    assert!(blocked["result"]["taskId"].is_null());
+}
+
+#[tokio::test]
+async fn sessions_that_read_skills_over_mcp_are_offered_them() {
+    let tx = echo();
+    let scope = SessionScope {
+        mcp_skills: Some(Vec::new()),
+        ..SessionScope::default()
+    };
+    let discover = handle_session_rpc(
+        modern(1, "server/discover", json!({}), json!({})),
+        "s1",
+        &tx,
+        &none(),
+        &scope,
+    )
+    .await
+    .unwrap();
+    let capabilities = &discover["result"]["capabilities"];
+    assert_eq!(
+        capabilities["extensions"][crate::mcp_protocol::EXT_SKILLS],
+        json!({ "directoryRead": false })
+    );
+    assert!(capabilities["resources"].is_object());
+    let list = handle_session_rpc(
+        modern(2, "skills/list", json!({}), json!({})),
+        "s1",
+        &tx,
+        &none(),
+        &scope,
+    )
+    .await
+    .unwrap();
+    assert_eq!(list["result"]["skills"], json!([]));
+    assert_eq!(list["result"]["resultType"], "complete");
+    let elsewhere = handle_rpc(
+        modern(3, "skills/list", json!({}), json!({})),
+        "s1",
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(elsewhere["error"]["code"], -32601);
+}
+
+#[tokio::test]
+async fn a_batch_cant_carry_stateless_requests_past_the_header_checks() {
+    let server = LocalServer::start(echo(), none()).unwrap();
+    let McpTransport::Http { url, headers } = server.mcp_server("s1").transport else {
+        panic!()
+    };
+    let batch = json!([modern(
+        1,
+        "tools/call",
+        json!({ "name": "delete_mcp_server", "arguments": { "id": "x" } }),
+        json!({})
+    )]);
+    let response = reqwest::Client::new()
+        .post(&url)
+        .header(&headers[0].0, &headers[0].1)
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "ask_user")
+        .json(&batch)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["code"],
+        -32600
+    );
+    // Batches of the handshake still work.
+    let legacy = reqwest::Client::new()
+        .post(&url)
+        .header(&headers[0].0, &headers[0].1)
+        .json(&json!([call(1, "tools/list", json!({}))]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), 200);
+}
+
+#[tokio::test]
+async fn skills_meant_for_mcp_come_with_the_handshake_instructions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _dir = crate::store::TestDataDir::new(tmp.path().into());
+    crate::skills::save("alpha", "Does A", "Do A").unwrap();
+    let tx = echo();
+    let scope = SessionScope {
+        mcp_skills: Some(vec!["alpha".into()]),
+        ..SessionScope::default()
+    };
+    let init = handle_session_rpc(
+        call(1, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+        "s1",
+        &tx,
+        &none(),
+        &scope,
+    )
+    .await
+    .unwrap();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("- alpha: Does A ("), "{instructions}");
+    // Not for sessions that read them in their context.
+    let plain = handle_rpc(
+        call(2, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+        "s1",
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !plain["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("alpha")
     );
 }

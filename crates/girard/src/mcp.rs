@@ -137,13 +137,46 @@ type Values = BTreeMap<String, String>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum McpCheck {
     Checking,
-    /// It answered; the names of the tools it lists.
-    Connected {
-        tools: Vec<String>,
-    },
+    /// It answered; what it speaks and offers.
+    Connected(ServerReport),
     /// The server turned the request away (HTTP 401 or 403).
     NeedsAuth,
     Failed(String),
+}
+
+/// What a server that answered speaks and offers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerReport {
+    /// The protocol revision it speaks, such as `2026-07-28`.
+    pub protocol: Option<String>,
+    /// It speaks the stateless revision ([`crate::mcp_protocol::MODERN`]).
+    pub modern: bool,
+    /// The names of its tools.
+    pub tools: Vec<String>,
+    pub prompts: Vec<Offered>,
+    pub skills: Vec<Offered>,
+    /// It runs long tool calls as tasks (`io.modelcontextprotocol/tasks`).
+    pub tasks: bool,
+    /// Its tools come with screens of their own (`io.modelcontextprotocol/ui`).
+    pub apps: bool,
+}
+
+impl ServerReport {
+    /// A legacy server offering only `tools`.
+    #[cfg(test)]
+    pub fn with_tools(tools: &[&str]) -> Self {
+        Self {
+            tools: tools.iter().map(|t| t.to_string()).collect(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A prompt or skill a server offers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offered {
+    pub name: String,
+    pub description: String,
 }
 
 /// The latest check of each server. Kept apart from [`McpHub`], whose
@@ -215,7 +248,7 @@ impl McpHub {
                 .await;
             this.update(cx, |this, cx| {
                 this.values.extend(loaded.values);
-                this.sign_in_loaded(loaded.grants);
+                this.sign_in_loaded(loaded.grants, cx);
                 this.loaded = true;
                 this.revision += 1;
                 cx.notify();
@@ -235,6 +268,19 @@ impl McpHub {
             }
         })
         .detach();
+        // A server asking for a wider sign-in changes only what Settings
+        // shows, not what sessions get, so it redraws the checks.
+        let checks = cx.new(|_| McpChecks::default());
+        let mut wider = oauth.subscribe_wider();
+        let redraw = checks.downgrade();
+        cx.spawn(async move |_, cx| {
+            while wider.changed().await.is_ok() {
+                if redraw.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             path,
             servers,
@@ -242,7 +288,7 @@ impl McpHub {
             values: HashMap::new(),
             loaded: false,
             revision: 0,
-            checks: cx.new(|_| McpChecks::default()),
+            checks,
             oauth,
         }
     }
@@ -307,14 +353,52 @@ impl McpHub {
             .is_some_and(|s| self.oauth.signed_in(id, &s.url))
     }
 
+    /// What OAuth server `id` asked a wider sign-in for, since it was last
+    /// signed in to.
+    pub fn wider_sign_in(&self, id: &str) -> Option<mcp_oauth::WiderSignIn> {
+        self.signed_in(id)
+            .then(|| self.oauth.wider_sign_in(id))
+            .flatten()
+    }
+
     /// Hands the sign-ins read from the keychain to the proxy.
-    fn sign_in_loaded(&self, grants: Vec<(String, mcp_oauth::Grant)>) {
+    /// Then signs out of any whose server names another authorization
+    /// server than the one that issued its grant.
+    fn sign_in_loaded(&self, grants: Vec<(String, mcp_oauth::Grant)>, cx: &mut Context<Self>) {
+        let mut issued = Vec::new();
         for (id, grant) in grants {
             if let Some(s) = self.server(&id).filter(|s| s.oauth) {
                 let service = secret_service(&id);
+                if grant.issuer.is_some() {
+                    issued.push((id.clone(), s.url.clone(), grant.clone()));
+                }
                 self.oauth.set(&id, &s.url, Some(service), grant);
             }
         }
+        if issued.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for (id, url, grant) in issued {
+                let checked_url = url.clone();
+                let moved = runtime::on_tokio(async move {
+                    Ok(mcp_oauth::moved_issuer(&checked_url, &grant).await)
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(moved) = moved else { continue };
+                tracing::warn!("MCP server {id} now signs in at {moved}; signing out of it");
+                this.update(cx, |this, cx| {
+                    // Unless it was changed or signed in again meanwhile.
+                    if this.server(&id).is_some_and(|s| s.url == url) {
+                        this.sign_out(&id, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Signs in to server `id` in the system browser, turning OAuth on for
@@ -335,12 +419,18 @@ impl McpHub {
             .clone()
             .unwrap_or_else(|| mcp_oauth::default_client_name(&server.url));
         let preset = server.oauth_client.clone();
+        let more = self.wider_sign_in(&id).map(|w| w.scope).unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let (url, name) = (server.url.clone(), server.name.clone());
             let grant = runtime::on_tokio_cancellable(async move {
-                mcp_oauth::sign_in(&url, &name, &client_name, preset.as_ref(), |page| {
-                    crate::launch::open_url(page)
-                })
+                mcp_oauth::sign_in_wider(
+                    &url,
+                    &name,
+                    &client_name,
+                    preset.as_ref(),
+                    &more,
+                    |page| crate::launch::open_url(page),
+                )
                 .await
             })
             .await?;
@@ -576,14 +666,14 @@ isn't running.",
         }
     }
 
-    /// Adds (`id` = `None`) or updates a server. The keychain is written in
-    /// the background, since it may prompt to unlock.
+    /// Adds (`id` = `None`) or updates a server, answering with its id. The
+    /// keychain is written in the background, since it may prompt to unlock.
     pub fn save(
         &mut self,
         id: Option<String>,
         draft: McpDraft,
         cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
+    ) -> Task<Result<String>> {
         if let Err(error) = self.writable() {
             return Task::ready(Err(error));
         }
@@ -642,11 +732,11 @@ isn't running.",
                 if sign_out {
                     this.sign_out(&id, cx);
                 }
-                this.values.insert(id, Ok(values));
+                this.values.insert(id.clone(), Ok(values));
                 this.revision += 1;
                 cx.notify();
                 this.write()?;
-                Ok(())
+                Ok(id)
             })?
         })
     }
@@ -960,9 +1050,7 @@ mod tests {
         cx.update(|cx| {
             assert!(hub.has_unchecked(cx));
             let resolved = hub.resolve(&hub.servers[0]).unwrap();
-            let connected = McpCheck::Connected {
-                tools: vec!["search".into()],
-            };
+            let connected = McpCheck::Connected(super::ServerReport::with_tools(&["search"]));
             hub.checks.update(cx, |c, _| {
                 c.results
                     .insert("docs".into(), (resolved, connected.clone()))
@@ -1003,6 +1091,7 @@ mod tests {
         );
 
         let grant = crate::mcp_oauth::Grant {
+            issuer: None,
             client_id: "c".into(),
             client_secret: None,
             token_endpoint: "https://auth.example.com/token".into(),

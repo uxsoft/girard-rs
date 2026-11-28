@@ -33,6 +33,9 @@ https://claude.ai/artifact/H5oLYj2Ss9dMuecMfCULD9
 Ticket attachments were chosen from four directions (variant A · tray under the description):
 https://claude.ai/artifact/EzYGgPzoPbxHQFvvjSUifR
 
+MCP servers' protocol and capabilities, and adding a server from its URL, were chosen for MCP
+2026-07-28 (variant B · Capability tabs): https://claude.ai/artifact/KxaQ8jWarU3iH7BWf3F1kE
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -408,9 +411,23 @@ tint, is too faint to tell on from off.
   - MCP servers are grouped Needs attention, Running and Off, each with its count. A card has
     the transport icon, name and mono command or URL, then the one next step as a gray button
     (Sign in, Retry, Edit), the switch and a `⋯` menu. A card that needs you has a 50%-tinted
-    border in `warning` or `danger` and a notice saying what to do. A running card lists its
-    tools as mono chips (six, then "+n more" with the rest in a tooltip). "Add server" opens
-    the form at the top, which picks the transport from two described cards.
+    border in `warning` or `danger` and a notice saying what to do; a server that asks for a
+    wider sign-in says which tool needs it. A running card says "Connected" in `success`, and
+    a mono `MCP <revision>` badge with a hairline border follows its name (tooltip: the
+    stateless 2026-07-28 revision, or an older one that still works). Under it, a
+    `design::segmented` switch of Tools, Skills and Prompts with their counts (only those it
+    offers) picks what the card lists, with Tasks and Apps markers (12px icon and text) at
+    the right for the extensions it speaks. Tools are mono chips (six, then "+n more" with
+    the rest in a tooltip); skills and prompts a hairline-bordered list of the mono name in
+    a 160px column and its description, and skills end with which harnesses read them.
+    "Add server" opens the form at the top, which picks the transport from two described
+    cards. A remote server's URL comes first: once it rests for 500ms Girard looks up its
+    Server Card and asks it `server/discover` ("Looking for a server card…" with a spinner
+    in the input). What it finds shows as a tile (36px letter icon, name, "Server card
+    found" in `success`, the description and a mono facts line, Documentation) and fills in
+    the name, OAuth ("From its server card") and the headers it asks for; nothing typed is
+    overwritten. Without a card a muted line says to fill in the rest. With OAuth the
+    primary button reads "Add and sign in".
   - Marketplace is one bordered list under the search, with rounded filter chips and their counts
     (All, Ready in a click, Local, Remote, Added; the chosen one is `foreground` on
     `background`). A row has the icon, the name with what adding it takes, one line of

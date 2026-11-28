@@ -11,7 +11,7 @@ use super::*;
 use crate::{
     graph,
     graph_card::GraphRequestView,
-    local_server::{DECISION_TIMEOUT, GraphCall},
+    local_server::{GraphCall, decision_timeout},
 };
 
 /// A write waiting for the user's approval.
@@ -29,6 +29,7 @@ impl Workspace {
         &mut self,
         caller: &Entity<Session>,
         call: GraphCall,
+        patient: bool,
         cx: &mut Context<Self>,
     ) -> PeerReply {
         let Some(spec) = graph::api::spec(call.tool) else {
@@ -53,7 +54,7 @@ impl Workspace {
             s.push_mcp_request(request_id.clone(), view.to_value(), cx)
         });
         cx.spawn(async move |this, cx| {
-            let timer = cx.background_executor().timer(DECISION_TIMEOUT);
+            let timer = cx.background_executor().timer(decision_timeout(patient));
             let expired = matches!(
                 futures::future::select(abandoned, timer).await,
                 futures::future::Either::Right(_)

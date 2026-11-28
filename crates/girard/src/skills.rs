@@ -141,7 +141,7 @@ pub(crate) fn set_remote(remote: Option<String>) -> Result<()> {
 }
 
 /// `relative` under `root`, refusing absolute paths, `..` and symlinks.
-fn safe_file(root: &Path, relative: &str) -> Result<PathBuf> {
+pub(crate) fn safe_file(root: &Path, relative: &str) -> Result<PathBuf> {
     let relative = Path::new(relative);
     ensure!(!relative.as_os_str().is_empty(), "Choose a file name.");
     ensure!(
@@ -733,6 +733,20 @@ pub fn context_for(
                 skills.retain(|s| readable.contains(&s.name));
             }
             context_block(&skills)
+        })
+        .unwrap_or_default()
+}
+
+/// The names of the skills that are on and `allowed` lets through (`None`
+/// lets all through), for a session that reads them over MCP.
+pub fn names_for(cx: &App, allowed: Option<&BTreeSet<String>>) -> Vec<String> {
+    crate::hub::try_get::<SkillHub>(cx)
+        .map(|hub| {
+            allowed_skills(hub.read(cx).skills(), allowed)
+                .into_iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.name)
+                .collect()
         })
         .unwrap_or_default()
 }

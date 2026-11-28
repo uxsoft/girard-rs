@@ -449,6 +449,7 @@ mod tests {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(br#"{"scp":"Mail.Read Chat.Read User.Read"}"#);
         let grant = Grant {
+            issuer: None,
             client_id: "app".into(),
             client_secret: None,
             token_endpoint: "https://login.microsoftonline.com/t/oauth2/v2.0/token".into(),

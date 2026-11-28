@@ -82,6 +82,9 @@ async fn discovers_like_atlassian_from_the_origin() {
     assert_eq!(
         auth,
         AuthServer {
+            issuer: Some(url.clone()),
+            sends_iss: false,
+            takes_cimd: false,
             authorization_endpoint: format!("{url}/v1/authorize"),
             token_endpoint: format!("{url}/v1/token"),
             registration_endpoint: Some(format!("{url}/v1/register")),
@@ -180,6 +183,10 @@ struct Seen {
     registration: Value,
     authorize: HashMap<String, String>,
     tokens: Vec<HashMap<String, String>>,
+    /// Set by a test: more authorization server metadata, and the `iss`
+    /// the redirect carries.
+    extra_meta: Value,
+    redirect_iss: Option<String>,
 }
 
 #[derive(Clone)]
@@ -202,13 +209,17 @@ async fn mock_auth_server() -> (String, Mock) {
             "/.well-known/oauth-authorization-server",
             get(|State(m): State<Mock>| async move {
                 let b = m.base.get().unwrap();
-                Json(json!({
+                let mut meta = json!({
                     "authorization_endpoint": format!("{b}/authorize"),
                     "token_endpoint": format!("{b}/token"),
                     "registration_endpoint": format!("{b}/register"),
                     "code_challenge_methods_supported": ["S256"],
                     "scopes_supported": ["openid", "offline_access"],
-                }))
+                });
+                if let Value::Object(extra) = m.seen.lock().unwrap().extra_meta.clone() {
+                    meta.as_object_mut().unwrap().extend(extra);
+                }
+                Json(meta)
             }),
         )
         .route(
@@ -231,9 +242,13 @@ async fn mock_auth_server() -> (String, Mock) {
             "/authorize",
             get(
                 |State(m): State<Mock>, Query(q): Query<HashMap<String, String>>| async move {
-                    let target =
+                    let mut seen = m.seen.lock().unwrap();
+                    let mut target =
                         format!("{}?code=the-code&state={}", q["redirect_uri"], q["state"]);
-                    m.seen.lock().unwrap().authorize = q;
+                    if let Some(iss) = &seen.redirect_iss {
+                        target.push_str(&format!("&iss={iss}"));
+                    }
+                    seen.authorize = q;
                     Redirect::to(&target)
                 },
             ),
@@ -309,6 +324,7 @@ async fn signs_in_with_pkce_and_a_loopback_redirect() {
     let redirect = seen.registration["redirect_uris"][0].as_str().unwrap();
     assert!(redirect.starts_with("http://127.0.0.1:") && redirect.ends_with("/callback"));
     assert_eq!(seen.registration["client_name"], "Girard");
+    assert_eq!(seen.registration["application_type"], "native");
     assert_eq!(seen.registration["token_endpoint_auth_method"], "none");
     assert_eq!(seen.authorize["code_challenge_method"], "S256");
     assert_eq!(seen.authorize["client_id"], "girard-client");
@@ -579,6 +595,7 @@ async fn ignores_a_redirect_with_the_wrong_state() {
 async fn refreshes_keeping_the_refresh_token() {
     let (url, _) = mock_auth_server().await;
     let grant = Grant {
+        issuer: None,
         client_id: "girard-client".into(),
         client_secret: None,
         token_endpoint: format!("{url}/token"),
@@ -656,6 +673,7 @@ async fn running_proxy() -> Arc<Proxy> {
 
 fn grant(token_endpoint: String, access: &str, refresh: &str, expires_at: u64) -> Grant {
     Grant {
+        issuer: None,
         client_id: "girard-client".into(),
         client_secret: None,
         token_endpoint,
@@ -789,4 +807,192 @@ async fn discovers_atlassian() {
         Some("https://mcp.atlassian.com/v1/register")
     );
     assert_eq!(auth.resource, None);
+}
+
+#[tokio::test]
+async fn signs_in_with_the_client_id_metadata_document() {
+    let (url, mock) = mock_auth_server().await;
+    {
+        let mut seen = mock.seen.lock().unwrap();
+        seen.extra_meta = json!({
+            "issuer": url,
+            "client_id_metadata_document_supported": true,
+            "authorization_response_iss_parameter_supported": true,
+        });
+        seen.redirect_iss = Some(url.clone());
+    }
+    let grant = sign_in(&format!("{url}/mcp"), "Docs", "Girard", None, browser)
+        .await
+        .unwrap();
+    assert_eq!(grant.client_id, CIMD_URL);
+    assert_eq!(grant.issuer.as_deref(), Some(url.as_str()));
+    let seen = mock.seen.lock().unwrap();
+    assert!(seen.registration.is_null(), "nothing is registered");
+    assert_eq!(seen.authorize["client_id"], CIMD_URL);
+    assert_eq!(seen.tokens[0]["client_id"], CIMD_URL);
+}
+
+#[tokio::test]
+async fn refuses_a_redirect_from_another_issuer() {
+    let (url, mock) = mock_auth_server().await;
+    {
+        let mut seen = mock.seen.lock().unwrap();
+        seen.extra_meta = json!({ "issuer": url });
+        seen.redirect_iss = Some("https://evil.example".into());
+    }
+    let err = sign_in(&format!("{url}/mcp"), "Docs", "Girard", None, browser)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("different server"), "{err:#}");
+    assert!(
+        mock.seen.lock().unwrap().tokens.is_empty(),
+        "the code isn't redeemed"
+    );
+
+    // A server that says it always sends `iss` must send it.
+    mock.seen.lock().unwrap().extra_meta = json!({
+        "issuer": url,
+        "authorization_response_iss_parameter_supported": true,
+    });
+    mock.seen.lock().unwrap().redirect_iss = None;
+    let err = sign_in(&format!("{url}/mcp"), "Docs", "Girard", None, browser)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("without saying"), "{err:#}");
+}
+
+#[test]
+fn figma_registers_by_name_even_with_cimd() {
+    assert!(registers_by_name("https://mcp.figma.com/mcp"));
+    assert!(!registers_by_name("https://mcp.linear.app/mcp"));
+}
+
+#[test]
+fn credentials_go_only_over_https_or_to_this_computer() {
+    assert!(safe_endpoint("https://auth.example.com/token"));
+    assert!(safe_endpoint("http://127.0.0.1:8080/token"));
+    assert!(safe_endpoint("http://localhost/token"));
+    assert!(safe_endpoint("http://[::1]:9/token"));
+    assert!(!safe_endpoint("http://auth.example.com/token"));
+    assert!(!safe_endpoint("ftp://auth.example.com/token"));
+    assert!(!safe_endpoint("not a url"));
+}
+
+#[test]
+fn reads_a_wider_scope_challenge() {
+    assert_eq!(
+        insufficient_scope(r#"Bearer error="insufficient_scope", scope="read write""#).as_deref(),
+        Some("read write")
+    );
+    assert_eq!(insufficient_scope(r#"Bearer error="invalid_token""#), None);
+}
+
+#[tokio::test]
+async fn proxy_passes_the_stateless_headers_and_notes_a_wider_scope() {
+    let (auth, _) = mock_auth_server().await;
+    let seen: Arc<StdMutex<Vec<(String, String)>>> = Arc::default();
+    let log = seen.clone();
+    let router = Router::new().route(
+        "/mcp",
+        post(move |headers: HeaderMap| {
+            let log = log.clone();
+            async move {
+                for name in [
+                    "mcp-protocol-version",
+                    "mcp-method",
+                    "mcp-name",
+                    "mcp-param-region",
+                ] {
+                    if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+                        log.lock().unwrap().push((name.into(), value.into()));
+                    }
+                }
+                (
+                    StatusCode::FORBIDDEN,
+                    [(
+                        "www-authenticate",
+                        r#"Bearer error="insufficient_scope", scope="issues:write""#,
+                    )],
+                    "{}",
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let mcp = format!("{}/mcp", serve(router).await);
+    let proxy = running_proxy().await;
+    proxy.set(
+        "docs",
+        &mcp,
+        None,
+        grant(format!("{auth}/token"), "a1", "r1", 0),
+    );
+    let (url, secret) = proxy.route("docs", &mcp).unwrap();
+    let answer = reqwest::Client::new()
+        .post(&url)
+        .bearer_auth(&secret)
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "create_issue")
+        .header("Mcp-Param-Region", "eu")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 403);
+    assert!(
+        answer.headers().get("www-authenticate").is_none(),
+        "the harness doesn't start a sign-in of its own"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("mcp-protocol-version".to_string(), "2026-07-28".to_string()),
+            ("mcp-method".into(), "tools/call".into()),
+            ("mcp-name".into(), "create_issue".into()),
+            ("mcp-param-region".into(), "eu".into()),
+        ]
+    );
+    assert_eq!(
+        proxy.wider_sign_in("docs"),
+        Some(WiderSignIn {
+            scope: "issues:write".into(),
+            tool: Some("create_issue".into()),
+        })
+    );
+    // Signing in again clears it.
+    proxy.set(
+        "docs",
+        &mcp,
+        None,
+        grant(format!("{auth}/token"), "a1", "r1", 0),
+    );
+    assert_eq!(proxy.wider_sign_in("docs"), None);
+}
+
+#[test]
+fn the_client_id_metadata_document_names_itself() {
+    let document: Value =
+        serde_json::from_str(include_str!("../../../../packaging/oauth/client.json")).unwrap();
+    assert_eq!(document["client_id"], CIMD_URL);
+    assert_eq!(document["token_endpoint_auth_method"], "none");
+    let redirects = document["redirect_uris"].as_array().unwrap();
+    assert!(redirects.contains(&json!("http://127.0.0.1/callback")));
+}
+
+#[tokio::test]
+async fn a_grant_is_dropped_once_its_server_signs_in_elsewhere() {
+    let (url, mock) = mock_auth_server().await;
+    mock.seen.lock().unwrap().extra_meta = json!({ "issuer": url });
+    let server = format!("{url}/mcp");
+    let issued_by = |issuer: Option<&str>| Grant {
+        issuer: issuer.map(str::to_owned),
+        ..grant(format!("{url}/token"), "a1", "r1", 0)
+    };
+    assert_eq!(moved_issuer(&server, &issued_by(Some(&url))).await, None);
+    assert_eq!(
+        moved_issuer(&server, &issued_by(Some("https://old.example"))).await,
+        Some(url.clone())
+    );
+    assert_eq!(moved_issuer(&server, &issued_by(None)).await, None);
 }

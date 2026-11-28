@@ -29,7 +29,82 @@ pub fn get(kind: HarnessKind) -> Arc<dyn Harness> {
 
 fn binaries() -> &'static RwLock<HashMap<HarnessKind, Option<PathBuf>>> {
     static BINARIES: OnceLock<RwLock<HashMap<HarnessKind, Option<PathBuf>>>> = OnceLock::new();
-    BINARIES.get_or_init(|| RwLock::new(scan()))
+    BINARIES.get_or_init(|| {
+        let found = scan();
+        check_claude_version(found.get(&HarnessKind::ClaudeCode).cloned().flatten());
+        RwLock::new(found)
+    })
+}
+
+/// The first Claude Code release that reads skills over MCP.
+const MCP_SKILLS_SINCE: (u32, u32, u32) = (2, 1, 331);
+
+/// The version of the Claude Code last asked, with the binary and its
+/// modification time then, so an upgrade or another binary asks again.
+struct CheckedVersion {
+    binary: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    version: Option<(u32, u32, u32)>,
+}
+
+fn checked_version() -> &'static std::sync::Mutex<Option<CheckedVersion>> {
+    static CHECKED: std::sync::Mutex<Option<CheckedVersion>> = std::sync::Mutex::new(None);
+    &CHECKED
+}
+
+/// The version of Claude Code at `binary`, asked with `--version` unless
+/// known for this binary as it is now. Checks run one at a time, so one
+/// waiting here gets the answer of the check under way, and a check of an
+/// older binary can't overwrite a newer one's.
+fn claude_version_of(binary: &std::path::Path) -> Option<(u32, u32, u32)> {
+    let modified = std::fs::metadata(binary).and_then(|m| m.modified()).ok();
+    let mut checked = checked_version()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(c) = checked.as_ref()
+        && c.binary == binary
+        && c.modified == modified
+    {
+        return c.version;
+    }
+    let version = std::process::Command::new(binary)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| parse_version(&String::from_utf8_lossy(&o.stdout)));
+    *checked = Some(CheckedVersion {
+        binary: binary.to_path_buf(),
+        modified,
+        version,
+    });
+    version
+}
+
+/// Asks Claude Code at `binary` for its version in the background, so it is
+/// known by the time a session starts.
+fn check_claude_version(binary: Option<PathBuf>) {
+    if let Some(binary) = binary {
+        std::thread::spawn(move || claude_version_of(&binary));
+    }
+}
+
+/// The `x.y.z` that `claude --version` starts with ("2.1.291 (Claude Code)").
+fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.split_whitespace().next()?.split(['.', '-']);
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+/// Whether the installed Claude Code reads skills over MCP, so its sessions
+/// get Girard's skills from Girard's MCP server rather than in their context.
+pub fn claude_reads_mcp_skills() -> bool {
+    binary(HarnessKind::ClaudeCode)
+        .and_then(|binary| claude_version_of(&binary))
+        .is_some_and(|v| v >= MCP_SKILLS_SINCE)
 }
 
 fn scan() -> HashMap<HarnessKind, Option<PathBuf>> {
@@ -48,7 +123,9 @@ pub fn binary(kind: HarnessKind) -> Option<PathBuf> {
 
 /// Looks for the CLIs again, e.g. after the user installed one.
 pub fn rescan() {
-    *binaries().write().unwrap_or_else(PoisonError::into_inner) = scan();
+    let found = scan();
+    check_claude_version(found.get(&HarnessKind::ClaudeCode).cloned().flatten());
+    *binaries().write().unwrap_or_else(PoisonError::into_inner) = found;
 }
 
 /// `kind`'s modes without those the session's model refuses
@@ -115,5 +192,43 @@ mod tests {
         assert_eq!(fit_mode(claude, "auto", &no_auto), "manual");
         assert_eq!(fit_mode(claude, "plan", &no_auto), "plan");
         assert_eq!(fit_mode(claude, "auto", &[]), "auto");
+    }
+
+    #[test]
+    fn claude_versions_parse() {
+        assert_eq!(parse_version("2.1.291 (Claude Code)\n"), Some((2, 1, 291)));
+        assert_eq!(parse_version("2.1.331"), Some((2, 1, 331)));
+        assert_eq!(parse_version("Claude Code"), None);
+        assert!(parse_version("2.1.331").unwrap() >= MCP_SKILLS_SINCE);
+        assert!(parse_version("2.1.291").unwrap() < MCP_SKILLS_SINCE);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_binary_is_asked_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = tmp.path().join("claude");
+        let write = |version: &str| {
+            std::fs::write(
+                &claude,
+                format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write("2.1.291");
+        assert_eq!(claude_version_of(&claude), Some((2, 1, 291)));
+        // An upgrade changes the binary's modification time.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write("2.1.331");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&claude)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(claude_version_of(&claude), Some((2, 1, 331)));
     }
 }

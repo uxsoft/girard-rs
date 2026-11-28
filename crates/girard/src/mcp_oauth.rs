@@ -1,9 +1,12 @@
 //! OAuth sign-in for remote MCP servers, following the MCP authorization
-//! spec: Girard finds the server's authorization server, registers itself as
-//! a client, opens the system browser for the user to sign in, and catches
-//! the redirect on a loopback port (PKCE, no client secret). The tokens it
-//! gets ([`Grant`]) stay in the keychain and in [`proxy`], which adds them
-//! to the harnesses' requests; harnesses never see them.
+//! spec: Girard finds the server's authorization server, identifies itself
+//! with its client ID metadata document where the authorization server
+//! takes one ([`CIMD_URL`]) or registers itself as a client, opens the
+//! system browser for the user to sign in, and catches the redirect on a
+//! loopback port (PKCE, no client secret), checking that it came from that
+//! authorization server (RFC 9207). The tokens it gets ([`Grant`]) stay in
+//! the keychain and in [`proxy`], which adds them to the harnesses'
+//! requests; harnesses never see them.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -22,10 +25,10 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, oneshot};
 
-use crate::local_server::PROTOCOL_VERSIONS;
+use crate::mcp_protocol::{self as protocol, LEGACY};
 
 mod proxy;
-pub use proxy::{Miss, Proxy, is_proxied, proxy};
+pub use proxy::{Miss, Proxy, WiderSignIn, is_proxied, proxy};
 
 /// The keychain account a server's [`Grant`] is kept under, next to its
 /// secret values.
@@ -36,11 +39,22 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Tokens this close to expiring are refreshed before use.
 const EXPIRY_MARGIN_SECS: u64 = 60;
+/// Girard's client ID metadata document, its `client_id` at authorization
+/// servers that take one instead of registering it. Served from GitHub
+/// Pages of the girard-marketplace repository; its contents are
+/// `packaging/oauth/client.json` in this one.
+pub const CIMD_URL: &str = "https://uxsoft.github.io/girard-marketplace/oauth/client.json";
 
 /// What signing in to a server got: the client Girard registered and its
 /// tokens. Kept in the keychain as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grant {
+    /// The authorization server that issued it. Its tokens only ever go to
+    /// that server's token endpoint, kept here; once the MCP server names
+    /// another authorization server, the grant is dropped
+    /// ([`moved_issuer`]). Missing from grants saved before Girard kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
     pub client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
@@ -68,6 +82,12 @@ impl Grant {
 /// Where and how to sign in to a server.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuthServer {
+    /// Its `issuer`, which the redirect's `iss` must match (RFC 9207).
+    pub issuer: Option<String>,
+    /// It always sends `iss` with the redirect.
+    pub sends_iss: bool,
+    /// It takes a client ID metadata document's URL as a `client_id`.
+    pub takes_cimd: bool,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub registration_endpoint: Option<String>,
@@ -146,6 +166,9 @@ pub async fn discover(server_url: &str) -> Result<AuthServer> {
         return Ok(match get_json(&at).await? {
             Some(meta) => auth_server(&meta, scope_list(scope.as_deref()), None)?,
             None => AuthServer {
+                issuer: None,
+                sends_iss: false,
+                takes_cimd: false,
                 authorization_endpoint: format!("{origin}/authorize"),
                 token_endpoint: format!("{origin}/token"),
                 registration_endpoint: Some(format!("{origin}/register")),
@@ -187,6 +210,16 @@ pub async fn discover(server_url: &str) -> Result<AuthServer> {
     auth_server(&meta, scopes, (!is_entra(&issuer)).then_some(resource))
 }
 
+/// The authorization server the MCP server at `server_url` names now, when
+/// it differs from `grant`'s issuer: the grant must not be used with it.
+/// `None` when it is the same, the grant predates issuers, or the server
+/// couldn't be asked.
+pub async fn moved_issuer(server_url: &str, grant: &Grant) -> Option<String> {
+    let kept = grant.issuer.as_deref()?;
+    let now = discover(server_url).await.ok()?.issuer?;
+    (now != kept).then_some(now)
+}
+
 /// Whether `issuer` is Microsoft Entra ID, which doesn't take RFC 8707
 /// resource indicators: it reads the audience from the scope.
 fn is_entra(issuer: &Url) -> bool {
@@ -201,46 +234,81 @@ struct Challenge {
     scope: Option<String>,
 }
 
-/// Sends `initialize` without credentials and reads the challenge of the
-/// 401 it should get; `None` when there's no challenge to read.
+/// Asks the server something without credentials and reads the challenge
+/// of the 401 it should get: with the stateless revision's `server/discover`
+/// and `tools/list` (a server may answer discovery to anyone), then with the
+/// handshake's `initialize`. `None` when there's no challenge to read.
 async fn challenge_of(url: &Url) -> Result<Option<Challenge>> {
-    let response = client()
-        .post(url.clone())
-        .header(
-            reqwest::header::ACCEPT,
-            "application/json, text/event-stream",
+    let modern = |method: &str| {
+        (
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": method,
+                "params": protocol::with_meta(json!({}), json!({})),
+            }),
+            Some(method.to_string()),
         )
-        .json(&json!({
+    };
+    let legacy = (
+        json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": PROTOCOL_VERSIONS[0],
+                "protocolVersion": LEGACY[0],
                 "capabilities": {},
-                "clientInfo": { "name": "girard", "version": env!("CARGO_PKG_VERSION") },
+                "clientInfo": protocol::girard_info(),
             },
-        }))
-        .send()
-        .await
-        .map_err(|e| {
+        }),
+        None,
+    );
+    let mut answered = false;
+    for (body, method) in [modern("server/discover"), modern("tools/list"), legacy] {
+        let mut request = client().post(url.clone()).header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        );
+        if let Some(method) = &method {
+            request = request
+                .header("MCP-Protocol-Version", protocol::MODERN)
+                .header("Mcp-Method", method);
+        }
+        let response = request.json(&body).send().await.map_err(|e| {
             anyhow!(
                 "Couldn't reach the server: {}",
                 anyhow::Error::from(e).root_cause()
             )
         })?;
-    if response.status().is_success() {
+        if matches!(response.status().as_u16(), 401 | 403) {
+            return Ok(bearer_challenge(response.headers()).map(|v| Challenge {
+                resource_metadata: auth_param(&v, "resource_metadata"),
+                scope: auth_param(&v, "scope"),
+            }));
+        }
+        answered |= method.as_deref() != Some("server/discover") && response.status().is_success();
+    }
+    if answered {
         bail!("The server answered without asking to sign in, so it doesn't need OAuth");
     }
-    Ok(response
-        .headers()
+    Ok(None)
+}
+
+/// The `Bearer` challenge among `headers`' `WWW-Authenticate`s.
+pub fn bearer_challenge(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
         .get_all(reqwest::header::WWW_AUTHENTICATE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .find(|v| v.trim_start().to_ascii_lowercase().starts_with("bearer"))
-        .map(|v| Challenge {
-            resource_metadata: auth_param(v, "resource_metadata"),
-            scope: auth_param(v, "scope"),
-        }))
+        .map(str::to_owned)
+}
+
+/// The scope a `Bearer` challenge asks for when it says the token's scope
+/// is too narrow (`error="insufficient_scope"`), for a wider sign-in.
+pub fn insufficient_scope(challenge: &str) -> Option<String> {
+    (auth_param(challenge, "error").as_deref() == Some("insufficient_scope"))
+        .then(|| auth_param(challenge, "scope").unwrap_or_default())
 }
 
 /// Parameter `name` of a `WWW-Authenticate` challenge, quoted or not.
@@ -357,6 +425,9 @@ fn auth_server(meta: &Value, scopes: Vec<String>, resource: Option<String>) -> R
         bail!("The authorization server doesn't support PKCE with S256");
     }
     Ok(AuthServer {
+        issuer: field("issuer"),
+        sends_iss: meta["authorization_response_iss_parameter_supported"] == true,
+        takes_cimd: meta["client_id_metadata_document_supported"] == true,
         authorization_endpoint: field("authorization_endpoint")
             .ok_or_else(|| anyhow!("The authorization server has no authorization endpoint"))?,
         token_endpoint: field("token_endpoint")
@@ -376,6 +447,13 @@ fn auth_server(meta: &Value, scopes: Vec<String>, resource: Option<String>) -> R
 struct Registration {
     client_id: String,
     client_secret: Option<String>,
+}
+
+/// Whether Girard registers itself at the server at `server_url` even when
+/// its authorization server takes a client ID metadata document: Figma
+/// lets only the apps in its catalog in, by the name they register under.
+fn registers_by_name(server_url: &str) -> bool {
+    default_client_name(server_url) != "Girard"
 }
 
 /// The name Girard registers under at the server at `server_url` when the
@@ -406,6 +484,7 @@ which Girard needs to sign in"
     })?;
     let mut body = json!({
         "client_name": client_name,
+        "application_type": "native",
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -493,8 +572,9 @@ fn authorize_url(
     Ok(url.into())
 }
 
-/// The redirect's query, handed from the callback route to [`sign_in`].
-type Callback = Result<String, String>;
+/// What the redirect brought, handed from the callback route to [`sign_in`]:
+/// the code and the `iss` it came with, or why there is none.
+type Callback = Result<(String, Option<String>), String>;
 
 struct CallbackState {
     state: String,
@@ -519,7 +599,7 @@ async fn callback(
             Some(description) => format!("{error}: {description}"),
             None => error.clone(),
         }),
-        (Some(code), None) => Ok(code.clone()),
+        (Some(code), None) => Ok((code.clone(), query.get("iss").cloned())),
         (None, None) => Err("The authorization server sent no code".into()),
     };
     let shown = match &outcome {
@@ -690,7 +770,28 @@ pub async fn sign_in(
     preset: Option<&PresetClient>,
     open: impl FnOnce(&str),
 ) -> Result<Grant> {
+    sign_in_wider(server_url, server, client_name, preset, "", open).await
+}
+
+/// [`sign_in`] asking for `more` scopes (space-separated) on top of those
+/// the server names, for a server that asked for a wider sign-in.
+pub async fn sign_in_wider(
+    server_url: &str,
+    server: &str,
+    client_name: &str,
+    preset: Option<&PresetClient>,
+    more: &str,
+    open: impl FnOnce(&str),
+) -> Result<Grant> {
     let mut auth = discover(server_url).await?;
+    for scope in more.split_whitespace() {
+        if !auth.scopes.iter().any(|s| s == scope) {
+            auth.scopes.push(scope.to_string());
+        }
+    }
+    if registers_by_name(server_url) {
+        auth.takes_cimd = false;
+    }
     // A preset client is a desktop app's, which asks for a refresh token
     // where the authorization server wants that asked for (Entra ID).
     if preset.is_some() && auth.offline_access && !auth.scopes.iter().any(|s| s == "offline_access")
@@ -740,7 +841,14 @@ pub async fn sign_in_at(
                 "http://127.0.0.1:{}/callback",
                 listener.local_addr()?.port()
             );
-            let registration = register(&auth, &redirect_uri, client_name).await?;
+            let registration = if auth.takes_cimd {
+                Registration {
+                    client_id: CIMD_URL.into(),
+                    client_secret: None,
+                }
+            } else {
+                register(&auth, &redirect_uri, client_name).await?
+            };
             (redirect_uri, registration)
         }
     };
@@ -772,7 +880,7 @@ pub async fn sign_in_at(
         axum::serve(listener, app).await.ok();
     }));
     open(&url);
-    let code = tokio::time::timeout(SIGN_IN_TIMEOUT, answer)
+    let (code, iss) = tokio::time::timeout(SIGN_IN_TIMEOUT, answer)
         .await
         .map_err(|_| {
             anyhow!(
@@ -785,6 +893,7 @@ pub async fn sign_in_at(
     // Lets the browser get its page before the listener goes.
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop((server, server_v6));
+    check_issuer(&auth, iss.as_deref())?;
     let mut params = vec![
         ("grant_type", "authorization_code".to_string()),
         ("code", code),
@@ -806,6 +915,7 @@ pub async fn sign_in_at(
     grant_from(
         &tokens,
         Grant {
+            issuer: auth.issuer,
             client_id: registration.client_id,
             client_secret: registration.client_secret,
             token_endpoint: auth.token_endpoint,
@@ -860,6 +970,32 @@ fn grant_from(tokens: &Value, mut grant: Grant) -> Result<Grant> {
     Ok(grant)
 }
 
+/// Whether the redirect came from the authorization server Girard sent the
+/// user to (RFC 9207): its `iss` must be that server's issuer, and is
+/// required from a server that says it always sends one.
+fn check_issuer(auth: &AuthServer, iss: Option<&str>) -> Result<()> {
+    let expected = auth.issuer.as_deref();
+    match (iss, expected) {
+        (Some(iss), Some(expected)) if iss != expected => {
+            bail!("The sign-in came back from a different server than expected ({iss})")
+        }
+        (None, _) if auth.sends_iss => {
+            bail!("The sign-in came back without saying which server it came from")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether credentials may go to token endpoint `endpoint`: only over
+/// HTTPS, or to this computer.
+fn safe_endpoint(endpoint: &str) -> bool {
+    Url::parse(endpoint).is_ok_and(|url| match url.scheme() {
+        "https" => true,
+        "http" => matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    })
+}
+
 /// Posts `params` to `endpoint` as the public client `client_id`.
 async fn token_request(
     endpoint: &str,
@@ -867,6 +1003,11 @@ async fn token_request(
     client_secret: Option<&str>,
     mut params: Vec<(&'static str, String)>,
 ) -> Result<Value, RefreshError> {
+    if !safe_endpoint(endpoint) {
+        return Err(RefreshError::Other(anyhow!(
+            "Girard sends credentials only over HTTPS, and the token endpoint {endpoint} isn't"
+        )));
+    }
     params.push(("client_id", client_id.to_string()));
     if let Some(secret) = client_secret {
         params.push(("client_secret", secret.to_string()));

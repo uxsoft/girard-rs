@@ -28,11 +28,12 @@ impl Workspace {
             while let Some(ToolRequest {
                 caller,
                 call,
+                patient,
                 reply,
             }) = rx.next().await
             {
                 let result = this
-                    .update(cx, |this, cx| this.peer_call(&caller, call, cx))
+                    .update(cx, |this, cx| this.peer_call(&caller, call, patient, cx))
                     .unwrap_or_else(|_| PeerReply::Now(Err("Girard is closing.".into())));
                 match result {
                     PeerReply::Now(result) => {
@@ -62,20 +63,25 @@ impl Workspace {
         Some(server)
     }
 
+    /// Answers session `caller`'s `call`; `patient` when it runs as an MCP
+    /// task, so a card may wait for the user much longer.
     pub(super) fn peer_call(
         &mut self,
         caller: &str,
         call: ToolCall,
+        patient: bool,
         cx: &mut Context<Self>,
     ) -> PeerReply {
         let Some(caller_session) = self.session_by_id(caller, cx) else {
             return PeerReply::Now(Err("Your session is no longer open in Girard.".into()));
         };
         match call {
-            ToolCall::Mcp(call) => self.mcp_call(&caller_session, call, cx),
-            ToolCall::Graph(call) => self.graph_call(&caller_session, call, cx),
-            ToolCall::Computer(call) => self.computer_call(&caller_session, call, cx),
-            ToolCall::AskUser { questions } => self.question_call(&caller_session, questions, cx),
+            ToolCall::Mcp(call) => self.mcp_call(&caller_session, call, patient, cx),
+            ToolCall::Graph(call) => self.graph_call(&caller_session, call, patient, cx),
+            ToolCall::Computer(call) => self.computer_call(&caller_session, call, patient, cx),
+            ToolCall::AskUser { questions } => {
+                self.question_call(&caller_session, questions, patient, cx)
+            }
             ToolCall::WebSearch { query, max_results } => {
                 PeerReply::Later(crate::search_tool::search_call(
                     crate::search_tool::provider(cx),
@@ -221,6 +227,7 @@ impl Workspace {
         &mut self,
         caller: &Entity<Session>,
         questions: Value,
+        patient: bool,
         cx: &mut Context<Self>,
     ) -> PeerReply {
         let request_id = format!("ask-{}", uuid::Uuid::new_v4().simple());
@@ -235,7 +242,7 @@ impl Workspace {
         cx.spawn(async move |_, cx| {
             let timer = cx
                 .background_executor()
-                .timer(local_server::DECISION_TIMEOUT);
+                .timer(local_server::decision_timeout(patient));
             let expired = matches!(
                 futures::future::select(abandoned, timer).await,
                 futures::future::Either::Right(_)

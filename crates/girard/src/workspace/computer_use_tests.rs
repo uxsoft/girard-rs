@@ -77,7 +77,7 @@ impl Fixture {
         let (workspace, session) = (self.workspace.clone(), self.session.clone());
         let reply = self
             .cx
-            .update(|cx| workspace.update(cx, |w, cx| w.computer_call(&session, call, cx)));
+            .update(|cx| workspace.update(cx, |w, cx| w.computer_call(&session, call, false, cx)));
         match reply {
             PeerReply::Now(result) => async move { result }.boxed(),
             PeerReply::Later(answer) => answer,
