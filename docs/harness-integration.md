@@ -251,14 +251,15 @@ Each item below says which route it applies to.
   had none of Girard's tools, no browser, none of the user's MCP servers and
   no subagents. The gateway now offers each namespace's functions upstream
   as `<namespace>__<name>` (`mcp__girard__list_tickets`,
-  `multi_agent_v1__spawn_agent`) (`gateway/src/wire.rs`, `namespaced_name`).
-  Characters the APIs don't allow in a name become `_`. A name past 64
-  characters, or one another tool already has, is cut and ends in a hash.
-  Each namespace's description (an MCP server's instructions) goes into the
-  system prompt, naming its tools. Calls go back to Codex as `function_call`s
-  with `namespace` and the tool's own name, which is what Codex expects
-  (`gateway/src/wire/responses.rs`, `tool_item`). Calls Codex replays, and a
-  `tool_choice`, with a `namespace` get the flat name again. The rows from
+  `multi_agent_v1__spawn_agent`) (`model_gateway/src/wire.rs`,
+  `namespaced_name`). Characters the APIs don't allow in a name become `_`.
+  A name past 64 characters, or one another tool already has, is cut and
+  ends in a hash. Each namespace's description (an MCP server's
+  instructions) goes into the system prompt, naming its tools. Calls go back
+  to Codex as `function_call`s with `namespace` and the tool's own name,
+  which is what Codex expects (`model_gateway/src/wire/responses.rs`,
+  `tool_item`). Calls Codex replays, and a `tool_choice`, with a `namespace`
+  get the flat name again. The rows from
   `girard_tools_trusted` to `automation_no_project` pass, `tool_gating`
   included, which now really checks the switched-off group.
   - **Web search:** Codex's native web search is off on gateway routes
@@ -447,7 +448,7 @@ These were fixed in the suite, not in Girard:
 
 | P | Problem | Harness | Root cause | Fix | Scenarios that turn ✅ |
 |---|---|---|---|---|---|
-| P1 | No MCP tools (Girard's, the browser's, the user's) and no subagents behind the gateway | Codex (gateway routes) | Responses `namespace` tools are dropped (`gateway/src/wire/responses.rs`, `tool_of`) | Done (2026-11-28): each namespace is flattened into function tools (`<namespace>__<name>`), remembered in `ClientContext`, and calls go back as `function_call`s with `namespace` | the 15 Codex rows from `girard_tools_trusted` to `automation_no_project` |
+| P1 | No MCP tools (Girard's, the browser's, the user's) and no subagents behind the gateway | Codex (gateway routes) | Responses `namespace` tools are dropped (`model_gateway/src/wire/responses.rs`, `tool_of`) | Done (2026-11-28): each namespace is flattened into function tools (`<namespace>__<name>`), remembered in `ClientContext`, and calls go back as `function_call`s with `namespace` | the 15 Codex rows from `girard_tools_trusted` to `automation_no_project` |
 | P1 | Switching the model loses the next turn | Codex (seen behind the gateway, 2026-11-28) | The switch restarts Codex, and the next turn is refused while the old process is still ending: "Failed to start Codex: Codex is still ending" (`session/lifecycle.rs`) | Hold the turn until the old process has ended, as `hold_until_ended` does for queued messages | `model_switch` (Codex) |
 | P1 | Girard's read-only tools show as Read or Grep, with their names lost | Copilot | ACP kinds `read`/`search` are mapped to Claude's tool names for MCP tools too (`copilot_harness/src/items.rs:61-66`) | Keep the title for MCP tools (titles start with a server key Girard passed) | `girard_tools_trusted`, `intercom`, `tickets`, `web_search`, `skills_tools`, `wakeups`, `automation` (Copilot) |
 | P2 | No question card outside plan mode | Codex | `request_user_input` needs the `default_mode_request_user_input` feature, which Girard didn't enable | Turned on at launch (2026-11-09); confirm with a run once Codex takes the gateway sessions again | `question` (Codex) |
