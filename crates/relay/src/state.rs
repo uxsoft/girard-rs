@@ -1,7 +1,9 @@
 //! Who is connected: each host's socket, allow-list and open channels.
 //!
 //! One lock over all hosts, held only for map updates and never across an
-//! `.await`; sends go through each socket's bounded queue.
+//! `.await`. Messages go through each socket's bounded queue, and callers
+//! send them after the lock is released, since a full queue makes them
+//! wait.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -11,10 +13,10 @@ use std::{
     },
 };
 
-use axum::extract::ws::{Message, close_code};
+use axum::extract::ws::close_code;
 use remote_protocol::{
     HostId,
-    relay::{Peer, PendingPairing, RelayError, RelayMessage},
+    relay::{PendingPairing, RelayError},
 };
 
 use crate::{RelayConfig, conn::Conn, limits::IpLimiter};
@@ -52,6 +54,8 @@ pub struct Channel {
     pub generation: u64,
     pub channel: u32,
     pub host: Conn,
+    /// Let through by a pairing token rather than the allow-list.
+    pub pairing: bool,
 }
 
 impl Relay {
@@ -122,9 +126,10 @@ impl Relay {
     }
 
     /// Lets a controller through to `id` if its key is allowed or `token` is
-    /// a live pairing token, which is then spent. Tells the host with
-    /// `Opened`. Every refusal short of the channel limit is `unavailable`,
-    /// whether the host is unknown, offline or doesn't allow this key.
+    /// a live pairing token, which is then spent. The caller tells the host
+    /// with `Opened`. Every refusal short of the channel limit is
+    /// `unavailable`, whether the host is unknown, offline or doesn't allow
+    /// this key.
     pub fn open_channel(
         &self,
         id: &HostId,
@@ -141,7 +146,9 @@ impl Relay {
         let pairing = if entry.devices.contains(&relay_public) {
             None
         } else {
-            entry.pairing.retain(|p| p.expires_at > now);
+            // `expires_at` is the last valid second, as `PairingOffer::parse`
+            // reads it.
+            entry.pairing.retain(|p| p.expires_at >= now);
             let at = token
                 .and_then(|token| entry.pairing.iter().position(|p| p.token_hash == token))
                 .ok_or(RelayError::Unavailable)?;
@@ -160,54 +167,44 @@ impl Relay {
             }
         };
         entry.channels.insert(channel, conn);
-        entry.conn.send_control(&RelayMessage::Opened {
-            channel,
-            peer: Peer {
-                relay_public,
-                pairing: pairing.is_some(),
-            },
-        });
         Ok(Channel {
             generation: entry.generation,
             channel,
             host: entry.conn.clone(),
+            pairing: pairing.is_some(),
         })
     }
 
-    /// The controller on `channel` has gone: tells the host with `Closed`.
-    pub fn close_channel(&self, id: &HostId, generation: u64, channel: u32) {
+    /// Forgets `channel` once its controller has gone. Returns the host's
+    /// socket, to be told with `Closed`, unless the channel was already
+    /// closed or its host replaced.
+    pub fn close_channel(&self, id: &HostId, generation: u64, channel: u32) -> Option<Conn> {
         let mut hosts = self.hosts();
-        if let Some(entry) = hosts.get_mut(id)
-            && entry.generation == generation
-            && entry.channels.remove(&channel).is_some()
-        {
-            entry.conn.send_control(&RelayMessage::Closed { channel });
-        }
+        let entry = hosts.get_mut(id).filter(|e| e.generation == generation)?;
+        entry.channels.remove(&channel)?;
+        Some(entry.conn.clone())
     }
 
-    /// The host asked to drop `channel`: closes the controller and confirms
-    /// with `Closed`.
-    pub fn host_close(&self, id: &HostId, generation: u64, channel: u32) {
+    /// The host asked to drop `channel`: closes the controller. True when
+    /// the channel was open, so the host gets `Closed`.
+    pub fn host_close(&self, id: &HostId, generation: u64, channel: u32) -> bool {
         let mut hosts = self.hosts();
-        if let Some(entry) = hosts.get_mut(id)
-            && entry.generation == generation
-            && let Some(conn) = entry.channels.remove(&channel)
-        {
+        let conn = hosts
+            .get_mut(id)
+            .filter(|e| e.generation == generation)
+            .and_then(|e| e.channels.remove(&channel));
+        if let Some(conn) = &conn {
             conn.close(close_code::NORMAL, "closed by host");
-            entry.conn.send_control(&RelayMessage::Closed { channel });
         }
+        conn.is_some()
     }
 
-    /// Queues a host's message for the controller on `channel`. A channel
-    /// that has just closed is skipped.
-    pub fn to_controller(&self, id: &HostId, generation: u64, channel: u32, message: Message) {
-        let conn = self
-            .hosts()
+    /// The controller on `channel`, for a host's message to it. None for a
+    /// channel that has just closed.
+    pub fn controller(&self, id: &HostId, generation: u64, channel: u32) -> Option<Conn> {
+        self.hosts()
             .get(id)
             .filter(|e| e.generation == generation)
-            .and_then(|e| e.channels.get(&channel).cloned());
-        if let Some(conn) = conn {
-            conn.send(message);
-        }
+            .and_then(|e| e.channels.get(&channel).cloned())
     }
 }

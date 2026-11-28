@@ -2,7 +2,7 @@
 //! that closes it, frame caps, pings, and the challenge every client answers
 //! first.
 
-use std::{sync::Arc, time::Duration};
+use std::{pin::Pin, sync::Arc, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -19,13 +19,13 @@ use remote_protocol::{
 };
 use tokio::{
     sync::{mpsc, watch},
-    time::{Instant, MissedTickBehavior},
+    time::{Instant, MissedTickBehavior, Sleep},
 };
 
 use crate::config::Limits;
 
-/// Messages queued for one socket before it counts as too slow and is
-/// dropped, rather than buffering without bound.
+/// Messages queued for one socket. A sender waits while the queue is full,
+/// which slows whoever feeds it, rather than buffering without bound.
 pub const SEND_QUEUE: usize = 256;
 
 /// How other sockets reach this one: queue a message, or close it.
@@ -33,24 +33,27 @@ pub const SEND_QUEUE: usize = 256;
 pub struct Conn {
     tx: mpsc::Sender<Message>,
     close: Arc<watch::Sender<Option<CloseFrame>>>,
+    /// `Limits::write_timeout_secs`: how long a socket may take to accept a
+    /// frame, into its queue or onto the network, before it is dropped.
+    write_timeout: Duration,
 }
 
 impl Conn {
-    /// Queues `message`; false when the socket is gone or too slow, in which
-    /// case a slow socket is closed.
-    pub fn send(&self, message: Message) -> bool {
-        match self.tx.try_send(message) {
+    /// Queues `message`, waiting up to the write timeout for room. False
+    /// when the socket is gone, or too slow, in which case it is closed.
+    pub async fn send(&self, message: Message) -> bool {
+        match self.tx.send_timeout(message, self.write_timeout).await {
             Ok(()) => true,
-            Err(mpsc::error::TrySendError::Full(_)) => {
+            Err(mpsc::error::SendTimeoutError::Timeout(_)) => {
                 self.close(close_code::POLICY, "too slow");
                 false
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
+            Err(mpsc::error::SendTimeoutError::Closed(_)) => false,
         }
     }
 
-    pub fn send_control(&self, message: &RelayMessage) -> bool {
-        self.send(Message::text(to_json(message)))
+    pub async fn send_control(&self, message: &RelayMessage) -> bool {
+        self.send(Message::text(to_json(message))).await
     }
 
     /// Closes the socket with `code` and `reason`. The first close wins.
@@ -85,8 +88,10 @@ pub struct Socket {
     rx: mpsc::Receiver<Message>,
     closing: watch::Receiver<Option<CloseFrame>>,
     ping: tokio::time::Interval,
-    last_seen: Instant,
+    /// Fires once the client has been silent for `idle`; reset on each frame.
+    idle_timer: Pin<Box<Sleep>>,
     idle: Duration,
+    write_timeout: Duration,
     max_binary: usize,
 }
 
@@ -98,19 +103,23 @@ impl Socket {
         let period = Duration::from_secs(limits.ping_interval_secs);
         let mut ping = tokio::time::interval_at(Instant::now() + period, period);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let idle = Duration::from_secs(limits.idle_timeout_secs);
+        let write_timeout = Duration::from_secs(limits.write_timeout_secs);
         let socket = Self {
             sink,
             stream,
             rx,
             closing,
             ping,
-            last_seen: Instant::now(),
-            idle: Duration::from_secs(limits.idle_timeout_secs),
+            idle_timer: Box::pin(tokio::time::sleep(idle)),
+            idle,
+            write_timeout,
             max_binary,
         };
         let conn = Conn {
             tx,
             close: Arc::new(close),
+            write_timeout,
         };
         (socket, conn)
     }
@@ -124,22 +133,18 @@ impl Socket {
                 biased;
                 Ok(()) = self.closing.changed() => {
                     let frame = self.closing.borrow().clone();
-                    let _ = self.sink.send(Message::Close(frame)).await;
+                    let _ = self.write(Message::Close(frame)).await;
                     return Err(Ended);
                 }
-                Some(message) = self.rx.recv() => {
-                    self.sink.send(message).await.map_err(|_| Ended)?;
-                }
-                _ = self.ping.tick() => {
-                    self.sink.send(Message::Ping(Bytes::new())).await.map_err(|_| Ended)?;
-                }
-                () = tokio::time::sleep_until(self.last_seen + self.idle) => {
+                Some(message) = self.rx.recv() => self.write(message).await?,
+                _ = self.ping.tick() => self.write(Message::Ping(Bytes::new())).await?,
+                () = self.idle_timer.as_mut() => {
                     tracing::debug!("closing an idle socket");
-                    let _ = self.sink.send(Message::Close(None)).await;
+                    let _ = self.write(Message::Close(None)).await;
                     return Err(Ended);
                 }
                 frame = self.stream.next() => {
-                    self.last_seen = Instant::now();
+                    self.idle_timer.as_mut().reset(Instant::now() + self.idle);
                     match frame {
                         Some(Ok(Message::Text(text))) => {
                             if text.len() > MAX_CONTROL {
@@ -161,12 +166,29 @@ impl Socket {
         }
     }
 
+    /// Writes one frame to the network. A client that stops reading can't
+    /// hold the socket open: the write gives up after the write timeout, or
+    /// as soon as the socket is told to close.
+    async fn write(&mut self, message: Message) -> Result<(), Ended> {
+        let close = matches!(message, Message::Close(_));
+        tokio::select! {
+            sent = tokio::time::timeout(self.write_timeout, self.sink.send(message)) => {
+                match sent {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(_)) => Err(Ended),
+                    Err(_) => {
+                        tracing::debug!("dropping a socket that stopped reading");
+                        Err(Ended)
+                    }
+                }
+            }
+            Ok(()) = self.closing.changed(), if !close => Err(Ended),
+        }
+    }
+
     /// Sends `message` now, ahead of anything queued.
     pub async fn send(&mut self, message: &RelayMessage) -> Result<(), Ended> {
-        self.sink
-            .send(Message::text(to_json(message)))
-            .await
-            .map_err(|_| Ended)
+        self.write(Message::text(to_json(message))).await
     }
 
     /// Sends `Error { code }` and closes the socket.
@@ -178,8 +200,7 @@ impl Socket {
             })
             .await;
         let _ = self
-            .sink
-            .send(Message::Close(Some(CloseFrame {
+            .write(Message::Close(Some(CloseFrame {
                 code: match code {
                     RelayError::Protocol => close_code::PROTOCOL,
                     _ => close_code::POLICY,

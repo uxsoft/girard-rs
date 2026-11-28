@@ -37,7 +37,14 @@ pub async fn run(relay: Arc<Relay>, ws: WebSocket) {
                         relay.set_allow(&id, generation, devices, pairing);
                     }
                     Ok(ClientMessage::Close { channel }) => {
-                        relay.host_close(&id, generation, channel);
+                        if relay.host_close(&id, generation, channel)
+                            && socket
+                                .send(&RelayMessage::Closed { channel })
+                                .await
+                                .is_err()
+                        {
+                            break;
+                        }
                     }
                     Ok(ClientMessage::Push { id: push, .. }) => {
                         let result = RelayMessage::PushResult {
@@ -64,12 +71,12 @@ pub async fn run(relay: Arc<Relay>, ws: WebSocket) {
                         break;
                     };
                     let channel = u32::from_be_bytes(channel.try_into().unwrap());
-                    relay.to_controller(
-                        &id,
-                        generation,
-                        channel,
-                        Message::Binary(frame.slice(4..)),
-                    );
+                    // A full controller queue holds this host back, up to
+                    // the write timeout, after which that controller is
+                    // dropped; a channel that has just closed is skipped.
+                    if let Some(controller) = relay.controller(&id, generation, channel) {
+                        controller.send(Message::Binary(frame.slice(4..))).await;
+                    }
                 }
             }
         }

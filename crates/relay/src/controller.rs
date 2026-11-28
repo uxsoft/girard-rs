@@ -9,7 +9,7 @@ use std::{
 use axum::extract::ws::{Message, WebSocket};
 use remote_protocol::{
     DeviceId, HostId,
-    relay::{AuthRole, ClientMessage, MAX_CONTROLLER_FRAME, RelayError, RelayMessage},
+    relay::{AuthRole, ClientMessage, MAX_CONTROLLER_FRAME, Peer, RelayError, RelayMessage},
 };
 
 use crate::{
@@ -41,6 +41,21 @@ pub async fn run(relay: Arc<Relay>, ws: WebSocket, host_id: String) {
             return;
         }
     };
+    let opened = RelayMessage::Opened {
+        channel: channel.channel,
+        peer: Peer {
+            relay_public,
+            pairing: channel.pairing,
+        },
+    };
+    if !channel.host.send_control(&opened).await {
+        // The host is gone or too slow to be told: it never learns of this
+        // channel, so the controller is refused as if it were offline.
+        relay.close_channel(&id, channel.generation, channel.channel);
+        tracing::info!(%host, %device, "controller refused: host not reachable");
+        let _ = socket.refuse::<()>(RelayError::Unavailable).await;
+        return;
+    }
     tracing::info!(%host, %device, channel = channel.channel, "channel opened");
     if socket.send(&RelayMessage::Ready).await.is_ok() {
         while let Ok(event) = socket.next().await {
@@ -49,7 +64,9 @@ pub async fn run(relay: Arc<Relay>, ws: WebSocket, host_id: String) {
                     let mut frame = Vec::with_capacity(4 + message.len());
                     frame.extend_from_slice(&channel.channel.to_be_bytes());
                     frame.extend_from_slice(&message);
-                    if !channel.host.send(Message::Binary(frame.into())) {
+                    // Waits while the host's queue is full, so a burst slows
+                    // only this controller rather than dropping the host.
+                    if !channel.host.send(Message::Binary(frame.into())).await {
                         break;
                     }
                 }
@@ -63,7 +80,13 @@ pub async fn run(relay: Arc<Relay>, ws: WebSocket, host_id: String) {
             }
         }
     }
-    relay.close_channel(&id, channel.generation, channel.channel);
+    if let Some(host_conn) = relay.close_channel(&id, channel.generation, channel.channel) {
+        host_conn
+            .send_control(&RelayMessage::Closed {
+                channel: channel.channel,
+            })
+            .await;
+    }
     tracing::info!(%host, %device, channel = channel.channel, "channel closed");
 }
 

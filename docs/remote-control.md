@@ -122,12 +122,16 @@ Hardening, enforced by the relay:
   `MAX_HOST_FRAME`). Text frames are capped at 64 KiB, and the challenge must be answered within
   10 s.
 - Limits on connections per IP per minute, controller channels per host, and total hosts
-  (`RELAY_MAX_*`). An IP over its limit gets HTTP 429 before any upgrade. Behind a proxy that sets
-  `X-Forwarded-For`, `RELAY_TRUST_PROXY=1` counts its first hop instead of the proxy's address.
+  (`RELAY_MAX_*`). An IP (an IPv6 /64) over its limit gets HTTP 429 before any upgrade. Behind a
+  proxy, `RELAY_TRUST_PROXY=1` counts the last `X-Forwarded-For` hop, the one that proxy added,
+  instead of the proxy's own address. Earlier hops are whatever the client sent.
   A host over `RELAY_MAX_HOSTS`, or an allowed controller over the channel limit, gets
   `rate_limited`.
-- Each socket has a bounded send queue. A socket that can't keep up is dropped rather than
-  buffered: a slow controller loses its channel, and a slow host loses its socket and reconnects.
+- Each socket has a bounded send queue, and nothing is buffered without bound. A sender waits
+  while the queue is full: a controller's burst slows only that controller, and a host waits for a
+  slow controller. A socket that can't take a frame for `RELAY_WRITE_TIMEOUT_SECS` is dropped,
+  whether its client stopped reading or its queue stayed full. A dropped controller loses its
+  channel, and a dropped host reconnects.
 - Idle pings every `RELAY_PING_SECS`. A socket silent for `RELAY_IDLE_TIMEOUT_SECS` is closed, and
   controllers are dropped when their host goes away.
 - Payloads are never logged; ids are hashed in logs.
@@ -257,6 +261,7 @@ relay reads:
 | `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID`, `RELAY_APNS_TOPIC`, `RELAY_APNS_SANDBOX` | — | `direct` mode; mount the `.p8` as a file secret |
 | `RELAY_APNS_FORWARD_URL` | — | `forward` mode |
 | `RELAY_MAX_HOSTS`, `RELAY_MAX_CHANNELS_PER_HOST`, `RELAY_MAX_CONNECTS_PER_IP_MINUTE`, `RELAY_AUTH_TIMEOUT_SECS` | 1000, 16, 30, 10 | limits |
-| `RELAY_PING_SECS`, `RELAY_IDLE_TIMEOUT_SECS` | 30, 75 | ping interval; how long a silent socket stays open |
-| `RELAY_TRUST_PROXY` | off | `1`: count connections by the first `X-Forwarded-For` hop (Traefik sets it) |
+| `RELAY_PING_SECS`, `RELAY_IDLE_TIMEOUT_SECS` | 30, 75 | ping interval; how long a silent socket stays open (must be longer than the ping interval) |
+| `RELAY_WRITE_TIMEOUT_SECS` | 10 | how long a socket may take to accept a frame before it is dropped |
+| `RELAY_TRUST_PROXY` | off | `1` (or `true`, `yes`, `on`): count connections by the last `X-Forwarded-For` hop, which Traefik adds; other values are an error |
 | `RUST_LOG` | `info` | log filter |

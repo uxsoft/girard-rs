@@ -54,6 +54,10 @@ pub struct Limits {
     /// `RELAY_IDLE_TIMEOUT_SECS`: a socket that sends nothing, not even a
     /// pong, for this long is closed.
     pub idle_timeout_secs: u64,
+    /// `RELAY_WRITE_TIMEOUT_SECS`: a socket that can't take a frame for
+    /// this long, because its client stopped reading or its queue stayed
+    /// full, is dropped.
+    pub write_timeout_secs: u64,
 }
 
 impl Default for Limits {
@@ -65,6 +69,7 @@ impl Default for Limits {
             auth_timeout_secs: 10,
             ping_interval_secs: 30,
             idle_timeout_secs: 75,
+            write_timeout_secs: 10,
         }
     }
 }
@@ -87,7 +92,7 @@ impl RelayConfig {
                 key_id: required("RELAY_APNS_KEY_ID")?,
                 team_id: required("RELAY_APNS_TEAM_ID")?,
                 topic: required("RELAY_APNS_TOPIC")?,
-                sandbox: var("RELAY_APNS_SANDBOX").is_some_and(|v| v == "1" || v == "true"),
+                sandbox: flag(&var, "RELAY_APNS_SANDBOX")?,
             },
             "forward" => ApnsMode::Forward {
                 url: required("RELAY_APNS_FORWARD_URL")?,
@@ -110,14 +115,40 @@ impl RelayConfig {
             auth_timeout_secs: limit(&var, "RELAY_AUTH_TIMEOUT_SECS", defaults.auth_timeout_secs)?,
             ping_interval_secs: limit(&var, "RELAY_PING_SECS", defaults.ping_interval_secs)?,
             idle_timeout_secs: limit(&var, "RELAY_IDLE_TIMEOUT_SECS", defaults.idle_timeout_secs)?,
+            write_timeout_secs: limit(
+                &var,
+                "RELAY_WRITE_TIMEOUT_SECS",
+                defaults.write_timeout_secs,
+            )?,
         };
-        let trust_proxy = var("RELAY_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true");
+        if limits.idle_timeout_secs <= limits.ping_interval_secs {
+            bail!(
+                "RELAY_IDLE_TIMEOUT_SECS ({}) must be longer than RELAY_PING_SECS ({}), \
+                 or quiet sockets close before a ping is answered",
+                limits.idle_timeout_secs,
+                limits.ping_interval_secs
+            );
+        }
+        let trust_proxy = flag(&var, "RELAY_TRUST_PROXY")?;
         Ok(Self {
             bind,
             apns,
             limits,
             trust_proxy,
         })
+    }
+}
+
+/// An on/off setting from `key`, off when unset. Anything but the usual
+/// spellings is an error, so a typo doesn't silently leave it off.
+fn flag(var: &impl Fn(&str) -> Option<String>, key: &str) -> Result<bool> {
+    let Some(text) = var(key) else {
+        return Ok(false);
+    };
+    match text.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" | "" => Ok(false),
+        _ => bail!("{key} must be 1 or 0 (true/false, yes/no, on/off), not {text:?}"),
     }
 }
 
@@ -172,6 +203,37 @@ mod tests {
         assert_eq!(config.limits.ping_interval_secs, 5);
         assert_eq!(config.limits.idle_timeout_secs, 12);
         assert!(config.trust_proxy);
+        for (value, on) in [("TRUE", true), ("yes", true), ("Off", false), ("0", false)] {
+            let config = super::tests::config(&[("RELAY_TRUST_PROXY", value)]).unwrap();
+            assert_eq!(config.trust_proxy, on, "{value}");
+        }
+        assert!(super::tests::config(&[("RELAY_TRUST_PROXY", "maybe")]).is_err());
+        let direct = [
+            ("RELAY_APNS_MODE", "direct"),
+            ("RELAY_APNS_KEY_FILE", "/k.p8"),
+            ("RELAY_APNS_KEY_ID", "K"),
+            ("RELAY_APNS_TEAM_ID", "T"),
+            ("RELAY_APNS_TOPIC", "t"),
+        ];
+        let sandbox = |value| {
+            let mut vars = direct.to_vec();
+            vars.push(("RELAY_APNS_SANDBOX", value));
+            super::tests::config(&vars)
+        };
+        assert!(sandbox("enabled").is_err());
+        assert!(matches!(
+            sandbox("Yes").unwrap().apns,
+            ApnsMode::Direct { sandbox: true, .. }
+        ));
+    }
+
+    #[test]
+    fn idle_timeout_must_outlast_the_ping() {
+        assert!(config(&[("RELAY_PING_SECS", "75")]).is_err());
+        assert!(config(&[("RELAY_PING_SECS", "60")]).is_ok());
+        assert!(config(&[("RELAY_IDLE_TIMEOUT_SECS", "20")]).is_err());
+        assert!(config(&[("RELAY_IDLE_TIMEOUT_SECS", "30")]).is_err());
+        assert!(config(&[("RELAY_IDLE_TIMEOUT_SECS", "31")]).is_ok());
     }
 
     #[test]

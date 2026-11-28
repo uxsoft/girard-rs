@@ -548,3 +548,67 @@ async fn silent_sockets_are_closed() {
         RelayError::Unauthorized
     );
 }
+
+/// Frames enough to fill a socket's queue and the loopback buffers behind
+/// it several times over.
+const FLOOD: usize = 1000;
+
+#[tokio::test]
+async fn a_controller_that_stops_reading_frees_its_channel() {
+    let addr = start(relay::config::Limits {
+        max_channels_per_host: 1,
+        write_timeout_secs: 1,
+        ..limits()
+    })
+    .await;
+    let phone = RelayKey::generate();
+    let mut host = Host::connect(addr, &RelayKey::generate()).await;
+    host.allow(vec![phone.public()], vec![]).await;
+    let _stalled = ready_controller(addr, &host.id, &phone).await;
+    let channel = host.expect_opened(phone.public(), false).await;
+
+    // The controller never reads; the host streams to it regardless.
+    let frame = HostData {
+        channel,
+        message: vec![0; MAX_CONTROLLER_FRAME],
+    }
+    .encode();
+    for _ in 0..FLOOD {
+        host.client.send_binary(frame.clone()).await;
+    }
+    host.expect_closed_channel(channel).await;
+
+    // Its slot is free again, and the host is still up.
+    let _next = ready_controller(addr, &host.id, &phone).await;
+    host.expect_opened(phone.public(), false).await;
+}
+
+#[tokio::test]
+async fn a_controller_burst_waits_for_its_host() {
+    let addr = start(relay::config::Limits {
+        write_timeout_secs: 5,
+        ..limits()
+    })
+    .await;
+    let phone = RelayKey::generate();
+    let mut host = Host::connect(addr, &RelayKey::generate()).await;
+    host.allow(vec![phone.public()], vec![]).await;
+    let mut controller = ready_controller(addr, &host.id, &phone).await;
+    let channel = host.expect_opened(phone.public(), false).await;
+
+    // More than the host's queue holds, sent faster than the host reads.
+    let burst = tokio::spawn(async move {
+        for i in 0..FLOOD {
+            controller.send_binary(vec![(i % 251) as u8; 60_000]).await;
+        }
+        controller
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    for i in 0..FLOOD {
+        let data = HostData::decode(&host.client.recv_binary().await).unwrap();
+        assert_eq!(data.channel, channel);
+        assert_eq!(data.message[0], (i % 251) as u8);
+    }
+    let _controller = burst.await.unwrap();
+    host.sync().await;
+}
