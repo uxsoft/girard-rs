@@ -4,8 +4,9 @@ How a phone, or later another Girard, controls Girard on a desktop: through a re
 with every session encrypted end to end so the relay is never trusted with what it carries.
 
 Status (2026-11-28): the protocol contract is implemented and tested
-([`crates/remote_protocol`](../crates/remote_protocol)); the relay is a skeleton
-([`crates/relay`](../crates/relay)); the desktop host and the iOS app
+([`crates/remote_protocol`](../crates/remote_protocol)); the relay
+([`crates/relay`](../crates/relay)) authenticates, splices and enforces its limits, but answers
+every push with `push_unavailable` until APNs delivery lands; the desktop host and the iOS app
 ([`apps/ios`](../apps/ios/README.md)) are planned. The Backlog tickets "Relay: …", "Desktop: …",
 "iOS: …" and "Girard-to-Girard: …" build the rest.
 
@@ -105,8 +106,15 @@ Text frames carry JSON control messages.
 4. **For hosts:** `Allow { devices, pairing }` replaces the allow-list. The relay sends
    `Opened { channel, peer }` and `Closed { channel }` as controllers come and go. `Close` drops a
    controller, and `Push` sends a notification.
-5. **Refusals look the same.** An unknown host, an offline host and a device that isn't allowed
-   all get `unavailable`, so the relay doesn't confirm that a host id exists.
+5. **Refusals look the same.** An unknown host, an offline host, a host that hasn't sent `Allow`
+   yet and a device that isn't allowed all get the same `unavailable` error, so the relay doesn't
+   confirm that a host id exists.
+6. **One socket per host.** A second authenticated `/v1/host` socket for the same id replaces the
+   first. The first is closed along with its controllers, and the new one starts with an empty
+   allow-list until it sends `Allow`.
+7. **Channels.** Each controller gets a `u32` channel on its host, not reused while open. A pairing
+   token lets one controller through before its `expires_at`, and is then spent. Unknown client
+   messages are ignored; any other message out of place is a `protocol` error.
 
 Hardening, enforced by the relay:
 - Binary frames are capped at one Noise message (65,535 bytes) on `/v1/connect` and at that plus
@@ -114,8 +122,14 @@ Hardening, enforced by the relay:
   `MAX_HOST_FRAME`). Text frames are capped at 64 KiB, and the challenge must be answered within
   10 s.
 - Limits on connections per IP per minute, controller channels per host, and total hosts
-  (`RELAY_MAX_*`).
-- Idle pings, and controllers are dropped when their host goes away.
+  (`RELAY_MAX_*`). An IP over its limit gets HTTP 429 before any upgrade. Behind a proxy that sets
+  `X-Forwarded-For`, `RELAY_TRUST_PROXY=1` counts its first hop instead of the proxy's address.
+  A host over `RELAY_MAX_HOSTS`, or an allowed controller over the channel limit, gets
+  `rate_limited`.
+- Each socket has a bounded send queue. A socket that can't keep up is dropped rather than
+  buffered: a slow controller loses its channel, and a slow host loses its socket and reconnects.
+- Idle pings every `RELAY_PING_SECS`. A socket silent for `RELAY_IDLE_TIMEOUT_SECS` is closed, and
+  controllers are dropped when their host goes away.
 - Payloads are never logged; ids are hashed in logs.
 - A distroless, non-root, read-only container. Plain HTTP on 8080, with TLS terminated by Traefik.
   End-to-end security doesn't depend on that TLS; it only hides metadata from the network.
@@ -243,4 +257,6 @@ relay reads:
 | `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID`, `RELAY_APNS_TOPIC`, `RELAY_APNS_SANDBOX` | — | `direct` mode; mount the `.p8` as a file secret |
 | `RELAY_APNS_FORWARD_URL` | — | `forward` mode |
 | `RELAY_MAX_HOSTS`, `RELAY_MAX_CHANNELS_PER_HOST`, `RELAY_MAX_CONNECTS_PER_IP_MINUTE`, `RELAY_AUTH_TIMEOUT_SECS` | 1000, 16, 30, 10 | limits |
+| `RELAY_PING_SECS`, `RELAY_IDLE_TIMEOUT_SECS` | 30, 75 | ping interval; how long a silent socket stays open |
+| `RELAY_TRUST_PROXY` | off | `1`: count connections by the first `X-Forwarded-For` hop (Traefik sets it) |
 | `RUST_LOG` | `info` | log filter |

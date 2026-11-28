@@ -10,6 +10,9 @@ pub struct RelayConfig {
     pub bind: SocketAddr,
     pub apns: ApnsMode,
     pub limits: Limits,
+    /// `RELAY_TRUST_PROXY=1`: take the client's address from the first
+    /// `X-Forwarded-For` hop, for a relay behind a proxy that sets it.
+    pub trust_proxy: bool,
 }
 
 /// How the relay delivers pushes (`RELAY_APNS_MODE`).
@@ -46,6 +49,11 @@ pub struct Limits {
     pub connects_per_ip_minute: u32,
     /// `RELAY_AUTH_TIMEOUT_SECS`: time to answer the challenge.
     pub auth_timeout_secs: u64,
+    /// `RELAY_PING_SECS`: how often an open socket is pinged.
+    pub ping_interval_secs: u64,
+    /// `RELAY_IDLE_TIMEOUT_SECS`: a socket that sends nothing, not even a
+    /// pong, for this long is closed.
+    pub idle_timeout_secs: u64,
 }
 
 impl Default for Limits {
@@ -55,6 +63,8 @@ impl Default for Limits {
             max_channels_per_host: 16,
             connects_per_ip_minute: 30,
             auth_timeout_secs: 10,
+            ping_interval_secs: 30,
+            idle_timeout_secs: 75,
         }
     }
 }
@@ -98,8 +108,16 @@ impl RelayConfig {
                 defaults.connects_per_ip_minute,
             )?,
             auth_timeout_secs: limit(&var, "RELAY_AUTH_TIMEOUT_SECS", defaults.auth_timeout_secs)?,
+            ping_interval_secs: limit(&var, "RELAY_PING_SECS", defaults.ping_interval_secs)?,
+            idle_timeout_secs: limit(&var, "RELAY_IDLE_TIMEOUT_SECS", defaults.idle_timeout_secs)?,
         };
-        Ok(Self { bind, apns, limits })
+        let trust_proxy = var("RELAY_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true");
+        Ok(Self {
+            bind,
+            apns,
+            limits,
+            trust_proxy,
+        })
     }
 }
 
@@ -140,6 +158,20 @@ mod tests {
         assert_eq!(config.bind, "0.0.0.0:8080".parse().unwrap());
         assert_eq!(config.apns, ApnsMode::Off);
         assert_eq!(config.limits, Limits::default());
+        assert!(!config.trust_proxy);
+    }
+
+    #[test]
+    fn idle_limits_and_proxy_trust_are_read() {
+        let config = config(&[
+            ("RELAY_PING_SECS", "5"),
+            ("RELAY_IDLE_TIMEOUT_SECS", "12"),
+            ("RELAY_TRUST_PROXY", "1"),
+        ])
+        .unwrap();
+        assert_eq!(config.limits.ping_interval_secs, 5);
+        assert_eq!(config.limits.idle_timeout_secs, 12);
+        assert!(config.trust_proxy);
     }
 
     #[test]
@@ -166,6 +198,7 @@ mod tests {
         assert!(config(&[("RELAY_MAX_CONNECTS_PER_IP_MINUTE", "4294967296")]).is_err());
         assert!(config(&[("RELAY_MAX_CHANNELS_PER_HOST", "0")]).is_err());
         assert!(config(&[("RELAY_AUTH_TIMEOUT_SECS", "-1")]).is_err());
+        assert!(config(&[("RELAY_PING_SECS", "0")]).is_err());
         let ok = config(&[("RELAY_MAX_CONNECTS_PER_IP_MINUTE", "4294967295")]).unwrap();
         assert_eq!(ok.limits.connects_per_ip_minute, u32::MAX);
         assert!(config(&[("RELAY_BIND", "localhost")]).is_err());
