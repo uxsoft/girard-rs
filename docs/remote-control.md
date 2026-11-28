@@ -244,15 +244,116 @@ stale.
 
 ## Deployment
 
+The relay ships as a container image, `ghcr.io/uxsoft/girard-relay`, for linux/amd64 and
+linux/arm64. Each release pushes `:<version>` and `:latest` (`release.yml`). GHCR packages start
+out private, so make the package public once after the first release, or give the host a registry
+login. `mise run relay-image` builds the same image locally as `girard-relay`, and `mise run relay`
+runs the relay straight from the workspace.
+
+The relay keeps nothing on disk, so run it with a **read-only root filesystem**. It needs no
+writable path or tmpfs. The image is distroless and runs as non-root, with no shell or curl.
+`girard-relay --healthcheck` asks the running relay for its own `/healthz` and exits 0 when it
+answers 200. It is the image's `HEALTHCHECK` and the command to use in compose or Dokploy.
+
 ```sh
-docker build -f crates/relay/Dockerfile -t girard-relay .
-docker run -p 8080:8080 girard-relay
-curl localhost:8080/healthz
+docker run --rm --read-only -p 8080:8080 ghcr.io/uxsoft/girard-relay
+curl localhost:8080/healthz   # {"status":"ok","version":"…","protocol":…}
 ```
 
-On Dokploy: an application built from that Dockerfile, a domain with HTTPS (Let's Encrypt)
-pointing at port 8080, and WebSocket upgrades allowed (Traefik passes them by default). The
-relay reads:
+### docker compose
+
+```yaml
+services:
+  relay:
+    image: ghcr.io/uxsoft/girard-relay:latest
+    restart: unless-stopped
+    read_only: true
+    ports:
+      - "8080:8080"
+    environment:
+      RUST_LOG: info
+      # Behind a proxy that appends X-Forwarded-For (Traefik, Caddy, nginx),
+      # so connection limits count clients rather than the proxy.
+      # RELAY_TRUST_PROXY: "1"
+      # Push straight to APNs with the app's token key:
+      # RELAY_APNS_MODE: direct
+      # RELAY_APNS_KEY_FILE: /run/secrets/apns.p8
+      # RELAY_APNS_KEY_ID: ABC123DEFG
+      # RELAY_APNS_TEAM_ID: TEAM123456
+      # RELAY_APNS_TOPIC: cz.uxsoft.girard
+    # volumes:
+    #   - ./AuthKey.p8:/run/secrets/apns.p8:ro
+    healthcheck:
+      test: ["CMD", "/girard-relay", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+```
+
+The relay serves plain HTTP. Hosts and devices need `wss://`, so put a TLS-terminating proxy in
+front of it.
+
+### Dokploy
+
+Deploy the relay as a Compose service rather than an Application. Dokploy runs Applications as
+Swarm services, which have no read-only option, and Compose keeps `read_only: true`.
+
+1. **Create the service.** In a project, choose *Create Service → Compose*, then *Provider → Raw*,
+   and paste:
+
+   ```yaml
+   services:
+     relay:
+       image: ghcr.io/uxsoft/girard-relay:latest
+       restart: unless-stopped
+       read_only: true
+       environment:
+         RUST_LOG: ${RUST_LOG:-info}
+         RELAY_TRUST_PROXY: "1"
+         RELAY_APNS_MODE: ${RELAY_APNS_MODE:-off}
+         RELAY_APNS_KEY_FILE: /run/secrets/apns.p8
+         RELAY_APNS_KEY_ID: ${RELAY_APNS_KEY_ID:-}
+         RELAY_APNS_TEAM_ID: ${RELAY_APNS_TEAM_ID:-}
+         RELAY_APNS_TOPIC: ${RELAY_APNS_TOPIC:-}
+       # Only with RELAY_APNS_MODE=direct, after step 3:
+       # volumes:
+       #   - ../files/apns.p8:/run/secrets/apns.p8:ro
+       healthcheck:
+         test: ["CMD", "/girard-relay", "--healthcheck"]
+         interval: 30s
+         timeout: 5s
+         start_period: 5s
+   ```
+
+   It has no `ports:`. Traefik reaches the container over Dokploy's network, so nothing is published
+   on the host. Pin a version (`:<version>`) instead of `:latest` if you want upgrades to be deliberate.
+2. **Environment.** In the *Environment* tab, set the variables the compose file references, for
+   example `RELAY_APNS_MODE=direct`, `RELAY_APNS_KEY_ID=…`, `RELAY_APNS_TEAM_ID=…` and
+   `RELAY_APNS_TOPIC=cz.uxsoft.girard`. Add any limits from the table below to `environment:`
+   the same way. Leave out the APNs variables to run without push.
+3. **APNs key.** For `direct` mode, go to *Advanced → Mounts → Add Mount → File Mount*, set the
+   path to `apns.p8`, and paste the contents of the `AuthKey_XXXXXXXXXX.p8` from App Store Connect.
+   Dokploy stores it in the service's `files` folder, which the compose file sees as
+   `../files/apns.p8`. Uncomment the `volumes:` lines so it is mounted read-only at
+   `/run/secrets/apns.p8`. The key stays out of the environment and the image.
+4. **Domain and HTTPS.** In the *Domains* tab, add a domain with these settings:
+   - *Service* `relay`
+   - *Host* `relay.example.com`, with its DNS A/AAAA record pointing at the server
+   - *Path* `/`
+   - *Container Port* `8080`
+   - *HTTPS* on, with *Certificate Provider* Let's Encrypt
+
+   Dokploy adds the Traefik labels and network for you.
+5. **WebSockets.** Hosts dial `wss://relay.example.com/v1/host` and devices dial
+   `/v1/connect/{host_id}`. Traefik forwards WebSocket upgrades on a plain HTTP router without
+   extra configuration, so leave the router alone. Don't add buffering or compression
+   middlewares to it. `RELAY_TRUST_PROXY=1` makes the relay count connections by the address
+   Traefik appends to `X-Forwarded-For`.
+6. **Deploy**, then check it from outside: `curl https://relay.example.com/healthz`. The
+   compose `healthcheck` shows the container as healthy in Dokploy's view and on
+   `docker ps`. Point an uptime monitor at the same URL to be told when it goes down.
+
+### Settings
 
 | Variable | Default | Meaning |
 |---|---|---|

@@ -1,10 +1,15 @@
 //! `girard-relay`: configured by `RELAY_*` environment variables (see
-//! `config`), logging by `RUST_LOG`.
+//! `config`), logging by `RUST_LOG`. `girard-relay --healthcheck` asks a
+//! running relay at `RELAY_BIND` for `/healthz` and exits 0 if it's healthy.
 
 use anyhow::{Context as _, Result};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        let config = relay::RelayConfig::from_env()?;
+        return tokio::task::spawn_blocking(move || relay::healthcheck(config.bind)).await?;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),

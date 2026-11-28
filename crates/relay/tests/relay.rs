@@ -1,5 +1,5 @@
 //! The relay over real sockets: authentication, splicing, pairing tokens,
-//! refusals and limits.
+//! refusals, limits and the health check.
 
 mod common;
 
@@ -611,4 +611,30 @@ async fn a_controller_burst_waits_for_its_host() {
     }
     let _controller = burst.await.unwrap();
     host.sync().await;
+}
+
+#[tokio::test]
+async fn healthcheck_passes_against_a_running_relay() {
+    let addr = start(limits()).await;
+    tokio::task::spawn_blocking(move || relay::healthcheck(addr))
+        .await
+        .unwrap()
+        .unwrap();
+    // An unspecified bind address is reached on loopback.
+    let any = format!("0.0.0.0:{}", addr.port()).parse().unwrap();
+    tokio::task::spawn_blocking(move || relay::healthcheck(any))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn healthcheck_fails_without_a_relay() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let result = tokio::task::spawn_blocking(move || relay::healthcheck(addr))
+        .await
+        .unwrap();
+    assert!(result.is_err());
 }

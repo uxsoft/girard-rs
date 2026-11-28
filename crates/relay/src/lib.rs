@@ -14,6 +14,7 @@
 pub mod config;
 mod conn;
 mod controller;
+mod health;
 mod host;
 mod limits;
 mod log;
@@ -34,6 +35,7 @@ use remote_protocol::relay::{
 use serde_json::json;
 
 pub use config::RelayConfig;
+pub use health::healthcheck;
 use state::Relay;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

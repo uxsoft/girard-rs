@@ -1,6 +1,8 @@
 # Compiles Girard and its embedded browser (gpui_web) on every platform: the
 # macOS and Windows browser code can only be compiled there. Linux also runs
-# the tests. Run it by hand from the Actions tab; pushes and pull requests
+# the tests, and the relay's image is built (not pushed) on both
+# architectures release.yml publishes, so a Dockerfile break shows up before
+# a release. Run it by hand from the Actions tab; pushes and pull requests
 # don't start it.
 name: Check
 
@@ -55,3 +57,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --workspace --all-targets
       - run: cargo nextest run --locked --workspace --tests --profile ci
+
+  relay-image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux/amd64, arch: amd64, runner: ubuntu-24.04 }
+          - { platform: linux/arm64, arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: crates/relay/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: false
+          cache-from: type=gha,scope=relay-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=relay-${{ matrix.arch }}

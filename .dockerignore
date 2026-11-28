@@ -1,0 +1,7 @@
+# Keeps the build context small: crates/relay/Dockerfile needs only the
+# workspace manifests and the relay's crates.
+target/
+**/target/
+.git
+apps/
+.DS_Store

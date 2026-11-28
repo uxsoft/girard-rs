@@ -10,7 +10,7 @@ pub struct RelayConfig {
     pub bind: SocketAddr,
     pub apns: ApnsMode,
     pub limits: Limits,
-    /// `RELAY_TRUST_PROXY=1`: take the client's address from the first
+    /// `RELAY_TRUST_PROXY=1`: take the client's address from the last
     /// `X-Forwarded-For` hop, for a relay behind a proxy that sets it.
     pub trust_proxy: bool,
 }
