@@ -6,7 +6,7 @@ use agent_core::{ModelInfo, ProviderKind};
 use anyhow::{Context as _, Result};
 use copilot_auth::CopilotSession;
 use futures::future::BoxFuture;
-use gateway::{CHAT_PATH, Upstream, UpstreamCredentials, UpstreamModel};
+use model_gateway::{CHAT_PATH, Upstream, UpstreamCredentials, UpstreamModel};
 
 use crate::{
     COPILOT_ID, Connection, ListedModel, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage,
@@ -71,7 +71,7 @@ impl Upstream for CopilotUpstream {
     }
 
     fn map_model(&self, requested: &str, models: &[UpstreamModel]) -> Option<String> {
-        gateway::resolve_claude_model(requested, models)
+        model_gateway::resolve_claude_model(requested, models)
     }
 
     /// Copilot lists endpoints for every model it can route; one it doesn't

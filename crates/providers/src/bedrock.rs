@@ -20,7 +20,7 @@ use agent_core::{
 use anyhow::Result;
 use bytes::Bytes;
 use futures::{StreamExt as _, future::BoxFuture, stream::Stream};
-use gateway::{
+use model_gateway::{
     ClientBetas, MESSAGES_PATH, Upstream, UpstreamCredentials, UpstreamError, UpstreamModel,
     UpstreamReply,
 };
@@ -83,7 +83,7 @@ fn anthropic_sse(
             sse(&kind, &event)
         }
         Err(err) => {
-            let kind = status_of(&err).map_or("api_error", gateway::error_type);
+            let kind = status_of(&err).map_or("api_error", model_gateway::error_type);
             sse(
                 "error",
                 &json!({"type": "error", "error": {"type": kind, "message": format!("{err:#}")}}),
@@ -266,7 +266,7 @@ impl Upstream for BedrockUpstream {
     /// Claude Code asks for Anthropic ids and aliases; Bedrock names the same
     /// models with a region prefix and a version suffix.
     fn map_model(&self, requested: &str, models: &[UpstreamModel]) -> Option<String> {
-        gateway::resolve_claude_model(requested, models)
+        model_gateway::resolve_claude_model(requested, models)
     }
 
     /// Bedrock answers for any model id itself — with a clear error when it
@@ -610,12 +610,17 @@ mod tests {
         );
         assert!(
             upstream
-                .send(gateway::CHAT_PATH, &json!({}), true, ClientBetas::default())
+                .send(
+                    model_gateway::CHAT_PATH,
+                    &json!({}),
+                    true,
+                    ClientBetas::default()
+                )
                 .is_none()
         );
         assert!(upstream.serves_unlisted(MESSAGES_PATH));
-        assert!(!upstream.serves_unlisted(gateway::RESPONSES_PATH));
-        assert!(!upstream.serves_unlisted(gateway::CHAT_PATH));
+        assert!(!upstream.serves_unlisted(model_gateway::RESPONSES_PATH));
+        assert!(!upstream.serves_unlisted(model_gateway::CHAT_PATH));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! `cargo run -p providers --example bedrock_chat -- [profile] [region]`
 
 use futures::StreamExt as _;
-use gateway::{CHAT_PATH, UpstreamReply};
+use model_gateway::{CHAT_PATH, UpstreamReply};
 use serde_json::json;
 
 #[tokio::main]

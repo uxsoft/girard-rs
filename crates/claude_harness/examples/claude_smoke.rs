@@ -49,7 +49,7 @@ async fn main() -> Result<()> {
         ));
         let upstream = Arc::new(providers::CopilotUpstream::new(session));
         if model.is_none() {
-            let models = gateway::Upstream::models(upstream.as_ref()).await?;
+            let models = model_gateway::Upstream::models(upstream.as_ref()).await?;
             model = models
                 .iter()
                 .filter(|m| m.enabled)
@@ -60,7 +60,7 @@ async fn main() -> Result<()> {
                 .map(|m| m.id.clone())
                 .max();
         }
-        _gateway = gateway::start().await?;
+        _gateway = model_gateway::start().await?;
         _gateway.set_upstream("copilot", upstream);
         ModelEndpoint {
             base_url: _gateway.anthropic_base("copilot"),

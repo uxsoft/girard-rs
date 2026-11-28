@@ -1,0 +1,2087 @@
+{
+  "$defs": {
+    "Answer": {
+      "description": "An answer to a card.",
+      "oneOf": [
+        {
+          "properties": {
+            "choice": {
+              "$ref": "#/$defs/PermissionChoice"
+            },
+            "kind": {
+              "const": "permission",
+              "type": "string"
+            },
+            "message": {
+              "description": "Told to the agent with a denial.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "choice"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One answer per question, in order; several labels of a multi-select\nquestion are joined with \", \".",
+          "properties": {
+            "answers": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "questions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "answers"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "approve": {
+              "type": "boolean"
+            },
+            "feedback": {
+              "description": "Sent to the agent with a rejection.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "plan",
+              "type": "string"
+            },
+            "mode": {
+              "description": "The permission mode to continue in when approving.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "approve"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/ElicitationAction"
+            },
+            "content": true,
+            "kind": {
+              "const": "elicitation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "action"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Attention": {
+      "description": "One thing waiting for the user.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AttentionKind"
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "description": "The card to answer with `card.respond`, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "since": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "text": {
+          "description": "A short line about what is asked.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The session's title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "kind",
+        "title",
+        "text",
+        "since"
+      ],
+      "type": "object"
+    },
+    "AttentionKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "permission",
+            "question",
+            "plan",
+            "elicitation",
+            "mcp_request",
+            "computer_access",
+            "review",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "A turn finished with an error.",
+          "type": "string"
+        },
+        {
+          "const": "finished",
+          "description": "A turn finished; the user may want to read it.",
+          "type": "string"
+        }
+      ]
+    },
+    "ClientMessage": {
+      "description": "From a host or controller to the relay.",
+      "oneOf": [
+        {
+          "description": "On `/v1/host`: signed over `auth_message(Host, nonce, own id)`.",
+          "properties": {
+            "relay_public": {
+              "type": "string"
+            },
+            "signature": {
+              "type": "string"
+            },
+            "type": {
+              "const": "auth_host",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "relay_public",
+            "signature"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "On `/v1/connect/{host}`: signed over `auth_message(Controller, nonce, host)`.",
+          "properties": {
+            "pairing_token": {
+              "description": "`pairing::token_hash` of the scanned secret, when pairing.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "relay_public": {
+              "type": "string"
+            },
+            "signature": {
+              "type": "string"
+            },
+            "type": {
+              "const": "auth_controller",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "relay_public",
+            "signature"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Host only: replaces who may connect. Sent after `Ready` and whenever\nit changes; the relay keeps it in memory only.",
+          "properties": {
+            "devices": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "pairing": {
+              "items": {
+                "$ref": "#/$defs/PendingPairing"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "allow",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "devices",
+            "pairing"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Host only: closes a controller's socket.",
+          "properties": {
+            "channel": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "close",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "channel"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Host only: send a sealed push through APNs.",
+          "properties": {
+            "apns_token": {
+              "description": "The device's APNs token, hex.",
+              "type": "string"
+            },
+            "collapse_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sealed": {
+              "description": "`push::seal` output.",
+              "type": "string"
+            },
+            "type": {
+              "const": "push",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "apns_token",
+            "sealed"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ControllerMessage": {
+      "description": "From a controller to the host.",
+      "oneOf": [
+        {
+          "properties": {
+            "capabilities": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "client": {
+              "$ref": "#/$defs/PeerInfo"
+            },
+            "protocol": {
+              "$ref": "#/$defs/Version"
+            },
+            "type": {
+              "const": "hello",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "protocol",
+            "client"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/PairRequest",
+          "properties": {
+            "type": {
+              "const": "pair",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Request",
+          "properties": {
+            "type": {
+              "const": "request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Decision": {
+      "enum": [
+        "pending",
+        "allowed",
+        "allowed_always",
+        "denied",
+        "cancelled",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "DeviceId": {
+      "description": "A paired controller device.",
+      "type": "string"
+    },
+    "ElicitationAction": {
+      "enum": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "type": "string"
+    },
+    "ErrorCode": {
+      "oneOf": [
+        {
+          "enum": [
+            "not_found",
+            "invalid",
+            "internal",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "forbidden",
+          "description": "The device's role doesn't allow it, or remote access forbids it.",
+          "type": "string"
+        },
+        {
+          "const": "conflict",
+          "description": "The state changed: the card was answered, the ticket can't move there.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "Girard can't do it right now (the session can't start, …).",
+          "type": "string"
+        }
+      ]
+    },
+    "Event": {
+      "description": "Pushed by the host without a request.",
+      "oneOf": [
+        {
+          "properties": {
+            "event": {
+              "const": "projects_changed",
+              "type": "string"
+            },
+            "projects": {
+              "items": {
+                "$ref": "#/$defs/ProjectSummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "event",
+            "projects"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "session_changed",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionSummary"
+            }
+          },
+          "required": [
+            "event",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "session_removed",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "New or changed items of a subscribed session. A streaming reply\nsends the same index again as it grows.",
+          "properties": {
+            "event": {
+              "const": "items",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "upserts": {
+              "items": {
+                "$ref": "#/$defs/ItemUpsert"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "event",
+            "session_id",
+            "upserts"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "attention_changed",
+              "type": "string"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/Attention"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "event",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "ticket_changed",
+              "type": "string"
+            },
+            "ticket": {
+              "$ref": "#/$defs/TicketSummary"
+            }
+          },
+          "required": [
+            "event",
+            "ticket"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HostMessage": {
+      "description": "From the host to a controller.",
+      "oneOf": [
+        {
+          "properties": {
+            "host": {
+              "$ref": "#/$defs/PeerInfo"
+            },
+            "protocol": {
+              "$ref": "#/$defs/Version"
+            },
+            "role": {
+              "$ref": "#/$defs/Role"
+            },
+            "type": {
+              "const": "welcome",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "protocol",
+            "host",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "device_id": {
+              "$ref": "#/$defs/DeviceId"
+            },
+            "host": {
+              "$ref": "#/$defs/PeerInfo"
+            },
+            "push_key": {
+              "description": "The key `push::seal` uses for this device.",
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/$defs/Role"
+            },
+            "type": {
+              "const": "pair_accepted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "device_id",
+            "role",
+            "host",
+            "push_key"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "type": {
+              "const": "pair_rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Response",
+          "properties": {
+            "type": {
+              "const": "response",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Event",
+          "properties": {
+            "type": {
+              "const": "event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ItemUpsert": {
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/RemoteItem"
+        },
+        "ix": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ix",
+        "item"
+      ],
+      "type": "object"
+    },
+    "NoticeLevel": {
+      "enum": [
+        "info",
+        "warning",
+        "error",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "PairRequest": {
+      "properties": {
+        "client": {
+          "$ref": "#/$defs/PeerInfo"
+        },
+        "device_name": {
+          "description": "Shown in the host's approval prompt and device list.",
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/Version"
+        },
+        "relay_public": {
+          "description": "The device's relay key, which the host adds to the relay allow-list.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "client",
+        "device_name",
+        "relay_public"
+      ],
+      "type": "object"
+    },
+    "Peer": {
+      "description": "Who opened a channel, as far as the relay knows. The host must not trust\nit beyond choosing which static key to expect: Noise decides.",
+      "properties": {
+        "pairing": {
+          "description": "Let through by a pairing token rather than the allow-list.",
+          "type": "boolean"
+        },
+        "relay_public": {
+          "description": "The controller's relay public key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "relay_public",
+        "pairing"
+      ],
+      "type": "object"
+    },
+    "PeerInfo": {
+      "description": "Who is on the other end, for display and diagnostics.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "platform": {
+          "description": "`ios`, `macos`, `linux`, `windows`.",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "platform"
+      ],
+      "type": "object"
+    },
+    "PendingPairing": {
+      "description": "A pairing token the relay accepts once, until `expires_at` (unix seconds).",
+      "properties": {
+        "expires_at": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "token_hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token_hash",
+        "expires_at"
+      ],
+      "type": "object"
+    },
+    "PermissionChoice": {
+      "enum": [
+        "allow",
+        "allow_always",
+        "deny"
+      ],
+      "type": "string"
+    },
+    "ProjectSummary": {
+      "properties": {
+        "folder": {
+          "description": "The folder's name, not its path.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "folder"
+      ],
+      "type": "object"
+    },
+    "PushBody": {
+      "description": "What the notification says once opened.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AttentionKind"
+        },
+        "project": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "text": {
+          "description": "A short line such as the tool asking for permission; at most\n[`MAX_TEXT`] characters.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "project",
+        "title",
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Question": {
+      "properties": {
+        "header": {
+          "default": "",
+          "type": "string"
+        },
+        "multi_select": {
+          "default": false,
+          "type": "boolean"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "options"
+      ],
+      "type": "object"
+    },
+    "QuestionOption": {
+      "properties": {
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "RelayError": {
+      "oneOf": [
+        {
+          "const": "unavailable",
+          "description": "Unknown host, host offline, or a controller that isn't allowed.",
+          "type": "string"
+        },
+        {
+          "const": "unauthorized",
+          "description": "A bad signature or a malformed auth message.",
+          "type": "string"
+        },
+        {
+          "const": "rate_limited",
+          "description": "Too many connections or messages.",
+          "type": "string"
+        },
+        {
+          "const": "protocol",
+          "description": "A frame over the limits, or a message out of place.",
+          "type": "string"
+        },
+        {
+          "const": "push_unavailable",
+          "description": "Push isn't configured on this relay.",
+          "type": "string"
+        }
+      ]
+    },
+    "RelayMessage": {
+      "description": "From the relay to a host or controller.",
+      "oneOf": [
+        {
+          "properties": {
+            "nonce": {
+              "type": "string"
+            },
+            "relay": {
+              "description": "The relay's version, for diagnostics.",
+              "type": "string"
+            },
+            "type": {
+              "const": "challenge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "nonce",
+            "relay"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Authentication succeeded; data may flow.",
+          "properties": {
+            "type": {
+              "const": "ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "To a host: a controller opened a session on `channel`.",
+          "properties": {
+            "channel": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "peer": {
+              "$ref": "#/$defs/Peer"
+            },
+            "type": {
+              "const": "opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "channel",
+            "peer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "To a host: that controller's socket closed.",
+          "properties": {
+            "channel": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "channel"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The outcome of a [`ClientMessage::Push`].",
+          "properties": {
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "push_result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A refusal; the relay closes the socket after it.",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/RelayError"
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RemoteItem": {
+      "description": "A transcript entry, as a controller shows it. Long text (tool input and\noutput) is cut by the host; `truncated` says so.",
+      "oneOf": [
+        {
+          "properties": {
+            "images": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "user",
+              "type": "string"
+            },
+            "sender": {
+              "description": "Who sent it when it wasn't the user at the desktop: a device's\nname, another session, an automation.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "assistant",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "thinking",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "is_error": {
+              "default": false,
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "tool",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "output": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "running": {
+              "default": false,
+              "type": "boolean"
+            },
+            "summary": {
+              "description": "One line, such as the command or the file path.",
+              "type": "string"
+            },
+            "truncated": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "name",
+            "summary"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "can_always": {
+              "default": false,
+              "description": "Whether \"Always allow\" is offered.",
+              "type": "boolean"
+            },
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "input": true,
+            "kind": {
+              "const": "permission",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "tool_name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "tool_name",
+            "summary",
+            "input",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "answers": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "kind": {
+              "const": "question",
+              "type": "string"
+            },
+            "questions": {
+              "items": {
+                "$ref": "#/$defs/Question"
+              },
+              "type": "array"
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "questions",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "kind": {
+              "const": "plan",
+              "type": "string"
+            },
+            "plan": {
+              "description": "Markdown.",
+              "type": "string"
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "plan",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "kind": {
+              "const": "elicitation",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "schema": {
+              "description": "The JSON schema of the requested form."
+            },
+            "server": {
+              "type": "string"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "server",
+            "message",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cost_usd": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "duration_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "is_error": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "result",
+              "type": "string"
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "is_error"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "notice",
+              "type": "string"
+            },
+            "level": {
+              "$ref": "#/$defs/NoticeLevel"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "level",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Something the protocol doesn't model yet; show its label.",
+          "properties": {
+            "kind": {
+              "const": "other",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "label"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Reply": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "done",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "pong",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "projects",
+              "type": "string"
+            },
+            "projects": {
+              "items": {
+                "$ref": "#/$defs/ProjectSummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "projects"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "sessions",
+              "type": "string"
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/SessionSummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/Attention"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "attention",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Snapshot",
+          "properties": {
+            "kind": {
+              "const": "snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "tickets",
+              "type": "string"
+            },
+            "tickets": {
+              "items": {
+                "$ref": "#/$defs/TicketSummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "tickets"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Request": {
+      "description": "A request's method and parameters: `{\"method\": \"session.send\", \"params\": {…}}`.",
+      "oneOf": [
+        {
+          "properties": {
+            "method": {
+              "const": "ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "projects.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "sessions.list",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Everything waiting for the user, newest first.",
+          "properties": {
+            "method": {
+              "const": "attention.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answers with a [`Snapshot`], then sends [`Event::Items`] and\n[`Event::SessionChanged`] for the session until unsubscribed.",
+          "properties": {
+            "method": {
+              "const": "session.subscribe",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "from_ix": {
+                  "description": "Only items from this index on; the latest `limit` without it.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "limit": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "session.unsubscribe",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sends a message as the user; it steers a running turn or starts one.",
+          "properties": {
+            "method": {
+              "const": "session.send",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Like the Stop button.",
+          "properties": {
+            "method": {
+              "const": "session.stop",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answers a pending card, found by its request id.",
+          "properties": {
+            "method": {
+              "const": "card.respond",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "answer": {
+                  "$ref": "#/$defs/Answer"
+                },
+                "request_id": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "request_id",
+                "answer"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "tickets.list",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project_id": {
+                  "type": "string"
+                },
+                "stages": {
+                  "items": {
+                    "$ref": "#/$defs/Stage"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "project_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Moves a ticket to another column, as dragging it would.",
+          "properties": {
+            "method": {
+              "const": "ticket.move",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "stage": {
+                  "$ref": "#/$defs/Stage"
+                },
+                "ticket_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ticket_id",
+                "stage"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sets or clears (`null`) this device's APNs token.",
+          "properties": {
+            "method": {
+              "const": "device.set_push",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "apns_token": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "description": "Chosen by the controller; echoed in the response.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Response": {
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Exactly one of `ok` and `error` is set."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "description": "What a paired device may do.",
+      "oneOf": [
+        {
+          "const": "full",
+          "description": "Every v1 method.",
+          "type": "string"
+        },
+        {
+          "const": "view",
+          "description": "Listing and subscribing only.",
+          "type": "string"
+        }
+      ]
+    },
+    "RpcError": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "SessionKind": {
+      "enum": [
+        "chat",
+        "ticket",
+        "automation",
+        "review",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "SessionStatus": {
+      "enum": [
+        "idle",
+        "working",
+        "needs_input",
+        "error",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "SessionSummary": {
+      "properties": {
+        "attention": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttentionKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it waits for, when it does."
+        },
+        "harness": {
+          "description": "`claude`, `codex`, `copilot`.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SessionKind"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/SessionStatus"
+        },
+        "ticket_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "status",
+        "harness",
+        "updated_at"
+      ],
+      "type": "object"
+    },
+    "Snapshot": {
+      "description": "The answer to `session.subscribe`.",
+      "properties": {
+        "first_ix": {
+          "description": "The index of `items[0]` in the transcript.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/RemoteItem"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionSummary"
+        },
+        "total": {
+          "description": "How many items the transcript has.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session",
+        "first_ix",
+        "total",
+        "items"
+      ],
+      "type": "object"
+    },
+    "Stage": {
+      "description": "A Kanban column; ids match Girard's.",
+      "enum": [
+        "backlog",
+        "todo",
+        "planning",
+        "in_progress",
+        "code_review",
+        "merge",
+        "done"
+      ],
+      "type": "string"
+    },
+    "TicketSummary": {
+      "properties": {
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "can_move_to": {
+          "description": "The columns `ticket.move` accepts right now.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "type": "array"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flagged": {
+          "description": "Waiting for the user.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "issue": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "pull_request": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "project_id",
+        "title",
+        "stage",
+        "flagged",
+        "can_move_to"
+      ],
+      "type": "object"
+    },
+    "Version": {
+      "properties": {
+        "major": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minor": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Every top-level message, so one schema document defines them all.",
+  "properties": {
+    "controller": {
+      "$ref": "#/$defs/ControllerMessage"
+    },
+    "host": {
+      "$ref": "#/$defs/HostMessage"
+    },
+    "push": {
+      "$ref": "#/$defs/PushBody"
+    },
+    "relay": {
+      "$ref": "#/$defs/RelayMessage"
+    },
+    "relay_client": {
+      "$ref": "#/$defs/ClientMessage"
+    }
+  },
+  "required": [
+    "controller",
+    "host",
+    "relay_client",
+    "relay",
+    "push"
+  ],
+  "title": "Girard remote protocol",
+  "type": "object"
+}

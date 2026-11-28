@@ -12,8 +12,8 @@ use std::{
 use agent_core::{HarnessKind, ModelInfo, ProviderKind};
 use anyhow::Result;
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
-use gateway::GatewayHandle;
 use gpui_kit::*;
+use model_gateway::GatewayHandle;
 use providers::{
     BedrockConfig, Connection, EndpointConfig, LoginPrompt, PromptFn, Provider, Registry, Usage,
 };
@@ -96,7 +96,7 @@ impl ProviderHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let registry = Registry::load(&store::data_dir().join("providers.json"));
         let gateway_task = cx.spawn(async move |this, cx| {
-            let result = on_tokio(gateway::start()).await;
+            let result = on_tokio(model_gateway::start()).await;
             this.update(cx, |this, cx| {
                 match result {
                     Ok(gateway) => {

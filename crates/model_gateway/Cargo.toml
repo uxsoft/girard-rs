@@ -1,5 +1,5 @@
 [package]
-name = "gateway"
+name = "model_gateway"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

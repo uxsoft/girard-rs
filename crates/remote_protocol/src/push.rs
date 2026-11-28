@@ -1,0 +1,156 @@
+//! Push notifications that only their device can read.
+//!
+//! The host seals a [`PushBody`] under the device's push key (given to it
+//! at pairing) and hands the result to the relay, which sends it through
+//! APNs. The app's Notification Service Extension opens it before showing
+//! the notification; Apple and the relay see only the generic fallback.
+//!
+//! Sealed form, base64url in the APNs payload's `g` field:
+//! `0x01 || nonce (12) || ChaCha20-Poly1305(key, nonce, aad = "girard-push/1", json)`.
+
+use chacha20poly1305::{
+    ChaCha20Poly1305, KeyInit as _,
+    aead::{Aead as _, Payload},
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+pub const VERSION: u8 = 1;
+pub const AAD: &[u8] = b"girard-push/1";
+/// APNs payloads are at most 4 KiB; titles and text are cut well below that.
+pub const MAX_TITLE: usize = 120;
+pub const MAX_TEXT: usize = 180;
+
+/// What the notification says once opened.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PushBody {
+    pub session_id: String,
+    pub project: String,
+    pub title: String,
+    pub kind: crate::rpc::AttentionKind,
+    /// A short line such as the tool asking for permission; at most
+    /// [`MAX_TEXT`] characters.
+    pub text: String,
+}
+
+impl PushBody {
+    /// Cuts the title and text to [`MAX_TITLE`] and [`MAX_TEXT`] characters.
+    pub fn trimmed(mut self) -> Self {
+        cut(&mut self.title, MAX_TITLE);
+        cut(&mut self.project, MAX_TITLE);
+        cut(&mut self.text, MAX_TEXT);
+        self
+    }
+}
+
+fn cut(text: &mut String, chars: usize) {
+    if let Some((ix, _)) = text.char_indices().nth(chars) {
+        text.truncate(ix);
+    }
+}
+
+pub fn seal(key: &[u8; 32], body: &PushBody) -> Result<Vec<u8>> {
+    let mut nonce = [0; 12];
+    crate::random(&mut nonce);
+    seal_with_nonce(key, &nonce, body)
+}
+
+#[doc(hidden)]
+pub fn seal_with_nonce(key: &[u8; 32], nonce: &[u8; 12], body: &PushBody) -> Result<Vec<u8>> {
+    let json = serde_json::to_vec(body)?;
+    let cipher = ChaCha20Poly1305::new(key.into());
+    let sealed = cipher
+        .encrypt(
+            nonce.into(),
+            Payload {
+                msg: &json,
+                aad: AAD,
+            },
+        )
+        .map_err(|_| Error::Decrypt)?;
+    Ok([&[VERSION][..], nonce, &sealed].concat())
+}
+
+pub fn open(key: &[u8; 32], sealed: &[u8]) -> Result<PushBody> {
+    let (&version, rest) = sealed.split_first().ok_or(Error::Malformed("push"))?;
+    if version != VERSION || rest.len() < 12 {
+        return Err(Error::Malformed("push"));
+    }
+    let (nonce, ciphertext) = rest.split_at(12);
+    let nonce: &[u8; 12] = nonce.try_into().unwrap();
+    let cipher = ChaCha20Poly1305::new(key.into());
+    let json = cipher
+        .decrypt(
+            nonce.into(),
+            Payload {
+                msg: ciphertext,
+                aad: AAD,
+            },
+        )
+        .map_err(|_| Error::Decrypt)?;
+    Ok(serde_json::from_slice(&json)?)
+}
+
+/// The APNs request body for a sealed push: a generic alert, marked
+/// mutable so the extension can replace it with the opened text.
+pub fn apns_payload(sealed: &[u8]) -> serde_json::Value {
+    serde_json::json!({
+        "aps": {
+            "alert": { "title": "Girard", "body": "Something needs you" },
+            "mutable-content": 1,
+            "sound": "default",
+        },
+        "g": crate::b64(sealed),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rpc::AttentionKind;
+
+    fn body() -> PushBody {
+        PushBody {
+            session_id: "s1".into(),
+            project: "girard".into(),
+            title: "Fix login".into(),
+            kind: AttentionKind::Permission,
+            text: "Bash: cargo test".into(),
+        }
+    }
+
+    #[test]
+    fn sealed_pushes_open_with_their_key_only() {
+        let sealed = seal(&[5; 32], &body()).unwrap();
+        assert_eq!(open(&[5; 32], &sealed).unwrap(), body());
+        assert!(open(&[6; 32], &sealed).is_err());
+        let mut tampered = sealed.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(open(&[5; 32], &tampered).is_err());
+    }
+
+    #[test]
+    fn text_is_cut_on_a_character_boundary() {
+        let long = PushBody {
+            text: "é".repeat(500),
+            ..body()
+        }
+        .trimmed();
+        assert_eq!(long.text.chars().count(), MAX_TEXT);
+    }
+
+    #[test]
+    fn a_full_push_fits_in_apns() {
+        let big = PushBody {
+            title: "é".repeat(500),
+            project: "é".repeat(500),
+            text: "é".repeat(500),
+            ..body()
+        }
+        .trimmed();
+        let payload = apns_payload(&seal(&[5; 32], &big).unwrap());
+        assert!(serde_json::to_vec(&payload).unwrap().len() < 4096);
+    }
+}

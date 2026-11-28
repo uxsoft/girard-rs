@@ -24,7 +24,7 @@ async fn main() -> anyhow::Result<()> {
         copilot_auth::http_client(),
         oauth,
     ));
-    let gateway = gateway::start().await?;
+    let gateway = model_gateway::start().await?;
     gateway.set_upstream(
         "copilot",
         Arc::new(providers::CopilotUpstream::new(session)),

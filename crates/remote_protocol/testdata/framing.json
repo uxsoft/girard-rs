@@ -1,0 +1,37 @@
+{
+  "examples": [
+    {
+      "frames": [
+        "01"
+      ],
+      "message": ""
+    },
+    {
+      "frames": [
+        "01616263"
+      ],
+      "message": "616263"
+    }
+  ],
+  "lengths": {
+    "description": "[flag, frame length] per frame for messages of these lengths",
+    "max_chunk": [
+      [
+        1,
+        65519
+      ]
+    ],
+    "max_chunk_plus_one": [
+      [
+        0,
+        65519
+      ],
+      [
+        1,
+        2
+      ]
+    ]
+  },
+  "max_chunk": 65518,
+  "max_message": 16777216
+}

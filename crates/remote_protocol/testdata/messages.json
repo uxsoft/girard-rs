@@ -1,0 +1,580 @@
+{
+  "controller": [
+    {
+      "capabilities": [
+        "push"
+      ],
+      "client": {
+        "name": "Girard for iOS",
+        "platform": "ios",
+        "version": "1.0"
+      },
+      "protocol": {
+        "major": 1,
+        "minor": 0
+      },
+      "type": "hello"
+    },
+    {
+      "client": {
+        "name": "Girard for iOS",
+        "platform": "ios",
+        "version": "1.0"
+      },
+      "device_name": "Jan's iPhone",
+      "protocol": {
+        "major": 1,
+        "minor": 0
+      },
+      "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU",
+      "type": "pair"
+    },
+    {
+      "id": 1,
+      "method": "ping",
+      "type": "request"
+    },
+    {
+      "id": 2,
+      "method": "projects.list",
+      "type": "request"
+    },
+    {
+      "id": 3,
+      "method": "sessions.list",
+      "params": {
+        "project_id": "p1"
+      },
+      "type": "request"
+    },
+    {
+      "id": 4,
+      "method": "attention.list",
+      "type": "request"
+    },
+    {
+      "id": 5,
+      "method": "session.subscribe",
+      "params": {
+        "limit": 50,
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 6,
+      "method": "session.unsubscribe",
+      "params": {
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 7,
+      "method": "session.send",
+      "params": {
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+        "text": "Looks good, go on"
+      },
+      "type": "request"
+    },
+    {
+      "id": 8,
+      "method": "session.stop",
+      "params": {
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 9,
+      "method": "card.respond",
+      "params": {
+        "answer": {
+          "choice": "deny",
+          "kind": "permission",
+          "message": "Not now"
+        },
+        "request_id": "req_1",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 10,
+      "method": "card.respond",
+      "params": {
+        "answer": {
+          "answers": [
+            "SQLite"
+          ],
+          "kind": "questions"
+        },
+        "request_id": "req_2",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 11,
+      "method": "card.respond",
+      "params": {
+        "answer": {
+          "approve": true,
+          "kind": "plan",
+          "mode": "acceptEdits"
+        },
+        "request_id": "req_3",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 12,
+      "method": "card.respond",
+      "params": {
+        "answer": {
+          "action": "accept",
+          "content": {
+            "repo": "uxsoft/girard"
+          },
+          "kind": "elicitation"
+        },
+        "request_id": "req_4",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 13,
+      "method": "tickets.list",
+      "params": {
+        "project_id": "p1",
+        "stages": [
+          "todo",
+          "in_progress"
+        ]
+      },
+      "type": "request"
+    },
+    {
+      "id": 14,
+      "method": "ticket.move",
+      "params": {
+        "stage": "code_review",
+        "ticket_id": "t1"
+      },
+      "type": "request"
+    },
+    {
+      "id": 15,
+      "method": "device.set_push",
+      "params": {
+        "apns_token": "a1b2c3"
+      },
+      "type": "request"
+    }
+  ],
+  "description": "One example of every message; decoding then re-encoding each must give the same JSON (ignoring key order).",
+  "host": [
+    {
+      "host": {
+        "name": "Jan's workstation",
+        "platform": "linux",
+        "version": "0.1.36"
+      },
+      "protocol": {
+        "major": 1,
+        "minor": 0
+      },
+      "role": "full",
+      "type": "welcome"
+    },
+    {
+      "device_id": "ndx56faouk6d3ik6sh2xqzwjsu",
+      "host": {
+        "name": "Jan's workstation",
+        "platform": "linux",
+        "version": "0.1.36"
+      },
+      "push_key": "4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4OA",
+      "role": "full",
+      "type": "pair_accepted"
+    },
+    {
+      "reason": "Declined on the desktop",
+      "type": "pair_rejected"
+    },
+    {
+      "id": 1,
+      "ok": {
+        "kind": "pong"
+      },
+      "type": "response"
+    },
+    {
+      "id": 2,
+      "ok": {
+        "kind": "projects",
+        "projects": [
+          {
+            "folder": "girard",
+            "id": "p1",
+            "name": "Girard"
+          }
+        ]
+      },
+      "type": "response"
+    },
+    {
+      "id": 3,
+      "ok": {
+        "kind": "sessions",
+        "sessions": [
+          {
+            "attention": "permission",
+            "harness": "claude",
+            "id": "5b1c0a8e-0000-4000-8000-000000000001",
+            "kind": "ticket",
+            "model": "claude-opus-5-5",
+            "project_id": "p1",
+            "status": "needs_input",
+            "ticket_id": "t1",
+            "title": "Fix the login redirect",
+            "updated_at": 1800000000000
+          }
+        ]
+      },
+      "type": "response"
+    },
+    {
+      "id": 4,
+      "ok": {
+        "items": [
+          {
+            "kind": "permission",
+            "project_id": "p1",
+            "request_id": "req_1",
+            "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+            "since": 1800000000000,
+            "text": "Bash: cargo nextest run",
+            "title": "Fix the login redirect"
+          }
+        ],
+        "kind": "attention"
+      },
+      "type": "response"
+    },
+    {
+      "id": 5,
+      "ok": {
+        "first_ix": 0,
+        "items": [
+          {
+            "images": 0,
+            "kind": "user",
+            "text": "Fix the login redirect"
+          },
+          {
+            "kind": "thinking",
+            "text": "Looking at the router."
+          },
+          {
+            "kind": "assistant",
+            "text": "I'll run the tests first."
+          },
+          {
+            "id": "toolu_1",
+            "is_error": false,
+            "kind": "tool",
+            "name": "Read",
+            "output": "fn route() {}",
+            "running": false,
+            "summary": "src/router.rs",
+            "truncated": true
+          },
+          {
+            "can_always": true,
+            "decision": "pending",
+            "input": {
+              "command": "cargo nextest run"
+            },
+            "kind": "permission",
+            "request_id": "req_1",
+            "summary": "cargo nextest run",
+            "tool_name": "Bash"
+          },
+          {
+            "answers": [],
+            "decision": "pending",
+            "kind": "question",
+            "questions": [
+              {
+                "header": "Storage",
+                "multi_select": false,
+                "options": [
+                  {
+                    "description": "Local file",
+                    "label": "SQLite"
+                  },
+                  {
+                    "description": "",
+                    "label": "Postgres"
+                  }
+                ],
+                "question": "Which database?"
+              }
+            ],
+            "request_id": "req_2"
+          },
+          {
+            "decision": "allowed",
+            "kind": "plan",
+            "plan": "# Plan\n\n1. Fix it",
+            "request_id": "req_3"
+          },
+          {
+            "decision": "denied",
+            "kind": "elicitation",
+            "message": "Pick a repository",
+            "request_id": "req_4",
+            "schema": {
+              "properties": {
+                "repo": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "server": "github"
+          },
+          {
+            "cost_usd": 0.42,
+            "duration_ms": 81000,
+            "is_error": false,
+            "kind": "result"
+          },
+          {
+            "kind": "notice",
+            "level": "warning",
+            "text": "Context is 90% full"
+          },
+          {
+            "kind": "other",
+            "label": "Worktree setup"
+          }
+        ],
+        "kind": "snapshot",
+        "session": {
+          "attention": "permission",
+          "harness": "claude",
+          "id": "5b1c0a8e-0000-4000-8000-000000000001",
+          "kind": "ticket",
+          "model": "claude-opus-5-5",
+          "project_id": "p1",
+          "status": "needs_input",
+          "ticket_id": "t1",
+          "title": "Fix the login redirect",
+          "updated_at": 1800000000000
+        },
+        "total": 11
+      },
+      "type": "response"
+    },
+    {
+      "id": 6,
+      "ok": {
+        "kind": "done"
+      },
+      "type": "response"
+    },
+    {
+      "id": 13,
+      "ok": {
+        "kind": "tickets",
+        "tickets": [
+          {
+            "branch": "girard/t1",
+            "can_move_to": [
+              "todo",
+              "code_review"
+            ],
+            "flagged": true,
+            "id": "t1",
+            "issue": 42,
+            "project_id": "p1",
+            "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+            "stage": "in_progress",
+            "title": "Fix the login redirect"
+          }
+        ]
+      },
+      "type": "response"
+    },
+    {
+      "error": {
+        "code": "conflict",
+        "message": "The ticket can't move to Code review yet"
+      },
+      "id": 14,
+      "type": "response"
+    },
+    {
+      "event": "projects_changed",
+      "projects": [
+        {
+          "folder": "girard",
+          "id": "p1",
+          "name": "Girard"
+        }
+      ],
+      "type": "event"
+    },
+    {
+      "event": "session_changed",
+      "session": {
+        "attention": "permission",
+        "harness": "claude",
+        "id": "5b1c0a8e-0000-4000-8000-000000000001",
+        "kind": "ticket",
+        "model": "claude-opus-5-5",
+        "project_id": "p1",
+        "status": "needs_input",
+        "ticket_id": "t1",
+        "title": "Fix the login redirect",
+        "updated_at": 1800000000000
+      },
+      "type": "event"
+    },
+    {
+      "event": "session_removed",
+      "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+      "type": "event"
+    },
+    {
+      "event": "items",
+      "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+      "type": "event",
+      "upserts": [
+        {
+          "item": {
+            "kind": "assistant",
+            "text": "I'll run the tests"
+          },
+          "ix": 2
+        }
+      ]
+    },
+    {
+      "event": "attention_changed",
+      "items": [
+        {
+          "kind": "permission",
+          "project_id": "p1",
+          "request_id": "req_1",
+          "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+          "since": 1800000000000,
+          "text": "Bash: cargo nextest run",
+          "title": "Fix the login redirect"
+        }
+      ],
+      "type": "event"
+    },
+    {
+      "event": "ticket_changed",
+      "ticket": {
+        "branch": "girard/t1",
+        "can_move_to": [
+          "todo",
+          "code_review"
+        ],
+        "flagged": true,
+        "id": "t1",
+        "issue": 42,
+        "project_id": "p1",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+        "stage": "in_progress",
+        "title": "Fix the login redirect"
+      },
+      "type": "event"
+    }
+  ],
+  "push": [
+    {
+      "kind": "permission",
+      "project": "girard",
+      "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+      "text": "Bash: cargo nextest run",
+      "title": "Fix the login redirect"
+    }
+  ],
+  "relay": [
+    {
+      "nonce": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+      "relay": "0.1.36",
+      "type": "challenge"
+    },
+    {
+      "type": "ready"
+    },
+    {
+      "channel": 1,
+      "peer": {
+        "pairing": false,
+        "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU"
+      },
+      "type": "opened"
+    },
+    {
+      "channel": 1,
+      "type": "closed"
+    },
+    {
+      "id": 1,
+      "ok": false,
+      "reason": "BadDeviceToken",
+      "type": "push_result"
+    },
+    {
+      "code": "unavailable",
+      "message": "Host unavailable",
+      "type": "error"
+    }
+  ],
+  "relay_client": [
+    {
+      "relay_public": "i7BOHBuD3d8xH1vN33xQ7ePAgC9H7HluKhMc9BKY2fM",
+      "signature": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+      "type": "auth_host"
+    },
+    {
+      "pairing_token": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+      "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU",
+      "signature": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg",
+      "type": "auth_controller"
+    },
+    {
+      "devices": [
+        "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU"
+      ],
+      "pairing": [
+        {
+          "expires_at": 1800000300,
+          "token_hash": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+        }
+      ],
+      "type": "allow"
+    },
+    {
+      "channel": 1,
+      "type": "close"
+    },
+    {
+      "apns_token": "a1b2c3",
+      "collapse_id": "s1",
+      "id": 1,
+      "sealed": "AQID",
+      "type": "push"
+    }
+  ]
+}
