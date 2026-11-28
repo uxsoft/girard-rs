@@ -1,0 +1,246 @@
+# Remote control
+
+How a phone, or later another Girard, controls Girard on a desktop: through a relay you host,
+with every session encrypted end to end so the relay is never trusted with what it carries.
+
+Status (2026-11-28): the protocol contract is implemented and tested
+([`crates/remote_protocol`](../crates/remote_protocol)); the relay is a skeleton
+([`crates/relay`](../crates/relay)); the desktop host and the iOS app
+([`apps/ios`](../apps/ios/README.md)) are planned. The Backlog tickets "Relay: …", "Desktop: …",
+"iOS: …" and "Girard-to-Girard: …" build the rest.
+
+Designs:
+- Desktop (Settings › Remote access, pairing, remote actions in the transcript):
+  https://claude.ai/artifact/AkU85vJKxaJUCjYh6ZBw8J
+- iOS app (Needs you, sessions, transcript, cards, board, pairing, notifications, settings):
+  https://claude.ai/artifact/YTpc6P2fS9zZ933n6AojyZ
+
+## Shape
+
+```mermaid
+flowchart LR
+  P[iPhone · Girard for iOS] -- WSS --> R[Relay · crates/relay<br/>behind Traefik TLS]
+  D[Girard desktop · host] -- WSS, dialled out --> R
+  P <-. Noise KK / IKpsk2, end to end .-> D
+  R -- HTTP/2, sealed blob --> A[APNs] --> N[Notification Service Extension<br/>opens the blob]
+```
+
+- **The desktop never listens.** It dials out to the relay and keeps one WebSocket open, so it
+  works behind NAT, on Wi-Fi that changes, and without opening a port.
+- **The relay is dumb and stateless.** It authenticates sockets, splices frames between a
+  controller and its host, rate-limits, and sends pushes. It keeps nothing on disk: each host
+  re-sends its allow-list when it connects. Self-hosted: one container (e.g. on Dokploy).
+- **No accounts.** Every party is a key pair. A device is paired by scanning a QR code on the
+  desktop and confirming a six-digit code there.
+- **The phone sees a stable view of Girard,** not its internal records: `remote_protocol::rpc`
+  maps sessions, transcript items and tickets into types that only grow.
+
+## Keys and identity
+
+Each host and each controller device holds two keys (`remote_protocol::keys`):
+
+| Key | Algorithm | Used for | Who knows the public half |
+|---|---|---|---|
+| Noise static | X25519 | the end-to-end session | the paired peer only |
+| Relay key | Ed25519 | signing the relay's challenge | the relay and the paired peer |
+
+`host_id` / `device_id` is lowercase base32 of the first 16 bytes of
+`SHA-256("girard-id/1" || relay public key)`: 26 characters, derived, so a QR code can't name one
+host and carry another's key.
+
+- **Desktop.** Private keys in the OS keychain through `crates/secrets` (service
+  `dev.uxsoft.girard.remote.host`). Paired devices in `~/.girard/remote/devices.json`: name, both
+  public keys, role, paired and last-seen times, APNs token, push key id. The push keys
+  themselves are in the keychain.
+- **iOS.** Keychain items with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never synced to
+  iCloud, in an access group shared with the Notification Service Extension. Optional Face ID lock.
+
+## Pairing
+
+Pairing only starts on the desktop, so a phone can never ask its way in.
+
+1. **Offer.** Settings › Remote access › Pair a device makes a random 32-byte secret that is
+   valid for 5 minutes. It shows it as a QR code (`remote_protocol::pairing`):
+   ```text
+   girard-pair:v1?relay=<url>&host=<host id>&hk=<host noise key>&hr=<host relay key>&s=<secret>&exp=<unix seconds>
+   ```
+   The host tells the relay only `SHA-256("girard-pair-token/1" || secret)`, as a pending pairing
+   token (`relay::ClientMessage::Allow`).
+2. **Connect.** The phone scans the QR code. `PairingOffer::parse` refuses an offer that has
+   expired, and a relay that isn't `wss://` (plain `ws://` only to the phone itself, for
+   development; `pairing::check_relay`). The phone then connects to `/v1/connect/{host}`, signs
+   the relay's challenge and presents the token hash. The relay lets that hash through once.
+3. **Handshake.** The phone runs **`Noise_IKpsk2_25519_ChaChaPoly_SHA256`** with the secret as the
+   PSK. The host's static key comes from the QR code. Only someone who scanned it can finish the
+   handshake, and the host learns the phone's static key. The phone then sends
+   `rpc::ControllerMessage::Pair { device_name, relay_public, … }`.
+4. **Confirm.** Both screens show a six-digit code (`pairing::confirmation_code` of the
+   handshake hash). On the desktop the user approves the device, picks *Control* or *Only watch*,
+   or declines. The host answers `PairAccepted { device_id, role, push_key }` or `PairRejected`,
+   adds the phone's relay key to the allow-list, and closes. The secret is spent either way.
+5. **Afterwards.** Every connection runs **`Noise_KK_25519_ChaChaPoly_SHA256`**: both static
+   keys are known, so neither side reveals anything to a stranger.
+
+The prologue of both patterns is `"girard-pair/1" | "girard-remote/1" || 0x00 || host id`, so the
+relay can't splice a session onto another host. Only primitives CryptoKit has are used.
+
+## The relay
+
+Two WebSocket endpoints (`remote_protocol::relay`):
+
+| Endpoint | Who | Binary frames |
+|---|---|---|
+| `GET /v1/host` | one per host | `channel (u32 BE) || Noise message`: all its controllers, multiplexed |
+| `GET /v1/connect/{host_id}` | one per controller session | a bare Noise message |
+| `GET /healthz` | probes | — |
+
+Text frames carry JSON control messages.
+
+1. **Challenge.** The relay speaks first with `Challenge { nonce }`.
+2. **Auth.** The client signs
+   `"girard-relay-auth/1" || 0x00 || "h"|"c" || nonce || host id` (`relay::auth_message`) with its
+   relay key. It sends the signature as `AuthHost` or `AuthController` (the latter optionally
+   with a pairing token).
+3. **Ready.** The relay answers `Ready`, or `Error` and closes.
+4. **For hosts:** `Allow { devices, pairing }` replaces the allow-list. The relay sends
+   `Opened { channel, peer }` and `Closed { channel }` as controllers come and go. `Close` drops a
+   controller, and `Push` sends a notification.
+5. **Refusals look the same.** An unknown host, an offline host and a device that isn't allowed
+   all get `unavailable`, so the relay doesn't confirm that a host id exists.
+
+Hardening, enforced by the relay:
+- Binary frames are capped at one Noise message (65,535 bytes) on `/v1/connect` and at that plus
+  the 4-byte channel id (65,539) on `/v1/host` (`relay::MAX_CONTROLLER_FRAME`,
+  `MAX_HOST_FRAME`). Text frames are capped at 64 KiB, and the challenge must be answered within
+  10 s.
+- Limits on connections per IP per minute, controller channels per host, and total hosts
+  (`RELAY_MAX_*`).
+- Idle pings, and controllers are dropped when their host goes away.
+- Payloads are never logged; ids are hashed in logs.
+- A distroless, non-root, read-only container. Plain HTTP on 8080, with TLS terminated by Traefik.
+  End-to-end security doesn't depend on that TLS; it only hides metadata from the network.
+
+## Inside a session
+
+Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
+(`remote_protocol::framing`).
+
+- **Framing.** Each frame's plaintext is a flag byte (`0x01` last, `0x00` more) followed by up
+  to 65,518 bytes. A message is at most 16 MiB: a longer one is refused once and its remaining
+  frames are dropped, so the session carries on. A frame with any other flag means the peer is
+  broken, and the session must be closed (`framing::Reassembler`).
+- **Version check.** The controller sends `Hello { protocol, client, capabilities }`. The host
+  answers `Welcome { protocol, host, role }`, or closes if the major versions differ.
+- **Newer minor versions.** These only add things, and older readers cope:
+  - Unknown fields are ignored.
+  - Unknown message types, replies, events, relay messages and enum values (roles, stages,
+    statuses, error codes) decode as `unknown`, without failing the message around them. A
+    controller treats an unknown role as *view*.
+  - A host that can't decode a request still answers it by its id
+    (`rpc::ControllerMessage::decode`): `unsupported` for a method it doesn't know, `invalid` for
+    bad parameters.
+  - Examples of each are in `testdata/messages.json` (`newer`, `undecodable`).
+- **Requests.** `{"type":"request","id":7,"method":"session.send","params":{…}}` is answered by
+  `{"type":"response","id":7,"ok":{…}}` or `…"error":{"code","message"}`.
+- **Events.** `{"type":"event","event":"items",…}` arrive for whatever the controller subscribed
+  to.
+
+| Method | Role | Does |
+|---|---|---|
+| `ping` | view | `pong` |
+| `projects.list`, `sessions.list{project_id?}` | view | the sidebar's projects and sessions, with status and what each waits for |
+| `attention.list` | view | everything waiting for the user, newest first |
+| `session.subscribe{session_id, from_ix?, limit?}` / `session.unsubscribe` | view | a `Snapshot` of the transcript (paged), then `items` upserts (a streaming reply re-sends its index) and `session_changed` |
+| `tickets.list{project_id, stages?}` | view | the board, with the columns each ticket may move to |
+| `device.set_push{apns_token?}` | view | registers or clears this device's push token; allowed to *view* devices because it only changes how the host reaches that device |
+| `session.send{session_id, text}` | full | sends as the user: steers a running turn or starts one |
+| `session.stop{session_id}` | full | the Stop button |
+| `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id |
+| `ticket.move{ticket_id, stage}` | full | moves a ticket, as dragging it would |
+
+**What remote access can never do,** whatever the role: change settings, add or edit MCP
+servers or secrets, turn on computer use, sign in to providers, or pair or revoke devices. Those
+stay on the desktop, so a stolen phone can't widen its own reach.
+
+## Push notifications
+
+When a session starts waiting for the user, the host does the following for each device that
+has a push token:
+1. It seals a `PushBody { session_id, project, title, kind, text }` under that device's
+   `push_key` with ChaCha20-Poly1305 (AAD `"girard-push/1"`, `0x01 || nonce || ciphertext`;
+   `remote_protocol::push`).
+2. It sends the sealed body to the relay as `Push`.
+
+The relay sends APNs a generic alert ("Something needs you") with `mutable-content: 1` and the
+blob in `g`. The app's Notification Service Extension opens it and shows the real text. Neither
+the relay nor Apple sees the text.
+
+Self-hosted relays don't hold the App Store app's APNs key. `RELAY_APNS_MODE=forward` passes the
+sealed push to a push service run by whoever ships the app, and the blob stays sealed.
+`direct` uses your own key for your own build.
+
+## Desktop host (planned)
+
+`crates/girard/src/remote/`:
+- `host.rs`: the relay socket, reconnecting with backoff, channels.
+- `pairing.rs`, `devices.rs`.
+- `mapping.rs`: `ChatItem` to `RemoteItem`, with long tool output cut.
+- `audit.rs`: the log in Settings.
+
+Requests reach the GPUI app the way agent tools do:
+- A `RemoteRequest { device, call, reply }` goes over a channel drained by
+  `workspace/remote_peer.rs`, copying `Workspace::start_peers` and `PeerReply::{Now, Later}` in
+  `workspace/peers.rs`.
+- It calls `Workspace::send_on_behalf`, the `Session` decision methods in `session/decisions.rs`,
+  `Session::request_stop`, and a windowless `transition_ticket` that returns a `Result`.
+- Subscriptions observe the `Session` entity and diff its transcript by revision.
+- Remote messages are labeled with their device (`Sender::Remote`).
+
+## Threat model
+
+| Threat | Outcome |
+|---|---|
+| The relay, or its host, is compromised | It sees which ids connect, when, and how much. It can drop or delay traffic, but can't read, change, replay or inject it (Noise AEAD with ordered nonces; prologue bound to the host id). |
+| Network attacker | TLS to the relay, and Noise inside it. |
+| Someone photographs the QR code | They must use it within 5 minutes and before the real phone. The desktop then shows a device and a code that don't match the user's phone. The user declines, and the secret is spent. |
+| A phone is stolen | Its keys don't leave its keychain and aren't synced. Face ID lock is optional. Revoking it on the desktop removes it from the allow-list and deletes its key, so KK fails. A *view* device can't act at all. |
+| A malicious or prompt-injected agent | Remote access adds nothing an agent can reach: the remote API isn't one of Girard's MCP tools, and an agent's messages can't pair devices. |
+| A malicious controller app or a downgrade | The version is negotiated inside the encrypted session. Roles are enforced on the host, not the phone. |
+| DoS on the relay | Limits per IP and per host, frame caps, auth timeouts. No state to exhaust beyond memory per connection. |
+| Push contents | Sealed per device. Apple and the relay see only the generic alert. |
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `crates/remote_protocol` | The contract: keys, Noise, pairing, framing, RPC and relay messages, push sealing, the JSON schema (`schema/`) and test vectors (`testdata/`) |
+| `crates/relay` | The relay server, `girard-relay`, and its Dockerfile |
+| `crates/girard/src/remote/` | The desktop host (planned) |
+| `apps/ios/` | Girard for iOS: the `GirardKit` Swift package, the app, the notification extension |
+| `crates/model_gateway` | Unrelated: the local *model* gateway for harnesses, renamed from `gateway` to free the word |
+
+The Swift code passes the same vectors as the Rust code, read straight from
+`crates/remote_protocol/testdata/`. After any protocol change, run
+`cargo run -p remote_protocol --bin gen_vectors`; a test fails while the committed files are
+stale.
+
+## Deployment
+
+```sh
+docker build -f crates/relay/Dockerfile -t girard-relay .
+docker run -p 8080:8080 girard-relay
+curl localhost:8080/healthz
+```
+
+On Dokploy: an application built from that Dockerfile, a domain with HTTPS (Let's Encrypt)
+pointing at port 8080, and WebSocket upgrades allowed (Traefik passes them by default). The
+relay reads:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RELAY_BIND` | `0.0.0.0:8080` | listen address |
+| `RELAY_APNS_MODE` | `off` | `off`, `direct` or `forward` |
+| `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID`, `RELAY_APNS_TOPIC`, `RELAY_APNS_SANDBOX` | — | `direct` mode; mount the `.p8` as a file secret |
+| `RELAY_APNS_FORWARD_URL` | — | `forward` mode |
+| `RELAY_MAX_HOSTS`, `RELAY_MAX_CHANNELS_PER_HOST`, `RELAY_MAX_CONNECTS_PER_IP_MINUTE`, `RELAY_AUTH_TIMEOUT_SECS` | 1000, 16, 30, 10 | limits |
+| `RUST_LOG` | `info` | log filter |

@@ -33,6 +33,12 @@ https://claude.ai/artifact/H5oLYj2Ss9dMuecMfCULD9
 Ticket attachments were chosen from four directions (variant A · tray under the description):
 https://claude.ai/artifact/EzYGgPzoPbxHQFvvjSUifR
 
+Remote access is designed on two canvases. The desktop one has Settings › Remote access in two
+directions (A one column, B connection card), the pairing QR and approval dialogs, and remote
+actions in the transcript: https://claude.ai/artifact/AkU85vJKxaJUCjYh6ZBw8J. The iOS app
+(Needs you, sessions, transcript, cards, board, pairing, notification, settings) has its own:
+https://claude.ai/artifact/YTpc6P2fS9zZ933n6AojyZ
+
 MCP servers' protocol and capabilities, and adding a server from its URL, were chosen for MCP
 2026-07-28 (variant B · Capability tabs): https://claude.ai/artifact/KxaQ8jWarU3iH7BWf3F1kE
 

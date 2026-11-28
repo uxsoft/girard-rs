@@ -10,7 +10,7 @@ before and after.
 mise run check                                # clippy, every target
 mise run test                                 # every crate's tests, with cargo-nextest
 cargo nextest run -p girard kanban            # one crate, tests whose names contain "kanban"
-cargo nextest run -p gateway --no-capture     # see a test's output as it runs
+cargo nextest run -p model_gateway --no-capture  # see a test's output as it runs
 ```
 
 `mise run test` runs `cargo nextest run --workspace --tests`:
@@ -29,6 +29,8 @@ Tests that need things a plain machine lacks are `#[ignore]`d. They run by name 
 | `perf_bench_*` | | `mise run perf <base-ref>` ([performance.md](performance.md)) |
 | `harness_live_*` | The real CLIs and your subscriptions | `cargo test -p girard --release harness_live -- --ignored --test-threads=1`, or `mise run harness-sim` ([harness-integration.md](harness-integration.md)) |
 | The others | Podman, the keychain, a display or the network | By hand; each says what it needs |
+
+The remote protocol's JSON schema and test vectors (`crates/remote_protocol/schema/`, `testdata/`) are generated from the code and checked by its `golden` tests, which also fail while they are stale. The iOS app's tests replay the same files. After changing the protocol, run `cargo run -p remote_protocol --bin gen_vectors` and commit what changed ([remote-control.md](remote-control.md)).
 
 Run tests from an agent session as `env -u GIRARD_SESSION_ID …`. Otherwise the processes they start are tagged with the session's id.
 

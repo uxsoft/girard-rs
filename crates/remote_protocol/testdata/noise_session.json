@@ -1,0 +1,54 @@
+{
+  "handshake": [
+    {
+      "from": "controller",
+      "message": "3f3e5f6d86926c9c128cf84581574f96840d98ee5ab53b1ec3b76e2bb25b945ee6072689efb0d459fdf94292e7253291",
+      "payload": ""
+    },
+    {
+      "from": "host",
+      "message": "9fd7ad6dcff4298dd3f96d5b1b2af910a0535b1488d7f8fabb349a982880b615d8e8d6cdc3975af157e9b57e5859bda1",
+      "payload": ""
+    }
+  ],
+  "handshake_hash": "d44fa8f1f85abc5f474646225bcb5a02aaaf28fb915690596dbea43e13fd3eb4",
+  "keys": {
+    "device_ephemeral_private": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+    "device_id": "ndx56faouk6d3ik6sh2xqzwjsu",
+    "device_noise_private": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+    "device_noise_public": "392d174a38b3b1beafaf1fe824870841c5fa531bc6eafdb6402c124664488c1c",
+    "device_relay_public": "1ce56a48c82ff99162a14bc544612674e5d61fb9317e65d4055780fdbcb4dc35",
+    "device_relay_seed": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+    "host_ephemeral_private": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "host_id": "n6tmwecqu2g2p4ontpv6ua6w34",
+    "host_noise_private": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+    "host_noise_public": "d89e3bad79437dbed9f843418304f460ff05c7fe81fe4a9577a804cb9367ff66",
+    "host_relay_public": "8bb04e1c1b83dddf311f5bcddf7c50ede3c0802f47ec796e2a131cf41298d9f3",
+    "host_relay_seed": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+    "pairing_secret": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef"
+  },
+  "pattern": "Noise_KK_25519_ChaChaPoly_SHA256",
+  "prologue": "6769726172642d72656d6f74652f31006e36746d776563717532673270346f6e74707636756136773334",
+  "transport": [
+    {
+      "ciphertext": "07fe04adea997e78e1ee01cd925efd0a06b5dc60ad28451fa569a04b3f2230463b3c360a43b943c9d67753593a9c75be3933c6c3c6c0b8783323",
+      "from": "controller",
+      "plaintext": "017b2274797065223a2272657175657374222c226964223a312c226d6574686f64223a2270696e67227d"
+    },
+    {
+      "ciphertext": "0e14c83243a43efceca97079cdf19240bd85186911a40fd401ca53120f7410c659b41932ada95744e6b8f262c4f543ed5926021c8ec7eda6b0ec5a28ff19267d",
+      "from": "host",
+      "plaintext": "017b2274797065223a22726573706f6e7365222c226964223a312c226f6b223a7b226b696e64223a22706f6e67227d7d"
+    },
+    {
+      "ciphertext": "ab058cdb9bd11058c629da1189eefae4b3a5b90566791479242fbf3d27182c23a292c4def52cd4e1a983db9c83dc393c26b0b2",
+      "from": "controller",
+      "plaintext": "017365636f6e64206d6573736167652066726f6d2074686520636f6e74726f6c6c6572"
+    },
+    {
+      "ciphertext": "6b0901dec8904be2e9e37deea8feee0bf0f9f1d8968682915ff9af95eeff39f431c8944379c60cf3e8c99e3560",
+      "from": "host",
+      "plaintext": "017365636f6e64206d6573736167652066726f6d2074686520686f7374"
+    }
+  ]
+}
