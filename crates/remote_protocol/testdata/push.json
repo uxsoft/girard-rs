@@ -1,0 +1,25 @@
+{
+  "aad": "6769726172642d707573682f31",
+  "apns_payload": {
+    "aps": {
+      "alert": {
+        "body": "Something needs you",
+        "title": "Girard"
+      },
+      "mutable-content": 1,
+      "sound": "default"
+    },
+    "g": "AQABAgMEBQYHCAkKC-vq2ZWxBM-aTy4kEdXyzKshb2Pfhk5fHZOFB0OIAFDrU30BzoXl1rdWldWKgdKATMnIhP7s1fGokG2Bd-pJD0riCNE1nWOf_YHBjW56rG0XQjoB9xCzupfjQJP6ZA78JivyRCSxZwmlSNgbu1ymO4Y5H7HFlXenbl6NprKWf-wSRa8IPlSuDLhMI8ERMLDBxwLTQk2ilHWvQPgBWhGVmehW5lN9r07sL_Mn5GjzVw"
+  },
+  "body": {
+    "kind": "permission",
+    "project": "girard",
+    "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+    "text": "Bash: cargo nextest run",
+    "title": "Fix the login redirect"
+  },
+  "body_json": "{\"session_id\":\"5b1c0a8e-0000-4000-8000-000000000001\",\"project\":\"girard\",\"title\":\"Fix the login redirect\",\"kind\":\"permission\",\"text\":\"Bash: cargo nextest run\"}",
+  "key": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+  "nonce": "000102030405060708090a0b",
+  "sealed": "01000102030405060708090a0bebead995b104cf9a4f2e2411d5f2ccab216f63df864e5f1d93850743880050eb537d01ce85e5d6b75695d58a81d2804cc9c884feecd5f1a8906d8177ea490f4ae208d1359d639ffd81c18d6e7aac6d17423a01f710b3ba97e34093fa640efc262bf24424b16709a548d81bbb5ca63b86391fb1c59577a76e5e8da6b2967fec1245af083e54ae0cb84c23c11130b0c1c702d3424da29475af40f8015a119599e856e6537daf4eec2ff327e468f357"
+}

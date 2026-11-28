@@ -24,7 +24,9 @@ use agent_core::{
 };
 use anyhow::{Result, bail};
 use futures::future::BoxFuture;
-use gateway::{CHAT_PATH, GatewayHandle, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamModel};
+use model_gateway::{
+    CHAT_PATH, GatewayHandle, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamModel,
+};
 
 pub use bedrock::{BedrockConfig, BedrockProvider};
 pub use chatgpt::ChatGptProvider;
@@ -371,7 +373,7 @@ mod tests {
     }
 
     impl Upstream for FakeUpstream {
-        fn credentials(&self) -> BoxFuture<'_, Result<gateway::UpstreamCredentials>> {
+        fn credentials(&self) -> BoxFuture<'_, Result<model_gateway::UpstreamCredentials>> {
             Box::pin(async { anyhow::bail!("not used") })
         }
         fn models(&self) -> BoxFuture<'_, Result<Vec<UpstreamModel>>> {
@@ -388,10 +390,14 @@ mod tests {
     /// is found out per model.
     #[tokio::test]
     async fn launch_sets_auto_mode_env_only_for_claude_code_on_the_gateway() {
-        let gateway = gateway::start().await.unwrap();
+        let gateway = model_gateway::start().await.unwrap();
         gateway.set_upstream(
             "fake",
-            Arc::new(gateway::OpenAiUpstream::new("http://x", "", Vec::new())),
+            Arc::new(model_gateway::OpenAiUpstream::new(
+                "http://x",
+                "",
+                Vec::new(),
+            )),
         );
         let conn = |upstream: Arc<dyn Upstream>| Connection {
             account: "a".into(),
@@ -415,8 +421,11 @@ mod tests {
             .map(|(key, _)| key)
             .collect::<Vec<_>>()
         };
-        let plain: Arc<dyn Upstream> =
-            Arc::new(gateway::OpenAiUpstream::new("http://x", "", Vec::new()));
+        let plain: Arc<dyn Upstream> = Arc::new(model_gateway::OpenAiUpstream::new(
+            "http://x",
+            "",
+            Vec::new(),
+        ));
         let reviewing: Arc<dyn Upstream> = Arc::new(FakeUpstream { refused: "refused" });
 
         assert_eq!(

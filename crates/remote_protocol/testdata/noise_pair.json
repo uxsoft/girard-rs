@@ -1,0 +1,56 @@
+{
+  "confirmation_code": "313035",
+  "handshake": [
+    {
+      "from": "controller",
+      "message": "3f3e5f6d86926c9c128cf84581574f96840d98ee5ab53b1ec3b76e2bb25b945e9f81a0eab4e5e6e32ac5a319e743ebe48bf6f70f5944c86f6ddf8fa15b79dbaf0e69581438191a99a9755df82d84609c2f31630a56264744bccb685c3fe09ef0",
+      "payload": ""
+    },
+    {
+      "from": "host",
+      "message": "9fd7ad6dcff4298dd3f96d5b1b2af910a0535b1488d7f8fabb349a982880b615f48de4dfe637640dbde7b98e0729400d",
+      "payload": ""
+    }
+  ],
+  "handshake_hash": "9815a4fd7a24f2c553bc0cba6a977ba6647d01733d00f8c5c8772a54a114d8b2",
+  "keys": {
+    "device_ephemeral_private": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+    "device_id": "ndx56faouk6d3ik6sh2xqzwjsu",
+    "device_noise_private": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+    "device_noise_public": "392d174a38b3b1beafaf1fe824870841c5fa531bc6eafdb6402c124664488c1c",
+    "device_relay_public": "1ce56a48c82ff99162a14bc544612674e5d61fb9317e65d4055780fdbcb4dc35",
+    "device_relay_seed": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+    "host_ephemeral_private": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "host_id": "n6tmwecqu2g2p4ontpv6ua6w34",
+    "host_noise_private": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+    "host_noise_public": "d89e3bad79437dbed9f843418304f460ff05c7fe81fe4a9577a804cb9367ff66",
+    "host_relay_public": "8bb04e1c1b83dddf311f5bcddf7c50ede3c0802f47ec796e2a131cf41298d9f3",
+    "host_relay_seed": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+    "pairing_secret": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef"
+  },
+  "pattern": "Noise_IKpsk2_25519_ChaChaPoly_SHA256",
+  "prologue": "6769726172642d706169722f31006e36746d776563717532673270346f6e74707636756136773334",
+  "psk_location": 2,
+  "transport": [
+    {
+      "ciphertext": "362077c05af0704c87a46a46e613bd838011e33df32ffa594ec2637fad38ed7b8775fa2d4bf565ff309ef338d6eff45d3438118e55a1bcb56124",
+      "from": "controller",
+      "plaintext": "017b2274797065223a2272657175657374222c226964223a312c226d6574686f64223a2270696e67227d"
+    },
+    {
+      "ciphertext": "3a6737343f5179503c20d728b39a2d6f06119c20f2e16e6789c43ed2f63681081b5506e6e959f77f4e42fb2a0769e6ccf0e214a7617b50540ff75fd7d70f4ffa",
+      "from": "host",
+      "plaintext": "017b2274797065223a22726573706f6e7365222c226964223a312c226f6b223a7b226b696e64223a22706f6e67227d7d"
+    },
+    {
+      "ciphertext": "f56080500caafd2379e87959a02cb6d408019c93bc99c0f7edd8eddc712a3132b1b1cf69f4375685ef83de7f86f329d39bfb13",
+      "from": "controller",
+      "plaintext": "017365636f6e64206d6573736167652066726f6d2074686520636f6e74726f6c6c6572"
+    },
+    {
+      "ciphertext": "21ce9113f1b347c8d9d222b263ee762c7ab38150a88c1d30241c56590d2e52e853dfbba2a350156354f96e9b67",
+      "from": "host",
+      "plaintext": "017365636f6e64206d6573736167652066726f6d2074686520686f7374"
+    }
+  ]
+}

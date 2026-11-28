@@ -6,7 +6,7 @@ use std::sync::Arc;
 use agent_core::{ModelInfo, ProviderKind};
 use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
-use gateway::{CHAT_PATH, MESSAGES_PATH, OpenAiUpstream, RESPONSES_PATH};
+use model_gateway::{CHAT_PATH, MESSAGES_PATH, OpenAiUpstream, RESPONSES_PATH};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 

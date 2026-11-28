@@ -1,0 +1,24 @@
+[package]
+name = "remote_protocol"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+# Its doc comments hold no examples to test; `cargo test` skips the
+# empty doctest pass (see docs/testing.md).
+doctest = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+schemars = "1"
+snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+ed25519-dalek = "3"
+chacha20poly1305 = "0.11"
+sha2 = "0.10"
+data-encoding = "2"
+getrandom = "0.3"
+url = "2"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
