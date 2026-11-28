@@ -59,11 +59,11 @@ providers.workspace = true
 bedrock.workspace = true
 web_search.workspace = true
 # On gpui-fast, longbridge's retained-mode GPUI (docs/gpui-fast-evaluation.md).
-gpui-kit = { version = "0.9", features = ["gpui-fast"] }
+gpui-kit = { version = "0.11", features = ["gpui-fast"] }
 # The canvas browser: Chromium (CEF) under the window.
 gpui_web.workspace = true
 # Same crate gpui-kit uses; enables syntax highlighting in Markdown code blocks.
-gpui-component = { version = "0.9", features = [
+gpui-component = { version = "0.11", features = [
     "gpui-fast",
     "tree-sitter-bash",
     "tree-sitter-c",
@@ -153,10 +153,10 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "r
 winresource = "0.1"
 
 [dev-dependencies]
-gpui-kit = { version = "0.9", features = ["test-support", "gpui-fast"] }
+gpui-kit = { version = "0.11", features = ["test-support", "gpui-fast"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
-gpui-wgpu = { package = "gpui-fast-wgpu", version = "=0.1.15" }
+gpui-wgpu = { package = "gpui-fast-wgpu", version = "=0.1.19" }
 
 # `cargo deb -p girard` (scripts/package-linux.sh), from the tree
 # scripts/install-files.sh stages in target/stage/deb.

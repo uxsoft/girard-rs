@@ -160,7 +160,11 @@ fn reads(program: &str, args: &[String], base: Option<&Path>, dirs: &[PathBuf]) 
     let mut reads_base = false;
     let paths: Vec<&str> = match program {
         "find" => {
-            if args.iter().any(|a| FIND_UNSAFE.contains(&a.as_str())) {
+            // Following symlinks leads out of the folders.
+            if args
+                .iter()
+                .any(|a| FIND_UNSAFE.contains(&a.as_str()) || a == "-L" || a == "-follow")
+            {
                 return false;
             }
             let start = args
@@ -190,17 +194,19 @@ fn reads(program: &str, args: &[String], base: Option<&Path>, dirs: &[PathBuf]) 
             if short('f') || long("file") || short('e') || long("regexp") {
                 return false;
             }
-            if program == "rg" && (short('z') || long("search-zip") || long("pre")) {
+            if program == "rg"
+                && (short('z') || short('L') || long("search-zip") || long("pre") || long("follow"))
+            {
+                return false;
+            }
+            // Recursing through symlinks leads out of the folders.
+            if program == "grep" && (short('R') || long("dereference-recursive")) {
                 return false;
             }
             let [_pattern, files @ ..] = positionals.as_slice() else {
                 return false;
             };
-            reads_base = program == "rg"
-                || short('r')
-                || short('R')
-                || long("recursive")
-                || long("dereference-recursive");
+            reads_base = program == "rg" || short('r') || long("recursive");
             files.to_vec()
         }
         "wc" if long("files0-from") => return false,
@@ -215,8 +221,37 @@ fn reads(program: &str, args: &[String], base: Option<&Path>, dirs: &[PathBuf]) 
     }
     paths.iter().all(|p| {
         // Option values like `head -n 150`.
-        p.chars().all(|c| c.is_ascii_digit()) || resolve(base, p).is_some_and(|p| inside(&p, dirs))
+        p.chars().all(|c| c.is_ascii_digit()) || expands_within(base, p, dirs)
     })
+}
+
+/// Whether shell word `arg`, relative to `base`, names only paths inside
+/// `dirs` once the shell expands its globs.
+fn expands_within(base: Option<&Path>, arg: &str, dirs: &[PathBuf]) -> bool {
+    if arg.contains(['*', '?', '[']) {
+        let Some(pattern) = absolute(base, arg).and_then(|p| p.to_str().map(str::to_owned)) else {
+            return false;
+        };
+        let Ok(matches) = glob::glob(&pattern) else {
+            return false;
+        };
+        let mut matched = false;
+        for path in matches {
+            // A match may be a symlink out.
+            let Some(path) = path.ok().and_then(|p| resolve(None, p.to_str()?)) else {
+                return false;
+            };
+            if !inside(&path, dirs) {
+                return false;
+            }
+            matched = true;
+        }
+        // Without a match, the shell passes the word as written.
+        if matched {
+            return true;
+        }
+    }
+    resolve(base, arg).is_some_and(|p| inside(&p, dirs))
 }
 
 /// A `sed` script printing a line or a range of lines: `12p`, `1,50p`.
@@ -228,35 +263,45 @@ fn prints_lines(script: &str) -> bool {
     ends.all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// `arg` as a canonical path, relative to `base`; `None` when it is relative
-/// without a base, or climbs above the root.
-fn resolve(base: Option<&Path>, arg: &str) -> Option<PathBuf> {
+/// `arg` made absolute against `base`; `None` when it is relative without one.
+fn absolute(base: Option<&Path>, arg: &str) -> Option<PathBuf> {
     let path = Path::new(arg);
-    let path = if path.is_absolute() {
+    Some(if path.is_absolute() {
         path.to_path_buf()
     } else {
         base?.join(path)
-    };
-    let mut normal = PathBuf::new();
-    for component in path.components() {
+    })
+}
+
+/// `arg` as a canonical path, relative to `base`; `None` when it is relative
+/// without a base, or climbs above the root or out of a missing folder.
+/// Resolved one component at a time, as the kernel does: a `..` after a
+/// symlink leaves where the symlink points, not where it is. Missing files
+/// keep the rest as written.
+fn resolve(base: Option<&Path>, arg: &str) -> Option<PathBuf> {
+    let mut resolved = PathBuf::new();
+    let mut exists = true;
+    for component in absolute(base, arg)?.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !normal.pop() {
+                if !exists || !resolved.pop() {
                     return None;
                 }
             }
-            c => normal.push(c),
+            Component::Normal(name) => {
+                resolved.push(name);
+                if exists {
+                    match resolved.canonicalize() {
+                        Ok(path) => resolved = path,
+                        Err(_) => exists = false,
+                    }
+                }
+            }
+            c => resolved.push(c),
         }
     }
-    // Symlinks resolved as far as the path exists; globs and missing files
-    // keep the rest as written.
-    Some(
-        normal
-            .ancestors()
-            .find_map(|a| Some(a.canonicalize().ok()?.join(normal.strip_prefix(a).ok()?)))
-            .unwrap_or(normal),
-    )
+    Some(resolved)
 }
 
 fn inside(path: &Path, dirs: &[PathBuf]) -> bool {
@@ -364,6 +409,39 @@ mod tests {
             assert!(!s.allows(command), "{command}");
         }
         assert!(!reads_within("cat /etc/passwd", &[]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_out_are_outside() {
+        let s = Skills::new();
+        let outside = s.root.parent().unwrap().join("secrets");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("config"), "x").unwrap();
+        std::fs::write(outside.join("id_rsa"), "x").unwrap();
+        let skill = s.root.join("mylearnings");
+        std::os::unix::fs::symlink(outside.join("config"), skill.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, skill.join("dir")).unwrap();
+        for command in [
+            "cat SKILLS/mylearnings/link",
+            "cat SKILLS/mylearnings/link/../id_rsa",
+            "cat SKILLS/mylearnings/dir/../secrets/id_rsa",
+            "cat SKILLS/mylearnings/*",
+            "cat SKILLS/mylearnings/l?nk",
+            "cat SKILLS/missing/../../secrets/id_rsa",
+            "find -L SKILLS",
+            "find SKILLS -follow",
+            "grep -R x SKILLS",
+            "rg -L x SKILLS",
+            "rg --follow x SKILLS",
+        ] {
+            assert!(!s.allows(command), "{command}");
+        }
+        let link = skill.join("link/../id_rsa").display().to_string();
+        assert!(!path_within(&link, &s.dirs()));
+        // Globs matching only files inside still read inside.
+        assert!(s.allows("cat SKILLS/mylearnings/*.md"));
+        assert!(s.allows("grep -rn x SKILLS"));
     }
 
     #[test]

@@ -22,6 +22,8 @@ shlex = "1.3"
 uuid.workspace = true
 # Finds the commands of stdio MCP servers (mcp::missing_commands).
 which = "8"
+# Expands globs as the shell would (read_only).
+glob = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 # Ends a harness's process group and tree (process_tree).

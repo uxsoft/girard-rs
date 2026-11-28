@@ -1193,6 +1193,18 @@ pub fn flush_session_saves() {
     finished.recv().ok();
 }
 
+/// [`flush_session_saves`] for a panic: waits at most `timeout`, and never
+/// starts the writer, as the panic may be its start failing. Whether the
+/// saves are on disk.
+pub fn flush_session_saves_within(timeout: std::time::Duration) -> bool {
+    let Some(writer) = SESSION_WRITER.get() else {
+        return true;
+    };
+    let (done, finished) = std::sync::mpsc::channel();
+    writer.send(WriteOp::Flush(done));
+    finished.recv_timeout(timeout).is_ok()
+}
+
 /// Deletes the session's file after any saves of it queued before, so a
 /// late save can't bring it back.
 pub fn delete_session(id: &str) -> Result<()> {
@@ -1270,9 +1282,10 @@ impl SessionWriter {
     }
 }
 
+static SESSION_WRITER: std::sync::OnceLock<SessionWriter> = std::sync::OnceLock::new();
+
 fn session_writer() -> &'static SessionWriter {
-    static WRITER: std::sync::OnceLock<SessionWriter> = std::sync::OnceLock::new();
-    WRITER.get_or_init(|| {
+    SESSION_WRITER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<WriteOp>();
         std::thread::Builder::new()
             .name("girard-session-writer".into())
@@ -1675,6 +1688,14 @@ pub fn project_dir(id: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_panic_flush_waits_for_the_writer() {
+        super::session_writer();
+        assert!(super::flush_session_saves_within(
+            std::time::Duration::from_secs(30)
+        ));
+    }
+
     #[test]
     fn worktree_setup_items_and_hooks_round_trip() {
         let item = ChatItem::WorktreeSetup {

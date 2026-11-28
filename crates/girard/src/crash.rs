@@ -23,8 +23,16 @@ fn marker_path() -> PathBuf {
     store::data_dir().join("crash-pending")
 }
 
-/// Installs the panic hook; call before anything else can panic.
+/// How long a panic on the app's thread waits for the session saves queued.
+const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The thread [`install`] ran on: the app's, whose panics most often end it.
+static APP_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
+/// Installs the panic hook; call before anything else can panic, on the
+/// app's main thread.
 pub fn install() {
+    APP_THREAD.get_or_init(|| std::thread::current().id());
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         crate::log_repeat::flush_all();
@@ -42,6 +50,12 @@ pub fn install() {
             native::CRASHING.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         previous(info);
+        if APP_THREAD.get() == Some(&std::thread::current().id()) {
+            // A panic on the main thread most often ends the app, and then
+            // the saves queued would be lost. It goes on unwinding after, so
+            // a `catch_unwind` on the way still recovers from it.
+            store::flush_session_saves_within(SAVE_GRACE);
+        }
     }));
 }
 
@@ -530,7 +544,7 @@ mod tests {
         ) else {
             return;
         };
-        if how == "panic" {
+        if how == "panic" || how == "caught" {
             // The panic hook records under the data folder: `dir` here.
             install();
         }
@@ -573,6 +587,13 @@ mod tests {
                     libc::raise(libc::SIGTRAP)
                 }
                 "panic" => panic!("boom on purpose"),
+                "caught" => {
+                    // As Markdown that its parser can't take.
+                    let caught = std::panic::catch_unwind(|| panic!("caught on purpose"));
+                    assert!(caught.is_err());
+                    mark_quitting();
+                    libc::exit(0)
+                }
                 _ => {
                     mark_quitting();
                     libc::exit(0)
@@ -646,6 +667,11 @@ mod tests {
         assert!(log.contains("boom on purpose"), "{log}");
         assert!(!log.contains("exit without quitting"), "{log}");
         assert!(marked);
+
+        // One on the app's thread that is caught leaves the app running.
+        let (status, log, _) = run("caught");
+        assert_eq!(status.code(), Some(0), "{log}");
+        assert!(log.contains("caught on purpose"), "{log}");
 
         // Its report doesn't crash as the thread's locals go (on macOS).
         let (status, log, marked) = run("exit");
