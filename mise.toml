@@ -42,6 +42,12 @@ run = "scripts/harness-sim.sh"
 description = "Run against the fake upstream (start `mise run fake-upstream` first)"
 env = { GIRARD_DEV_UPSTREAM = "http://127.0.0.1:8765", GIRARD_DATA_DIR = "{{config_root}}/target/dev-data" }
 run = "cargo run -p girard"
+[tasks.relay]
+description = "Run the remote-control relay on :8080 (see docs/remote-control.md)"
+run = "cargo run -p relay --bin girard-relay"
+[tasks.relay-image]
+description = "Build the relay's container image as girard-relay"
+run = "docker build -f crates/relay/Dockerfile -t girard-relay ."
 [tasks.login]
 description = "CLI device-flow login (stores the GitHub token in the keychain)"
 run = "cargo run -p copilot_auth --example login"

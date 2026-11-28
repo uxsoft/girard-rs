@@ -1,7 +1,9 @@
-# Girard relay. Build from the repository root:
+# Girard relay, published as ghcr.io/uxsoft/girard-relay on each release.
+# Build from the repository root:
 #   docker build -f crates/relay/Dockerfile -t girard-relay .
 # It serves plain HTTP on 8080; put a TLS-terminating proxy (Traefik on
-# Dokploy) in front. See docs/remote-control.md.
+# Dokploy) in front. It writes nothing, so it runs with --read-only. See
+# docs/remote-control.md.
 
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
@@ -18,4 +20,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /src/target/release/girard-relay /girard-relay
 EXPOSE 8080
 USER nonroot
+# The image has no shell or curl: the binary asks its own /healthz.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
+  CMD ["/girard-relay", "--healthcheck"]
 ENTRYPOINT ["/girard-relay"]
