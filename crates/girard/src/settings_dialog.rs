@@ -65,6 +65,7 @@ pub struct SettingsDialog {
     agents: Entity<crate::agent_settings::AgentSettings>,
     sandboxes: Entity<crate::sandbox_settings::SandboxSettings>,
     graph: Entity<crate::graph_settings::GraphSettings>,
+    remote: Entity<crate::remote::settings::RemoteSettings>,
     /// The section shown, by index in `nav::SECTIONS`.
     tab: usize,
     nav_search: Entity<InputState>,
@@ -139,6 +140,14 @@ impl SettingsDialog {
     pub(crate) fn preview_microsoft_365(&mut self) -> Entity<crate::graph_settings::GraphSettings> {
         self.tab = nav::MICROSOFT_365;
         self.graph.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_remote_access(
+        &mut self,
+    ) -> Entity<crate::remote::settings::RemoteSettings> {
+        self.tab = nav::REMOTE_ACCESS;
+        self.remote.clone()
     }
 
     #[cfg(test)]
@@ -279,6 +288,7 @@ impl SettingsDialog {
             agents,
             sandboxes: cx.new(crate::sandbox_settings::SandboxSettings::new),
             graph: cx.new(|cx| crate::graph_settings::GraphSettings::new(window, cx)),
+            remote: cx.new(|cx| crate::remote::settings::RemoteSettings::new(window, cx)),
             marketplace,
             mcp_hub: mcp.clone(),
             nav_search,
@@ -506,6 +516,7 @@ impl Render for SettingsDialog {
             8 => self.render_general(&theme, cx),
             12 => self.render_appearance(&theme, cx),
             nav::MICROSOFT_365 => self.graph.clone().into_any_element(),
+            nav::REMOTE_ACCESS => self.remote.clone().into_any_element(),
             10 | 11 => self.workspace_tab(cx).unwrap_or_else(|| {
                 div()
                     .text_sm()

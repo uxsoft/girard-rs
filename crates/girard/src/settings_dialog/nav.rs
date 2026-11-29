@@ -11,7 +11,7 @@ pub(super) struct Section {
     keywords: &'static str,
 }
 
-pub(super) const SECTIONS: [Section; 14] = [
+pub(super) const SECTIONS: [Section; 15] = [
     Section {
         label: "Providers",
         icon: Lucide::Cloud,
@@ -82,15 +82,28 @@ pub(super) const SECTIONS: [Section; 14] = [
         icon: Lucide::Mail,
         keywords: "microsoft 365 m365 outlook mail email calendar teams onedrive sharepoint entra graph transcripts",
     },
+    Section {
+        label: "Remote access",
+        icon: Lucide::Smartphone,
+        keywords: "remote phone iphone devices relay pair pairing",
+    },
 ];
 
 /// The Microsoft 365 section's index.
 pub const MICROSOFT_365: usize = 13;
+/// The Remote access section's index.
+pub const REMOTE_ACCESS: usize = 14;
 
 /// Sections by group, separated by hairlines in the sidebar. Sections added
 /// later keep their index, so the last one opened stays valid: Analytics and
 /// Disk usage sit above General, Appearance first in its group.
-const GROUPS: [&[usize]; 5] = [&[0, 1], &[2, 3, 4, 5, 13], &[6, 7], &[10, 11], &[12, 8, 9]];
+const GROUPS: [&[usize]; 5] = [
+    &[0, 1],
+    &[2, 3, 4, 5, 13, 14],
+    &[6, 7],
+    &[10, 11],
+    &[12, 8, 9],
+];
 
 pub(super) const NAV_WIDTH: f32 = 220.;
 
@@ -193,6 +206,10 @@ impl SettingsDialog {
             12 => (Some(appearance_rows::status(cx)), None),
             MICROSOFT_365 => {
                 let (status, warn) = crate::graph_settings::status(cx);
+                (Some(status), warn.then_some(Badge::Warning))
+            }
+            REMOTE_ACCESS => {
+                let (status, warn) = crate::remote::status(cx);
                 (Some(status), warn.then_some(Badge::Warning))
             }
             _ => (None, None),
@@ -348,7 +365,8 @@ mod tests {
 
     #[test]
     fn search_finds_sections_by_label_and_contents() {
-        assert_eq!(matching("").len(), 14);
+        assert_eq!(matching("").len(), 15);
+        assert_eq!(matching("iphone"), vec![14]);
         assert_eq!(matching("cost"), vec![10]);
         assert_eq!(matching("worktrees"), vec![11]);
         assert_eq!(matching("  agents "), vec![6]);
