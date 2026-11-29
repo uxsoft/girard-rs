@@ -860,8 +860,9 @@ impl Workspace {
         if s.read_only() {
             return;
         }
+        let items = s.record.items.peek();
         let (title, body) =
-            crate::notifications::message(alert, &s.record.title, &s.record.items, s.error());
+            crate::notifications::message(alert, &s.record.title, &*items, s.error());
         crate::notifications::show(title, body);
     }
 

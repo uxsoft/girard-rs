@@ -262,10 +262,16 @@ impl Transcript {
     }
 
     /// Reading the items of an unloaded transcript is a bug: it reads as
-    /// empty, which would show or save the wrong thing.
+    /// empty, which would show or save the wrong thing. Tests fail on it;
+    /// the app logs it once per call site rather than crash.
     #[track_caller]
     fn loaded_items(&self) -> &[Arc<ChatItem>] {
-        debug_assert!(self.is_loaded(), "read an unloaded transcript");
+        #[cfg(test)]
+        assert!(self.is_loaded(), "read an unloaded transcript");
+        #[cfg(not(test))]
+        if !self.is_loaded() {
+            unloaded_read(std::panic::Location::caller());
+        }
         &self.items
     }
 
@@ -474,6 +480,7 @@ impl<'a> IntoIterator for &'a Transcript {
     type Item = &'a ChatItem;
     type IntoIter = Iter<'a>;
 
+    #[track_caller]
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -492,6 +499,27 @@ impl Serialize for Transcript {
 impl<'de> Deserialize<'de> for Transcript {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Vec::<ChatItem>::deserialize(deserializer).map(Self::from)
+    }
+}
+
+/// Logs a read of an unloaded transcript at `caller`, once per call site,
+/// with the backtrace that leads there.
+#[cfg(not(test))]
+fn unloaded_read(caller: &'static std::panic::Location<'static>) {
+    use std::sync::Mutex;
+    // Few call sites read items: a list is enough.
+    static LOGGED: Mutex<Vec<&'static std::panic::Location<'static>>> = Mutex::new(Vec::new());
+    let mut logged = LOGGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let first = !logged.contains(&caller);
+    if first {
+        logged.push(caller);
+    }
+    drop(logged);
+    if first {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!("read an unloaded transcript at {caller}\n{backtrace}");
     }
 }
 

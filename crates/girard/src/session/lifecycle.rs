@@ -444,7 +444,7 @@ impl Session {
         self.queue_ready = false;
         self.streaming_text = None;
         self.streaming_thinking = None;
-        self.cancel_pending();
+        self.cancel_pending(cx);
         let label = self.harness_label();
         self.notice(
             NoticeKind::Info,
@@ -467,7 +467,7 @@ impl Session {
         self.end_background();
         self.turn_start = None;
         self.queue_ready = false;
-        self.cancel_pending();
+        self.cancel_pending(cx);
         self.changed(cx);
     }
 
