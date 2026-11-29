@@ -242,6 +242,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn stopping_an_unloaded_session_leaves_it_unloaded(cx: &mut TestAppContext) {
+        // Moving a ticket to Done stops its reviewer, which crashed reading
+        // the transcript when it was on disk only.
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let session = cx.new(|cx| Session::new(record(temp.path()), cx));
+        idle(cx);
+        session.update(cx, |s, cx| {
+            s.unload_transcript(cx);
+            s.stop(cx);
+            assert!(!s.transcript_loaded());
+            assert_eq!(s.scroller.read(cx).item_count(), 0);
+            s.detach_for_deletion(cx);
+            assert!(!s.transcript_loaded());
+        });
+    }
+
+    #[gpui_kit::test]
     fn live_rows_arrive_and_read_back_rows_do_not(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
         let _data = TestDataDir::new(temp.path().join("data"));

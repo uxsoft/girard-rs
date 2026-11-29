@@ -311,6 +311,50 @@ fn restarts_cancel_pending_requests() {
 }
 
 #[test]
+fn cancelling_leaves_an_idle_unloaded_transcript_alone() {
+    // Stopping a session whose transcript is on disk only, as moving a
+    // ticket to Done does to its reviewer, crashed reading the items.
+    let transcript = Transcript::from(vec![ChatItem::Question {
+        request_id: "1".into(),
+        input: Value::Null,
+        answers: Vec::new(),
+        decision: Decision::Pending,
+    }]);
+    let digest = TranscriptDigest::of(&transcript, None).after_restart();
+    let mut unloaded = Transcript::unloaded_from(digest, std::path::Path::new("/nonexistent"));
+    assert_eq!(unloaded.cancel_pending(), None);
+    assert!(
+        !unloaded.is_loaded(),
+        "nothing waited, so nothing was read back"
+    );
+}
+
+#[test]
+fn cancelling_reads_back_an_unloaded_transcript_that_waits() {
+    let items = vec![ChatItem::Question {
+        request_id: "1".into(),
+        input: Value::Null,
+        answers: Vec::new(),
+        decision: Decision::Pending,
+    }];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    std::fs::write(&path, serde_json::json!({ "items": items }).to_string()).unwrap();
+    let digest = TranscriptDigest::of(&Transcript::from(items), None);
+    assert!(digest.flags.pending());
+    let mut unloaded = Transcript::unloaded_from(digest, &path);
+    unloaded.cancel_pending();
+    assert!(unloaded.is_loaded());
+    assert!(matches!(
+        unloaded.get(0),
+        Some(ChatItem::Question {
+            decision: Decision::Cancelled,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn transcripts_keep_the_saved_format() {
     let items = vec![
         ChatItem::User {

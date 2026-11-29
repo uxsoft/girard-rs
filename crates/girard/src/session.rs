@@ -1120,7 +1120,12 @@ impl Session {
             }
             self.plan_ui = plan_ui;
         }
-        let count = self.record.items.len();
+        // Unloaded, the list shows no rows (unloading reset it).
+        let count = if self.transcript_loaded() {
+            self.record.items.len()
+        } else {
+            0
+        };
         let touched = self.touched.take();
         // The working indicator is a row after the items, not one of them.
         let shown = self.indicator_visible();
