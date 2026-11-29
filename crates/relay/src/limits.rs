@@ -1,7 +1,9 @@
-//! Connections per IP per minute, checked before a socket is upgraded.
+//! Fixed one-minute windows: connections per IP, checked before a socket
+//! is upgraded, and pushes per host or per forwarding client.
 
 use std::{
     collections::HashMap,
+    hash::Hash,
     net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Mutex,
     time::{Duration, Instant},
@@ -10,24 +12,32 @@ use std::{
 use axum::http::HeaderMap;
 
 const WINDOW: Duration = Duration::from_secs(60);
-/// The most clients counted at once. Past it, a client not already counted
-/// is refused until windows expire, so the table can't grow without bound.
+/// The most keys counted at once. Past it, a key not already counted is
+/// refused until windows expire, so the table can't grow without bound.
 const MAX_TRACKED: usize = 100_000;
 
-/// A fixed one-minute window per client. IPv6 clients are counted by their
-/// /64, since one host usually holds a whole /64.
-#[derive(Default)]
-pub struct IpLimiter {
-    state: Mutex<Windows>,
+/// A fixed one-minute window per key.
+pub struct WindowLimiter<K> {
+    state: Mutex<Windows<K>>,
 }
 
-#[derive(Default)]
-struct Windows {
-    counts: HashMap<IpAddr, (Instant, u32)>,
+impl<K> Default for WindowLimiter<K> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(Windows {
+                counts: HashMap::new(),
+                pruned: None,
+            }),
+        }
+    }
+}
+
+struct Windows<K> {
+    counts: HashMap<K, (Instant, u32)>,
     pruned: Option<Instant>,
 }
 
-impl Windows {
+impl<K: Hash + Eq> Windows<K> {
     /// Drops windows that have ended, at most once a second.
     fn prune(&mut self, now: Instant) {
         if self
@@ -40,32 +50,49 @@ impl Windows {
     }
 }
 
-impl IpLimiter {
-    /// Counts a connection from `ip`; false once it's over `per_minute`.
-    pub fn allow(&self, ip: IpAddr, per_minute: u32) -> bool {
-        self.allow_within(ip, per_minute, MAX_TRACKED)
+impl<K: Hash + Eq + Clone> WindowLimiter<K> {
+    /// Counts one event for `key`; false once it's over `per_minute`.
+    pub fn allow(&self, key: &K, per_minute: u32) -> bool {
+        self.allow_within(key, per_minute, MAX_TRACKED)
     }
 
-    fn allow_within(&self, ip: IpAddr, per_minute: u32, max_tracked: usize) -> bool {
-        let key = client_key(ip);
+    fn allow_within(&self, key: &K, per_minute: u32, max_tracked: usize) -> bool {
         let now = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.pruned.is_none_or(|at| now - at >= WINDOW) {
             state.prune(now);
         }
-        if !state.counts.contains_key(&key) && state.counts.len() >= max_tracked {
+        if !state.counts.contains_key(key) && state.counts.len() >= max_tracked {
             state.prune(now);
             if state.counts.len() >= max_tracked {
                 return false;
             }
         }
-        let (start, count) = state.counts.entry(key).or_insert((now, 0));
+        let (start, count) = state.counts.entry(key.clone()).or_insert((now, 0));
         if now - *start >= WINDOW {
             *start = now;
             *count = 0;
         }
         *count = count.saturating_add(1);
         *count <= per_minute
+    }
+}
+
+/// Clients by address. IPv6 clients are counted by their /64, since one
+/// host usually holds a whole /64.
+#[derive(Default)]
+pub struct IpLimiter(WindowLimiter<IpAddr>);
+
+impl IpLimiter {
+    /// Counts a connection from `ip`; false once it's over `per_minute`.
+    pub fn allow(&self, ip: IpAddr, per_minute: u32) -> bool {
+        self.0.allow(&client_key(ip), per_minute)
+    }
+
+    #[cfg(test)]
+    fn allow_within(&self, ip: IpAddr, per_minute: u32, max_tracked: usize) -> bool {
+        self.0
+            .allow_within(&client_key(ip), per_minute, max_tracked)
     }
 }
 
@@ -136,6 +163,17 @@ mod tests {
         assert!(limiter.allow_within("10.0.0.2".parse().unwrap(), 10, 2));
         assert!(!limiter.allow_within("10.0.0.3".parse().unwrap(), 10, 2));
         assert!(limiter.allow_within(a, 10, 2));
+    }
+
+    #[test]
+    fn any_key_has_its_own_window() {
+        let limiter = WindowLimiter::<String>::default();
+        let (a, b) = ("host-a".to_string(), "host-b".to_string());
+        for _ in 0..3 {
+            assert!(limiter.allow(&a, 3));
+        }
+        assert!(!limiter.allow(&a, 3));
+        assert!(limiter.allow(&b, 3));
     }
 
     #[test]

@@ -19,11 +19,21 @@ use remote_protocol::{
     relay::{PendingPairing, RelayError},
 };
 
-use crate::{RelayConfig, conn::Conn, limits::IpLimiter};
+use crate::{
+    RelayConfig,
+    conn::Conn,
+    limits::{IpLimiter, WindowLimiter},
+    push::Pusher,
+};
 
 pub struct Relay {
     pub config: RelayConfig,
     pub ips: IpLimiter,
+    pub pusher: Pusher,
+    /// Pushes per host, kept across reconnects.
+    pub pushes: WindowLimiter<HostId>,
+    /// Pushes other relays hand to `/v1/push`, per client address.
+    pub forwarded: IpLimiter,
     hosts: Mutex<HashMap<HostId, HostEntry>>,
     generation: AtomicU64,
 }
@@ -59,13 +69,16 @@ pub struct Channel {
 }
 
 impl Relay {
-    pub fn new(config: RelayConfig) -> Self {
-        Self {
+    pub fn new(config: RelayConfig) -> anyhow::Result<Self> {
+        Ok(Self {
+            pusher: Pusher::new(&config.apns)?,
             config,
             ips: IpLimiter::default(),
+            pushes: WindowLimiter::default(),
+            forwarded: IpLimiter::default(),
             hosts: Mutex::default(),
             generation: AtomicU64::new(1),
-        }
+        })
     }
 
     fn hosts(&self) -> std::sync::MutexGuard<'_, HashMap<HostId, HostEntry>> {

@@ -13,6 +13,9 @@ pub struct RelayConfig {
     /// `RELAY_TRUST_PROXY=1`: take the client's address from the last
     /// `X-Forwarded-For` hop, for a relay behind a proxy that sets it.
     pub trust_proxy: bool,
+    /// `RELAY_PUSH_SECRET`: the bearer secret other relays send to this
+    /// one's `POST /v1/push`. Unset, the endpoint isn't served.
+    pub push_secret: Option<String>,
 }
 
 /// How the relay delivers pushes (`RELAY_APNS_MODE`).
@@ -33,10 +36,18 @@ pub enum ApnsMode {
         topic: String,
         /// `RELAY_APNS_SANDBOX=1` for development builds.
         sandbox: bool,
+        /// `RELAY_APNS_URL`: another APNs base URL, for tests or an egress
+        /// proxy. Unset, the production or sandbox server per `sandbox`.
+        endpoint: Option<String>,
     },
-    /// `forward`: to another relay or push service that holds the key
-    /// (`RELAY_APNS_FORWARD_URL`), for self-hosted relays.
-    Forward { url: String },
+    /// `forward`: to another relay or push service that holds the key,
+    /// for self-hosted relays.
+    Forward {
+        /// `RELAY_APNS_FORWARD_URL`: the full URL of its `POST /v1/push`.
+        url: String,
+        /// `RELAY_APNS_FORWARD_SECRET`: the bearer secret it expects.
+        secret: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +69,11 @@ pub struct Limits {
     /// this long, because its client stopped reading or its queue stayed
     /// full, is dropped.
     pub write_timeout_secs: u64,
+    /// `RELAY_MAX_PUSHES_PER_HOST_MINUTE`
+    pub pushes_per_host_minute: u32,
+    /// `RELAY_MAX_FORWARDED_PUSHES_PER_IP_MINUTE`: pushes other relays may
+    /// hand to this one's `/v1/push`, per client address.
+    pub forwarded_pushes_per_ip_minute: u32,
 }
 
 impl Default for Limits {
@@ -70,6 +86,8 @@ impl Default for Limits {
             ping_interval_secs: 30,
             idle_timeout_secs: 75,
             write_timeout_secs: 10,
+            pushes_per_host_minute: 60,
+            forwarded_pushes_per_ip_minute: 600,
         }
     }
 }
@@ -99,9 +117,11 @@ impl RelayConfig {
                 team_id: required("RELAY_APNS_TEAM_ID")?,
                 topic: required("RELAY_APNS_TOPIC")?,
                 sandbox: flag(&var, "RELAY_APNS_SANDBOX")?,
+                endpoint: optional(&var, "RELAY_APNS_URL"),
             },
             "forward" => ApnsMode::Forward {
                 url: required("RELAY_APNS_FORWARD_URL")?,
+                secret: required("RELAY_APNS_FORWARD_SECRET")?,
             },
             other => bail!("RELAY_APNS_MODE must be off, direct or forward, not {other:?}"),
         };
@@ -126,6 +146,16 @@ impl RelayConfig {
                 "RELAY_WRITE_TIMEOUT_SECS",
                 defaults.write_timeout_secs,
             )?,
+            pushes_per_host_minute: limit(
+                &var,
+                "RELAY_MAX_PUSHES_PER_HOST_MINUTE",
+                defaults.pushes_per_host_minute,
+            )?,
+            forwarded_pushes_per_ip_minute: limit(
+                &var,
+                "RELAY_MAX_FORWARDED_PUSHES_PER_IP_MINUTE",
+                defaults.forwarded_pushes_per_ip_minute,
+            )?,
         };
         if limits.idle_timeout_secs <= limits.ping_interval_secs {
             bail!(
@@ -136,13 +166,20 @@ impl RelayConfig {
             );
         }
         let trust_proxy = flag(&var, "RELAY_TRUST_PROXY")?;
+        let push_secret = optional(&var, "RELAY_PUSH_SECRET");
         Ok(Self {
             bind,
             apns,
             limits,
             trust_proxy,
+            push_secret,
         })
     }
+}
+
+/// A setting that may be left out; empty counts as unset.
+fn optional(var: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    var(key).filter(|value| !value.trim().is_empty())
 }
 
 /// An on/off setting from `key`, off when unset. Anything but the usual
@@ -196,6 +233,7 @@ mod tests {
         assert_eq!(config.apns, ApnsMode::Off);
         assert_eq!(config.limits, Limits::default());
         assert!(!config.trust_proxy);
+        assert_eq!(config.push_secret, None);
     }
 
     #[test]
@@ -261,6 +299,25 @@ mod tests {
             ])
             .is_err()
         );
+        let error = config(&[
+            ("RELAY_APNS_MODE", "forward"),
+            ("RELAY_APNS_FORWARD_URL", "https://push.example/v1/push"),
+        ])
+        .unwrap_err();
+        assert_eq!(error.to_string(), "RELAY_APNS_FORWARD_SECRET is required");
+        assert_eq!(
+            config(&[
+                ("RELAY_APNS_MODE", "forward"),
+                ("RELAY_APNS_FORWARD_URL", "https://push.example/v1/push"),
+                ("RELAY_APNS_FORWARD_SECRET", "s3cret"),
+            ])
+            .unwrap()
+            .apns,
+            ApnsMode::Forward {
+                url: "https://push.example/v1/push".into(),
+                secret: "s3cret".into(),
+            }
+        );
         let config = config(&[
             ("RELAY_APNS_MODE", "direct"),
             ("RELAY_APNS_KEY_FILE", "/run/secrets/apns.p8"),
@@ -271,8 +328,42 @@ mod tests {
         .unwrap();
         assert!(matches!(
             config.apns,
-            ApnsMode::Direct { sandbox: false, .. }
+            ApnsMode::Direct {
+                sandbox: false,
+                endpoint: None,
+                ..
+            }
         ));
+    }
+
+    #[test]
+    fn push_settings_are_read() {
+        let config = config(&[
+            ("RELAY_APNS_MODE", "direct"),
+            ("RELAY_APNS_KEY_FILE", "/k.p8"),
+            ("RELAY_APNS_KEY_ID", "K"),
+            ("RELAY_APNS_TEAM_ID", "T"),
+            ("RELAY_APNS_TOPIC", "t"),
+            ("RELAY_APNS_URL", "http://127.0.0.1:9"),
+            ("RELAY_PUSH_SECRET", "shared"),
+            ("RELAY_MAX_PUSHES_PER_HOST_MINUTE", "5"),
+            ("RELAY_MAX_FORWARDED_PUSHES_PER_IP_MINUTE", "50"),
+        ])
+        .unwrap();
+        assert!(matches!(
+            config.apns,
+            ApnsMode::Direct { endpoint: Some(ref url), .. } if url == "http://127.0.0.1:9"
+        ));
+        assert_eq!(config.push_secret.as_deref(), Some("shared"));
+        assert_eq!(config.limits.pushes_per_host_minute, 5);
+        assert_eq!(config.limits.forwarded_pushes_per_ip_minute, 50);
+        assert_eq!(
+            super::tests::config(&[("RELAY_PUSH_SECRET", " ")])
+                .unwrap()
+                .push_secret,
+            None
+        );
+        assert!(super::tests::config(&[("RELAY_MAX_PUSHES_PER_HOST_MINUTE", "0")]).is_err());
     }
 
     #[test]
