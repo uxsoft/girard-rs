@@ -14,6 +14,8 @@ struct Protocol {
     relay_client: relay::ClientMessage,
     relay: relay::RelayMessage,
     push: push::PushBody,
+    push_forward: push::ForwardPush,
+    push_forward_result: push::ForwardResult,
 }
 
 /// The schema as committed in `schema/remote-protocol.schema.json`.

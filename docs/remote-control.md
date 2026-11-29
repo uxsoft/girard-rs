@@ -3,10 +3,10 @@
 How a phone, or later another Girard, controls Girard on a desktop: through a relay you host,
 with every session encrypted end to end so the relay is never trusted with what it carries.
 
-Status (2026-11-28): the protocol contract is implemented and tested
+Status (2026-11-29): the protocol contract is implemented and tested
 ([`crates/remote_protocol`](../crates/remote_protocol)); the relay
-([`crates/relay`](../crates/relay)) authenticates, splices and enforces its limits, but answers
-every push with `push_unavailable` until APNs delivery lands; the desktop host and the iOS app
+([`crates/relay`](../crates/relay)) authenticates, splices, enforces its limits and delivers
+pushes (APNs `direct`, or `forward` to another relay); the desktop host and the iOS app
 ([`apps/ios`](../apps/ios/README.md)) are planned. The Backlog tickets "Relay: …", "Desktop: …",
 "iOS: …" and "Girard-to-Girard: …" build the rest.
 
@@ -197,6 +197,78 @@ Self-hosted relays don't hold the App Store app's APNs key. `RELAY_APNS_MODE=for
 sealed push to a push service run by whoever ships the app, and the blob stays sealed.
 `direct` uses your own key for your own build.
 
+The relay answers each `Push` with `PushResult { id, ok, reason }`. Results arrive as deliveries
+finish, not necessarily in order. Before anything goes out, the relay checks two things:
+- **Size.** `sealed` must be 1 to 2880 bytes (`push::MAX_SEALED`). In base64 that is 3840
+  characters, which leaves room for the generic alert in APNs's 4096-byte payload.
+- **Rate.** A host may send `RELAY_MAX_PUSHES_PER_HOST_MINUTE` pushes a minute (default 60),
+  counted by host id, so reconnecting doesn't reset the count. A push refused without asking
+  anyone (push is off, or the size, token or collapse id is wrong) is answered at once and
+  doesn't count.
+
+Device tokens, sealed bodies and provider tokens are never logged.
+
+**`direct`.** The relay POSTs to `https://api.push.apple.com/3/device/{token}`, or to
+`api.sandbox.push.apple.com` with `RELAY_APNS_SANDBOX=1`, over HTTP/2. It sends these headers:
+- `authorization: bearer <JWT>`: ES256, signed with the `.p8` key, `kid` = key id,
+  `iss` = team id. The relay mints a new one every 50 minutes, or sooner if APNs refuses it.
+- `apns-topic`: `RELAY_APNS_TOPIC`.
+- `apns-push-type: alert` and `apns-priority: 10`.
+- `apns-expiration`: an hour out.
+- `apns-collapse-id`: when the host gives one.
+
+The body is exactly `push::apns_payload(sealed)`. Each request may take 10 s, and a whole
+delivery, including the retry with a new token, may take 15 s. The key is read at startup, and
+an unreadable key stops the relay.
+
+**`forward`** POSTs the push to `RELAY_APNS_FORWARD_URL` with
+`Authorization: Bearer $RELAY_APNS_FORWARD_SECRET` and `Girard-Forwarded: 1`, and waits up to
+20 s for the answer, longer than the other side's own delivery:
+
+```http
+POST /v1/push
+Authorization: Bearer <secret>
+Girard-Forwarded: 1
+Content-Type: application/json
+
+{"apns_token": "<hex>", "sealed": "<base64url, no padding>", "collapse_id": "<optional>"}
+```
+
+The answer is `200 {"ok": true}` or `200 {"ok": false, "reason": "Unregistered"}`
+(`push::ForwardPush` and `push::ForwardResult`). Errors that aren't about delivery are plain
+statuses:
+
+| Status | Meaning |
+|---|---|
+| `401` | wrong or missing secret (the `Bearer` scheme is matched in any case) |
+| `404` | the service doesn't forward |
+| `400` | bad JSON |
+| `413` | body over 16 KiB |
+| `429` | too many requests from this address |
+
+Every relay serves this API itself when `RELAY_PUSH_SECRET` is set. It delivers through its own
+mode, so a self-hosted relay can forward to one in `direct` mode. That relay limits each caller
+to `RELAY_MAX_FORWARDED_PUSHES_PER_IP_MINUTE` requests a minute (default 600). It counts every
+request before checking the secret, so wrong guesses use up the budget too.
+
+Forwarding is one hop. A relay in `forward` mode answers a request marked `Girard-Forwarded`
+with `forward_loop` instead of forwarding it again. A chain that comes back to itself therefore
+ends at once, including a relay forwarding to its own `/v1/push`.
+
+The `reason` in a `PushResult` is one of these:
+
+| Reason | Meaning |
+|---|---|
+| APNs's own, e.g. `BadDeviceToken`, `Unregistered`, `DeviceTokenNotForTopic`, `TooManyRequests` | passed through unchanged; drop the token on `BadDeviceToken` or `Unregistered` |
+| `PayloadTooLarge` | `sealed` was empty or over 2880 bytes |
+| `BadDeviceToken` | also used when the token isn't 64–200 hex digits |
+| `BadCollapseId` | collapse id over 64 bytes |
+| `rate_limited` | over the per-host limit, or the forwarder answered `429` |
+| `push_unavailable` | `RELAY_APNS_MODE=off` |
+| `unreachable` | APNs didn't answer in time (10 s a request, 15 s a delivery), or the forwarder didn't answer in 20 s |
+| `forward_loop` | the forwarder would have forwarded the push again: `RELAY_APNS_FORWARD_URL` leads back to a forwarding relay |
+| `apns_<status>`, `forward_<status>`, `forward_failed` | an error answer without a reason |
+
 ## Desktop host (planned)
 
 `crates/girard/src/remote/`:
@@ -275,9 +347,9 @@ services:
       # Behind a proxy that appends X-Forwarded-For (Traefik, Caddy, nginx),
       # so connection limits count clients rather than the proxy.
       # RELAY_TRUST_PROXY: "1"
-      # Push straight to APNs with the app's token key. Not delivered yet:
-      # the relay answers every push `push_unavailable` (see Push
-      # notifications), so these only prepare for it.
+      # Push straight to APNs with the app's token key (see Push
+      # notifications), or set RELAY_APNS_MODE: forward with
+      # RELAY_APNS_FORWARD_URL and RELAY_APNS_FORWARD_SECRET instead.
       # RELAY_APNS_MODE: direct
       # RELAY_APNS_KEY_FILE: /run/secrets/apns.p8
       # RELAY_APNS_KEY_ID: ABC123DEFG
@@ -325,11 +397,12 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
    `RELAY_MAX_HOSTS: ${RELAY_MAX_HOSTS}` and set the values in the *Environment* tab. The table
    below lists every setting. An empty value for a required setting is an error, as is an unset
    one.
-3. **APNs key (not yet).** The relay doesn't deliver pushes yet: it answers every push
-   `push_unavailable` whatever `RELAY_APNS_MODE` says, so leave APNs out for now. When delivery
-   lands, `direct` mode will read the App Store Connect key (`AuthKey_XXXXXXXXXX.p8`) from a file.
-   To provide it, go to *Advanced → Mounts → Add Mount → File Mount* with path `apns.p8`, and add
-   these lines to the service:
+3. **Push.** To forward pushes to a service that holds the app's key, set
+   `RELAY_APNS_MODE=forward`, `RELAY_APNS_FORWARD_URL` (its `…/v1/push`) and
+   `RELAY_APNS_FORWARD_SECRET`. To push with your own key, `direct` mode reads the App Store
+   Connect key (`AuthKey_XXXXXXXXXX.p8`) from a file. To provide it, go to
+   *Advanced → Mounts → Add Mount → File Mount* with path `apns.p8`, and add these lines to the
+   service:
 
    ```yaml
    volumes:
@@ -339,7 +412,8 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
    Dokploy keeps file mounts in the service's `files` folder, which the compose file sees as
    `../files`. Then set `RELAY_APNS_MODE=direct`, `RELAY_APNS_KEY_FILE=/run/secrets/apns.p8`,
    `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID` and `RELAY_APNS_TOPIC`. The key stays out of the
-   environment and the image.
+   environment and the image. Also set `RELAY_PUSH_SECRET` to let other relays forward pushes
+   through this one.
 4. **Domain and HTTPS.** In the *Domains* tab, add a domain with these settings:
    - *Service* `relay`
    - *Host* `relay.example.com`, with its DNS A/AAAA record pointing at the server
@@ -363,8 +437,11 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
 |---|---|---|
 | `RELAY_BIND` | `0.0.0.0:8080` | listen address |
 | `RELAY_APNS_MODE` | `off` | `off`, `direct` or `forward` |
-| `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID`, `RELAY_APNS_TOPIC`, `RELAY_APNS_SANDBOX` | — | `direct` mode (read, but pushes aren't delivered yet); mount the `.p8` as a file secret |
-| `RELAY_APNS_FORWARD_URL` | — | `forward` mode |
+| `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID`, `RELAY_APNS_TOPIC`, `RELAY_APNS_SANDBOX` | — | `direct` mode; mount the `.p8` as a file secret |
+| `RELAY_APNS_URL` | Apple's server | `direct` mode: another APNs base URL, for tests or an egress proxy |
+| `RELAY_APNS_FORWARD_URL`, `RELAY_APNS_FORWARD_SECRET` | — | `forward` mode: the other service's `POST /v1/push` URL and its bearer secret |
+| `RELAY_PUSH_SECRET` | — | serve `POST /v1/push` for other relays, behind this bearer secret |
+| `RELAY_MAX_PUSHES_PER_HOST_MINUTE`, `RELAY_MAX_FORWARDED_PUSHES_PER_IP_MINUTE` | 60, 600 | push limits |
 | `RELAY_MAX_HOSTS`, `RELAY_MAX_CHANNELS_PER_HOST`, `RELAY_MAX_CONNECTS_PER_IP_MINUTE`, `RELAY_AUTH_TIMEOUT_SECS` | 1000, 16, 30, 10 | limits |
 | `RELAY_PING_SECS`, `RELAY_IDLE_TIMEOUT_SECS` | 30, 75 | ping interval; how long a silent socket stays open (must be longer than the ping interval) |
 | `RELAY_WRITE_TIMEOUT_SECS` | 10 | how long a socket may take to accept a frame before it is dropped |

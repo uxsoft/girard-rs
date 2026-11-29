@@ -22,6 +22,20 @@ pub const AAD: &[u8] = b"girard-push/1";
 /// APNs payloads are at most 4 KiB; titles and text are cut well below that.
 pub const MAX_TITLE: usize = 120;
 pub const MAX_TEXT: usize = 180;
+/// APNs's limit on an alert's JSON payload.
+pub const MAX_APNS_PAYLOAD: usize = 4096;
+/// The most `seal` output a relay passes on. Base64 grows it by 4/3 in
+/// `g`, so 2880 bytes are 3840 characters, which leaves room in
+/// [`MAX_APNS_PAYLOAD`] for the generic alert. A full push seals to well
+/// under this.
+pub const MAX_SEALED: usize = 2880;
+/// A relay or push service that delivers pushes for others serves
+/// [`ForwardPush`] here, behind a shared bearer secret.
+pub const FORWARD_PATH: &str = "/v1/push";
+/// Set by a relay forwarding a push. A relay that would forward it again
+/// refuses it instead (`forward_loop`), so a misconfigured chain that
+/// comes back to itself ends at once.
+pub const FORWARDED_HEADER: &str = "girard-forwarded";
 
 /// What the notification says once opened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -49,6 +63,30 @@ fn cut(text: &mut String, chars: usize) {
     if let Some((ix, _)) = text.char_indices().nth(chars) {
         text.truncate(ix);
     }
+}
+
+/// `POST /v1/push`: a sealed push handed to a service that holds the APNs
+/// key, so a self-hosted relay doesn't need it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ForwardPush {
+    /// The device's APNs token, hex.
+    pub apns_token: String,
+    /// [`seal`] output, at most [`MAX_SEALED`] bytes.
+    #[serde(with = "crate::b64_serde")]
+    #[schemars(with = "String")]
+    pub sealed: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapse_id: Option<String>,
+}
+
+/// The answer to a [`ForwardPush`]: whether APNs took it and, if not, why
+/// (an APNs reason such as `BadDeviceToken` or `Unregistered`, or one of
+/// the relay's own).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ForwardResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 pub fn seal(key: &[u8; 32], body: &PushBody) -> Result<Vec<u8>> {
@@ -150,7 +188,15 @@ mod tests {
             ..body()
         }
         .trimmed();
-        let payload = apns_payload(&seal(&[5; 32], &big).unwrap());
-        assert!(serde_json::to_vec(&payload).unwrap().len() < 4096);
+        let sealed = seal(&[5; 32], &big).unwrap();
+        assert!(sealed.len() <= MAX_SEALED);
+        let payload = apns_payload(&sealed);
+        assert!(serde_json::to_vec(&payload).unwrap().len() < MAX_APNS_PAYLOAD);
+    }
+
+    #[test]
+    fn the_largest_sealed_push_fits_in_apns() {
+        let largest = serde_json::to_vec(&apns_payload(&[0xff; MAX_SEALED])).unwrap();
+        assert!(largest.len() <= MAX_APNS_PAYLOAD, "{}", largest.len());
     }
 }

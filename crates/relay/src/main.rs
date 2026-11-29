@@ -30,7 +30,7 @@ async fn serve() -> Result<()> {
     );
     axum::serve(
         listener,
-        relay::router(&config).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        relay::router(&config)?.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown())
     .await?;

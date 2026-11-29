@@ -20,12 +20,20 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["ws", "http2"] }
 futures.workspace = true
 getrandom = "0.3"
 sha2 = "0.10"
+serde.workspace = true
+# Its own HTTP client rather than the workspace's native-tls one: APNs
+# needs HTTP/2, so TLS with ALPN, and rustls keeps the static musl build
+# free of OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "rustls-tls-webpki-roots"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tokio-tungstenite = "0.29"
+tempfile = "3"
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }

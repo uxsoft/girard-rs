@@ -3,11 +3,15 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::extract::ws::{Message, WebSocket};
-use remote_protocol::relay::{AuthRole, ClientMessage, MAX_HOST_FRAME, RelayError, RelayMessage};
+use remote_protocol::{
+    push::ForwardPush,
+    relay::{AuthRole, ClientMessage, MAX_HOST_FRAME, RelayError, RelayMessage},
+};
 
 use crate::{
     conn::{Event, Socket},
     log::short_id,
+    push::RATE_LIMITED,
     state::Relay,
 };
 
@@ -46,15 +50,51 @@ pub async fn run(relay: Arc<Relay>, ws: WebSocket) {
                             break;
                         }
                     }
-                    Ok(ClientMessage::Push { id: push, .. }) => {
-                        let result = RelayMessage::PushResult {
-                            id: push,
-                            ok: false,
-                            reason: Some("push_unavailable".into()),
+                    Ok(ClientMessage::Push {
+                        id: push,
+                        apns_token,
+                        sealed,
+                        collapse_id,
+                    }) => {
+                        let request = ForwardPush {
+                            apns_token,
+                            sealed,
+                            collapse_id,
                         };
-                        if socket.send(&result).await.is_err() {
-                            break;
+                        // A push nobody would be asked about is answered
+                        // here, and doesn't count against the host's limit.
+                        let refusal = relay.pusher.check(&request).err().or_else(|| {
+                            (!relay.pushes.allow(&id, limits.pushes_per_host_minute))
+                                .then(|| RATE_LIMITED.to_string())
+                        });
+                        if let Some(reason) = refusal {
+                            let result = RelayMessage::PushResult {
+                                id: push,
+                                ok: false,
+                                reason: Some(reason),
+                            };
+                            if socket.send(&result).await.is_err() {
+                                break;
+                            }
+                            continue;
                         }
+                        // Delivery takes a round trip to APNs; the host's
+                        // frames keep flowing meanwhile, and the result
+                        // goes through its queue.
+                        let (relay, conn, host) = (relay.clone(), conn.clone(), host.clone());
+                        tokio::spawn(async move {
+                            let outcome = relay.pusher.send(&request).await;
+                            if let Err(reason) = &outcome {
+                                tracing::info!(%host, %reason, "push failed");
+                            }
+                            let reason = outcome.err();
+                            conn.send_control(&RelayMessage::PushResult {
+                                id: push,
+                                ok: reason.is_none(),
+                                reason,
+                            })
+                            .await;
+                        });
                     }
                     Ok(ClientMessage::Unknown) => {}
                     Ok(ClientMessage::AuthHost { .. } | ClientMessage::AuthController { .. })

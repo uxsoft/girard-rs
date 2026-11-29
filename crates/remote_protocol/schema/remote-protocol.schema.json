@@ -569,6 +569,48 @@
         }
       ]
     },
+    "ForwardPush": {
+      "description": "`POST /v1/push`: a sealed push handed to a service that holds the APNs\nkey, so a self-hosted relay doesn't need it.",
+      "properties": {
+        "apns_token": {
+          "description": "The device's APNs token, hex.",
+          "type": "string"
+        },
+        "collapse_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sealed": {
+          "description": "[`seal`] output, at most [`MAX_SEALED`] bytes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "apns_token",
+        "sealed"
+      ],
+      "type": "object"
+    },
+    "ForwardResult": {
+      "description": "The answer to a [`ForwardPush`]: whether APNs took it and, if not, why\n(an APNs reason such as `BadDeviceToken` or `Unregistered`, or one of\nthe relay's own).",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
     "HostMessage": {
       "description": "From the host to a controller.",
       "oneOf": [
@@ -2157,6 +2199,12 @@
     "push": {
       "$ref": "#/$defs/PushBody"
     },
+    "push_forward": {
+      "$ref": "#/$defs/ForwardPush"
+    },
+    "push_forward_result": {
+      "$ref": "#/$defs/ForwardResult"
+    },
     "relay": {
       "$ref": "#/$defs/RelayMessage"
     },
@@ -2169,7 +2217,9 @@
     "host",
     "relay_client",
     "relay",
-    "push"
+    "push",
+    "push_forward",
+    "push_forward_result"
   ],
   "title": "Girard remote protocol",
   "type": "object"

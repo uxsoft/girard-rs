@@ -8,8 +8,9 @@
 //!
 //! Hosts dial `/v1/host` and controllers `/v1/connect/{host_id}`
 //! (`remote_protocol::relay`); both answer a signed challenge, and the relay
-//! then splices each controller onto a channel of its host's socket. Push
-//! is answered `push_unavailable` for now. See docs/remote-control.md.
+//! then splices each controller onto a channel of its host's socket. Hosts'
+//! sealed pushes go to APNs, or to another relay's `POST /v1/push`
+//! (`push`). See docs/remote-control.md.
 
 pub mod config;
 mod conn;
@@ -18,19 +19,22 @@ mod health;
 mod host;
 mod limits;
 mod log;
+mod push;
 mod state;
 
 use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, Path, State, WebSocketUpgrade},
-    http::{HeaderMap, StatusCode},
+    body::Bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, State, WebSocketUpgrade},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse as _, Response},
-    routing::get,
+    routing::{get, post},
 };
-use remote_protocol::relay::{
-    CONNECT_PATH, HOST_PATH, MAX_CONTROL, MAX_CONTROLLER_FRAME, MAX_HOST_FRAME,
+use remote_protocol::{
+    push::{FORWARD_PATH, FORWARDED_HEADER, ForwardPush, ForwardResult},
+    relay::{CONNECT_PATH, HOST_PATH, MAX_CONTROL, MAX_CONTROLLER_FRAME, MAX_HOST_FRAME},
 };
 use serde_json::json;
 
@@ -42,14 +46,78 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The relay's HTTP routes. Serve them with
 /// `into_make_service_with_connect_info::<SocketAddr>()`: the WebSocket
-/// endpoints limit connections per client address.
-pub fn router(config: &RelayConfig) -> Router {
-    let relay = Arc::new(Relay::new(config.clone()));
-    Router::new()
+/// endpoints limit connections per client address. Fails when the APNs
+/// key for `direct` mode can't be read.
+pub fn router(config: &RelayConfig) -> anyhow::Result<Router> {
+    let relay = Arc::new(Relay::new(config.clone())?);
+    Ok(Router::new()
         .route("/healthz", get(healthz))
         .route(HOST_PATH, get(host_endpoint))
         .route(CONNECT_PATH, get(connect_endpoint))
-        .with_state(relay)
+        .route(
+            FORWARD_PATH,
+            post(push_endpoint).layer(DefaultBodyLimit::max(MAX_FORWARD_BODY)),
+        )
+        .with_state(relay))
+}
+
+/// A `ForwardPush` body: a sealed push at its cap is about 4 KiB of JSON.
+const MAX_FORWARD_BODY: usize = 16 * 1024;
+
+/// `POST /v1/push`: delivers a push another relay hands over, through this
+/// relay's own mode. Served only with `RELAY_PUSH_SECRET`. Every request
+/// counts against the caller's limit before the secret is checked, so the
+/// secret can't be guessed at line rate.
+async fn push_endpoint(
+    State(relay): State<Arc<Relay>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(secret) = &relay.config.push_secret else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let ip = limits::client_ip(&headers, peer, relay.config.trust_proxy);
+    if !relay
+        .forwarded
+        .allow(ip, relay.config.limits.forwarded_pushes_per_ip_minute)
+    {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(push::bearer)
+        .unwrap_or("");
+    if !push::secret_matches(given, secret) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(request) = serde_json::from_slice::<ForwardPush>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let outcome = if headers.contains_key(FORWARDED_HEADER) && relay.pusher.forwards() {
+        tracing::warn!(
+            "refused a forwarded push this relay would forward again; \
+             RELAY_APNS_FORWARD_URL leads back here"
+        );
+        Err(push::FORWARD_LOOP.into())
+    } else {
+        relay.pusher.send(&request).await
+    };
+    let result = match outcome {
+        Ok(()) => ForwardResult {
+            ok: true,
+            reason: None,
+        },
+        Err(reason) => {
+            tracing::info!(%reason, "forwarded push failed");
+            ForwardResult {
+                ok: false,
+                reason: Some(reason),
+            }
+        }
+    };
+    Json(result).into_response()
 }
 
 async fn host_endpoint(
@@ -116,6 +184,7 @@ mod tests {
     async fn healthz_reports_the_version() {
         let config = RelayConfig::from_lookup(|_| None).unwrap();
         let response = router(&config)
+            .unwrap()
             .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
             .await
             .unwrap();

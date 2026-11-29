@@ -31,7 +31,10 @@ fn vectors_match_the_code() {
 /// what the Swift side checks too.
 #[test]
 fn example_messages_round_trip() {
-    use remote_protocol::{push::PushBody, relay, rpc};
+    use remote_protocol::{
+        push::{ForwardPush, ForwardResult, PushBody},
+        relay, rpc,
+    };
     use serde_json::Value;
 
     fn check<T: serde::de::DeserializeOwned + serde::Serialize>(values: &Value) {
@@ -46,6 +49,8 @@ fn example_messages_round_trip() {
     check::<relay::ClientMessage>(&messages["relay_client"]);
     check::<relay::RelayMessage>(&messages["relay"]);
     check::<PushBody>(&messages["push"]);
+    check::<ForwardPush>(&messages["push_forward"]);
+    check::<ForwardResult>(&messages["push_forward_result"]);
 }
 
 /// `Call::METHODS` is exactly the methods the examples use, which cover

@@ -664,6 +664,18 @@ fn messages(f: &Fixture) -> Value {
         "relay_client": relay_client,
         "relay": relay_server,
         "push": [push_body()],
+        "push_forward": [
+            push::ForwardPush {
+                apns_token: "a1".repeat(32),
+                sealed: vec![1, 0xfe, 0xff],
+                collapse_id: Some("5b1c0a8e-0000-4000-8000-000000000001".into()),
+            },
+            push::ForwardPush { apns_token: "b2".repeat(32), sealed: vec![1], collapse_id: None },
+        ],
+        "push_forward_result": [
+            push::ForwardResult { ok: true, reason: None },
+            push::ForwardResult { ok: false, reason: Some("Unregistered".into()) },
+        ],
     })
 }
 
