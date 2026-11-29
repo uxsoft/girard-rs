@@ -633,6 +633,26 @@
       "title": "Fix the login redirect"
     }
   ],
+  "push_forward": [
+    {
+      "apns_token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "collapse_id": "5b1c0a8e-0000-4000-8000-000000000001",
+      "sealed": "Af7_"
+    },
+    {
+      "apns_token": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "sealed": "AQ"
+    }
+  ],
+  "push_forward_result": [
+    {
+      "ok": true
+    },
+    {
+      "ok": false,
+      "reason": "Unregistered"
+    }
+  ],
   "relay": [
     {
       "nonce": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",

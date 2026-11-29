@@ -22,6 +22,12 @@ pub const AAD: &[u8] = b"girard-push/1";
 /// APNs payloads are at most 4 KiB; titles and text are cut well below that.
 pub const MAX_TITLE: usize = 120;
 pub const MAX_TEXT: usize = 180;
+/// The most `seal` output a relay passes on. A full push seals to well
+/// under this; the rest of the 4 KiB APNs payload is the generic alert.
+pub const MAX_SEALED: usize = 3 * 1024;
+/// A relay or push service that delivers pushes for others serves
+/// [`ForwardPush`] here, behind a shared bearer secret.
+pub const FORWARD_PATH: &str = "/v1/push";
 
 /// What the notification says once opened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -49,6 +55,30 @@ fn cut(text: &mut String, chars: usize) {
     if let Some((ix, _)) = text.char_indices().nth(chars) {
         text.truncate(ix);
     }
+}
+
+/// `POST /v1/push`: a sealed push handed to a service that holds the APNs
+/// key, so a self-hosted relay doesn't need it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ForwardPush {
+    /// The device's APNs token, hex.
+    pub apns_token: String,
+    /// [`seal`] output, at most [`MAX_SEALED`] bytes.
+    #[serde(with = "crate::b64_serde")]
+    #[schemars(with = "String")]
+    pub sealed: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapse_id: Option<String>,
+}
+
+/// The answer to a [`ForwardPush`]: whether APNs took it and, if not, why
+/// (an APNs reason such as `BadDeviceToken` or `Unregistered`, or one of
+/// the relay's own).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ForwardResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 pub fn seal(key: &[u8; 32], body: &PushBody) -> Result<Vec<u8>> {
