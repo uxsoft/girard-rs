@@ -1,0 +1,103 @@
+//! The paired devices, in `~/.girard/remote/devices.json`. Their push keys
+//! are in the keychain ([`super::keys`]), never here.
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use remote_protocol::{relay::ClientMessage, relay::PendingPairing, rpc::Role};
+use serde::{Deserialize, Serialize};
+
+use crate::store;
+
+pub fn path() -> PathBuf {
+    store::data_dir().join("remote").join("devices.json")
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PairedDevice {
+    pub device_id: String,
+    pub name: String,
+    /// `ios`, `macos`, … as the device said when pairing.
+    #[serde(default)]
+    pub platform: String,
+    #[serde(with = "super::b64::key")]
+    pub noise_public: [u8; 32],
+    #[serde(with = "super::b64::key")]
+    pub relay_public: [u8; 32],
+    pub role: Role,
+    /// Unix seconds.
+    pub paired_at: i64,
+    #[serde(default)]
+    pub last_seen: Option<i64>,
+    #[serde(default)]
+    pub apns_token: Option<String>,
+    /// The keychain account of its push key.
+    pub push_key_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Devices {
+    #[serde(default)]
+    pub devices: Vec<PairedDevice>,
+}
+
+impl Devices {
+    /// The saved devices, or why the file couldn't be read (it is then never
+    /// saved over).
+    pub fn load() -> (Self, Option<String>) {
+        match store::load_json::<Devices>(&path()) {
+            Ok(devices) => (devices.unwrap_or_default(), None),
+            Err(error) => (Devices::default(), Some(error)),
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        store::write_json(&path(), self)
+    }
+
+    pub fn get(&self, device_id: &str) -> Option<&PairedDevice> {
+        self.devices.iter().find(|d| d.device_id == device_id)
+    }
+
+    pub fn find_by_relay(&self, relay_public: &[u8; 32]) -> Option<&PairedDevice> {
+        self.devices
+            .iter()
+            .find(|d| &d.relay_public == relay_public)
+    }
+
+    /// Adds `device`, replacing one with the same id (a phone paired again).
+    pub fn add(&mut self, device: PairedDevice) {
+        self.devices.retain(|d| d.device_id != device.device_id);
+        self.devices.push(device);
+    }
+
+    pub fn remove(&mut self, device_id: &str) -> Option<PairedDevice> {
+        let ix = self.devices.iter().position(|d| d.device_id == device_id)?;
+        Some(self.devices.remove(ix))
+    }
+
+    /// Whether the role changed.
+    pub fn set_role(&mut self, device_id: &str, role: Role) -> bool {
+        match self.devices.iter_mut().find(|d| d.device_id == device_id) {
+            Some(d) if d.role != role => {
+                d.role = role;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn touch(&mut self, device_id: &str, now: i64) {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.device_id == device_id) {
+            d.last_seen = Some(now);
+        }
+    }
+}
+
+/// The relay allow-list for these devices and the pending pairing, if any.
+pub fn allow_message(devices: &Devices, pending: Option<PendingPairing>) -> ClientMessage {
+    ClientMessage::Allow {
+        devices: devices.devices.iter().map(|d| d.relay_public).collect(),
+        pairing: pending.into_iter().collect(),
+    }
+}

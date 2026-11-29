@@ -6,8 +6,10 @@ with every session encrypted end to end so the relay is never trusted with what 
 Status (2026-11-29): the protocol contract is implemented and tested
 ([`crates/remote_protocol`](../crates/remote_protocol)); the relay
 ([`crates/relay`](../crates/relay)) authenticates, splices, enforces its limits and delivers
-pushes (APNs `direct`, or `forward` to another relay); the desktop host and the iOS app
-([`apps/ios`](../apps/ios/README.md)) are planned. The Backlog tickets "Relay: …", "Desktop: …",
+pushes (APNs `direct`, or `forward` to another relay); the desktop host
+([`crates/girard/src/remote`](../crates/girard/src/remote)) connects, pairs devices and keeps the
+device list, and serves `Hello`/`Welcome` (the session API is next); the iOS app
+([`apps/ios`](../apps/ios/README.md)) is planned. The Backlog tickets "Relay: …", "Desktop: …",
 "iOS: …" and "Girard-to-Girard: …" build the rest.
 
 Designs:
@@ -269,13 +271,34 @@ The `reason` in a `PushResult` is one of these:
 | `forward_loop` | the forwarder would have forwarded the push again: `RELAY_APNS_FORWARD_URL` leads back to a forwarding relay |
 | `apns_<status>`, `forward_<status>`, `forward_failed` | an error answer without a reason |
 
-## Desktop host (planned)
+## Desktop host
 
 `crates/girard/src/remote/`:
-- `host.rs`: the relay socket, reconnecting with backoff, channels.
-- `pairing.rs`, `devices.rs`.
+- `keys.rs`: the host's Noise and relay keys, made once and kept in the keychain (service
+  `dev.uxsoft.girard.remote.host`, accounts `noise` and `relay`), and each device's push key
+  (account `push.<device id>`). Keychain calls run off the UI thread.
+- `devices.rs`: `~/.girard/remote/devices.json`, and the `Allow` message built from it. A file
+  that can't be read is kept as `.bad` and never saved over.
+- `host.rs`: `HostCore`, the relay protocol and one Noise responder per channel without I/O, and
+  `run`, the socket on the shared runtime. It reconnects with jittered backoff (1 s doubling to
+  60 s), sends `Allow` after `Ready` and whenever the devices or the pending pairing change, and
+  closes a device's channels when it is revoked or its role changes, so it reconnects with the
+  role it has now.
+- `pairing.rs`: one offer's `IKpsk2` responder. Whatever happens to an offer spends it: accepted,
+  declined, expired, cancelled, or a handshake that fails. A wrong secret only shows on the phone
+  (the PSK is mixed in at the second message), so the host sees no `Pair` request and nothing
+  can be approved. A request already waiting for the user stays approvable after the 5 minutes.
+- `audit.rs`: the Activity tab, `~/.girard/remote/activity.jsonl`, kept 30 days. This ticket logs
+  pairing, declining, revoking, role changes and connections.
+- `mod.rs`: `RemoteHub`, what Settings › Remote access shows. Its settings are in
+  `~/.girard/remote/remote.json`: `enabled` (off by default), `paused` (disconnected until Resume,
+  across restarts) and `relay_url` (empty until set).
+- `settings.rs`, `dialogs.rs`: the page (design C2), Pair a device, and Change relay. *Test* opens
+  `/v1/host`, reads the relay's `Challenge` and closes without signing in, so the live connection
+  is left alone; *Use this relay* is enabled only after a successful test of that exact URL.
+
+Still to come:
 - `mapping.rs`: `ChatItem` to `RemoteItem`, with long tool output cut.
-- `audit.rs`: the log in Settings.
 
 Requests reach the GPUI app the way agent tools do:
 - A `RemoteRequest { device, call, reply }` goes over a channel drained by
@@ -305,7 +328,7 @@ Requests reach the GPUI app the way agent tools do:
 |---|---|
 | `crates/remote_protocol` | The contract: keys, Noise, pairing, framing, RPC and relay messages, push sealing, the JSON schema (`schema/`) and test vectors (`testdata/`) |
 | `crates/relay` | The relay server, `girard-relay`, and its Dockerfile |
-| `crates/girard/src/remote/` | The desktop host (planned) |
+| `crates/girard/src/remote/` | The desktop host |
 | `apps/ios/` | Girard for iOS: the `GirardKit` Swift package, the app, the notification extension |
 | `crates/model_gateway` | Unrelated: the local *model* gateway for harnesses, renamed from `gateway` to free the word |
 

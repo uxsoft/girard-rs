@@ -3883,6 +3883,7 @@ dependencies = [
  "enigo",
  "filetime",
  "futures",
+ "getrandom 0.3.4",
  "globset",
  "gpui-component",
  "gpui-fast-wgpu",
@@ -3901,8 +3902,10 @@ dependencies = [
  "open",
  "percent-encoding",
  "providers",
+ "qrcode",
  "raw-window-handle",
  "reflink-copy",
+ "remote_protocol",
  "reqwest",
  "resvg 0.46.0",
  "rusqlite",
@@ -8537,6 +8540,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10795,7 +10804,9 @@ checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
 dependencies = [
  "futures-util",
  "log",
+ "native-tls",
  "tokio",
+ "tokio-native-tls",
  "tungstenite",
 ]
 
@@ -11309,6 +11320,7 @@ dependencies = [
  "http 1.5.0",
  "httparse",
  "log",
+ "native-tls",
  "rand 0.9.5",
  "sha1",
  "thiserror 2.0.21",

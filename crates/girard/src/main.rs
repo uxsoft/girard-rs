@@ -71,6 +71,7 @@ mod project_analytics;
 mod provider_hub;
 mod question_card;
 mod relocation;
+mod remote;
 mod review_card;
 mod rich_copy;
 mod run_marker;
@@ -534,6 +535,7 @@ fn main() {
             computer_use::indicator::init(cx);
             code_review::init(cx);
             pinned_models::init(cx);
+            remote::init(cx);
             perf::mark("gpui_init");
 
             cx.on_action(|_: &Quit, cx| cx.quit());

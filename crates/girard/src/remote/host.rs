@@ -1,0 +1,720 @@
+//! The relay socket (docs/remote-control.md, "The relay"): Girard dials
+//! out to `/v1/host`, answers the challenge, keeps the allow-list current,
+//! and runs one Noise responder per controller channel: `KK` for paired
+//! devices, `IKpsk2` for the one pairing at a time.
+//!
+//! [`HostCore`] is all of that without I/O; [`run`] drives it over a
+//! WebSocket on the shared runtime and reconnects with backoff.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use futures::{SinkExt as _, StreamExt as _};
+use remote_protocol::{
+    PROTOCOL_VERSION,
+    noise::{Handshake, Side},
+    pairing::PairingOffer,
+    relay::{self, AuthRole, ClientMessage, HostData, Peer, RelayMessage},
+    rpc::{ControllerMessage, ErrorCode, HostMessage, PeerInfo, Response, Role},
+};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::devices::{self, Devices, PairedDevice};
+use super::keys::HostKeys;
+use super::pairing::{PairingFlow, PairingView};
+use super::secure::{Opened, Out, Secure};
+
+/// The relay connection, as Settings shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum HostStatus {
+    #[default]
+    Off,
+    Connecting,
+    Connected,
+    Paused,
+    Error(String),
+}
+
+/// From the UI to the socket task.
+pub enum Command {
+    /// The saved devices changed (paired elsewhere, revoked, role).
+    SetDevices(Devices),
+    StartPairing,
+    Approve {
+        role: Role,
+        push_key: [u8; 32],
+    },
+    Decline,
+    CancelPairing,
+    Shutdown,
+}
+
+/// From the socket task to the UI.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Status(HostStatus),
+    Pairing(Option<PairingView>),
+    /// The user approved this device: save it.
+    Paired(PairedDevice),
+    /// A device finished its handshake.
+    Seen {
+        device_id: String,
+        at: i64,
+    },
+    /// The devices with an open session.
+    Online(Vec<String>),
+}
+
+/// What [`HostCore`] asks the socket to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Control(ClientMessage),
+    Data(HostData),
+    Event(Event),
+}
+
+enum Channel {
+    Pairing,
+    Handshaking {
+        device_id: String,
+        handshake: Box<Handshake>,
+    },
+    Open {
+        device_id: String,
+        role: Role,
+        secure: Box<Secure>,
+    },
+}
+
+pub struct HostCore {
+    keys: HostKeys,
+    relay_url: String,
+    devices: Devices,
+    pairing: Option<PairingFlow>,
+    channels: HashMap<u32, Channel>,
+    ready: bool,
+    info: PeerInfo,
+}
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+/// Who this host is, in `Welcome` and `PairAccepted`.
+pub fn host_info() -> PeerInfo {
+    let name = sysinfo::System::host_name().unwrap_or_else(|| "Girard".into());
+    PeerInfo {
+        name,
+        version: env!("CARGO_PKG_VERSION").into(),
+        platform: std::env::consts::OS.into(),
+    }
+}
+
+impl HostCore {
+    pub fn new(keys: HostKeys, relay_url: String, devices: Devices, info: PeerInfo) -> Self {
+        Self {
+            keys,
+            relay_url,
+            devices,
+            pairing: None,
+            channels: HashMap::new(),
+            ready: false,
+            info,
+        }
+    }
+
+    pub fn allow(&self) -> ClientMessage {
+        let pending = self.pairing.as_ref().and_then(PairingFlow::pending);
+        devices::allow_message(&self.devices, pending)
+    }
+
+    /// The socket closed: every channel with it. A pairing nobody used yet
+    /// stays offered on the next connection.
+    pub fn disconnected(&mut self) -> Vec<Effect> {
+        self.ready = false;
+        let had_channels = !self.channels.is_empty();
+        let pairing_channel = self.pairing.as_ref().and_then(PairingFlow::channel);
+        self.channels.clear();
+        let mut effects = Vec::new();
+        if let (Some(flow), Some(channel)) = (self.pairing.as_mut(), pairing_channel) {
+            flow.on_closed(channel);
+            effects.push(self.pairing_event());
+        }
+        if had_channels {
+            effects.push(Effect::Event(Event::Online(Vec::new())));
+        }
+        effects
+    }
+
+    pub fn on_relay(&mut self, message: RelayMessage) -> Vec<Effect> {
+        match message {
+            RelayMessage::Challenge { nonce, .. } => {
+                let host = self.keys.host_id();
+                let signature =
+                    self.keys
+                        .relay
+                        .sign(&relay::auth_message(AuthRole::Host, &nonce, &host));
+                vec![Effect::Control(ClientMessage::AuthHost {
+                    relay_public: self.keys.relay.public(),
+                    signature,
+                })]
+            }
+            RelayMessage::Ready => {
+                self.ready = true;
+                vec![
+                    Effect::Control(self.allow()),
+                    Effect::Event(Event::Status(HostStatus::Connected)),
+                ]
+            }
+            RelayMessage::Opened { channel, peer } => self.opened(channel, peer),
+            RelayMessage::Closed { channel } => self.closed(channel),
+            RelayMessage::Error { code, message } => {
+                tracing::warn!("remote: the relay refused: {code:?} {message}");
+                vec![Effect::Event(Event::Status(HostStatus::Error(
+                    relay_error(code, &message),
+                )))]
+            }
+            RelayMessage::PushResult { .. } | RelayMessage::Unknown => Vec::new(),
+        }
+    }
+
+    fn opened(&mut self, channel: u32, peer: Peer) -> Vec<Effect> {
+        if peer.pairing {
+            let Some(flow) = self.pairing.as_mut() else {
+                return vec![close(channel)];
+            };
+            self.channels.insert(channel, Channel::Pairing);
+            let out = flow.on_opened(channel);
+            let mut effects = self.outs(out);
+            effects.push(self.pairing_event());
+            return effects;
+        }
+        let Some(device) = self.devices.find_by_relay(&peer.relay_public) else {
+            return vec![close(channel)];
+        };
+        let side = Side::SessionHost {
+            host: &self.keys.noise,
+            device_public: &device.noise_public,
+        };
+        match Handshake::new(side, &self.keys.host_id()) {
+            Ok(handshake) => {
+                self.channels.insert(
+                    channel,
+                    Channel::Handshaking {
+                        device_id: device.device_id.clone(),
+                        handshake: Box::new(handshake),
+                    },
+                );
+                Vec::new()
+            }
+            Err(_) => vec![close(channel)],
+        }
+    }
+
+    fn closed(&mut self, channel: u32) -> Vec<Effect> {
+        match self.channels.remove(&channel) {
+            Some(Channel::Pairing) => {
+                if let Some(flow) = self.pairing.as_mut() {
+                    flow.on_closed(channel);
+                }
+                vec![self.pairing_event()]
+            }
+            Some(Channel::Open { .. }) => vec![self.online()],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn on_data(&mut self, data: HostData) -> Vec<Effect> {
+        let channel = data.channel;
+        let Some(state) = self.channels.remove(&channel) else {
+            return Vec::new();
+        };
+        match state {
+            Channel::Pairing => {
+                self.channels.insert(channel, Channel::Pairing);
+                let Some(flow) = self.pairing.as_mut() else {
+                    return vec![close(channel)];
+                };
+                let before = flow.view();
+                let out = flow.on_frame(channel, &data.message);
+                let changed = flow.view() != before;
+                let mut effects = self.outs(out);
+                if changed {
+                    effects.push(self.pairing_event());
+                }
+                effects
+            }
+            Channel::Handshaking {
+                device_id,
+                mut handshake,
+            } => {
+                let reply = handshake
+                    .read(&data.message)
+                    .and_then(|_| handshake.write(b""));
+                let (Ok(reply), Some(role)) = (reply, self.devices.get(&device_id).map(|d| d.role))
+                else {
+                    return vec![close(channel)];
+                };
+                let Ok(session) = handshake.into_session() else {
+                    return vec![close(channel)];
+                };
+                let now = unix_now();
+                self.devices.touch(&device_id, now);
+                self.channels.insert(
+                    channel,
+                    Channel::Open {
+                        device_id: device_id.clone(),
+                        role,
+                        secure: Box::new(Secure::new(channel, session)),
+                    },
+                );
+                vec![
+                    data_effect(channel, reply),
+                    Effect::Event(Event::Seen { device_id, at: now }),
+                    self.online(),
+                ]
+            }
+            Channel::Open {
+                device_id,
+                role,
+                mut secure,
+            } => {
+                let effects = match secure.open(&data.message) {
+                    Opened::Partial | Opened::Skipped => Vec::new(),
+                    Opened::Broken => return vec![close(channel), self.online()],
+                    Opened::Message(json) => {
+                        let reply = self.answer(&json, role);
+                        match reply {
+                            Some(Answer::Send(message)) => self.outs(secure.send(&message)),
+                            Some(Answer::Close) => return vec![close(channel), self.online()],
+                            None => Vec::new(),
+                        }
+                    }
+                };
+                self.channels.insert(
+                    channel,
+                    Channel::Open {
+                        device_id,
+                        role,
+                        secure,
+                    },
+                );
+                effects
+            }
+        }
+    }
+
+    /// The reply to one message of a paired device. Only the handshake of
+    /// versions is served here; the session API comes with the API bridge.
+    fn answer(&self, json: &[u8], role: Role) -> Option<Answer> {
+        match ControllerMessage::decode(json) {
+            Ok(ControllerMessage::Hello { protocol, .. }) => {
+                if protocol.major != PROTOCOL_VERSION.major {
+                    return Some(Answer::Close);
+                }
+                Some(Answer::Send(Box::new(HostMessage::Welcome {
+                    protocol: PROTOCOL_VERSION,
+                    host: self.info.clone(),
+                    role,
+                })))
+            }
+            Ok(ControllerMessage::Request(request)) => Some(Answer::Send(Box::new(
+                HostMessage::Response(Response::error(
+                    request.id,
+                    ErrorCode::Unsupported,
+                    "This version of Girard doesn't serve remote requests yet.",
+                )),
+            ))),
+            Ok(ControllerMessage::Pair(_) | ControllerMessage::Unknown) => None,
+            Err(undecodable) => undecodable
+                .response()
+                .map(|r| Answer::Send(Box::new(HostMessage::Response(r)))),
+        }
+    }
+
+    /// Replaces the devices: the allow-list follows, and channels of a
+    /// device that is gone or has another role are closed so it reconnects
+    /// with the role it has now.
+    pub fn set_devices(&mut self, devices: Devices) -> Vec<Effect> {
+        self.devices = devices;
+        let mut effects = Vec::new();
+        if self.ready {
+            effects.push(Effect::Control(self.allow()));
+        }
+        let stale: Vec<u32> = self
+            .channels
+            .iter()
+            .filter_map(|(channel, state)| {
+                let (device_id, role) = match state {
+                    Channel::Open {
+                        device_id, role, ..
+                    } => (device_id, Some(*role)),
+                    Channel::Handshaking { device_id, .. } => (device_id, None),
+                    Channel::Pairing => return None,
+                };
+                let keep = self
+                    .devices
+                    .get(device_id)
+                    .is_some_and(|d| role.is_none_or(|r| r == d.role));
+                (!keep).then_some(*channel)
+            })
+            .collect();
+        for channel in &stale {
+            self.channels.remove(channel);
+            effects.push(close(*channel));
+        }
+        if !stale.is_empty() {
+            effects.push(self.online());
+        }
+        effects
+    }
+
+    pub fn start_pairing(&mut self, now: i64) -> Vec<Effect> {
+        let mut effects = self.cancel_pairing();
+        match PairingOffer::new(
+            self.relay_url.clone(),
+            self.keys.noise.public,
+            self.keys.relay.public(),
+            now,
+        ) {
+            Ok(offer) => {
+                self.pairing = Some(PairingFlow::new(offer, self.keys.noise.clone()));
+                if self.ready {
+                    effects.push(Effect::Control(self.allow()));
+                }
+                effects.push(self.pairing_event());
+            }
+            Err(err) => effects.push(Effect::Event(Event::Pairing(Some(PairingView::Finished(
+                super::pairing::Outcome::Failed(format!("This relay can't pair devices: {err}")),
+            ))))),
+        }
+        effects
+    }
+
+    pub fn approve(&mut self, role: Role, push_key: [u8; 32], now: i64) -> Vec<Effect> {
+        let Some(flow) = self.pairing.as_mut() else {
+            return Vec::new();
+        };
+        let Some((device, out)) = flow.approve(role, push_key, self.info.clone(), now) else {
+            return Vec::new();
+        };
+        let mut effects = self.outs(out);
+        for (channel, state) in &self.channels {
+            if matches!(state, Channel::Pairing) {
+                effects.push(close(*channel));
+            }
+        }
+        self.channels
+            .retain(|_, state| !matches!(state, Channel::Pairing));
+        self.devices.add(device.clone());
+        effects.push(Effect::Event(Event::Paired(device)));
+        if self.ready {
+            effects.push(Effect::Control(self.allow()));
+        }
+        effects.push(self.pairing_event());
+        effects
+    }
+
+    pub fn decline(&mut self) -> Vec<Effect> {
+        let Some(flow) = self.pairing.as_mut() else {
+            return Vec::new();
+        };
+        let out = flow.decline();
+        self.after_pairing_ends(out)
+    }
+
+    pub fn cancel_pairing(&mut self) -> Vec<Effect> {
+        let Some(flow) = self.pairing.as_mut() else {
+            return Vec::new();
+        };
+        let out = flow.cancel();
+        let effects = self.after_pairing_ends(out);
+        self.pairing = None;
+        effects
+    }
+
+    fn after_pairing_ends(&mut self, out: Vec<Out>) -> Vec<Effect> {
+        let mut effects = self.outs(out);
+        self.channels
+            .retain(|_, state| !matches!(state, Channel::Pairing));
+        if self.ready {
+            effects.push(Effect::Control(self.allow()));
+        }
+        effects.push(self.pairing_event());
+        effects
+    }
+
+    /// Expires an unused offer.
+    pub fn tick(&mut self, now: i64) -> Vec<Effect> {
+        if !self.pairing.as_mut().is_some_and(|flow| flow.tick(now)) {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        if self.ready {
+            effects.push(Effect::Control(self.allow()));
+        }
+        effects.push(self.pairing_event());
+        effects
+    }
+
+    fn pairing_event(&self) -> Effect {
+        Effect::Event(Event::Pairing(self.pairing.as_ref().map(PairingFlow::view)))
+    }
+
+    fn online(&self) -> Effect {
+        let mut ids: Vec<String> = self
+            .channels
+            .values()
+            .filter_map(|c| match c {
+                Channel::Open { device_id, .. } => Some(device_id.clone()),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Effect::Event(Event::Online(ids))
+    }
+
+    fn outs(&mut self, out: Vec<Out>) -> Vec<Effect> {
+        out.into_iter()
+            .map(|o| match o {
+                Out::Frame { channel, message } => data_effect(channel, message),
+                Out::Close(channel) => {
+                    self.channels.remove(&channel);
+                    close(channel)
+                }
+            })
+            .collect()
+    }
+}
+
+enum Answer {
+    Send(Box<HostMessage>),
+    Close,
+}
+
+fn close(channel: u32) -> Effect {
+    Effect::Control(ClientMessage::Close { channel })
+}
+
+fn data_effect(channel: u32, message: Vec<u8>) -> Effect {
+    Effect::Data(HostData { channel, message })
+}
+
+fn relay_error(code: relay::RelayError, message: &str) -> String {
+    use relay::RelayError::*;
+    match code {
+        Unauthorized => "The relay didn't accept this computer's key.".into(),
+        RateLimited => "The relay is busy. Trying again shortly.".into(),
+        Protocol => "The relay and Girard don't understand each other.".into(),
+        _ if message.is_empty() => "The relay refused the connection.".into(),
+        _ => message.to_string(),
+    }
+}
+
+/// `<relay>/v1/host`.
+pub fn host_url(relay: &str) -> String {
+    format!("{}{}", relay.trim().trim_end_matches('/'), relay::HOST_PATH)
+}
+
+/// The wait before reconnect attempt `attempt` (from 0): doubling from a
+/// second up to a minute, give or take a quarter.
+pub fn backoff(attempt: u32, jitter: f64) -> Duration {
+    let base = (1u64 << attempt.min(6)).min(60) as f64;
+    Duration::from_secs_f64(base * (0.75 + 0.5 * jitter.clamp(0.0, 1.0)))
+}
+
+fn jitter() -> f64 {
+    let mut b = [0u8; 4];
+    let _ = getrandom::fill(&mut b);
+    u32::from_le_bytes(b) as f64 / u32::MAX as f64
+}
+
+/// Sends `effects`' events to the UI; the rest are for the socket.
+fn emit(effects: Vec<Effect>, events: &mpsc::UnboundedSender<Event>) -> Vec<Effect> {
+    effects
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Event(event) => {
+                let _ = events.send(event);
+                None
+            }
+            other => Some(other),
+        })
+        .collect()
+}
+
+/// Runs the host until [`Command::Shutdown`] or the UI goes away.
+pub async fn run(
+    keys: HostKeys,
+    relay_url: String,
+    devices: Devices,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    events: mpsc::UnboundedSender<Event>,
+) {
+    let mut core = HostCore::new(keys, relay_url.clone(), devices, host_info());
+    let url = host_url(&relay_url);
+    let mut attempt = 0u32;
+    loop {
+        if events.send(Event::Status(HostStatus::Connecting)).is_err() {
+            return;
+        }
+        let connected = tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio_tungstenite::connect_async(url.as_str()),
+        )
+        .await;
+        let error = match connected {
+            Ok(Ok((ws, _))) => {
+                let (mut sink, mut stream) = ws.split();
+                let mut ticker = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    let effects = tokio::select! {
+                        frame = stream.next() => match frame {
+                            Some(Ok(Message::Text(text))) => match serde_json::from_str::<RelayMessage>(&text) {
+                                Ok(message) => {
+                                    if message == RelayMessage::Ready {
+                                        attempt = 0;
+                                    }
+                                    core.on_relay(message)
+                                }
+                                Err(_) => Vec::new(),
+                            },
+                            Some(Ok(Message::Binary(bytes))) => match HostData::decode(&bytes) {
+                                Ok(data) => core.on_data(data),
+                                Err(_) => Vec::new(),
+                            },
+                            Some(Ok(Message::Close(_))) | None => break "The relay closed the connection.".to_string(),
+                            Some(Ok(_)) => Vec::new(),
+                            Some(Err(err)) => break format!("{err}"),
+                        },
+                        command = commands.recv() => match command {
+                            Some(Command::Shutdown) | None => {
+                                let _ = sink.close().await;
+                                return;
+                            }
+                            Some(command) => apply(&mut core, command),
+                        },
+                        _ = ticker.tick() => core.tick(unix_now()),
+                    };
+                    let mut failed = None;
+                    for effect in emit(effects, &events) {
+                        let message = match effect {
+                            Effect::Control(control) => match serde_json::to_string(&control) {
+                                Ok(text) => Message::text(text),
+                                Err(_) => continue,
+                            },
+                            Effect::Data(data) => Message::binary(data.encode()),
+                            Effect::Event(_) => continue,
+                        };
+                        if let Err(err) = sink.send(message).await {
+                            failed = Some(format!("{err}"));
+                            break;
+                        }
+                    }
+                    if let Some(err) = failed {
+                        break err;
+                    }
+                }
+            }
+            Ok(Err(err)) => format!("{err}"),
+            Err(_) => "The relay didn't answer.".to_string(),
+        };
+        emit(core.disconnected(), &events);
+        tracing::info!("remote: relay connection lost: {error}");
+        let _ = events.send(Event::Status(HostStatus::Error(friendly(&error))));
+        // Wait, still taking commands so the UI stays in step.
+        let wait = tokio::time::sleep(backoff(attempt, jitter()));
+        attempt = attempt.saturating_add(1);
+        tokio::pin!(wait);
+        loop {
+            tokio::select! {
+                _ = &mut wait => break,
+                command = commands.recv() => match command {
+                    Some(Command::Shutdown) | None => return,
+                    Some(command) => {
+                        emit(apply(&mut core, command), &events);
+                    }
+                },
+            }
+        }
+    }
+}
+
+fn apply(core: &mut HostCore, command: Command) -> Vec<Effect> {
+    let now = unix_now();
+    match command {
+        Command::SetDevices(devices) => core.set_devices(devices),
+        Command::StartPairing => core.start_pairing(now),
+        Command::Approve { role, push_key } => core.approve(role, push_key, now),
+        Command::Decline => core.decline(),
+        Command::CancelPairing => core.cancel_pairing(),
+        Command::Shutdown => Vec::new(),
+    }
+}
+
+fn friendly(error: &str) -> String {
+    if error.contains("dns") || error.contains("failed to lookup") {
+        "Couldn't find the relay.".into()
+    } else if error.contains("Connection refused") {
+        "The relay isn't running.".into()
+    } else {
+        let mut text = error.to_string();
+        if let Some(first) = text.get(..1) {
+            text = first.to_uppercase() + &text[1..];
+        }
+        if !text.ends_with('.') {
+            text.push('.');
+        }
+        text
+    }
+}
+
+/// What testing a relay found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestResult {
+    /// The relay's version.
+    pub relay: String,
+    pub latency: Duration,
+}
+
+/// Whether `url` is a Girard relay: connects to `/v1/host` and reads its
+/// challenge, then closes without signing in, so the connection in use is
+/// left alone.
+pub async fn test_relay(url: String) -> anyhow::Result<TestResult> {
+    remote_protocol::pairing::check_relay(&url)
+        .map_err(|_| anyhow::anyhow!("Use a wss:// address (ws:// only for this computer)."))?;
+    let started = Instant::now();
+    let attempt = async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(host_url(&url))
+            .await
+            .map_err(|e| anyhow::anyhow!(friendly(&format!("{e}"))))?;
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    let latency = started.elapsed();
+                    let _ = ws.close(None).await;
+                    return match serde_json::from_str::<RelayMessage>(&text) {
+                        Ok(RelayMessage::Challenge { relay, .. }) => {
+                            Ok(TestResult { relay, latency })
+                        }
+                        _ => Err(anyhow::anyhow!(
+                            "Something answered, but not a Girard relay."
+                        )),
+                    };
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(_)) => anyhow::bail!("Something answered, but not a Girard relay."),
+                Some(Err(err)) => anyhow::bail!(friendly(&format!("{err}"))),
+                None => anyhow::bail!("The relay closed the connection."),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), attempt)
+        .await
+        .map_err(|_| anyhow::anyhow!("The relay didn't answer within 10 seconds."))?
+}
