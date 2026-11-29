@@ -860,14 +860,9 @@ impl Workspace {
         if s.read_only() {
             return;
         }
-        // Unloaded, its items aren't read back for a notification.
-        let none = crate::transcript::Transcript::default();
-        let items = if s.transcript_loaded() {
-            &s.record.items
-        } else {
-            &none
-        };
-        let (title, body) = crate::notifications::message(alert, &s.record.title, items, s.error());
+        let items = s.record.items.peek();
+        let (title, body) =
+            crate::notifications::message(alert, &s.record.title, &*items, s.error());
         crate::notifications::show(title, body);
     }
 

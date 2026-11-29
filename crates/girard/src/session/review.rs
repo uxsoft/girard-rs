@@ -80,9 +80,6 @@ impl Session {
 
     /// The checklist still waiting for the user, if any.
     pub fn pending_review(&self) -> Option<usize> {
-        if !self.transcript_loaded() {
-            return None;
-        }
         self.record.items.iter().rposition(|item| {
             matches!(
                 item,
@@ -96,9 +93,6 @@ impl Session {
 
     /// The checked findings of checklist `ix`, and who reviewed.
     pub fn checked_findings(&self, ix: usize) -> Option<(String, Vec<String>)> {
-        if !self.transcript_loaded() {
-            return None;
-        }
         match self.record.items.get(ix) {
             Some(ChatItem::ReviewFindings {
                 reviewer, findings, ..
@@ -117,9 +111,6 @@ impl Session {
     /// The findings of the `ReportFindings` call at item `ix`, or of the
     /// session's latest one, with its item.
     pub fn reported_findings(&self, ix: Option<usize>) -> Option<(usize, Vec<review::Finding>)> {
-        if !self.transcript_loaded() {
-            return None;
-        }
         let input = |ix: usize| match self.record.items.get(ix) {
             Some(ChatItem::Tool { name, input, .. }) if name == review::REPORT_FINDINGS_TOOL => {
                 Some(input)
@@ -149,9 +140,6 @@ impl Session {
     /// the turn since the last review request counts, so a retry never
     /// returns an earlier attempt's findings.
     pub fn review_findings(&self) -> Option<Vec<review::Finding>> {
-        if !self.transcript_loaded() {
-            return None;
-        }
         let mut items = self
             .record
             .items

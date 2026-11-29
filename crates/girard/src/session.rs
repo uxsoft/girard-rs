@@ -952,12 +952,19 @@ impl Session {
         self.record.setup.harness.label()
     }
 
-    fn cancel_pending(&mut self) {
+    fn cancel_pending(&mut self, cx: &mut Context<Self>) {
         // Stop answers its own; what is left ended with the turn or the
         // process, the user's card untouched.
         self.dismiss_tool_questions(
             "The question closed without an answer: the turn or the agent process ended.",
         );
+        // On disk only, the digest tells whether anything waits.
+        if !self.transcript_loaded() {
+            if !self.has_pending() {
+                return;
+            }
+            self.ensure_transcript(cx);
+        }
         if let Some(ix) = self.record.items.cancel_pending() {
             self.touch(ix);
         }

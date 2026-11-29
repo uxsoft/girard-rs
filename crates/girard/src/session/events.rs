@@ -667,7 +667,7 @@ in again; the session restarts to load it."
         }
         self.streaming_text = None;
         self.streaming_thinking = None;
-        self.cancel_pending();
+        self.cancel_pending(cx);
         // After cancelling, which would end the card too.
         if !info.is_error && info.subtype != "interrupted" {
             self.propose_text_plan();
@@ -819,7 +819,7 @@ in again; the session restarts to load it."
         self._stop_timer = None;
         self.steering = false;
         self.recovery = recovery::Recovery::Idle;
-        self.cancel_pending();
+        self.cancel_pending(cx);
         // SIGKILL that Girard didn't send: almost always the system ending
         // the process for memory (`podman exec` reports it as 137).
         let killed = !self.killing && killed_by_system(code, signal, in_container);

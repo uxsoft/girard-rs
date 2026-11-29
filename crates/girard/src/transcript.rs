@@ -366,17 +366,6 @@ impl Transcript {
     /// Cancels the requests still waiting for the user, which can no longer
     /// be answered; returns the first row changed.
     pub fn cancel_pending(&mut self) -> Option<usize> {
-        // Unloaded, its digest tells whether anything waits; only then is
-        // it read back to change.
-        if !self.is_loaded() {
-            if !self.flags().pending() {
-                return None;
-            }
-            if let Err(err) = self.load() {
-                tracing::error!("Can't read the conversation back: {err:#}");
-                return None;
-            }
-        }
         let pending: Vec<usize> = self
             .iter()
             .enumerate()
@@ -520,16 +509,14 @@ fn unloaded_read(caller: &'static std::panic::Location<'static>) {
     use std::sync::Mutex;
     // Few call sites read items: a list is enough.
     static LOGGED: Mutex<Vec<&'static std::panic::Location<'static>>> = Mutex::new(Vec::new());
-    let first = LOGGED
+    let mut logged = LOGGED
         .lock()
-        .map(|mut logged| {
-            let first = !logged.contains(&caller);
-            if first {
-                logged.push(caller);
-            }
-            first
-        })
-        .unwrap_or(false);
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let first = !logged.contains(&caller);
+    if first {
+        logged.push(caller);
+    }
+    drop(logged);
     if first {
         let backtrace = std::backtrace::Backtrace::force_capture();
         tracing::error!("read an unloaded transcript at {caller}\n{backtrace}");
