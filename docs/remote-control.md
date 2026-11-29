@@ -199,9 +199,12 @@ sealed push to a push service run by whoever ships the app, and the blob stays s
 
 The relay answers each `Push` with `PushResult { id, ok, reason }`. Results arrive as deliveries
 finish, not necessarily in order. Before anything goes out, the relay checks two things:
-- **Size.** `sealed` must be 1 to 3072 bytes (`push::MAX_SEALED`).
+- **Size.** `sealed` must be 1 to 2880 bytes (`push::MAX_SEALED`). In base64 that is 3840
+  characters, which leaves room for the generic alert in APNs's 4096-byte payload.
 - **Rate.** A host may send `RELAY_MAX_PUSHES_PER_HOST_MINUTE` pushes a minute (default 60),
-  counted by host id, so reconnecting doesn't reset the count.
+  counted by host id, so reconnecting doesn't reset the count. A push refused without asking
+  anyone (push is off, or the size, token or collapse id is wrong) is answered at once and
+  doesn't count.
 
 Device tokens, sealed bodies and provider tokens are never logged.
 
@@ -214,15 +217,18 @@ Device tokens, sealed bodies and provider tokens are never logged.
 - `apns-expiration`: an hour out.
 - `apns-collapse-id`: when the host gives one.
 
-The body is exactly `push::apns_payload(sealed)`. The key is read at startup, and an unreadable
-key stops the relay.
+The body is exactly `push::apns_payload(sealed)`. Each request may take 10 s, and a whole
+delivery, including the retry with a new token, may take 15 s. The key is read at startup, and
+an unreadable key stops the relay.
 
 **`forward`** POSTs the push to `RELAY_APNS_FORWARD_URL` with
-`Authorization: Bearer $RELAY_APNS_FORWARD_SECRET`:
+`Authorization: Bearer $RELAY_APNS_FORWARD_SECRET` and `Girard-Forwarded: 1`, and waits up to
+20 s for the answer, longer than the other side's own delivery:
 
 ```http
 POST /v1/push
 Authorization: Bearer <secret>
+Girard-Forwarded: 1
 Content-Type: application/json
 
 {"apns_token": "<hex>", "sealed": "<base64url, no padding>", "collapse_id": "<optional>"}
@@ -234,27 +240,33 @@ statuses:
 
 | Status | Meaning |
 |---|---|
-| `401` | wrong or missing secret |
+| `401` | wrong or missing secret (the `Bearer` scheme is matched in any case) |
 | `404` | the service doesn't forward |
 | `400` | bad JSON |
 | `413` | body over 16 KiB |
-| `429` | too many pushes from this address |
+| `429` | too many requests from this address |
 
 Every relay serves this API itself when `RELAY_PUSH_SECRET` is set. It delivers through its own
 mode, so a self-hosted relay can forward to one in `direct` mode. That relay limits each caller
-to `RELAY_MAX_FORWARDED_PUSHES_PER_IP_MINUTE` pushes a minute (default 600).
+to `RELAY_MAX_FORWARDED_PUSHES_PER_IP_MINUTE` requests a minute (default 600). It counts every
+request before checking the secret, so wrong guesses use up the budget too.
+
+Forwarding is one hop. A relay in `forward` mode answers a request marked `Girard-Forwarded`
+with `forward_loop` instead of forwarding it again. A chain that comes back to itself therefore
+ends at once, including a relay forwarding to its own `/v1/push`.
 
 The `reason` in a `PushResult` is one of these:
 
 | Reason | Meaning |
 |---|---|
 | APNs's own, e.g. `BadDeviceToken`, `Unregistered`, `DeviceTokenNotForTopic`, `TooManyRequests` | passed through unchanged; drop the token on `BadDeviceToken` or `Unregistered` |
-| `PayloadTooLarge` | `sealed` was empty or over 3072 bytes |
+| `PayloadTooLarge` | `sealed` was empty or over 2880 bytes |
 | `BadDeviceToken` | also used when the token isn't 64–200 hex digits |
 | `BadCollapseId` | collapse id over 64 bytes |
 | `rate_limited` | over the per-host limit, or the forwarder answered `429` |
 | `push_unavailable` | `RELAY_APNS_MODE=off` |
-| `unreachable` | APNs or the forwarder didn't answer in 10 s |
+| `unreachable` | APNs didn't answer in time (10 s a request, 15 s a delivery), or the forwarder didn't answer in 20 s |
+| `forward_loop` | the forwarder would have forwarded the push again: `RELAY_APNS_FORWARD_URL` leads back to a forwarding relay |
 | `apns_<status>`, `forward_<status>`, `forward_failed` | an error answer without a reason |
 
 ## Desktop host (planned)

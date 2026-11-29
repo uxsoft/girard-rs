@@ -12,15 +12,25 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use remote_protocol::push::{ForwardPush, ForwardResult, MAX_SEALED, apns_payload};
+use remote_protocol::push::{
+    FORWARDED_HEADER, ForwardPush, ForwardResult, MAX_SEALED, apns_payload,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::config::ApnsMode;
 
 const APNS_PRODUCTION: &str = "https://api.push.apple.com";
 const APNS_SANDBOX: &str = "https://api.sandbox.push.apple.com";
-/// How long a request to APNs or a forwarder may take.
+/// How long one request to APNs may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a whole delivery to APNs may take, including the retry after a
+/// refused provider token.
+const APNS_SEND_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a forwarder may take: longer than its own APNs delivery, so a
+/// slow success isn't reported as `unreachable` (and then retried as a
+/// duplicate). Forwarding is one hop ([`FORWARDED_HEADER`]), so this
+/// doesn't compound.
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(20);
 /// APNs drops a notification it couldn't deliver after this long.
 const EXPIRATION_SECS: u64 = 60 * 60;
 /// APNs refuses provider tokens older than an hour, and updates more often
@@ -36,6 +46,7 @@ pub type Reason = String;
 
 pub const RATE_LIMITED: &str = "rate_limited";
 pub const PUSH_UNAVAILABLE: &str = "push_unavailable";
+pub const FORWARD_LOOP: &str = "forward_loop";
 const UNREACHABLE: &str = "unreachable";
 
 pub enum Pusher {
@@ -84,7 +95,7 @@ impl Pusher {
             }
             ApnsMode::Forward { url, secret } => Self::Forward(Forwarder {
                 client: reqwest::Client::builder()
-                    .timeout(REQUEST_TIMEOUT)
+                    .timeout(FORWARD_TIMEOUT)
                     .build()?,
                 url: url.clone(),
                 secret: secret.clone(),
@@ -92,17 +103,30 @@ impl Pusher {
         })
     }
 
-    pub async fn send(&self, push: &ForwardPush) -> Result<(), Reason> {
+    /// Whether `push` would be refused without asking anyone: push is off
+    /// here, or APNs would refuse it.
+    pub fn check(&self, push: &ForwardPush) -> Result<(), Reason> {
         match self {
             Self::Off => Err(PUSH_UNAVAILABLE.into()),
-            Self::Direct(apns) => {
-                validate(push)?;
-                apns.send(push).await
-            }
-            Self::Forward(forwarder) => {
-                validate(push)?;
-                forwarder.send(push).await
-            }
+            Self::Direct(_) | Self::Forward(_) => validate(push),
+        }
+    }
+
+    pub fn forwards(&self) -> bool {
+        matches!(self, Self::Forward(_))
+    }
+
+    pub async fn send(&self, push: &ForwardPush) -> Result<(), Reason> {
+        self.check(push)?;
+        match self {
+            Self::Off => Err(PUSH_UNAVAILABLE.into()),
+            Self::Direct(apns) => tokio::time::timeout(APNS_SEND_TIMEOUT, apns.send(push))
+                .await
+                .unwrap_or_else(|_| {
+                    tracing::debug!("APNs unreachable: delivery timed out");
+                    Err(UNREACHABLE.into())
+                }),
+            Self::Forward(forwarder) => forwarder.send(push).await,
         }
     }
 }
@@ -276,6 +300,7 @@ impl Forwarder {
             .client
             .post(&self.url)
             .bearer_auth(&self.secret)
+            .header(FORWARDED_HEADER, "1")
             .json(push)
             .send()
             .await
@@ -295,6 +320,15 @@ impl Forwarder {
             Err(_) => Err("forward_failed".into()),
         }
     }
+}
+
+/// The credentials of an `Authorization: Bearer …` header. The scheme is
+/// case-insensitive (RFC 7235).
+pub fn bearer(value: &str) -> Option<&str> {
+    let (scheme, credentials) = value.trim().split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| credentials.trim())
 }
 
 /// Compares bearer secrets in time that doesn't depend on where they
@@ -376,6 +410,15 @@ mod tests {
         assert_eq!(cache.token(t + 52 * 60).unwrap(), second);
         cache.invalidate(&second);
         assert_ne!(cache.token(t + 52 * 60).unwrap(), second);
+    }
+
+    #[test]
+    fn bearer_schemes_ignore_case() {
+        assert_eq!(bearer("Bearer s3cret"), Some("s3cret"));
+        assert_eq!(bearer("bearer s3cret"), Some("s3cret"));
+        assert_eq!(bearer("BEARER  s3cret "), Some("s3cret"));
+        assert_eq!(bearer("Basic s3cret"), None);
+        assert_eq!(bearer("s3cret"), None);
     }
 
     #[test]

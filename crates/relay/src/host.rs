@@ -56,22 +56,28 @@ pub async fn run(relay: Arc<Relay>, ws: WebSocket) {
                         sealed,
                         collapse_id,
                     }) => {
-                        if !relay.pushes.allow(&id, limits.pushes_per_host_minute) {
+                        let request = ForwardPush {
+                            apns_token,
+                            sealed,
+                            collapse_id,
+                        };
+                        // A push nobody would be asked about is answered
+                        // here, and doesn't count against the host's limit.
+                        let refusal = relay.pusher.check(&request).err().or_else(|| {
+                            (!relay.pushes.allow(&id, limits.pushes_per_host_minute))
+                                .then(|| RATE_LIMITED.to_string())
+                        });
+                        if let Some(reason) = refusal {
                             let result = RelayMessage::PushResult {
                                 id: push,
                                 ok: false,
-                                reason: Some(RATE_LIMITED.into()),
+                                reason: Some(reason),
                             };
                             if socket.send(&result).await.is_err() {
                                 break;
                             }
                             continue;
                         }
-                        let request = ForwardPush {
-                            apns_token,
-                            sealed,
-                            collapse_id,
-                        };
                         // Delivery takes a round trip to APNs; the host's
                         // frames keep flowing meanwhile, and the result
                         // goes through its queue.

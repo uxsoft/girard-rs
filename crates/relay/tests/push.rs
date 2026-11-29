@@ -282,15 +282,20 @@ async fn oversize_sealed_is_refused_without_calling_apns() {
     assert!(apns.seen.try_recv().is_err());
 }
 
+fn with_limits(config: RelayConfig, limits: relay::config::Limits) -> RelayConfig {
+    RelayConfig { limits, ..config }
+}
+
 #[tokio::test]
 async fn pushes_are_rate_limited_per_host() {
-    let addr = start_with(RelayConfig {
-        limits: relay::config::Limits {
+    let apns = FakeApns::start().await;
+    let addr = start_with(with_limits(
+        relay_config(apns.mode(), None),
+        relay::config::Limits {
             pushes_per_host_minute: 3,
             ..limits()
         },
-        ..config(limits())
-    })
+    ))
     .await;
     let key = RelayKey::generate();
     let mut host = Host::connect(addr, &key).await;
@@ -302,15 +307,15 @@ async fn pushes_are_rate_limited_per_host() {
     // Results come back as they finish, not in order.
     let mut results = HashMap::new();
     for _ in 1..=4 {
-        let RelayMessage::PushResult { id, reason, .. } = host.client.recv_control().await else {
+        let RelayMessage::PushResult { id, ok, reason } = host.client.recv_control().await else {
             panic!("expected a push result");
         };
-        results.insert(id, reason.unwrap());
+        results.insert(id, (ok, reason));
     }
     for id in 1..=3 {
-        assert_eq!(results[&id], "push_unavailable");
+        assert_eq!(results[&id], (true, None));
     }
-    assert_eq!(results[&4], "rate_limited");
+    assert_eq!(results[&4], (false, Some("rate_limited".into())));
 
     // Reconnecting doesn't reset the budget; another host has its own.
     host.client.close().await;
@@ -320,9 +325,40 @@ async fn pushes_are_rate_limited_per_host() {
         (false, Some("rate_limited".into()))
     );
     let mut other = Host::connect(addr, &RelayKey::generate()).await;
+    assert!(
+        result_of(&mut other, push(6, ok_token(), vec![1], None))
+            .await
+            .0
+    );
+}
+
+#[tokio::test]
+async fn refused_pushes_dont_count_against_the_limit() {
+    let apns = FakeApns::start().await;
+    let one_a_minute = relay::config::Limits {
+        pushes_per_host_minute: 1,
+        ..limits()
+    };
+    // With push off, every push says so, never `rate_limited`.
+    let addr = start_with(with_limits(config(limits()), one_a_minute.clone())).await;
+    let mut host = Host::connect(addr, &RelayKey::generate()).await;
+    for id in 1..=3 {
+        assert_eq!(
+            result_of(&mut host, push(id, ok_token(), vec![1], None)).await,
+            (false, Some("push_unavailable".into()))
+        );
+    }
+    // A push APNs would refuse doesn't use up the one allowed.
+    let addr = start_with(with_limits(relay_config(apns.mode(), None), one_a_minute)).await;
+    let mut host = Host::connect(addr, &RelayKey::generate()).await;
     assert_eq!(
-        result_of(&mut other, push(6, ok_token(), vec![1], None)).await,
-        (false, Some("push_unavailable".into()))
+        result_of(&mut host, push(1, "nothex".into(), vec![1], None)).await,
+        (false, Some("BadDeviceToken".into()))
+    );
+    assert!(
+        result_of(&mut host, push(2, ok_token(), vec![1], None))
+            .await
+            .0
     );
 }
 
@@ -417,5 +453,58 @@ async fn v1_push_is_absent_without_a_secret() {
     assert_eq!(
         answer,
         serde_json::json!({ "ok": false, "reason": "push_unavailable" })
+    );
+}
+
+#[tokio::test]
+async fn v1_push_accepts_any_case_bearer_and_limits_guesses() {
+    let apns = FakeApns::start().await;
+    let addr = start_with(with_limits(
+        relay_config(apns.mode(), Some("shared")),
+        relay::config::Limits {
+            forwarded_pushes_per_ip_minute: 3,
+            ..limits()
+        },
+    ))
+    .await;
+    let url = format!("http://{addr}/v1/push");
+    let body = serde_json::json!({ "apns_token": ok_token(), "sealed": "AQ" });
+    let client = reqwest::Client::new();
+    let send = |authorization: &'static str| {
+        client
+            .post(&url)
+            .header("authorization", authorization)
+            .json(&body)
+            .send()
+    };
+    let answer: serde_json::Value = send("bearer shared").await.unwrap().json().await.unwrap();
+    assert_eq!(answer, serde_json::json!({ "ok": true }));
+    // Wrong guesses count too: the third request is the last allowed.
+    assert_eq!(send("Bearer guess1").await.unwrap().status(), 401);
+    assert_eq!(send("Bearer guess2").await.unwrap().status(), 401);
+    assert_eq!(send("Bearer guess3").await.unwrap().status(), 429);
+    assert_eq!(send("Bearer shared").await.unwrap().status(), 429);
+}
+
+#[tokio::test]
+async fn a_forward_loop_is_refused() {
+    // A relay set to forward to its own `/v1/push`.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let config = relay_config(
+        ApnsMode::Forward {
+            url: format!("http://{addr}/v1/push"),
+            secret: "shared".into(),
+        },
+        Some("shared"),
+    );
+    let app = relay::router(&config)
+        .unwrap()
+        .into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut host = Host::connect(addr, &RelayKey::generate()).await;
+    assert_eq!(
+        result_of(&mut host, push(1, ok_token(), vec![1], None)).await,
+        (false, Some("forward_loop".into()))
     );
 }

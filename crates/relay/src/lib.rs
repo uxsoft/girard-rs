@@ -33,7 +33,7 @@ use axum::{
     routing::{get, post},
 };
 use remote_protocol::{
-    push::{FORWARD_PATH, ForwardPush, ForwardResult},
+    push::{FORWARD_PATH, FORWARDED_HEADER, ForwardPush, ForwardResult},
     relay::{CONNECT_PATH, HOST_PATH, MAX_CONTROL, MAX_CONTROLLER_FRAME, MAX_HOST_FRAME},
 };
 use serde_json::json;
@@ -65,7 +65,9 @@ pub fn router(config: &RelayConfig) -> anyhow::Result<Router> {
 const MAX_FORWARD_BODY: usize = 16 * 1024;
 
 /// `POST /v1/push`: delivers a push another relay hands over, through this
-/// relay's own mode. Served only with `RELAY_PUSH_SECRET`.
+/// relay's own mode. Served only with `RELAY_PUSH_SECRET`. Every request
+/// counts against the caller's limit before the secret is checked, so the
+/// secret can't be guessed at line rate.
 async fn push_endpoint(
     State(relay): State<Arc<Relay>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -75,14 +77,6 @@ async fn push_endpoint(
     let Some(secret) = &relay.config.push_secret else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let given = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if !push::secret_matches(given, secret) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let ip = limits::client_ip(&headers, peer, relay.config.trust_proxy);
     if !relay
         .forwarded
@@ -90,10 +84,27 @@ async fn push_endpoint(
     {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(push::bearer)
+        .unwrap_or("");
+    if !push::secret_matches(given, secret) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let Ok(request) = serde_json::from_slice::<ForwardPush>(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let result = match relay.pusher.send(&request).await {
+    let outcome = if headers.contains_key(FORWARDED_HEADER) && relay.pusher.forwards() {
+        tracing::warn!(
+            "refused a forwarded push this relay would forward again; \
+             RELAY_APNS_FORWARD_URL leads back here"
+        );
+        Err(push::FORWARD_LOOP.into())
+    } else {
+        relay.pusher.send(&request).await
+    };
+    let result = match outcome {
         Ok(()) => ForwardResult {
             ok: true,
             reason: None,

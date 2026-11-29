@@ -100,11 +100,8 @@ impl RelayConfig {
     pub fn from_lookup(var: impl Fn(&str) -> Option<String>) -> Result<Self> {
         // An empty value counts as unset: compose's `${VAR:-}` passes one
         // for a variable nobody set.
-        let required = |key: &str| {
-            var(key)
-                .filter(|value| !value.trim().is_empty())
-                .with_context(|| format!("{key} is required"))
-        };
+        let required =
+            |key: &str| optional(&var, key).with_context(|| format!("{key} is required"));
         let bind = var("RELAY_BIND")
             .unwrap_or_else(|| "0.0.0.0:8080".into())
             .parse()
@@ -177,9 +174,12 @@ impl RelayConfig {
     }
 }
 
-/// A setting that may be left out; empty counts as unset.
+/// A setting that may be left out, trimmed: a secret from a CRLF env file
+/// or a file ending in a newline must still match. Empty counts as unset.
 fn optional(var: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
-    var(key).filter(|value| !value.trim().is_empty())
+    var(key)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// An on/off setting from `key`, off when unset. Anything but the usual
@@ -355,6 +355,13 @@ mod tests {
             ApnsMode::Direct { endpoint: Some(ref url), .. } if url == "http://127.0.0.1:9"
         ));
         assert_eq!(config.push_secret.as_deref(), Some("shared"));
+        assert_eq!(
+            super::tests::config(&[("RELAY_PUSH_SECRET", "s3cret\r\n")])
+                .unwrap()
+                .push_secret
+                .as_deref(),
+            Some("s3cret")
+        );
         assert_eq!(config.limits.pushes_per_host_minute, 5);
         assert_eq!(config.limits.forwarded_pushes_per_ip_minute, 50);
         assert_eq!(
