@@ -8319,9 +8319,20 @@ fn remote_access_settings_drive_the_hub() {
     });
     let told = sent(&mut commands).expect("the devices without it");
     assert_eq!(told.devices.len(), 1);
-    let saved: crate::remote::devices::Devices =
-        store::read_json(&crate::remote::devices::path()).unwrap();
-    assert_eq!(saved.devices.len(), 1);
+    // Saved off the UI thread.
+    let path = crate::remote::devices::path();
+    let saved = (0..200).find_map(|_| {
+        cx.run_until_parked();
+        let saved: Option<crate::remote::devices::Devices> = store::read_json(&path);
+        match saved {
+            Some(saved) if saved.devices.len() == 1 => Some(saved),
+            _ => {
+                std::thread::sleep(Duration::from_millis(10));
+                None
+            }
+        }
+    });
+    assert!(saved.is_some(), "devices.json without the revoked device");
 
     // Pause disconnects and is kept.
     click(&mut cx, "remote-pause");
@@ -8484,4 +8495,36 @@ fn remote_access_settings_ui_preview() {
         });
         shot("6-change-relay-failed", &mut cx);
     }
+}
+
+/// A damaged `remote.json` reads as off, says so, and isn't saved over.
+#[test]
+fn remote_access_keeps_a_damaged_settings_file() {
+    use crate::{remote, store};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let file = store::data_dir().join("remote/remote.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"enabled": true, "relay_url": "wss://re"#).unwrap();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let hub = cx.update(remote::hub);
+    cx.update(|cx| {
+        let read = hub.read(cx);
+        assert!(!read.prefs().enabled);
+        assert!(read.file_error().is_some());
+        assert!(remote::status(cx).1, "the nav warns");
+    });
+    let saved = cx.update(|cx| hub.update(cx, |hub, cx| hub.set_paused(true, cx)));
+    assert!(saved.is_err());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("wss://re"));
+    let mut bad = file.clone().into_os_string();
+    bad.push(".bad");
+    assert!(std::path::Path::new(&bad).exists());
 }

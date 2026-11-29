@@ -20,9 +20,9 @@ pub struct PairedDevice {
     /// `ios`, `macos`, … as the device said when pairing.
     #[serde(default)]
     pub platform: String,
-    #[serde(with = "super::b64::key")]
+    #[serde(with = "remote_protocol::b64_serde")]
     pub noise_public: [u8; 32],
-    #[serde(with = "super::b64::key")]
+    #[serde(with = "remote_protocol::b64_serde")]
     pub relay_public: [u8; 32],
     pub role: Role,
     /// Unix seconds.
@@ -51,8 +51,25 @@ impl Devices {
         }
     }
 
-    pub fn save(&self) -> Result<()> {
-        store::write_json(&path(), self)
+    /// Saves this, the `generation`th snapshot, unless a later one was
+    /// already written: saves run off the UI thread and may finish out of
+    /// order.
+    pub fn save_as(&self, path: &std::path::Path, generation: u64) -> Result<()> {
+        static WRITTEN: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let ix = match written.iter().position(|(p, _)| p == path) {
+            Some(ix) => ix,
+            None => {
+                written.push((path.to_path_buf(), 0));
+                written.len() - 1
+            }
+        };
+        if generation < written[ix].1 {
+            return Ok(());
+        }
+        store::write_json(path, self)?;
+        written[ix].1 = generation;
+        Ok(())
     }
 
     pub fn get(&self, device_id: &str) -> Option<&PairedDevice> {

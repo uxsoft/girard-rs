@@ -58,7 +58,7 @@ pub(crate) fn random(buf: &mut [u8]) {
 }
 
 /// Base64url without padding: every binary value in URIs and JSON uses it.
-pub(crate) fn b64(bytes: &[u8]) -> String {
+pub fn b64(bytes: &[u8]) -> String {
     data_encoding::BASE64URL_NOPAD.encode(bytes)
 }
 
@@ -82,13 +82,15 @@ pub(crate) fn canonical_json(value: serde_json::Value) -> String {
     serde_json::to_string_pretty(&sort(value)).unwrap() + "\n"
 }
 
-pub(crate) fn unb64(text: &str, what: &'static str) -> Result<Vec<u8>> {
+/// Reads [`b64`] back; `what` names the value in the error.
+pub fn unb64(text: &str, what: &'static str) -> Result<Vec<u8>> {
     data_encoding::BASE64URL_NOPAD
         .decode(text.as_bytes())
         .map_err(|_| Error::Malformed(what))
 }
 
-pub(crate) fn unb64_32(text: &str, what: &'static str) -> Result<[u8; 32]> {
+/// Reads a 32-byte key written by [`b64`].
+pub fn unb64_32(text: &str, what: &'static str) -> Result<[u8; 32]> {
     unb64(text, what)?
         .try_into()
         .map_err(|_| Error::Malformed(what))
@@ -96,7 +98,7 @@ pub(crate) fn unb64_32(text: &str, what: &'static str) -> Result<[u8; 32]> {
 
 /// Serde for `[u8; 32]` and `Vec<u8>` fields as base64url strings, so the
 /// JSON reads the same in Swift (`Data` with a custom coder).
-pub(crate) mod b64_serde {
+pub mod b64_serde {
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {

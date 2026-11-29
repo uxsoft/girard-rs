@@ -199,6 +199,8 @@ impl PairDialog {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (a, b) = code.split_at(code.len().min(3));
+        // Saving the push key: one approval at a time.
+        let approving = self.hub.read(cx).approving();
         let role = self.role;
         let segment = |id: &'static str, label: &'static str, value: Role, tip: &'static str| {
             crate::design::segment(id, role == value, cx)
@@ -264,6 +266,8 @@ impl PairDialog {
                     crate::design::button("remote-pair-allow")
                         .label("Allow")
                         .primary()
+                        .loading(approving)
+                        .disabled(approving)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let role = this.role;
                             this.hub.update(cx, |hub, cx| hub.approve(role, cx));

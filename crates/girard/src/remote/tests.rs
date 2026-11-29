@@ -57,7 +57,7 @@ fn devices_round_trip_without_push_keys() {
     let saved = Devices {
         devices: vec![a.clone(), b],
     };
-    saved.save().unwrap();
+    saved.save_as(&devices::path(), 1).unwrap();
     let (loaded, error) = Devices::load();
     assert_eq!(error, None);
     assert_eq!(loaded, saved);
@@ -176,8 +176,8 @@ fn flow_awaiting_approval() -> (PairingFlow, Phone, String) {
     let offer = offer(&keys);
     let secret = offer.secret;
     let mut flow = PairingFlow::new(offer.clone(), keys.noise.clone());
-    assert!(flow.on_opened(7).is_empty());
     let (mut phone, first) = Phone::scan(&offer, secret);
+    assert!(flow.on_opened(7, phone.relay.public()).is_empty());
     let out = flow.on_frame(7, &first);
     let phone_code = phone.finish(&frames(&out, 7)[0]);
     for frame in phone.pair_request() {
@@ -241,7 +241,7 @@ fn an_unused_offer_expires_after_five_minutes() {
     assert_eq!(flow.view(), PairingView::Finished(Outcome::Expired));
     assert!(flow.pending().is_none());
     // Nobody gets in on a spent offer.
-    assert_eq!(flow.on_opened(3), vec![Out::Close(3)]);
+    assert_eq!(flow.on_opened(3, [3; 32]), vec![Out::Close(3)]);
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn a_wrong_secret_fails_and_spends_the_offer() {
     let keys = HostKeys::generate();
     let offer = offer(&keys);
     let mut flow = PairingFlow::new(offer.clone(), keys.noise.clone());
-    flow.on_opened(4);
+    flow.on_opened(4, [4; 32]);
     let (mut phone, first) = Phone::scan(&offer, [0xAA; 32]);
     // IKpsk2 mixes the secret in at the second message: the host can't
     // tell yet, but the phone can't read its answer, so no session forms.
@@ -282,7 +282,7 @@ fn a_phone_that_hangs_up_spends_the_offer() {
     let keys = HostKeys::generate();
     let offer = offer(&keys);
     let mut flow = PairingFlow::new(offer.clone(), keys.noise.clone());
-    flow.on_opened(4);
+    flow.on_opened(4, [4; 32]);
     flow.on_closed(4);
     assert!(matches!(
         flow.view(),
@@ -377,7 +377,8 @@ fn allow_follows_pairing_and_revoking() {
             message: frame,
         });
     }
-    let effects = core.approve(Role::Full, [3; 32], NOW);
+    let waiting = DeviceId::from_relay_public(&phone.relay.public()).0;
+    let effects = core.approve(&waiting, Role::Full, [3; 32], NOW);
     assert!(controls(&effects).contains(&ClientMessage::Close { channel: 5 }));
     let (allowed, pending) = last_allow(&effects);
     assert_eq!(pending, 0);
@@ -558,4 +559,158 @@ fn the_qr_code_carries_the_offer() {
     let (width, modules) = super::pairing::qr_modules(&offer(&keys).to_uri()).unwrap();
     assert_eq!(modules.len(), width * width);
     assert!(width >= 21);
+}
+
+#[test]
+fn a_device_must_pair_with_the_key_it_connected_with() {
+    let keys = HostKeys::generate();
+    let offer = offer(&keys);
+    let mut flow = PairingFlow::new(offer.clone(), keys.noise.clone());
+    let (mut phone, first) = Phone::scan(&offer, offer.secret);
+    // The relay authenticated another key than the request names, as when
+    // someone claims an already paired device's id.
+    flow.on_opened(7, [0x55; 32]);
+    let out = flow.on_frame(7, &first);
+    phone.finish(&frames(&out, 7)[0]);
+    let mut closed = Vec::new();
+    for frame in phone.pair_request() {
+        closed.extend(flow.on_frame(7, &frame));
+    }
+    assert_eq!(closed, vec![Out::Close(7)]);
+    assert!(matches!(
+        flow.view(),
+        PairingView::Finished(Outcome::Failed(_))
+    ));
+    assert!(
+        flow.approve(Role::Full, [1; 32], peer_info(), NOW)
+            .is_none()
+    );
+}
+
+fn pairing_events(effects: &[Effect]) -> Vec<Option<PairingView>> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Event(Event::Pairing(view)) => Some(view.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Pairs a phone through `core`; the device id it got.
+fn pair_through(core: &mut HostCore, channel: u32) -> String {
+    let effects = core.start_pairing(NOW);
+    let Some(Some(PairingView::Waiting { uri, .. })) = pairing_events(&effects).pop() else {
+        panic!("expected the QR code");
+    };
+    let offer = PairingOffer::parse(&uri, NOW).unwrap();
+    let (mut phone, first) = Phone::scan(&offer, offer.secret);
+    core.on_relay(RelayMessage::Opened {
+        channel,
+        peer: Peer {
+            relay_public: phone.relay.public(),
+            pairing: true,
+        },
+    });
+    let effects = core.on_data(HostData {
+        channel,
+        message: first,
+    });
+    phone.finish(&data(&effects, channel)[0]);
+    for frame in phone.pair_request() {
+        core.on_data(HostData {
+            channel,
+            message: frame,
+        });
+    }
+    let id = DeviceId::from_relay_public(&phone.relay.public()).0;
+    let effects = core.approve(&id, Role::Full, [3; 32], NOW);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Event(Event::Paired(_))))
+    );
+    id
+}
+
+#[test]
+fn a_new_offer_after_pairing_shows_no_stale_outcome() {
+    let (mut core, _) = ready_core(Vec::new());
+    pair_through(&mut core, 5);
+    // The next "Pair a device" sees only the new code.
+    let effects = core.start_pairing(NOW + 60);
+    let views = pairing_events(&effects);
+    assert_eq!(views.len(), 1, "{views:?}");
+    assert!(matches!(views[0], Some(PairingView::Waiting { .. })));
+    // Closing that dialog withdraws the code and shows none.
+    let effects = core.cancel_pairing();
+    assert_eq!(pairing_events(&effects), vec![None]);
+    assert_eq!(last_allow(&effects).1, 0);
+}
+
+#[test]
+fn a_late_approval_is_refused_so_its_push_key_is_dropped() {
+    let (mut core, _) = ready_core(Vec::new());
+    // Nothing is waiting: the hub is told, to forget the key it saved.
+    let effects = core.approve("someone", Role::Full, [1; 32], NOW);
+    assert_eq!(
+        effects,
+        vec![Effect::Event(Event::ApproveRefused {
+            device_id: "someone".into()
+        })]
+    );
+    // Nor is a device other than the one waiting let in.
+    let paired = pair_through(&mut core, 5);
+    let effects = core.approve(&paired, Role::Full, [1; 32], NOW);
+    assert!(matches!(
+        &effects[..],
+        [Effect::Event(Event::ApproveRefused { .. })]
+    ));
+}
+
+#[test]
+fn a_refusal_outlives_the_close_that_follows_it() {
+    let (mut core, _) = ready_core(Vec::new());
+    core.on_relay(RelayMessage::Error {
+        code: remote_protocol::relay::RelayError::Unauthorized,
+        message: String::new(),
+    });
+    core.disconnected();
+    assert_eq!(
+        core.take_refusal().as_deref(),
+        Some("The relay didn't accept this computer's key.")
+    );
+    assert_eq!(core.take_refusal(), None);
+}
+
+#[test]
+fn activity_survives_pruning_and_appends() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("activity.jsonl");
+    let entry = |at: i64, what: &str| super::audit::ActivityEntry {
+        at,
+        device_id: "d".into(),
+        device_name: "Phone".into(),
+        what: what.into(),
+        detail: String::new(),
+    };
+    super::audit::append(&path, &entry(NOW - 40 * 86_400, "Old"));
+    super::audit::append(&path, &entry(NOW - 60, "Paired"));
+    super::audit::append(&path, &entry(NOW, "Connected"));
+    let loaded = super::audit::load(&path, NOW);
+    let whats: Vec<&str> = loaded.iter().map(|e| e.what.as_str()).collect();
+    assert_eq!(whats, vec!["Connected", "Paired"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+}
+
+#[test]
+fn an_older_devices_save_never_lands_last() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("devices.json");
+    let (a, _, _) = device("A", Role::Full);
+    let newer = Devices { devices: vec![a] };
+    newer.save_as(&path, u64::MAX - 1).unwrap();
+    Devices::default().save_as(&path, u64::MAX - 2).unwrap();
+    let saved: Devices = store::read_json(&path).unwrap();
+    assert_eq!(saved, newer);
 }

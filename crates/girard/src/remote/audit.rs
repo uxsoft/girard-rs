@@ -2,7 +2,7 @@
 //! JSON line per entry in `~/.girard/remote/activity.jsonl`, kept 30 days.
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,9 @@ use crate::store;
 const KEEP_SECS: i64 = 30 * 24 * 60 * 60;
 /// Entries kept in memory for the tab.
 const SHOWN: usize = 200;
+
+/// Keeps pruning and appending from interleaving.
+static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn path() -> PathBuf {
     store::data_dir().join("remote").join("activity.jsonl")
@@ -31,9 +34,9 @@ pub struct ActivityEntry {
 
 /// The entries of the last 30 days, newest first. Older ones are dropped
 /// from the file.
-pub fn load(now: i64) -> Vec<ActivityEntry> {
-    let path = path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
+pub fn load(path: &Path, now: i64) -> Vec<ActivityEntry> {
+    let _file = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
     let all: Vec<ActivityEntry> = text
@@ -53,7 +56,7 @@ pub fn load(now: i64) -> Vec<ActivityEntry> {
                 bytes.push(b'\n');
             }
         }
-        if let Err(err) = store::write_atomic(&path, &bytes) {
+        if let Err(err) = store::write_atomic(path, &bytes) {
             tracing::warn!("pruning the remote activity: {err:#}");
         }
     }
@@ -63,9 +66,9 @@ pub fn load(now: i64) -> Vec<ActivityEntry> {
     kept
 }
 
-/// Appends `entry` to the file.
-pub fn append(entry: &ActivityEntry) {
-    let path = path();
+/// Appends `entry` to the file at `path`.
+pub fn append(path: &Path, entry: &ActivityEntry) {
+    let _file = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let result = (|| -> anyhow::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -73,7 +76,7 @@ pub fn append(entry: &ActivityEntry) {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&path)?;
+            .open(path)?;
         let mut line = serde_json::to_vec(entry)?;
         line.push(b'\n');
         file.write_all(&line)?;

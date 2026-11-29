@@ -76,6 +76,10 @@ pub struct PairingFlow {
     offer: PairingOffer,
     noise: NoiseKeypair,
     state: State,
+    /// The relay key the relay authenticated for the pairing controller.
+    /// The device's `Pair` request must name the same one, or it could
+    /// claim another device's id.
+    peer_relay: Option<[u8; 32]>,
 }
 
 impl PairingFlow {
@@ -84,6 +88,7 @@ impl PairingFlow {
             offer,
             noise,
             state: State::Waiting,
+            peer_relay: None,
         }
     }
 
@@ -127,11 +132,13 @@ impl PairingFlow {
         }
     }
 
-    /// A pairing controller connected on `channel`.
-    pub fn on_opened(&mut self, channel: u32) -> Vec<Out> {
+    /// A pairing controller connected on `channel`, signed in to the relay
+    /// with `peer_relay`.
+    pub fn on_opened(&mut self, channel: u32, peer_relay: [u8; 32]) -> Vec<Out> {
         if !matches!(self.state, State::Waiting) {
             return vec![Out::Close(channel)];
         }
+        self.peer_relay = Some(peer_relay);
         let side = Side::PairHost {
             host: &self.noise,
             secret: &self.offer.secret,
@@ -198,6 +205,14 @@ impl PairingFlow {
                     Vec::new()
                 }
                 Opened::Message(json) => match ControllerMessage::decode(&json) {
+                    Ok(ControllerMessage::Pair(request))
+                        if self.peer_relay != Some(request.relay_public) =>
+                    {
+                        self.fail(
+                            "The device's key doesn't match the one it connected with.".into(),
+                            Some(channel),
+                        )
+                    }
                     Ok(ControllerMessage::Pair(request)) => {
                         self.state = State::AwaitingApproval {
                             secure,

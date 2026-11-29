@@ -41,7 +41,9 @@ pub enum Command {
     /// The saved devices changed (paired elsewhere, revoked, role).
     SetDevices(Devices),
     StartPairing,
+    /// Lets in the device waiting as `device_id`, whose push key is saved.
     Approve {
+        device_id: String,
         role: Role,
         push_key: [u8; 32],
     },
@@ -57,6 +59,11 @@ pub enum Event {
     Pairing(Option<PairingView>),
     /// The user approved this device: save it.
     Paired(PairedDevice),
+    /// An approval arrived after the pairing ended (cancelled, declined,
+    /// the phone hung up): the push key saved for it is not needed.
+    ApproveRefused {
+        device_id: String,
+    },
     /// A device finished its handshake.
     Seen {
         device_id: String,
@@ -75,6 +82,7 @@ pub enum Effect {
 }
 
 enum Channel {
+    /// The pairing controller, with the relay key the relay authenticated.
     Pairing,
     Handshaking {
         device_id: String,
@@ -95,6 +103,9 @@ pub struct HostCore {
     channels: HashMap<u32, Channel>,
     ready: bool,
     info: PeerInfo,
+    /// Why the relay refused this socket, which it closes next: kept so
+    /// the close doesn't hide it.
+    refusal: Option<String>,
 }
 
 pub fn unix_now() -> i64 {
@@ -124,6 +135,7 @@ impl HostCore {
             channels: HashMap::new(),
             ready: false,
             info,
+            refusal: None,
         }
     }
 
@@ -174,9 +186,9 @@ impl HostCore {
             RelayMessage::Closed { channel } => self.closed(channel),
             RelayMessage::Error { code, message } => {
                 tracing::warn!("remote: the relay refused: {code:?} {message}");
-                vec![Effect::Event(Event::Status(HostStatus::Error(
-                    relay_error(code, &message),
-                )))]
+                let error = relay_error(code, &message);
+                self.refusal = Some(error.clone());
+                vec![Effect::Event(Event::Status(HostStatus::Error(error)))]
             }
             RelayMessage::PushResult { .. } | RelayMessage::Unknown => Vec::new(),
         }
@@ -188,7 +200,7 @@ impl HostCore {
                 return vec![close(channel)];
             };
             self.channels.insert(channel, Channel::Pairing);
-            let out = flow.on_opened(channel);
+            let out = flow.on_opened(channel, peer.relay_public);
             let mut effects = self.outs(out);
             effects.push(self.pairing_event());
             return effects;
@@ -373,8 +385,10 @@ impl HostCore {
         effects
     }
 
+    /// A fresh offer. One that was showing is withdrawn quietly: the UI
+    /// already moved on from it.
     pub fn start_pairing(&mut self, now: i64) -> Vec<Effect> {
-        let mut effects = self.cancel_pairing();
+        let mut effects = self.withdraw_pairing();
         match PairingOffer::new(
             self.relay_url.clone(),
             self.keys.noise.public,
@@ -395,21 +409,32 @@ impl HostCore {
         effects
     }
 
-    pub fn approve(&mut self, role: Role, push_key: [u8; 32], now: i64) -> Vec<Effect> {
+    pub fn approve(
+        &mut self,
+        device_id: &str,
+        role: Role,
+        push_key: [u8; 32],
+        now: i64,
+    ) -> Vec<Effect> {
+        let refused = || {
+            vec![Effect::Event(Event::ApproveRefused {
+                device_id: device_id.to_string(),
+            })]
+        };
+        // Only the device the user saw, still waiting.
+        let waiting = self.pairing.as_ref().map(PairingFlow::view);
+        if !matches!(&waiting, Some(PairingView::Approve { device_id: id, .. }) if id == device_id)
+        {
+            return refused();
+        }
         let Some(flow) = self.pairing.as_mut() else {
-            return Vec::new();
+            return refused();
         };
         let Some((device, out)) = flow.approve(role, push_key, self.info.clone(), now) else {
-            return Vec::new();
+            return refused();
         };
         let mut effects = self.outs(out);
-        for (channel, state) in &self.channels {
-            if matches!(state, Channel::Pairing) {
-                effects.push(close(*channel));
-            }
-        }
-        self.channels
-            .retain(|_, state| !matches!(state, Channel::Pairing));
+        effects.extend(self.close_pairing_channels());
         self.devices.add(device.clone());
         effects.push(Effect::Event(Event::Paired(device)));
         if self.ready {
@@ -424,28 +449,58 @@ impl HostCore {
             return Vec::new();
         };
         let out = flow.decline();
-        self.after_pairing_ends(out)
-    }
-
-    pub fn cancel_pairing(&mut self) -> Vec<Effect> {
-        let Some(flow) = self.pairing.as_mut() else {
-            return Vec::new();
-        };
-        let out = flow.cancel();
-        let effects = self.after_pairing_ends(out);
-        self.pairing = None;
-        effects
-    }
-
-    fn after_pairing_ends(&mut self, out: Vec<Out>) -> Vec<Effect> {
         let mut effects = self.outs(out);
-        self.channels
-            .retain(|_, state| !matches!(state, Channel::Pairing));
+        effects.extend(self.close_pairing_channels());
         if self.ready {
             effects.push(Effect::Control(self.allow()));
         }
         effects.push(self.pairing_event());
         effects
+    }
+
+    /// The dialog closed: the offer is withdrawn and the UI shows none.
+    pub fn cancel_pairing(&mut self) -> Vec<Effect> {
+        if self.pairing.is_none() {
+            return Vec::new();
+        }
+        let mut effects = self.withdraw_pairing();
+        if self.ready {
+            effects.push(Effect::Control(self.allow()));
+        }
+        effects.push(Effect::Event(Event::Pairing(None)));
+        effects
+    }
+
+    /// Drops the offer, closing its channel, without telling the UI.
+    fn withdraw_pairing(&mut self) -> Vec<Effect> {
+        let Some(mut flow) = self.pairing.take() else {
+            return Vec::new();
+        };
+        let out = flow.cancel();
+        let mut effects = self.outs(out);
+        effects.extend(self.close_pairing_channels());
+        effects
+    }
+
+    fn close_pairing_channels(&mut self) -> Vec<Effect> {
+        let channels: Vec<u32> = self
+            .channels
+            .iter()
+            .filter(|(_, state)| matches!(state, Channel::Pairing))
+            .map(|(channel, _)| *channel)
+            .collect();
+        channels
+            .into_iter()
+            .map(|channel| {
+                self.channels.remove(&channel);
+                close(channel)
+            })
+            .collect()
+    }
+
+    /// Why the relay refused the socket that just closed, once.
+    pub fn take_refusal(&mut self) -> Option<String> {
+        self.refusal.take()
     }
 
     /// Expires an unused offer.
@@ -563,15 +618,30 @@ pub async fn run(
         if events.send(Event::Status(HostStatus::Connecting)).is_err() {
             return;
         }
-        let connected = tokio::time::timeout(
+        // Connecting, still taking commands and expiring an offer.
+        let connect = tokio::time::timeout(
             Duration::from_secs(20),
             tokio_tungstenite::connect_async(url.as_str()),
-        )
-        .await;
+        );
+        tokio::pin!(connect);
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        let connected = loop {
+            tokio::select! {
+                connected = &mut connect => break connected,
+                command = commands.recv() => match command {
+                    Some(Command::Shutdown) | None => return,
+                    Some(command) => {
+                        emit(apply(&mut core, command), &events);
+                    }
+                },
+                _ = ticker.tick() => {
+                    emit(core.tick(unix_now()), &events);
+                }
+            }
+        };
         let error = match connected {
             Ok(Ok((ws, _))) => {
                 let (mut sink, mut stream) = ws.split();
-                let mut ticker = tokio::time::interval(Duration::from_secs(1));
                 loop {
                     let effects = tokio::select! {
                         frame = stream.next() => match frame {
@@ -626,7 +696,9 @@ pub async fn run(
         };
         emit(core.disconnected(), &events);
         tracing::info!("remote: relay connection lost: {error}");
-        let _ = events.send(Event::Status(HostStatus::Error(friendly(&error))));
+        // A refusal says why; the close that follows it doesn't.
+        let shown = core.take_refusal().unwrap_or_else(|| friendly(&error));
+        let _ = events.send(Event::Status(HostStatus::Error(shown)));
         // Wait, still taking commands so the UI stays in step.
         let wait = tokio::time::sleep(backoff(attempt, jitter()));
         attempt = attempt.saturating_add(1);
@@ -640,6 +712,9 @@ pub async fn run(
                         emit(apply(&mut core, command), &events);
                     }
                 },
+                _ = ticker.tick() => {
+                    emit(core.tick(unix_now()), &events);
+                }
             }
         }
     }
@@ -650,7 +725,11 @@ fn apply(core: &mut HostCore, command: Command) -> Vec<Effect> {
     match command {
         Command::SetDevices(devices) => core.set_devices(devices),
         Command::StartPairing => core.start_pairing(now),
-        Command::Approve { role, push_key } => core.approve(role, push_key, now),
+        Command::Approve {
+            device_id,
+            role,
+            push_key,
+        } => core.approve(&device_id, role, push_key, now),
         Command::Decline => core.decline(),
         Command::CancelPairing => core.cancel_pairing(),
         Command::Shutdown => Vec::new(),

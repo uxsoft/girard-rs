@@ -3,9 +3,7 @@
 //! block on an unlock prompt: run it off the UI thread.
 
 use anyhow::{Context as _, Result};
-use remote_protocol::{HostId, NoiseKeypair, RelayKey};
-
-use super::b64;
+use remote_protocol::{HostId, NoiseKeypair, RelayKey, b64, unb64_32};
 
 /// The keychain service for everything remote control keeps there.
 pub fn service() -> String {
@@ -49,9 +47,9 @@ pub fn load_or_create() -> Result<HostKeys> {
     // Both anew: a host id is derived from the relay key, and paired devices
     // know both halves, so replacing only one would strand them anyway.
     let keys = HostKeys::generate();
-    secrets::save(&service, NOISE, &b64::encode(&keys.noise.private))
+    secrets::save(&service, NOISE, &b64(&keys.noise.private))
         .context("saving the remote-control key")?;
-    secrets::save(&service, RELAY, &b64::encode(&keys.relay.seed()))
+    secrets::save(&service, RELAY, &b64(&keys.relay.seed()))
         .context("saving the remote-control key")?;
     Ok(keys)
 }
@@ -61,7 +59,7 @@ fn push_account(device_id: &str) -> String {
 }
 
 pub fn save_push_key(device_id: &str, key: &[u8; 32]) -> Result<()> {
-    secrets::save(&service(), &push_account(device_id), &b64::encode(key))
+    secrets::save(&service(), &push_account(device_id), &b64(key))
         .context("saving the device's push key")
 }
 
@@ -85,7 +83,7 @@ fn load_key(service: &str, account: &str) -> Result<Option<[u8; 32]>> {
     let Some(text) = secrets::load(service, account)? else {
         return Ok(None);
     };
-    b64::decode32(&text)
+    unb64_32(text.trim(), "key")
         .map(Some)
         .with_context(|| format!("the keychain item {account} of {service} is damaged"))
 }

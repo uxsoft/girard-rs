@@ -287,7 +287,9 @@ The `reason` in a `PushResult` is one of these:
 - `pairing.rs`: one offer's `IKpsk2` responder. Whatever happens to an offer spends it: accepted,
   declined, expired, cancelled, or a handshake that fails. A wrong secret only shows on the phone
   (the PSK is mixed in at the second message), so the host sees no `Pair` request and nothing
-  can be approved. A request already waiting for the user stays approvable after the 5 minutes.
+  can be approved. The `Pair` request must name the relay key the relay authenticated for that
+  channel, so it can't claim an already paired device's id. A request already waiting for the user
+  stays approvable after the 5 minutes.
 - `audit.rs`: the Activity tab, `~/.girard/remote/activity.jsonl`, kept 30 days. This ticket logs
   pairing, declining, revoking, role changes and connections.
 - `mod.rs`: `RemoteHub`, what Settings › Remote access shows. Its settings are in

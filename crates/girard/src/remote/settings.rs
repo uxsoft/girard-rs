@@ -30,6 +30,7 @@ pub struct RemoteSettings {
 impl RemoteSettings {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = super::hub(cx);
+        hub.update(cx, |hub, cx| hub.load_activity(cx));
         let subscriptions = vec![cx.observe(&hub, |_, _, cx| cx.notify())];
         Self {
             hub,
@@ -293,9 +294,8 @@ impl RemoteSettings {
             )
             .label(label)
             .tooltip(tip)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let result = this.hub.update(cx, |hub, cx| hub.set_role(&id, role, cx));
-                Self::report(result, window, cx);
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.hub.update(cx, |hub, cx| hub.set_role(&id, role, cx));
             }))
         };
         let revoke_id = device.device_id.clone();
@@ -398,11 +398,8 @@ impl RemoteSettings {
                 "Its keys are forgotten; pair it again to use it",
             )
             .irreversible()
-            .open(window, cx, move |window, cx| {
-                let result = hub
-                    .update(cx, |hub, cx| hub.revoke(&device_id, cx))
-                    .unwrap_or(Ok(()));
-                Self::report(result, window, cx);
+            .open(window, cx, move |_, cx| {
+                hub.update(cx, |hub, cx| hub.revoke(&device_id, cx)).ok();
                 true
             });
     }
@@ -503,7 +500,7 @@ fn platform_label(platform: &str) -> &str {
 impl Render for RemoteSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let devices_error = self.hub.read(cx).devices_error.clone();
+        let file_error = self.hub.read(cx).file_error().map(str::to_owned);
         let body = match self.tab {
             Tab::Devices => self.render_devices(&theme, cx),
             Tab::Activity => self.render_activity(&theme, cx),
@@ -521,7 +518,7 @@ impl Render for RemoteSettings {
             .child(div().text_sm().text_color(theme.muted_foreground).child(
                 "Control Girard from your phone, end-to-end encrypted through a relay you host.",
             ))
-            .when_some(devices_error, |d, error| {
+            .when_some(file_error, |d, error| {
                 d.child(crate::mcp_settings::file_warning(&error, &theme))
             })
             .child(self.render_connection(&theme, cx))

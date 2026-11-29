@@ -4,7 +4,6 @@
 //! socket itself runs on the shared runtime ([`host::run`]).
 
 pub mod audit;
-mod b64;
 pub mod devices;
 pub mod dialogs;
 pub mod host;
@@ -52,10 +51,22 @@ struct Running {
 
 pub struct RemoteHub {
     prefs: RemotePrefs,
+    /// Why `remote.json` couldn't be read; it is then never saved over.
+    prefs_error: Option<String>,
     devices: Devices,
     /// Why `devices.json` couldn't be read; it is then never saved over.
     devices_error: Option<String>,
-    activity: Vec<ActivityEntry>,
+    /// Why the last save of `devices.json` failed.
+    save_error: Option<String>,
+    /// Counts saves of `devices.json`, so an older one never lands last.
+    saves: u64,
+    /// The Activity tab's entries, read when Settings first shows them.
+    activity: Option<Vec<ActivityEntry>>,
+    loading_activity: bool,
+    /// Entries logged while the file was being read.
+    logged_while_loading: Vec<ActivityEntry>,
+    /// The device whose push key is being saved for an approval.
+    approving: Option<String>,
     status: HostStatus,
     pairing: Option<PairingView>,
     online: Vec<String>,
@@ -86,13 +97,22 @@ pub fn status(cx: &App) -> (String, bool) {
 
 impl RemoteHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let prefs = store::read_json::<RemotePrefs>(&prefs_path()).unwrap_or_default();
+        let (prefs, prefs_error) = match store::load_json::<RemotePrefs>(&prefs_path()) {
+            Ok(prefs) => (prefs.unwrap_or_default(), None),
+            Err(error) => (RemotePrefs::default(), Some(error)),
+        };
         let (devices, devices_error) = Devices::load();
         let mut this = Self {
             prefs,
+            prefs_error,
             devices,
             devices_error,
-            activity: audit::load(host::unix_now()),
+            save_error: None,
+            saves: 0,
+            activity: None,
+            loading_activity: false,
+            logged_while_loading: Vec::new(),
+            approving: None,
             status: HostStatus::Off,
             pairing: None,
             online: Vec::new(),
@@ -114,7 +134,44 @@ impl RemoteHub {
     }
 
     pub fn activity(&self) -> &[ActivityEntry] {
-        &self.activity
+        self.activity.as_deref().unwrap_or_default()
+    }
+
+    /// Reads the activity log off the UI thread, once.
+    pub fn load_activity(&mut self, cx: &mut Context<Self>) {
+        if self.activity.is_some() || self.loading_activity {
+            return;
+        }
+        self.loading_activity = true;
+        let path = audit::path();
+        let task = cx.background_spawn(async move { audit::load(&path, host::unix_now()) });
+        cx.spawn(async move |this, cx| {
+            let mut loaded = task.await;
+            this.update(cx, |this, cx| {
+                this.loading_activity = false;
+                for entry in std::mem::take(&mut this.logged_while_loading) {
+                    if !loaded.contains(&entry) {
+                        audit::push(&mut loaded, entry);
+                    }
+                }
+                this.activity = Some(loaded);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A settings file that can't be read, which Settings shows.
+    pub fn file_error(&self) -> Option<&str> {
+        self.prefs_error
+            .as_deref()
+            .or(self.devices_error.as_deref())
+    }
+
+    /// Whether Allow is saving the device's push key.
+    pub fn approving(&self) -> bool {
+        self.approving.is_some()
     }
 
     pub fn status(&self) -> &HostStatus {
@@ -134,7 +191,10 @@ impl RemoteHub {
         if let Some(error) = self.keys_error.as_deref() {
             return Some(error);
         }
-        if let Some(error) = self.devices_error.as_deref() {
+        if let Some(error) = self.file_error() {
+            return Some(error);
+        }
+        if let Some(error) = self.save_error.as_deref() {
             return Some(error);
         }
         match &self.status {
@@ -171,14 +231,36 @@ impl RemoteHub {
     }
 
     fn save_prefs(&self) -> Result<()> {
+        if let Some(error) = &self.prefs_error {
+            anyhow::bail!("{error}");
+        }
         store::write_json(&prefs_path(), &self.prefs).context("saving the remote-access settings")
     }
 
-    fn save_devices(&self) -> Result<()> {
-        if let Some(error) = &self.devices_error {
-            anyhow::bail!("{error}");
+    /// Saves `devices.json` off the UI thread; a failure shows in the status.
+    fn save_devices(&mut self, cx: &mut Context<Self>) {
+        if self.devices_error.is_some() {
+            return;
         }
-        self.devices.save().context("saving the paired devices")
+        self.saves += 1;
+        let (devices, generation, path) = (self.devices.clone(), self.saves, devices::path());
+        let task = cx.background_spawn(async move { devices.save_as(&path, generation) });
+        cx.spawn(async move |this, cx| {
+            let saved = task.await;
+            this.update(cx, |this, cx| {
+                match saved {
+                    Ok(()) => this.save_error = None,
+                    Err(err) => {
+                        tracing::warn!("remote: saving the paired devices: {err:#}");
+                        this.save_error =
+                            Some(format!("Couldn't save the paired devices: {err:#}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn set_enabled(&mut self, on: bool, cx: &mut Context<Self>) -> Result<()> {
@@ -194,6 +276,8 @@ impl RemoteHub {
 
     pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) -> Result<()> {
         self.prefs.paused = paused;
+        // Resuming tries the keychain again.
+        self.keys_error = None;
         self.sync(cx);
         cx.notify();
         self.save_prefs()
@@ -279,6 +363,7 @@ impl RemoteHub {
                 match keys {
                     Ok(keys) => {
                         this.keys = Some(keys);
+                        this.keys_error = None;
                         this.sync(cx);
                     }
                     Err(err) => {
@@ -311,19 +396,16 @@ impl RemoteHub {
                     role_label(device.role),
                 );
                 self.devices.add(device);
-                if let Err(err) = self.save_devices() {
-                    tracing::warn!("remote: {err:#}");
-                }
+                self.save_devices(cx);
             }
+            Event::ApproveRefused { device_id } => forget_push_key(device_id, cx),
             Event::Seen { device_id, at } => {
                 self.devices.touch(&device_id, at);
                 if let Some(device) = self.devices.get(&device_id) {
                     let (id, name) = (device.device_id.clone(), device.name.clone());
                     self.log(&id, &name, "Connected", "");
                 }
-                if let Err(err) = self.save_devices() {
-                    tracing::warn!("remote: {err:#}");
-                }
+                self.save_devices(cx);
             }
             Event::Online(ids) => self.online = ids,
         }
@@ -338,8 +420,14 @@ impl RemoteHub {
             what: what.into(),
             detail: detail.into(),
         };
-        audit::append(&entry);
-        audit::push(&mut self.activity, entry);
+        let (line, path) = (entry.clone(), audit::path());
+        crate::runtime::rt().spawn_blocking(move || audit::append(&path, &line));
+        match &mut self.activity {
+            Some(activity) => audit::push(activity, entry),
+            None if self.loading_activity => self.logged_while_loading.push(entry),
+            // Read with the rest when Settings shows it.
+            None => {}
+        }
     }
 
     pub fn can_pair(&self) -> bool {
@@ -360,21 +448,39 @@ impl RemoteHub {
 
     /// Lets the waiting device in: its push key goes to the keychain first.
     pub fn approve(&mut self, role: Role, cx: &mut Context<Self>) {
+        if self.approving.is_some() {
+            return;
+        }
         let Some(PairingView::Approve { device_id, .. }) = self.pairing.clone() else {
             return;
         };
+        self.approving = Some(device_id.clone());
         let push_key = keys::new_push_key();
-        let task = cx.background_spawn(async move { keys::save_push_key(&device_id, &push_key) });
+        let id = device_id.clone();
+        let task = cx.background_spawn(async move { keys::save_push_key(&id, &push_key) });
         cx.spawn(async move |this, cx| {
             let saved = task.await;
             this.update(cx, |this, cx| {
+                this.approving = None;
+                // The dialog may have closed, or the device left, meanwhile.
+                let still_waiting = matches!(
+                    &this.pairing,
+                    Some(PairingView::Approve { device_id: waiting, .. }) if *waiting == device_id
+                );
                 match saved {
-                    Ok(()) => this.send(Command::Approve { role, push_key }),
+                    Ok(()) if still_waiting => this.send(Command::Approve {
+                        device_id,
+                        role,
+                        push_key,
+                    }),
+                    Ok(()) => forget_push_key(device_id, cx),
                     Err(err) => {
                         tracing::warn!("remote: {err:#}");
-                        this.send(Command::Decline);
-                        this.pairing =
-                            Some(PairingView::Finished(Outcome::Failed(format!("{err:#}"))));
+                        if still_waiting {
+                            this.send(Command::Decline);
+                            this.pairing =
+                                Some(PairingView::Finished(Outcome::Failed(format!("{err:#}"))));
+                        }
                     }
                 }
                 cx.notify();
@@ -382,6 +488,7 @@ impl RemoteHub {
             .ok();
         })
         .detach();
+        cx.notify();
     }
 
     pub fn decline(&mut self, cx: &mut Context<Self>) {
@@ -392,40 +499,35 @@ impl RemoteHub {
             self.log(&device_id, &name, "Declined", "");
         }
         self.send(Command::Decline);
+        self.pairing = Some(PairingView::Finished(Outcome::Declined));
         cx.notify();
     }
 
     /// Removes the device: off the allow-list, its channels closed, its push
     /// key deleted.
-    pub fn revoke(&mut self, device_id: &str, cx: &mut Context<Self>) -> Result<()> {
+    pub fn revoke(&mut self, device_id: &str, cx: &mut Context<Self>) {
         let Some(device) = self.devices.remove(device_id) else {
-            return Ok(());
+            return;
         };
         self.log(&device.device_id, &device.name, "Revoked", "");
         self.send(Command::SetDevices(self.devices.clone()));
-        let id = device.device_id.clone();
-        cx.background_spawn(async move {
-            if let Err(err) = keys::clear_push_key(&id) {
-                tracing::warn!("remote: {err:#}");
-            }
-        })
-        .detach();
+        forget_push_key(device.device_id.clone(), cx);
         self.online.retain(|online| online != device_id);
+        self.save_devices(cx);
         cx.notify();
-        self.save_devices()
     }
 
-    pub fn set_role(&mut self, device_id: &str, role: Role, cx: &mut Context<Self>) -> Result<()> {
+    pub fn set_role(&mut self, device_id: &str, role: Role, cx: &mut Context<Self>) {
         if !self.devices.set_role(device_id, role) {
-            return Ok(());
+            return;
         }
         if let Some(device) = self.devices.get(device_id) {
             let (id, name) = (device.device_id.clone(), device.name.clone());
             self.log(&id, &name, "Role changed", role_label(role));
         }
         self.send(Command::SetDevices(self.devices.clone()));
+        self.save_devices(cx);
         cx.notify();
-        self.save_devices()
     }
 
     #[cfg(test)]
@@ -442,7 +544,7 @@ impl RemoteHub {
         self.status = status;
         self.devices = Devices { devices };
         self.online = online;
-        self.activity = activity;
+        self.activity = Some(activity);
         self.pairing = pairing;
     }
 
@@ -463,6 +565,16 @@ impl RemoteHub {
         let _ = cx;
         rx
     }
+}
+
+/// Deletes a push key nobody will use, off the UI thread.
+fn forget_push_key(device_id: String, cx: &mut App) {
+    cx.background_spawn(async move {
+        if let Err(err) = keys::clear_push_key(&device_id) {
+            tracing::warn!("remote: {err:#}");
+        }
+    })
+    .detach();
 }
 
 pub fn role_label(role: Role) -> &'static str {
