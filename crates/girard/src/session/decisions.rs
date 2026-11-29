@@ -111,6 +111,10 @@ impl Session {
     /// for the session, such as parallel calls of a tool just always
     /// allowed.
     fn allow_pending(&mut self, cx: &mut Context<Self>) {
+        // Unloaded, nothing waits: pending requests keep it loaded.
+        if !self.transcript_loaded() {
+            return;
+        }
         let rows: Vec<usize> = self
             .record
             .items
@@ -612,6 +616,8 @@ judgment."
         spawn: &SpawnContext,
         cx: &mut Context<Self>,
     ) {
+        // The plan and the message to send need the items.
+        self.ensure_transcript(cx);
         if self.record.approved_plan_item.is_none() {
             self.record.approved_plan_item = self.current_plan_item();
         }

@@ -108,6 +108,8 @@ impl Session {
             && self.usage_refresh.is_none()
             && self.loading.is_none()
             && !self.has_pending()
+            // Findings waiting for the user are read from the items.
+            && !self.record.items.flags().pending_review
             && !self.setup_running()
     }
 
@@ -185,7 +187,10 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::{Session, Transcript, UNLOAD_IDLE};
-    use crate::store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord, TestDataDir};
+    use crate::store::{
+        self, AgentSetup, ChatItem, Decision, ProjectRecord, SessionRecord, TestDataDir,
+    };
+    use crate::transcript::TranscriptDigest;
     use gpui_kit::{AppContext as _, TestAppContext};
     use std::time::Duration;
 
@@ -239,6 +244,56 @@ mod tests {
         });
         let after = session.read_with(cx, |s, _| serde_json::to_value(&s.record.items).unwrap());
         assert_eq!(after, before);
+    }
+
+    #[gpui_kit::test]
+    fn stopping_an_unloaded_session_leaves_it_unloaded(cx: &mut TestAppContext) {
+        // Moving a ticket to Done stops its reviewer, which crashed reading
+        // the transcript when it was on disk only.
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let session = cx.new(|cx| Session::new(record(temp.path()), cx));
+        idle(cx);
+        session.update(cx, |s, cx| {
+            s.unload_transcript(cx);
+            s.stop(cx);
+            assert!(!s.transcript_loaded());
+            assert_eq!(s.scroller.read(cx).item_count(), 0);
+            s.detach_for_deletion(cx);
+            assert!(!s.transcript_loaded());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn stopping_an_unloaded_session_that_waits_reads_it_back(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let session = cx.new(|cx| Session::new(record(temp.path()), cx));
+        let items = vec![ChatItem::Question {
+            request_id: "1".into(),
+            input: serde_json::Value::Null,
+            answers: Vec::new(),
+            decision: Decision::Pending,
+        }];
+        let path = temp.path().join("waiting.json");
+        std::fs::write(&path, serde_json::json!({ "items": items }).to_string()).unwrap();
+        let digest = TranscriptDigest::of(&Transcript::from(items), None);
+        assert!(digest.flags.pending());
+        session.update(cx, |s, cx| {
+            s.unload_transcript(cx);
+            s.record.items = Transcript::unloaded_from(digest, &path);
+            s.stop(cx);
+            assert!(s.transcript_loaded());
+            assert!(matches!(
+                s.record.items.get(0),
+                Some(ChatItem::Question {
+                    decision: Decision::Cancelled,
+                    ..
+                })
+            ));
+            assert!(s.fresh.is_empty(), "read back rows are just there");
+            assert_eq!(s.scroller.read(cx).item_count(), 1);
+        });
     }
 
     #[gpui_kit::test]

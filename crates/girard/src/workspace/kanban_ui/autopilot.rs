@@ -276,7 +276,10 @@ impl Workspace {
                     .find(|t| t.id == id)
                     .and_then(|t| self.ticket_session(t, cx));
                 if let Some(session) = session
-                    && let Some(item) = session.read(cx).pending_review()
+                    && let Some(item) = session.update(cx, |s, cx| {
+                        s.ensure_transcript(cx);
+                        s.pending_review()
+                    })
                 {
                     self.review_decided(&session, item, true, window, cx);
                 }

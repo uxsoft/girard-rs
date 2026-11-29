@@ -176,6 +176,12 @@ impl Default for FindingsPanel {
 impl Render for FindingsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // The reviewer's chat may have unloaded while it wasn't shown.
+        if let Some(session) = self.session.as_ref().and_then(WeakEntity::upgrade)
+            && !session.read(cx).transcript_loaded()
+        {
+            session.update(cx, |s, cx| s.ensure_transcript(cx));
+        }
         let Some((title, findings)) = self.findings(cx).filter(|(_, f)| !f.is_empty()) else {
             return v_flex()
                 .size_full()

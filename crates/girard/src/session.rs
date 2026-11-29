@@ -952,12 +952,19 @@ impl Session {
         self.record.setup.harness.label()
     }
 
-    fn cancel_pending(&mut self) {
+    fn cancel_pending(&mut self, cx: &mut Context<Self>) {
         // Stop answers its own; what is left ended with the turn or the
         // process, the user's card untouched.
         self.dismiss_tool_questions(
             "The question closed without an answer: the turn or the agent process ended.",
         );
+        // On disk only, the digest tells whether anything waits.
+        if !self.transcript_loaded() {
+            if !self.has_pending() {
+                return;
+            }
+            self.ensure_transcript(cx);
+        }
         if let Some(ix) = self.record.items.cancel_pending() {
             self.touch(ix);
         }
@@ -1120,7 +1127,12 @@ impl Session {
             }
             self.plan_ui = plan_ui;
         }
-        let count = self.record.items.len();
+        // Unloaded, the list shows no rows (unloading reset it).
+        let count = if self.transcript_loaded() {
+            self.record.items.len()
+        } else {
+            0
+        };
         let touched = self.touched.take();
         // The working indicator is a row after the items, not one of them.
         let shown = self.indicator_visible();
