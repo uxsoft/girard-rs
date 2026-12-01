@@ -3,8 +3,9 @@
 //! to, and the changes every connected device hears about.
 //!
 //! Requests reach the workspace the way agent tools do (`peers.rs`): over
-//! a channel drained here. Every call is answered at once. The host already
-//! refused what a device's role doesn't allow.
+//! a channel drained here, each answered now or, for a ticket move that
+//! finishes in the window, once it has. The host already refused what a
+//! device's role doesn't allow.
 //!
 //! Remote access can never change settings, add or edit MCP servers or
 //! secrets, turn on computer use, sign in to providers, or pair or revoke
@@ -15,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use chrono::Utc;
-use futures::StreamExt as _;
+use futures::{StreamExt as _, channel::oneshot};
 use remote_protocol::rpc::{self, Answer, Call, ErrorCode, ItemUpsert, Reply};
 
 use super::kanban_ui::MoveOrigin;
@@ -37,6 +38,11 @@ const EVENTS_EVERY: Duration = Duration::from_millis(250);
 
 fn refuse(code: ErrorCode, message: impl Into<String>) -> RemoteResult {
     Err((code, message.into()))
+}
+
+enum RemoteReply {
+    Now(RemoteResult),
+    Later(oneshot::Receiver<RemoteResult>),
 }
 
 /// What the workspace keeps for remote devices.
@@ -61,12 +67,42 @@ struct RemoteSub {
     open: BTreeSet<usize>,
 }
 
+/// What devices were last told, as cheap marks of what a summary is made
+/// of: a summary is only built again when its mark changed.
 #[derive(Default)]
 struct Sent {
-    sessions: HashMap<String, rpc::SessionSummary>,
-    tickets: HashMap<String, rpc::TicketSummary>,
+    sessions: HashMap<String, SessionMark>,
+    tickets: HashMap<String, TicketMark>,
     projects: Vec<rpc::ProjectSummary>,
     attention: Vec<rpc::Attention>,
+}
+
+/// What a session's summary and attention entry depend on.
+#[derive(Clone, PartialEq)]
+struct SessionMark {
+    title: String,
+    status: Status,
+    flags: crate::transcript::DigestFlags,
+    project: Option<String>,
+    model: Option<String>,
+    harness: agent_core::HarnessKind,
+    ticket: Option<String>,
+    error: Option<String>,
+}
+
+/// What a ticket's summary depends on, but for the columns it can move to,
+/// which `tickets.list` reads fresh.
+#[derive(Clone, PartialEq)]
+struct TicketMark {
+    title: String,
+    stage: Stage,
+    session: String,
+    branch: String,
+    error: Option<String>,
+    issue: Option<u64>,
+    pull_request: Option<u64>,
+    operating: bool,
+    waiting: bool,
 }
 
 /// Whether a row may still change once sent.
@@ -91,15 +127,35 @@ impl Workspace {
                 } = match inbound {
                     RemoteInbound::Request(request) => request,
                     RemoteInbound::Closed { channel } => {
-                        this.update(cx, |this, cx| this.remote_closed(channel, cx))
+                        this.update(cx, |this, cx| this.remote_closed(Some(channel), cx))
+                            .ok();
+                        continue;
+                    }
+                    RemoteInbound::Stopped => {
+                        this.update(cx, |this, cx| this.remote_closed(None, cx))
                             .ok();
                         continue;
                     }
                 };
                 let result = this
                     .update(cx, |this, cx| this.remote_call(device, call, cx))
-                    .unwrap_or_else(|_| refuse(ErrorCode::Unavailable, "Girard is closing."));
-                reply.send(result).ok();
+                    .unwrap_or_else(|_| {
+                        RemoteReply::Now(refuse(ErrorCode::Unavailable, "Girard is closing."))
+                    });
+                match result {
+                    RemoteReply::Now(result) => {
+                        reply.send(result).ok();
+                    }
+                    RemoteReply::Later(answer) => cx
+                        .background_executor()
+                        .spawn(async move {
+                            let result = answer.await.unwrap_or_else(|_| {
+                                refuse(ErrorCode::Unavailable, "Girard is closing.")
+                            });
+                            reply.send(result).ok();
+                        })
+                        .detach(),
+                }
             }
         })
         .detach();
@@ -113,8 +169,8 @@ impl Workspace {
         device: RemoteDevice,
         call: Call,
         cx: &mut Context<Self>,
-    ) -> RemoteResult {
-        match call {
+    ) -> RemoteReply {
+        let result = match call {
             Call::Ping => Ok(Reply::Pong),
             Call::ProjectsList => Ok(Reply::Projects {
                 projects: self.remote_projects(),
@@ -169,11 +225,12 @@ impl Workspace {
                 }
             }
             Call::TicketMove { ticket_id, stage } => {
-                self.remote_move(&device, &ticket_id, stage, cx)
+                return self.remote_move(device, &ticket_id, stage, cx);
             }
             // The hub keeps push tokens with the devices.
             Call::DeviceSetPush { .. } => refuse(ErrorCode::Internal, "Handled by the host."),
-        }
+        };
+        RemoteReply::Now(result)
     }
 
     // MARK: Reading
@@ -224,10 +281,7 @@ impl Workspace {
         let can_move_to = mapping::STAGES
             .into_iter()
             .filter(|&to| {
-                ticket.stage.can_move_to(to)
-                    && !ticket.remote
-                    && !self.workflow.ticket_operations.contains(&ticket.id)
-                    && self.ticket_move_block(ticket, to, cx).is_none()
+                ticket.stage.can_move_to(to) && self.ticket_move_block(ticket, to, cx).is_none()
             })
             .collect();
         let waiting = self
@@ -346,8 +400,10 @@ impl Workspace {
             return;
         }
         let len = items.len();
-        // A shorter transcript was read back or rewound: send its latest page.
-        let start = if len < sub.len {
+        // A shorter transcript was read back or rewound: send its latest page,
+        // and the length that drops the rest.
+        let shrunk = len < sub.len;
+        let start = if shrunk {
             len.saturating_sub(PAGE as usize)
         } else {
             sub.len.saturating_sub(1)
@@ -377,7 +433,7 @@ impl Workspace {
         sub.rev = items.rev();
         sub.len = len;
         sub.open = still_open;
-        if upserts.is_empty() {
+        if upserts.is_empty() && !shrunk {
             return;
         }
         remote::hub(cx).read(cx).send_event(
@@ -385,14 +441,18 @@ impl Workspace {
             rpc::Event::Items {
                 session_id: id.to_string(),
                 upserts,
+                total: Some(len as u32),
             },
         );
     }
 
-    /// A device's session ended: so do its subscriptions.
-    fn remote_closed(&mut self, channel: u32, cx: &mut Context<Self>) {
+    /// A device's session ended (`None`: every device's, with the host):
+    /// so do its subscriptions.
+    fn remote_closed(&mut self, channel: Option<u32>, cx: &mut Context<Self>) {
         let before = self.remote.subs.len();
-        self.remote.subs.retain(|(c, _), _| *c != channel);
+        self.remote
+            .subs
+            .retain(|(c, _), _| channel.is_some_and(|channel| *c != channel));
         if self.remote.subs.len() != before {
             cx.notify();
         }
@@ -518,6 +578,8 @@ impl Workspace {
         if mapping::card_decision(item) != Some(Decision::Pending) {
             return refuse(ErrorCode::Conflict, "This card was already answered.");
         }
+        // Something that went wrong once the card was answered.
+        let mut after: Option<String> = None;
         let what = match (item, &answer) {
             (ChatItem::Permission { tool_name, .. }, Answer::Permission { choice, .. }) => {
                 let choice = match choice {
@@ -583,25 +645,41 @@ impl Workspace {
                     session.update(cx, |s, cx| s.respond_plan(ix, Some(mode), cx));
                     "Approved the plan".into()
                 } else {
+                    let feedback = feedback
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                        .map(str::to_string);
                     session.update(cx, |s, cx| s.respond_plan(ix, None, cx));
-                    if let Some(feedback) =
-                        feedback.as_deref().map(str::trim).filter(|f| !f.is_empty())
-                    {
-                        self.deliver_peer_message(
-                            &session,
-                            Sender::Remote {
-                                device: &device.name,
-                            },
-                            feedback,
-                            cx,
-                        )
-                        .map_err(|error| (ErrorCode::Unavailable, error))?;
+                    if let Some(feedback) = feedback {
+                        after = self
+                            .deliver_peer_message(
+                                &session,
+                                Sender::Remote {
+                                    device: &device.name,
+                                },
+                                &feedback,
+                                cx,
+                            )
+                            .err()
+                            .map(|error| {
+                                format!("Kept planning, but the feedback couldn't be sent: {error}")
+                            });
                     }
                     "Kept planning".into()
                 }
             }
             (ChatItem::Elicitation { request, .. }, Answer::Elicitation { action, content }) => {
                 let server = request.server.clone();
+                // Checked as the desktop card checks its form: a decided card
+                // can't be corrected.
+                let content = match action {
+                    rpc::ElicitationAction::Accept => Some(
+                        crate::elicitation_card::check_content(request, content.as_ref())
+                            .map_err(|error| (ErrorCode::Invalid, error))?,
+                    ),
+                    _ => None,
+                };
                 let (action, what) = match action {
                     rpc::ElicitationAction::Accept => (
                         agent_core::ElicitationAction::Accept,
@@ -616,7 +694,6 @@ impl Workspace {
                         format!("Cancelled {server}"),
                     ),
                 };
-                let content = content.clone();
                 session.update(cx, |s, cx| s.respond_elicitation(ix, action, content, cx));
                 what
             }
@@ -642,21 +719,26 @@ impl Workspace {
             cx.notify();
         });
         self.remote_log(device, &what, &title, Some(session_id), None, cx);
-        Ok(Reply::Done)
+        match after {
+            Some(error) => refuse(ErrorCode::Unavailable, error),
+            None => Ok(Reply::Done),
+        }
     }
 
+    /// Moves a ticket. The device hears back once the move finished: a
+    /// move to Merge changes the stage only in the window, right after.
     fn remote_move(
         &mut self,
-        device: &RemoteDevice,
+        device: RemoteDevice,
         ticket_id: &str,
         stage: rpc::Stage,
         cx: &mut Context<Self>,
-    ) -> RemoteResult {
+    ) -> RemoteReply {
         let Some(destination) = mapping::girard_stage(stage) else {
-            return refuse(
+            return RemoteReply::Now(refuse(
                 ErrorCode::Invalid,
                 "This version of Girard has no such column.",
-            );
+            ));
         };
         let Some(ticket) = self
             .workflow
@@ -664,29 +746,45 @@ impl Workspace {
             .iter()
             .find(|t| t.id == ticket_id && !t.deletion_pending)
         else {
-            return refuse(ErrorCode::NotFound, "There's no such ticket.");
+            return RemoteReply::Now(refuse(ErrorCode::NotFound, "There's no such ticket."));
         };
-        let title = ticket.title.clone();
-        if let Err(reason) = self.move_ticket(ticket_id, destination, MoveOrigin::Remote, cx) {
-            self.remote_log(
-                device,
-                "Refused: move a ticket",
-                &format!("{title} → {} · {reason}", destination.label()),
-                None,
-                Some(ticket_id),
-                cx,
-            );
-            return refuse(ErrorCode::Conflict, reason);
-        }
-        self.remote_log(
-            device,
-            "Moved a ticket",
-            &format!("{title} → {}", destination.label()),
-            None,
-            Some(ticket_id),
-            cx,
-        );
-        Ok(Reply::Done)
+        let detail = format!("{} → {}", ticket.title, destination.label());
+        let finished = match self.move_ticket(ticket_id, destination, MoveOrigin::Remote, cx) {
+            Ok(finished) => finished,
+            Err(reason) => {
+                self.remote_log(
+                    &device,
+                    "Refused: move a ticket",
+                    &format!("{detail} · {reason}"),
+                    None,
+                    Some(ticket_id),
+                    cx,
+                );
+                return RemoteReply::Now(refuse(ErrorCode::Conflict, reason));
+            }
+        };
+        let (reply, answer) = oneshot::channel();
+        let ticket_id = ticket_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let outcome = finished
+                .await
+                .unwrap_or_else(|_| Err("The move didn't finish: Girard's window closed.".into()));
+            let result = this
+                .update(cx, |this, cx| {
+                    let (what, detail) = match &outcome {
+                        Ok(()) => ("Moved a ticket", detail),
+                        Err(reason) => ("Couldn't move a ticket", format!("{detail} · {reason}")),
+                    };
+                    this.remote_log(&device, what, &detail, None, Some(&ticket_id), cx);
+                    outcome
+                        .map(|()| Reply::Done)
+                        .map_err(|reason| (ErrorCode::Conflict, reason))
+                })
+                .unwrap_or_else(|_| refuse(ErrorCode::Unavailable, "Girard is closing."));
+            reply.send(result).ok();
+        })
+        .detach();
+        RemoteReply::Later(answer)
     }
 
     // MARK: Events
@@ -708,22 +806,57 @@ impl Workspace {
         }));
     }
 
+    fn session_mark(&self, s: &Session) -> SessionMark {
+        SessionMark {
+            title: s.record.title.clone(),
+            status: s.status(),
+            flags: s.record.items.flags(),
+            project: s.record.project_id.clone(),
+            model: s.record.setup.model.clone(),
+            harness: s.record.setup.harness,
+            ticket: self.remote_ticket_of(s.id()).map(str::to_string),
+            error: s.error().map(str::to_string),
+        }
+    }
+
+    fn ticket_mark(&self, ticket: &kanban::Ticket, cx: &App) -> TicketMark {
+        TicketMark {
+            title: ticket.title.clone(),
+            stage: ticket.stage,
+            session: ticket.session_id.clone(),
+            branch: ticket.branch.clone(),
+            error: ticket.error.clone(),
+            issue: ticket.issue.as_ref().map(|i| i.number),
+            pull_request: ticket.pull_request.as_ref().map(|p| p.number),
+            operating: self.workflow.ticket_operations.contains(&ticket.id),
+            waiting: self
+                .ticket_session(ticket, cx)
+                .is_some_and(|s| s.read(cx).status() == Status::NeedsInput),
+        }
+    }
+
     /// Tells every connected device what changed since it was last told.
+    /// Only what changed is summarized again.
     fn send_remote_changes(&mut self, cx: &mut Context<Self>) {
         self.remote.flush = None;
         let mut events = Vec::new();
 
-        let sessions = self.remote_sessions(cx);
         let mut seen = std::collections::HashSet::new();
-        for session in sessions {
-            seen.insert(session.id.clone());
-            if self.remote.sent.sessions.get(&session.id) != Some(&session) {
-                self.remote
-                    .sent
-                    .sessions
-                    .insert(session.id.clone(), session.clone());
-                events.push(rpc::Event::SessionChanged { session });
+        let mut sessions_changed = false;
+        for session in self.sessions.clone() {
+            let s = session.read(cx);
+            if s.record.skills_sync {
+                continue;
             }
+            seen.insert(s.id().to_string());
+            let mark = self.session_mark(s);
+            if self.remote.sent.sessions.get(s.id()) == Some(&mark) {
+                continue;
+            }
+            sessions_changed = true;
+            let summary = mapping::session_summary(s, mark.ticket.as_deref());
+            self.remote.sent.sessions.insert(s.id().to_string(), mark);
+            events.push(rpc::Event::SessionChanged { session: summary });
         }
         let gone: Vec<String> = self
             .remote
@@ -734,25 +867,25 @@ impl Workspace {
             .cloned()
             .collect();
         for session_id in gone {
+            sessions_changed = true;
             self.remote.sent.sessions.remove(&session_id);
             events.push(rpc::Event::SessionRemoved { session_id });
         }
 
-        let tickets: Vec<rpc::TicketSummary> = self
-            .workflow
-            .tickets
-            .iter()
-            .filter(|t| !t.deletion_pending)
-            .map(|t| self.remote_ticket(t, cx))
-            .collect();
-        for ticket in tickets {
-            if self.remote.sent.tickets.get(&ticket.id) != Some(&ticket) {
-                self.remote
-                    .sent
-                    .tickets
-                    .insert(ticket.id.clone(), ticket.clone());
-                events.push(rpc::Event::TicketChanged { ticket });
+        let mut changed_tickets = Vec::new();
+        for ticket in self.workflow.tickets.iter().filter(|t| !t.deletion_pending) {
+            let mark = self.ticket_mark(ticket, cx);
+            if self.remote.sent.tickets.get(&ticket.id) != Some(&mark) {
+                changed_tickets.push((ticket.id.clone(), mark));
             }
+        }
+        for (id, mark) in changed_tickets {
+            if let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id) {
+                events.push(rpc::Event::TicketChanged {
+                    ticket: self.remote_ticket(ticket, cx),
+                });
+            }
+            self.remote.sent.tickets.insert(id, mark);
         }
 
         let projects = self.remote_projects();
@@ -760,10 +893,12 @@ impl Workspace {
             self.remote.sent.projects = projects.clone();
             events.push(rpc::Event::ProjectsChanged { projects });
         }
-        let attention = self.remote_attention(cx);
-        if attention != self.remote.sent.attention {
-            self.remote.sent.attention = attention.clone();
-            events.push(rpc::Event::AttentionChanged { items: attention });
+        if sessions_changed {
+            let attention = self.remote_attention(cx);
+            if attention != self.remote.sent.attention {
+                self.remote.sent.attention = attention.clone();
+                events.push(rpc::Event::AttentionChanged { items: attention });
+            }
         }
 
         if events.is_empty() {

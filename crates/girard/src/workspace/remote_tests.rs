@@ -532,7 +532,8 @@ fn every_card_kind_is_answered_from_a_device_once() {
         server: "github".into(),
         message: "Pick a repo".into(),
         url: None,
-        schema: json!({"type": "object", "properties": {"repo": {"type": "string"}}}),
+        schema: json!({"type": "object", "properties": {"repo": {"type": "string"}},
+            "required": ["repo"]}),
         property_order: Vec::new(),
         title: None,
     };
@@ -643,6 +644,20 @@ fn every_card_kind_is_answered_from_a_device_once() {
             )
         ),
         Reply::Done
+    );
+    // A form is checked as the desktop card checks it; the card still waits.
+    assert_eq!(
+        rig.error(
+            d,
+            respond(
+                "e1",
+                Answer::Elicitation {
+                    action: ElicitationAction::Accept,
+                    content: None
+                }
+            )
+        ),
+        ErrorCode::Invalid
     );
     assert_eq!(
         rig.ok(
@@ -989,4 +1004,62 @@ fn remote_actions_preview() {
         .unwrap()
         .save(output.join("transcript.png"))
         .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn a_rewound_transcript_tells_the_device_its_new_length() {
+    let seed = Seed::new();
+    let id = seed.session(
+        "Rewound",
+        vec![
+            user("One"),
+            assistant("Two"),
+            user("Three"),
+            assistant("Four"),
+        ],
+    );
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start(&[&phone]);
+    let d = rig.connect(&phone, 1);
+    rig.ok(
+        d,
+        Call::SessionSubscribe {
+            session_id: id.clone(),
+            from_ix: None,
+            limit: None,
+        },
+    );
+    let session = rig.session(&id);
+    rig.cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.record.items.truncate(2);
+            cx.notify();
+        })
+    });
+    let total = rig.event(d, "the new length", |e| match e {
+        rpc::Event::Items { total, .. } => *total,
+        _ => None,
+    });
+    assert_eq!(total, 2);
+}
+
+#[::core::prelude::v1::test]
+fn pausing_remote_control_ends_every_subscription() {
+    let seed = Seed::new();
+    let id = seed.session("Watched", vec![user("Hi")]);
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start(&[&phone]);
+    let d = rig.connect(&phone, 3);
+    rig.ok(
+        d,
+        Call::SessionSubscribe {
+            session_id: id.clone(),
+            from_ix: None,
+            limit: None,
+        },
+    );
+    assert_eq!(rig.watchers(&id).len(), 1);
+    rig.cx
+        .update(|cx| remote::hub(cx).update(cx, |hub, cx| hub.set_paused(true, cx).unwrap()));
+    rig.pump_until("the subscription to go", |rig| rig.watchers(&id).is_empty());
 }

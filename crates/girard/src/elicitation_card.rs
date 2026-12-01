@@ -189,6 +189,50 @@ fn field_value(spec: &FieldSpec, state: &FieldState, cx: &App) -> Result<Option<
     }
 }
 
+/// The form's values a device sent for `request`, checked as the card
+/// checks what is typed into it: each value of its field's kind, every
+/// required field present. Values for fields the form doesn't have are
+/// dropped.
+pub fn check_content(
+    request: &ElicitationRequest,
+    content: Option<&Value>,
+) -> Result<Value, String> {
+    let empty = Map::new();
+    let given = match content {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Object(map)) => map,
+        Some(_) => return Err("The answer must be an object of the form's fields.".into()),
+    };
+    let mut map = Map::new();
+    for spec in fields(&request.schema, &request.property_order) {
+        let value = match given.get(&spec.key) {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value),
+        };
+        let Some(value) = value else {
+            if spec.required {
+                return Err(format!("{} is required", spec.label));
+            }
+            continue;
+        };
+        let fits = match &spec.kind {
+            FieldKind::Text => value.is_string(),
+            FieldKind::Number { integer: true } => value.is_i64() || value.is_u64(),
+            FieldKind::Number { integer: false } => value.is_number(),
+            FieldKind::Bool => value.is_boolean(),
+            FieldKind::Choice(options) => options.iter().any(|(v, _)| v == value),
+            FieldKind::Multi(options) => value
+                .as_array()
+                .is_some_and(|picked| picked.iter().all(|p| options.iter().any(|(v, _)| v == p))),
+        };
+        if !fits {
+            return Err(format!("{} isn't a valid value", spec.label));
+        }
+        map.insert(spec.key.clone(), value.clone());
+    }
+    Ok(Value::Object(map))
+}
+
 pub struct ElicitationCard {
     session: Entity<Session>,
     ix: usize,
@@ -596,6 +640,42 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::prelude::v1::test;
+
+    #[test]
+    fn a_devices_answer_is_checked_like_the_form() {
+        let request = ElicitationRequest {
+            request_id: "e".into(),
+            server: "github".into(),
+            message: "Pick".into(),
+            url: None,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "count": {"type": "integer"},
+                    "kind": {"type": "string", "enum": ["bug", "idea"]},
+                },
+                "required": ["repo"],
+            }),
+            property_order: Vec::new(),
+            title: None,
+        };
+        assert_eq!(
+            check_content(&request, None),
+            Err("repo is required".into())
+        );
+        assert!(check_content(&request, Some(&json!({"repo": 3}))).is_err());
+        assert!(check_content(&request, Some(&json!({"repo": "g", "count": 1.5}))).is_err());
+        assert!(check_content(&request, Some(&json!({"repo": "g", "kind": "other"}))).is_err());
+        assert!(check_content(&request, Some(&json!("girard"))).is_err());
+        assert_eq!(
+            check_content(
+                &request,
+                Some(&json!({"repo": "girard", "kind": "bug", "extra": true}))
+            ),
+            Ok(json!({"repo": "girard", "kind": "bug"}))
+        );
+    }
 
     #[test]
     fn fields_follow_the_schema_in_the_servers_order() {

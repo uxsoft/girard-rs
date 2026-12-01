@@ -587,9 +587,6 @@ fn render_row(
                 )),
                 _ => None,
             };
-            // A message from a paired device says so under it, as the
-            // user's own message.
-
             let body = if from.is_some() || device.is_some() {
                 crate::local_server::message_body(&text)
             } else {

@@ -163,7 +163,8 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 - **Requests.** `{"type":"request","id":7,"method":"session.send","params":{…}}` is answered by
   `{"type":"response","id":7,"ok":{…}}` or `…"error":{"code","message"}`.
 - **Events.** `{"type":"event","event":"items",…}` arrive for whatever the controller subscribed
-  to.
+  to. Since 1.1, `items` carries the transcript's `total`. Items from that index on are gone,
+  for example after the conversation was rewound, and the controller drops them.
 
 | Method | Role | Does |
 |---|---|---|
@@ -327,13 +328,19 @@ Requests reach the GPUI app the way agent tools do:
     methods in `session/decisions.rs`. A card already answered is a `conflict`.
   - `ticket.move` calls `move_ticket`, which checks and saves the move without a window and
     returns why it refused. The steps that need the window run right after, in the workspace's
-    own window, and a remote move never switches the conversation shown.
+    own window, and the device is answered once they finish. A move to Merge changes the stage
+    only then. A remote move never switches the conversation shown.
+  - An elicitation's answer is checked against its form, as the desktop card checks it.
 - **Subscriptions.** A subscription observes the `Session` and diffs its transcript by revision
   and length. It sends `items` upserts: new rows, the row still streaming as it grows, and cards
-  and tools that changed. It ends when the device unsubscribes or its channel closes.
+  and tools that changed. A transcript that got shorter sends its latest page and its new
+  `total`. A subscription ends when the device unsubscribes, its channel closes, or the host
+  stops (paused, turned off, or switched to another relay).
 - **Events.** Whatever changes the workspace sends connected devices `session_changed`,
-  `session_removed`, `ticket_changed`, `projects_changed` and `attention_changed`, compared with
-  what they were last told and sent at most every 250 ms.
+  `session_removed`, `ticket_changed`, `projects_changed` and `attention_changed`. Each is
+  compared with what they were last told and sent at most every 250 ms. A summary is rebuilt
+  only when a cheap mark of what it is made of changed. A ticket's `can_move_to` in
+  `ticket_changed` may lag, and `tickets.list` reads it fresh.
 - **In the transcript.** A message from a device reads "From <device>" under its bubble. A card
   a device answered reads "Allowed from <device> · 14:02" (`SessionRecord::remote_marks`). The
   conversation's header says "<device> is watching" while one is subscribed.

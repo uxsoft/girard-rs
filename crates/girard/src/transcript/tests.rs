@@ -333,3 +333,37 @@ fn transcripts_keep_the_saved_format() {
         "writing an unloaded transcript would wipe it"
     );
 }
+
+#[test]
+fn unloading_keeps_counting_revisions() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("s.json");
+    let mut items = Transcript::from(vec![ChatItem::Thinking { text: "a".into() }]);
+    items.push(ChatItem::Thinking { text: "b".into() });
+    let before = items.rev();
+    let digest = TranscriptDigest::of(&items, None);
+    items.unload(digest, &path);
+    assert!(!items.is_loaded());
+    assert!(
+        items.rev() > before,
+        "a later change never repeats a revision"
+    );
+}
+
+#[test]
+fn cards_are_found_by_request_id() {
+    let mut items = Transcript::from(vec![ChatItem::Thinking { text: "a".into() }]);
+    items.push(ChatItem::Plan {
+        request_id: "plan".into(),
+        input: json!({}),
+        decision: Decision::Pending,
+    });
+    assert_eq!(items.find_request("plan"), Some(1));
+    items.remove(0);
+    assert_eq!(
+        items.find_request("plan"),
+        Some(0),
+        "the index follows changes"
+    );
+    assert_eq!(items.find_request("nope"), None);
+}

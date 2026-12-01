@@ -76,6 +76,9 @@ pub enum RemoteInbound {
     Closed {
         channel: u32,
     },
+    /// The host stopped (paused, turned off, another relay): every
+    /// device's session ended with it.
+    Stopped,
 }
 
 pub type BridgeSender = futures::channel::mpsc::UnboundedSender<RemoteInbound>;
@@ -346,6 +349,11 @@ impl RemoteHub {
             self.host = None;
             self.online.clear();
             self.pairing = None;
+            // Channel ids mean nothing once the socket is gone: the next
+            // one may give a channel to another device.
+            if let Some(bridge) = &self.bridge {
+                let _ = bridge.unbounded_send(RemoteInbound::Stopped);
+            }
         }
         if !want {
             self.status = if self.prefs.enabled && self.prefs.paused {

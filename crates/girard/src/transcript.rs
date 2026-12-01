@@ -220,6 +220,17 @@ impl Transcript {
         }
     }
 
+    /// Drops the items, which are on disk at `source`, keeping `digest`.
+    /// The revision keeps counting, so a later change never looks like
+    /// one seen before it was unloaded.
+    pub fn unload(&mut self, digest: TranscriptDigest, source: &std::path::Path) {
+        let rev = self.rev + 1;
+        *self = Self {
+            rev,
+            ..Self::unloaded_from(digest, source)
+        };
+    }
+
     /// Takes `loaded`'s items, read back elsewhere.
     pub fn replace_with(&mut self, loaded: Transcript) {
         let rev = self.rev + 1;

@@ -572,6 +572,7 @@ fn messages(f: &Fixture) -> Value {
                     text: "I'll run the tests".into(),
                 },
             }],
+            total: Some(3),
         }),
         event(Event::AttentionChanged {
             items: vec![attention],

@@ -40,6 +40,8 @@ pub(in crate::workspace) struct MoveFollowUp {
     project: String,
     origin: MoveOrigin,
     steps: Vec<MoveStep>,
+    /// Told whether the move finished, for a device waiting on it.
+    done: Option<futures::channel::oneshot::Sender<Result<(), String>>>,
 }
 
 enum MoveStep {
@@ -73,18 +75,22 @@ impl Workspace {
     }
 
     /// Moves a ticket without a window, for a paired device: the ticket is
-    /// checked, moved and saved now, or the reason comes back. What needs the
-    /// window runs right after, in it.
+    /// checked, and moved and saved now, or the reason comes back. What needs
+    /// the window runs right after, in it; the receiver hears whether that
+    /// finished the move too (a move to Merge changes the stage only then).
+    /// It is dropped unanswered if the window went away first.
     pub(in crate::workspace) fn move_ticket(
         &mut self,
         id: &str,
         destination: Stage,
         origin: MoveOrigin,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let follow_up = self
+    ) -> Result<futures::channel::oneshot::Receiver<Result<(), String>>, String> {
+        let mut follow_up = self
             .apply_ticket_move(id, destination, origin, cx)
             .map_err(|refusal| refusal.reason)?;
+        let (done, finished) = futures::channel::oneshot::channel();
+        follow_up.done = Some(done);
         let (handle, this) = (self.window_handle, cx.entity().downgrade());
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
@@ -93,7 +99,7 @@ impl Workspace {
                 })
             });
         });
-        Ok(())
+        Ok(finished)
     }
 
     /// Every check of a move, then its change to the ticket and its session.
@@ -104,25 +110,10 @@ impl Workspace {
         origin: MoveOrigin,
         cx: &mut Context<Self>,
     ) -> Result<MoveFollowUp, MoveRefusal> {
-        if let Some(error) = &self.workflow.workflow_error {
-            return Err(MoveRefusal::shown(error.clone()));
-        }
         let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
             return Err(MoveRefusal::quiet("There's no such ticket."));
         };
-        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
-            return Err(MoveRefusal::quiet(
-                "Finish ticket deletion before moving tickets",
-            ));
-        }
-        if ticket.remote {
-            return Err(MoveRefusal::quiet(REMOTE_TICKET));
-        }
-        if self.workflow.ticket_operations.contains(id) {
-            return Err(MoveRefusal::quiet(
-                "Wait for the ticket operation to finish",
-            ));
-        }
+        // A column it can't move to isn't offered on the board at all.
         if !ticket.stage.can_move_to(destination) {
             return Err(MoveRefusal::quiet(format!(
                 "A ticket can't move from {} to {}",
@@ -130,6 +121,8 @@ impl Workspace {
                 destination.label()
             )));
         }
+        // Workflow errors, remote tickets, deletions and running operations
+        // too: the board's own checks.
         if let Some(reason) = self.ticket_move_block(&ticket, destination, cx) {
             return Err(MoveRefusal::shown(reason));
         }
@@ -272,6 +265,7 @@ impl Workspace {
             project: project.id,
             origin,
             steps,
+            done: None,
         })
     }
 
@@ -287,6 +281,7 @@ impl Workspace {
             project,
             origin,
             steps,
+            done,
         } = follow_up;
         for step in steps {
             match step {
@@ -304,7 +299,10 @@ impl Workspace {
                 MoveStep::StartReview => self.start_review(&id, window, cx),
                 MoveStep::DismissPendingReview => {
                     self.dismiss_pending_review(&id, window, cx);
-                    if !self.enter_merge(&id, window, cx) {
+                    if let Err(error) = self.enter_merge(&id, window, cx) {
+                        if let Some(done) = done {
+                            done.send(Err(error)).ok();
+                        }
                         return;
                     }
                 }
@@ -321,24 +319,34 @@ impl Workspace {
         // A ticket queued, or moved by hand, may be autopilot's next step.
         self.schedule_autopilot(&project, window, cx);
         cx.notify();
+        if let Some(done) = done {
+            done.send(Ok(())).ok();
+        }
     }
 
-    /// Puts the ticket in Merge once its pending review is dismissed.
-    fn enter_merge(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Puts the ticket in Merge once its pending review is dismissed; why
+    /// it couldn't, which is also shown.
+    fn enter_merge(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let Some(mut changed) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
-            return false;
+            return Err("The ticket is gone.".into());
         };
         changed.set_stage(Stage::Merge);
         if let Err(error) = changed.save() {
-            window.push_notification(format!("Cannot save transition: {error:#}"), cx);
-            return false;
+            let error = format!("Cannot save transition: {error:#}");
+            window.push_notification(error.clone(), cx);
+            return Err(error);
         }
         let has_pr = changed.pull_request.is_some();
         self.replace_ticket(changed);
         if has_pr {
             self.publish_pull_request(id, false, false, window, cx);
         }
-        true
+        Ok(())
     }
 
     pub(in crate::workspace) fn resume_ticket(
