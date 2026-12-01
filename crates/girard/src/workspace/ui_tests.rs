@@ -8171,6 +8171,7 @@ fn seed_remote_access(hub: &gpui_kit::Entity<crate::remote::RemoteHub>, cx: &mut
         device_name: who.name.clone(),
         what: what.into(),
         detail: detail.into(),
+        ..Default::default()
     };
     let activity = vec![
         entry(

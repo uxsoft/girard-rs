@@ -8,15 +8,19 @@ pub mod devices;
 pub mod dialogs;
 pub mod host;
 pub mod keys;
+pub mod mapping;
 pub mod pairing;
 mod secure;
 pub mod settings;
+#[cfg(test)]
+pub mod test_phone;
 
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
+use futures::channel::oneshot;
 use gpui_kit::*;
-use remote_protocol::rpc::Role;
+use remote_protocol::rpc::{self, Call, ErrorCode, HostMessage, Reply, Response, Role};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -42,6 +46,39 @@ pub struct RemotePrefs {
 fn prefs_path() -> PathBuf {
     store::data_dir().join("remote").join("remote.json")
 }
+
+/// A paired device with an open session, as the app sees a request's
+/// sender.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteDevice {
+    pub id: String,
+    pub name: String,
+    /// Its session on the relay socket.
+    pub channel: u32,
+    pub role: Role,
+}
+
+/// How the app answers a remote request.
+pub type RemoteResult = Result<Reply, (ErrorCode, String)>;
+
+/// One request for the app (`workspace/remote_peer.rs`), answered through
+/// `reply`. The host already checked the device's role.
+pub struct RemoteRequest {
+    pub device: RemoteDevice,
+    pub call: Call,
+    pub reply: oneshot::Sender<RemoteResult>,
+}
+
+/// What the app hears from remote devices.
+pub enum RemoteInbound {
+    Request(RemoteRequest),
+    /// A device's session ended.
+    Closed {
+        channel: u32,
+    },
+}
+
+pub type BridgeSender = futures::channel::mpsc::UnboundedSender<RemoteInbound>;
 
 struct Running {
     commands: mpsc::UnboundedSender<Command>,
@@ -74,6 +111,8 @@ pub struct RemoteHub {
     keys_error: Option<String>,
     loading_keys: bool,
     host: Option<Running>,
+    /// Where requests go: the workspace that answers them.
+    bridge: Option<BridgeSender>,
 }
 
 pub fn init(cx: &mut App) {
@@ -120,6 +159,7 @@ impl RemoteHub {
             keys_error: None,
             loading_keys: false,
             host: None,
+            bridge: None,
         };
         this.sync(cx);
         this
@@ -323,15 +363,24 @@ impl RemoteHub {
             return;
         };
         self.status = HostStatus::Connecting;
+        let (relay_url, devices) = (self.prefs.relay_url.clone(), self.devices.clone());
+        self.start_host(cx, move |commands, events| {
+            host::run(keys, relay_url, devices, commands, events)
+        });
+    }
+
+    /// Spawns the socket task `run` makes on the shared runtime, and reads
+    /// its events.
+    fn start_host<F>(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(mpsc::UnboundedReceiver<Command>, mpsc::UnboundedSender<Event>) -> F,
+    ) where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (event_tx, mut events) = mpsc::unbounded_channel();
-        crate::runtime::rt().spawn(host::run(
-            keys,
-            self.prefs.relay_url.clone(),
-            self.devices.clone(),
-            command_rx,
-            event_tx,
-        ));
+        crate::runtime::rt().spawn(run(command_rx, event_tx));
         let task = cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 if this
@@ -408,18 +457,149 @@ impl RemoteHub {
                 self.save_devices(cx);
             }
             Event::Online(ids) => self.online = ids,
+            Event::Request {
+                channel,
+                device_id,
+                role,
+                request,
+            } => {
+                let name = self
+                    .devices
+                    .get(&device_id)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_default();
+                let device = RemoteDevice {
+                    id: device_id,
+                    name,
+                    channel,
+                    role,
+                };
+                self.on_request(device, request, cx);
+                return;
+            }
+            Event::Closed { channel } => {
+                if let Some(bridge) = &self.bridge {
+                    let _ = bridge.unbounded_send(RemoteInbound::Closed { channel });
+                }
+                return;
+            }
         }
         cx.notify();
     }
 
+    /// Hands a request to the app and sends its answer back. A device's
+    /// own push token is kept here, with the devices.
+    fn on_request(&mut self, device: RemoteDevice, request: rpc::Request, cx: &mut Context<Self>) {
+        let (id, channel) = (request.id, device.channel);
+        if let Call::DeviceSetPush { apns_token } = request.call {
+            let token = apns_token.filter(|t| !t.is_empty());
+            let what = if token.is_some() {
+                "Set push"
+            } else {
+                "Cleared push"
+            };
+            if self.devices.set_apns_token(&device.id, token) {
+                self.log_action(&device, what, "", None, None);
+                self.save_devices(cx);
+            }
+            self.respond(channel, Response::ok(id, Reply::Done));
+            return;
+        }
+        let Some(bridge) = &self.bridge else {
+            self.respond(
+                channel,
+                Response::error(id, ErrorCode::Unavailable, "Girard isn't ready yet."),
+            );
+            return;
+        };
+        let (reply, answer) = oneshot::channel();
+        let inbound = RemoteInbound::Request(RemoteRequest {
+            device,
+            call: request.call,
+            reply,
+        });
+        if bridge.unbounded_send(inbound).is_err() {
+            self.bridge = None;
+            self.respond(
+                channel,
+                Response::error(id, ErrorCode::Unavailable, "Girard is closing."),
+            );
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let response = match answer.await {
+                Ok(Ok(reply)) => Response::ok(id, reply),
+                Ok(Err((code, message))) => Response::error(id, code, message),
+                Err(_) => Response::error(id, ErrorCode::Internal, "The request was dropped."),
+            };
+            this.update(cx, |this, _| this.respond(channel, response))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn respond(&self, channel: u32, response: Response) {
+        self.send(Command::Send {
+            channel,
+            message: Box::new(HostMessage::Response(response)),
+        });
+    }
+
+    /// Where requests from devices go from now on.
+    pub fn set_bridge(&mut self, bridge: BridgeSender) {
+        self.bridge = Some(bridge);
+    }
+
+    /// An event for one device's session.
+    pub fn send_event(&self, channel: u32, event: rpc::Event) {
+        self.send(Command::Send {
+            channel,
+            message: Box::new(HostMessage::Event(event)),
+        });
+    }
+
+    /// An event for every connected device.
+    pub fn broadcast(&self, event: rpc::Event) {
+        self.send(Command::Broadcast(Box::new(HostMessage::Event(event))));
+    }
+
+    /// Whether any device has a session open.
+    pub fn any_online(&self) -> bool {
+        !self.online.is_empty()
+    }
+
+    /// Records what a device did, for the Activity tab.
+    pub fn log_action(
+        &mut self,
+        device: &RemoteDevice,
+        what: &str,
+        detail: &str,
+        session_id: Option<String>,
+        ticket_id: Option<String>,
+    ) {
+        self.log_entry(ActivityEntry {
+            at: host::unix_now(),
+            device_id: device.id.clone(),
+            device_name: device.name.clone(),
+            what: what.into(),
+            detail: detail.into(),
+            session_id,
+            ticket_id,
+        });
+    }
+
     fn log(&mut self, device_id: &str, name: &str, what: &str, detail: &str) {
-        let entry = ActivityEntry {
+        self.log_entry(ActivityEntry {
             at: host::unix_now(),
             device_id: device_id.into(),
             device_name: name.into(),
             what: what.into(),
             detail: detail.into(),
-        };
+            ..Default::default()
+        });
+    }
+
+    fn log_entry(&mut self, entry: ActivityEntry) {
         let (line, path) = (entry.clone(), audit::path());
         crate::runtime::rt().spawn_blocking(move || audit::append(&path, &line));
         match &mut self.activity {
@@ -564,6 +744,50 @@ impl RemoteHub {
         });
         let _ = cx;
         rx
+    }
+
+    /// Runs the host over `stream`/`sink` in place of a relay socket, as
+    /// a test's in-memory relay. Remote control counts as on.
+    #[cfg(test)]
+    pub fn start_with_transport<S, K>(
+        &mut self,
+        keys: HostKeys,
+        stream: S,
+        sink: K,
+        cx: &mut Context<Self>,
+    ) where
+        S: futures::Stream<Item = Result<tokio_tungstenite::tungstenite::Message, String>>
+            + Unpin
+            + Send
+            + 'static,
+        K: futures::Sink<tokio_tungstenite::tungstenite::Message, Error = String>
+            + Unpin
+            + Send
+            + 'static,
+    {
+        self.prefs.enabled = true;
+        self.prefs.relay_url = "wss://relay.test".into();
+        self.keys = Some(keys.clone());
+        let devices = self.devices.clone();
+        self.start_host(cx, move |mut commands, events| async move {
+            let mut core =
+                host::HostCore::new(keys, "wss://relay.test".into(), devices, host::host_info());
+            let mut attempt = 0;
+            host::serve(
+                &mut core,
+                stream,
+                sink,
+                &mut commands,
+                &events,
+                &mut attempt,
+            )
+            .await;
+        });
+    }
+
+    #[cfg(test)]
+    pub fn set_devices_for_test(&mut self, devices: Vec<PairedDevice>) {
+        self.devices = Devices { devices };
     }
 }
 

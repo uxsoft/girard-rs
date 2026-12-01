@@ -15,7 +15,9 @@ use remote_protocol::{
     noise::{Handshake, Side},
     pairing::PairingOffer,
     relay::{self, AuthRole, ClientMessage, HostData, Peer, RelayMessage},
-    rpc::{ControllerMessage, ErrorCode, HostMessage, PeerInfo, Response, Role},
+    rpc::{
+        Call, ControllerMessage, ErrorCode, HostMessage, PeerInfo, Reply, Request, Response, Role,
+    },
 };
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -49,6 +51,13 @@ pub enum Command {
     },
     Decline,
     CancelPairing,
+    /// A response or event for one device's session.
+    Send {
+        channel: u32,
+        message: Box<HostMessage>,
+    },
+    /// An event for every device that said hello.
+    Broadcast(Box<HostMessage>),
     Shutdown,
 }
 
@@ -71,6 +80,17 @@ pub enum Event {
     },
     /// The devices with an open session.
     Online(Vec<String>),
+    /// A request the app answers, with [`Command::Send`] to `channel`.
+    Request {
+        channel: u32,
+        device_id: String,
+        role: Role,
+        request: Request,
+    },
+    /// A device's session ended: whatever it subscribed to goes with it.
+    Closed {
+        channel: u32,
+    },
 }
 
 /// What [`HostCore`] asks the socket to do.
@@ -92,6 +112,8 @@ enum Channel {
         device_id: String,
         role: Role,
         secure: Box<Secure>,
+        /// Answered `Hello` with `Welcome`; requests come after that.
+        welcomed: bool,
     },
 }
 
@@ -150,8 +172,18 @@ impl HostCore {
         self.ready = false;
         let had_channels = !self.channels.is_empty();
         let pairing_channel = self.pairing.as_ref().and_then(PairingFlow::channel);
+        let mut open: Vec<u32> = self
+            .channels
+            .iter()
+            .filter(|(_, c)| matches!(c, Channel::Open { .. }))
+            .map(|(channel, _)| *channel)
+            .collect();
+        open.sort();
         self.channels.clear();
-        let mut effects = Vec::new();
+        let mut effects: Vec<Effect> = open
+            .into_iter()
+            .map(|channel| Effect::Event(Event::Closed { channel }))
+            .collect();
         if let (Some(flow), Some(channel)) = (self.pairing.as_mut(), pairing_channel) {
             flow.on_closed(channel);
             effects.push(self.pairing_event());
@@ -235,7 +267,7 @@ impl HostCore {
                 }
                 vec![self.pairing_event()]
             }
-            Some(Channel::Open { .. }) => vec![self.online()],
+            Some(Channel::Open { .. }) => vec![closed(channel), self.online()],
             _ => Vec::new(),
         }
     }
@@ -282,6 +314,7 @@ impl HostCore {
                         device_id: device_id.clone(),
                         role,
                         secure: Box::new(Secure::new(channel, session)),
+                        welcomed: false,
                     },
                 );
                 vec![
@@ -294,18 +327,32 @@ impl HostCore {
                 device_id,
                 role,
                 mut secure,
+                mut welcomed,
             } => {
                 let effects = match secure.open(&data.message) {
                     Opened::Partial | Opened::Skipped => Vec::new(),
-                    Opened::Broken => return vec![close(channel), self.online()],
-                    Opened::Message(json) => {
-                        let reply = self.answer(&json, role);
-                        match reply {
-                            Some(Answer::Send(message)) => self.outs(secure.send(&message)),
-                            Some(Answer::Close) => return vec![close(channel), self.online()],
-                            None => Vec::new(),
+                    Opened::Broken => return vec![close(channel), closed(channel), self.online()],
+                    Opened::Message(json) => match self.answer(&json, role, &mut welcomed) {
+                        Some(Answer::Send(message)) => {
+                            let out = secure.send(&message);
+                            if out.contains(&Out::Close(channel)) {
+                                return vec![close(channel), closed(channel), self.online()];
+                            }
+                            self.outs(out)
                         }
-                    }
+                        Some(Answer::Forward(request)) => {
+                            vec![Effect::Event(Event::Request {
+                                channel,
+                                device_id: device_id.clone(),
+                                role,
+                                request,
+                            })]
+                        }
+                        Some(Answer::Close) => {
+                            return vec![close(channel), closed(channel), self.online()];
+                        }
+                        None => Vec::new(),
+                    },
                 };
                 self.channels.insert(
                     channel,
@@ -313,6 +360,7 @@ impl HostCore {
                         device_id,
                         role,
                         secure,
+                        welcomed,
                     },
                 );
                 effects
@@ -320,32 +368,80 @@ impl HostCore {
         }
     }
 
-    /// The reply to one message of a paired device. Only the handshake of
-    /// versions is served here; the session API comes with the API bridge.
-    fn answer(&self, json: &[u8], role: Role) -> Option<Answer> {
+    /// The reply to one message of a paired device. Roles are enforced
+    /// here, on the host: a device that may only watch never reaches the
+    /// app with a call that changes anything. What the host can't answer
+    /// itself goes to the app as [`Event::Request`].
+    fn answer(&self, json: &[u8], role: Role, welcomed: &mut bool) -> Option<Answer> {
+        let refuse = |id, code, message: &str| {
+            Some(Answer::Send(Box::new(HostMessage::Response(
+                Response::error(id, code, message),
+            ))))
+        };
         match ControllerMessage::decode(json) {
             Ok(ControllerMessage::Hello { protocol, .. }) => {
                 if protocol.major != PROTOCOL_VERSION.major {
                     return Some(Answer::Close);
                 }
+                *welcomed = true;
                 Some(Answer::Send(Box::new(HostMessage::Welcome {
                     protocol: PROTOCOL_VERSION,
                     host: self.info.clone(),
                     role,
                 })))
             }
-            Ok(ControllerMessage::Request(request)) => Some(Answer::Send(Box::new(
-                HostMessage::Response(Response::error(
-                    request.id,
-                    ErrorCode::Unsupported,
-                    "This version of Girard doesn't serve remote requests yet.",
-                )),
-            ))),
+            Ok(ControllerMessage::Request(request)) => {
+                if !*welcomed {
+                    return refuse(request.id, ErrorCode::Invalid, "Say hello first.");
+                }
+                if role != Role::Full && !request.call.is_read_only() {
+                    return refuse(
+                        request.id,
+                        ErrorCode::Forbidden,
+                        "This device can only watch.",
+                    );
+                }
+                if request.call == Call::Ping {
+                    return Some(Answer::Send(Box::new(HostMessage::Response(Response::ok(
+                        request.id,
+                        Reply::Pong,
+                    )))));
+                }
+                Some(Answer::Forward(request))
+            }
             Ok(ControllerMessage::Pair(_) | ControllerMessage::Unknown) => None,
             Err(undecodable) => undecodable
                 .response()
                 .map(|r| Answer::Send(Box::new(HostMessage::Response(r)))),
         }
+    }
+
+    /// Seals `message` for one device's session; nothing if it is gone.
+    pub fn send(&mut self, channel: u32, message: &HostMessage) -> Vec<Effect> {
+        let Some(Channel::Open { secure, .. }) = self.channels.get_mut(&channel) else {
+            return Vec::new();
+        };
+        let out = secure.send(message);
+        if out.contains(&Out::Close(channel)) {
+            self.channels.remove(&channel);
+            return vec![close(channel), closed(channel), self.online()];
+        }
+        self.outs(out)
+    }
+
+    /// Seals `message` for every device that said hello.
+    pub fn broadcast(&mut self, message: &HostMessage) -> Vec<Effect> {
+        let mut channels: Vec<u32> = self
+            .channels
+            .iter()
+            .filter(|(_, c)| matches!(c, Channel::Open { welcomed: true, .. }))
+            .map(|(channel, _)| *channel)
+            .collect();
+        channels.sort();
+        channels
+            .into_iter()
+            .flat_map(|channel| self.send(channel, message))
+            .collect()
     }
 
     /// Replaces the devices: the allow-list follows, and channels of a
@@ -376,7 +472,9 @@ impl HostCore {
             })
             .collect();
         for channel in &stale {
-            self.channels.remove(channel);
+            if let Some(Channel::Open { .. }) = self.channels.remove(channel) {
+                effects.push(closed(*channel));
+            }
             effects.push(close(*channel));
         }
         if !stale.is_empty() {
@@ -549,11 +647,16 @@ impl HostCore {
 
 enum Answer {
     Send(Box<HostMessage>),
+    Forward(Request),
     Close,
 }
 
 fn close(channel: u32) -> Effect {
     Effect::Control(ClientMessage::Close { channel })
+}
+
+fn closed(channel: u32) -> Effect {
+    Effect::Event(Event::Closed { channel })
 }
 
 fn data_effect(channel: u32, message: Vec<u8>) -> Effect {
@@ -641,54 +744,19 @@ pub async fn run(
         };
         let error = match connected {
             Ok(Ok((ws, _))) => {
-                let (mut sink, mut stream) = ws.split();
-                loop {
-                    let effects = tokio::select! {
-                        frame = stream.next() => match frame {
-                            Some(Ok(Message::Text(text))) => match serde_json::from_str::<RelayMessage>(&text) {
-                                Ok(message) => {
-                                    if message == RelayMessage::Ready {
-                                        attempt = 0;
-                                    }
-                                    core.on_relay(message)
-                                }
-                                Err(_) => Vec::new(),
-                            },
-                            Some(Ok(Message::Binary(bytes))) => match HostData::decode(&bytes) {
-                                Ok(data) => core.on_data(data),
-                                Err(_) => Vec::new(),
-                            },
-                            Some(Ok(Message::Close(_))) | None => break "The relay closed the connection.".to_string(),
-                            Some(Ok(_)) => Vec::new(),
-                            Some(Err(err)) => break format!("{err}"),
-                        },
-                        command = commands.recv() => match command {
-                            Some(Command::Shutdown) | None => {
-                                let _ = sink.close().await;
-                                return;
-                            }
-                            Some(command) => apply(&mut core, command),
-                        },
-                        _ = ticker.tick() => core.tick(unix_now()),
-                    };
-                    let mut failed = None;
-                    for effect in emit(effects, &events) {
-                        let message = match effect {
-                            Effect::Control(control) => match serde_json::to_string(&control) {
-                                Ok(text) => Message::text(text),
-                                Err(_) => continue,
-                            },
-                            Effect::Data(data) => Message::binary(data.encode()),
-                            Effect::Event(_) => continue,
-                        };
-                        if let Err(err) = sink.send(message).await {
-                            failed = Some(format!("{err}"));
-                            break;
-                        }
-                    }
-                    if let Some(err) = failed {
-                        break err;
-                    }
+                let (sink, stream) = ws.split();
+                match serve(
+                    &mut core,
+                    stream,
+                    sink,
+                    &mut commands,
+                    &events,
+                    &mut attempt,
+                )
+                .await
+                {
+                    Served::Shutdown => return,
+                    Served::Lost(error) => error,
                 }
             }
             Ok(Err(err)) => format!("{err}"),
@@ -720,6 +788,79 @@ pub async fn run(
     }
 }
 
+/// How [`serve`] ended.
+pub enum Served {
+    /// [`Command::Shutdown`], or the UI went away.
+    Shutdown,
+    /// The socket closed or failed: reconnect.
+    Lost(String),
+}
+
+/// Runs `core` over one connected socket until it closes or the UI shuts
+/// it down. Generic over the transport so a test can drive the real loop
+/// over channels, without a relay.
+pub async fn serve<S, K, E>(
+    core: &mut HostCore,
+    mut stream: S,
+    mut sink: K,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    events: &mpsc::UnboundedSender<Event>,
+    attempt: &mut u32,
+) -> Served
+where
+    S: futures::Stream<Item = Result<Message, E>> + Unpin,
+    K: futures::Sink<Message> + Unpin,
+    K::Error: std::fmt::Display,
+    E: std::fmt::Display,
+{
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        let effects = tokio::select! {
+            frame = stream.next() => match frame {
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<RelayMessage>(&text) {
+                    Ok(message) => {
+                        if message == RelayMessage::Ready {
+                            *attempt = 0;
+                        }
+                        core.on_relay(message)
+                    }
+                    Err(_) => Vec::new(),
+                },
+                Some(Ok(Message::Binary(bytes))) => match HostData::decode(&bytes) {
+                    Ok(data) => core.on_data(data),
+                    Err(_) => Vec::new(),
+                },
+                Some(Ok(Message::Close(_))) | None => {
+                    return Served::Lost("The relay closed the connection.".to_string());
+                }
+                Some(Ok(_)) => Vec::new(),
+                Some(Err(err)) => return Served::Lost(format!("{err}")),
+            },
+            command = commands.recv() => match command {
+                Some(Command::Shutdown) | None => {
+                    let _ = sink.close().await;
+                    return Served::Shutdown;
+                }
+                Some(command) => apply(core, command),
+            },
+            _ = ticker.tick() => core.tick(unix_now()),
+        };
+        for effect in emit(effects, events) {
+            let message = match effect {
+                Effect::Control(control) => match serde_json::to_string(&control) {
+                    Ok(text) => Message::text(text),
+                    Err(_) => continue,
+                },
+                Effect::Data(data) => Message::binary(data.encode()),
+                Effect::Event(_) => continue,
+            };
+            if let Err(err) = sink.send(message).await {
+                return Served::Lost(format!("{err}"));
+            }
+        }
+    }
+}
+
 fn apply(core: &mut HostCore, command: Command) -> Vec<Effect> {
     let now = unix_now();
     match command {
@@ -732,6 +873,8 @@ fn apply(core: &mut HostCore, command: Command) -> Vec<Effect> {
         } => core.approve(&device_id, role, push_key, now),
         Command::Decline => core.decline(),
         Command::CancelPairing => core.cancel_pairing(),
+        Command::Send { channel, message } => core.send(channel, &message),
+        Command::Broadcast(message) => core.broadcast(&message),
         Command::Shutdown => Vec::new(),
     }
 }

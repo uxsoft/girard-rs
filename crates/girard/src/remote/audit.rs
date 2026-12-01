@@ -19,7 +19,7 @@ pub fn path() -> PathBuf {
     store::data_dir().join("remote").join("activity.jsonl")
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActivityEntry {
     /// Unix seconds.
     pub at: i64,
@@ -30,6 +30,12 @@ pub struct ActivityEntry {
     /// The session, ticket or role it concerns.
     #[serde(default)]
     pub detail: String,
+    /// The session a remote action was on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The ticket a remote action moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_id: Option<String>,
 }
 
 /// The entries of the last 30 days, newest first. Older ones are dropped
