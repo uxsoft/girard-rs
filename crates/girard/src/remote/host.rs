@@ -91,6 +91,11 @@ pub enum Event {
     Closed {
         channel: u32,
     },
+    /// A device asked for something its role doesn't allow: `method`.
+    Refused {
+        device_id: String,
+        method: String,
+    },
 }
 
 /// What [`HostCore`] asks the socket to do.
@@ -340,6 +345,14 @@ impl HostCore {
                             }
                             self.outs(out)
                         }
+                        Some(Answer::Refuse(message, method)) => {
+                            let mut effects = self.outs(secure.send(&message));
+                            effects.push(Effect::Event(Event::Refused {
+                                device_id: device_id.clone(),
+                                method,
+                            }));
+                            effects
+                        }
                         Some(Answer::Forward(request)) => {
                             vec![Effect::Event(Event::Request {
                                 channel,
@@ -395,11 +408,18 @@ impl HostCore {
                     return refuse(request.id, ErrorCode::Invalid, "Say hello first.");
                 }
                 if role != Role::Full && !request.call.is_read_only() {
-                    return refuse(
-                        request.id,
-                        ErrorCode::Forbidden,
-                        "This device can only watch.",
-                    );
+                    let method = serde_json::to_value(&request.call)
+                        .ok()
+                        .and_then(|v| v["method"].as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    return Some(Answer::Refuse(
+                        Box::new(HostMessage::Response(Response::error(
+                            request.id,
+                            ErrorCode::Forbidden,
+                            "This device can only watch.",
+                        ))),
+                        method,
+                    ));
                 }
                 if request.call == Call::Ping {
                     return Some(Answer::Send(Box::new(HostMessage::Response(Response::ok(
@@ -647,6 +667,8 @@ impl HostCore {
 
 enum Answer {
     Send(Box<HostMessage>),
+    /// A refusal to log: the method refused.
+    Refuse(Box<HostMessage>, String),
     Forward(Request),
     Close,
 }

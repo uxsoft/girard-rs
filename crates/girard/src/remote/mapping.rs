@@ -4,8 +4,6 @@
 //! however Girard's own records change. Long tool output is cut, and a
 //! project's folder is only ever its name, never its path.
 
-use std::collections::BTreeMap;
-
 use remote_protocol::rpc::{
     self, AttentionKind, Decision as RemoteDecision, NoticeLevel, RemoteItem, SessionKind,
     SessionStatus,
@@ -14,9 +12,7 @@ use serde_json::Value;
 
 use crate::kanban::{self, Ticket};
 use crate::session::{Session, Status, tool_summary};
-use crate::store::{
-    ChatItem, ChatPresentation, Decision, NoticeKind, ProjectRecord, RemoteMark, SetupStatus,
-};
+use crate::store::{ChatItem, ChatPresentation, Decision, NoticeKind, ProjectRecord, SetupStatus};
 
 /// Tool output beyond this many bytes is cut, and marked `truncated`.
 pub const TOOL_OUTPUT_LIMIT: usize = 4096;
@@ -441,14 +437,12 @@ pub fn ticket(
     }
 }
 
-/// The marks of cards a device answered, for the transcript's labels.
-pub type Marks = BTreeMap<String, RemoteMark>;
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn decided(decision: Decision) -> RemoteDecision {
         super::decision(decision)

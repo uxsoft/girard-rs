@@ -203,6 +203,8 @@ pub struct Workspace {
     browser_targets: HashMap<String, (String, Entity<gpui_web::WebView>)>,
     /// Lets project sessions list and message their peers.
     peers: Option<crate::local_server::LocalServer>,
+    /// What paired devices subscribed to and were last told.
+    remote: remote_peer::RemoteState,
     /// Wake-up calls sessions scheduled for themselves.
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
@@ -493,6 +495,7 @@ impl Workspace {
         }
 
         let peers = Self::start_peers(cx);
+        let remote_changes = Self::start_remote(cx);
         if let Some(peers) = &peers {
             Self::serve_browser_connections(peers, cx);
         }
@@ -549,6 +552,7 @@ impl Workspace {
                 )
             })
         };
+        subs.push(remote_changes);
         let mut this = Self {
             window_handle: window.window_handle(),
             hub,
@@ -611,6 +615,7 @@ impl Workspace {
             browsers: HashMap::new(),
             browser_targets: HashMap::new(),
             peers,
+            remote: Default::default(),
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
             automations: automation_store,
@@ -1154,6 +1159,7 @@ mod peer_mcp;
 mod peer_tickets;
 mod peers;
 mod provider_sign_in;
+mod remote_peer;
 mod wakeups;
 
 #[cfg(test)]

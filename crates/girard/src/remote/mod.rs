@@ -477,6 +477,12 @@ impl RemoteHub {
                 self.on_request(device, request, cx);
                 return;
             }
+            Event::Refused { device_id, method } => {
+                if let Some(device) = self.devices.get(&device_id) {
+                    let (id, name) = (device.device_id.clone(), device.name.clone());
+                    self.log(&id, &name, &format!("Refused: {method}"), "Only watches");
+                }
+            }
             Event::Closed { channel } => {
                 if let Some(bridge) = &self.bridge {
                     let _ = bridge.unbounded_send(RemoteInbound::Closed { channel });
