@@ -1160,6 +1160,8 @@ mod peer_tickets;
 mod peers;
 mod provider_sign_in;
 mod remote_peer;
+#[cfg(test)]
+mod remote_tests;
 mod wakeups;
 
 #[cfg(test)]
