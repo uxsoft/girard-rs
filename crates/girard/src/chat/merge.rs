@@ -29,6 +29,7 @@ pub(super) fn merge_message(
         ChatPresentation::SessionMessage { .. } => "Message",
         ChatPresentation::WakeupCall => "Wake-up call",
         ChatPresentation::AutomationRun { .. } => "Scheduled run",
+        ChatPresentation::RemoteDevice { .. } => "Message",
         ChatPresentation::ReviewFindings => "Code review findings",
         ChatPresentation::ProjectIdea => "Project idea",
     };

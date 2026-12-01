@@ -164,6 +164,8 @@ pub struct Transcript {
     /// Counts changes, so derived state can tell it is stale.
     rev: u64,
     flags: OnceLock<DigestFlags>,
+    /// Where each card is, by its request id.
+    requests: OnceLock<std::collections::HashMap<String, usize>>,
 }
 
 impl std::fmt::Debug for Transcript {
@@ -327,6 +329,7 @@ impl Transcript {
         }
         self.rev += 1;
         self.flags = OnceLock::new();
+        self.requests = OnceLock::new();
         &mut self.items
     }
 
@@ -409,6 +412,23 @@ impl Transcript {
             }
         }
         pending.first().copied()
+    }
+
+    /// The row of the card with `request_id`: a permission, plan, question,
+    /// MCP request, computer access or elicitation.
+    pub fn find_request(&self, request_id: &str) -> Option<usize> {
+        if !self.is_loaded() {
+            return None;
+        }
+        self.requests
+            .get_or_init(|| {
+                self.iter()
+                    .enumerate()
+                    .filter_map(|(ix, item)| Some((card_request_id(item)?.to_string(), ix)))
+                    .collect()
+            })
+            .get(request_id)
+            .copied()
     }
 
     // MARK: Digest
@@ -525,3 +545,16 @@ fn unloaded_read(caller: &'static std::panic::Location<'static>) {
 
 #[cfg(test)]
 mod tests;
+
+/// The request id of a card the user answers.
+pub fn card_request_id(item: &ChatItem) -> Option<&str> {
+    match item {
+        ChatItem::Permission { request_id, .. }
+        | ChatItem::Plan { request_id, .. }
+        | ChatItem::Question { request_id, .. }
+        | ChatItem::McpRequest { request_id, .. }
+        | ChatItem::ComputerAccess { request_id, .. } => Some(request_id),
+        ChatItem::Elicitation { request, .. } => Some(&request.request_id),
+        _ => None,
+    }
+}

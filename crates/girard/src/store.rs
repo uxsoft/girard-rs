@@ -48,6 +48,10 @@ pub enum ChatPresentation {
     AutomationRun {
         name: String,
     },
+    /// The user's own message, sent from a paired device.
+    RemoteDevice {
+        device: String,
+    },
     /// Code review findings the user chose to send to the ticket's agent.
     ReviewFindings,
     /// The idea a project was created from, sent to its Orchestrator.
@@ -330,6 +334,17 @@ pub struct SessionRecord {
     /// Last: a header-only save writes the items after everything else.
     #[serde(default)]
     pub items: crate::transcript::Transcript,
+    /// The cards a paired device answered, by request id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remote_marks: BTreeMap<String, RemoteMark>,
+}
+
+/// Who answered a card from another device, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteMark {
+    /// The device's name.
+    pub device: String,
+    pub at: DateTime<Utc>,
 }
 
 /// What an agent runs on: the harness and its mode, and the provider, model
@@ -384,6 +399,7 @@ impl SessionRecord {
             created_at: now,
             updated_at: now,
             items: Default::default(),
+            remote_marks: BTreeMap::new(),
         }
     }
 }

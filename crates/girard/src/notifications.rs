@@ -123,7 +123,7 @@ where
     }
 }
 
-fn pending_request<'a>(
+pub(crate) fn pending_request<'a>(
     items: impl IntoIterator<Item = &'a ChatItem, IntoIter: DoubleEndedIterator>,
 ) -> String {
     let request = items.into_iter().rev().find_map(|item| match item {
