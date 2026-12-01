@@ -99,6 +99,9 @@ impl Completion {
 }
 
 pub struct Workspace {
+    /// The window this workspace fills, for work that comes in without one
+    /// (remote devices).
+    window_handle: AnyWindowHandle,
     hub: Entity<ProviderHub>,
     mcp: Entity<McpHub>,
     /// The global MCP revision project sessions' processes were last restarted for.
@@ -547,6 +550,7 @@ impl Workspace {
             })
         };
         let mut this = Self {
+            window_handle: window.window_handle(),
             hub,
             mcp,
             mcp_revision: 0,

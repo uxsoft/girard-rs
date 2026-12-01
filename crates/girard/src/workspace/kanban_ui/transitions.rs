@@ -1,6 +1,60 @@
 use super::*;
 
+/// Who moved a ticket: the board (or autopilot) on this computer, or a
+/// paired device, which never switches what the desktop shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::workspace) enum MoveOrigin {
+    Board,
+    Remote,
+}
+
+/// Why a ticket didn't move. `shown` refusals are toasts on the board;
+/// the rest are quiet there (the card can't be dropped there anyway), but
+/// a remote device still hears why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::workspace) struct MoveRefusal {
+    pub reason: String,
+    pub shown: bool,
+}
+
+impl MoveRefusal {
+    fn quiet(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            shown: false,
+        }
+    }
+
+    fn shown(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            shown: true,
+        }
+    }
+}
+
+/// What a move still has to do once it is saved: the steps that need the
+/// window (watching new sessions, toasts, timers that come back to it).
+pub(in crate::workspace) struct MoveFollowUp {
+    id: String,
+    project: String,
+    origin: MoveOrigin,
+    steps: Vec<MoveStep>,
+}
+
+enum MoveStep {
+    RunOperation { merging: bool },
+    Activate(Entity<Session>),
+    PublishPullRequest { draft: bool, starting: bool },
+    StartReview,
+    DismissPendingReview,
+    StartMergeChat,
+    Notify(String),
+}
+
 impl Workspace {
+    /// Moves a ticket as dragging it on the board would, toasting why when
+    /// it can't.
     pub(in crate::workspace) fn transition_ticket(
         &mut self,
         id: &str,
@@ -8,26 +62,81 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match self.apply_ticket_move(id, destination, MoveOrigin::Board, cx) {
+            Ok(follow_up) => self.finish_ticket_move(follow_up, window, cx),
+            Err(refusal) => {
+                if refusal.shown {
+                    window.push_notification(refusal.reason, cx);
+                }
+            }
+        }
+    }
+
+    /// Moves a ticket without a window, for a paired device: the ticket is
+    /// checked, moved and saved now, or the reason comes back. What needs the
+    /// window runs right after, in it.
+    pub(in crate::workspace) fn move_ticket(
+        &mut self,
+        id: &str,
+        destination: Stage,
+        origin: MoveOrigin,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let follow_up = self
+            .apply_ticket_move(id, destination, origin, cx)
+            .map_err(|refusal| refusal.reason)?;
+        let (handle, this) = (self.window_handle, cx.entity().downgrade());
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.finish_ticket_move(follow_up, window, cx)
+                })
+            });
+        });
+        Ok(())
+    }
+
+    /// Every check of a move, then its change to the ticket and its session.
+    fn apply_ticket_move(
+        &mut self,
+        id: &str,
+        destination: Stage,
+        origin: MoveOrigin,
+        cx: &mut Context<Self>,
+    ) -> Result<MoveFollowUp, MoveRefusal> {
         if let Some(error) = &self.workflow.workflow_error {
-            window.push_notification(error.clone(), cx);
-            return;
+            return Err(MoveRefusal::shown(error.clone()));
         }
         let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
-            return;
+            return Err(MoveRefusal::quiet("There's no such ticket."));
         };
-        if ticket.deletion_pending || ticket.remote || self.deletion_running(&ticket.project_id) {
-            return;
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return Err(MoveRefusal::quiet(
+                "Finish ticket deletion before moving tickets",
+            ));
         }
-        if self.workflow.ticket_operations.contains(id) || !ticket.stage.can_move_to(destination) {
-            return;
+        if ticket.remote {
+            return Err(MoveRefusal::quiet(REMOTE_TICKET));
+        }
+        if self.workflow.ticket_operations.contains(id) {
+            return Err(MoveRefusal::quiet(
+                "Wait for the ticket operation to finish",
+            ));
+        }
+        if !ticket.stage.can_move_to(destination) {
+            return Err(MoveRefusal::quiet(format!(
+                "A ticket can't move from {} to {}",
+                ticket.stage.label(),
+                destination.label()
+            )));
         }
         if let Some(reason) = self.ticket_move_block(&ticket, destination, cx) {
-            window.push_notification(reason, cx);
-            return;
+            return Err(MoveRefusal::shown(reason));
         }
         let Some(project) = self.project(&ticket.project_id).cloned() else {
-            return;
+            return Err(MoveRefusal::quiet("The ticket's project is gone."));
         };
+        let mut steps = Vec::new();
         match destination {
             Stage::Planning => {
                 // An agent's sandbox has its own CLI.
@@ -46,8 +155,9 @@ impl Workspace {
                     || ticket.setup.model.is_none()
                     || (!containerized && harnesses::binary(ticket.setup.harness).is_none())
                 {
-                    window.push_notification("Choose an installed harness and a connected provider/model before planning.",cx);
-                    return;
+                    return Err(MoveRefusal::shown(
+                        "Choose an installed harness and a connected provider/model before planning.",
+                    ));
                 }
                 if let Err(error) = self.hub.read(cx).spawn_context(
                     ticket.setup.harness,
@@ -55,43 +165,41 @@ impl Workspace {
                     ticket.setup.model.as_deref(),
                     containerized,
                 ) {
-                    window.push_notification(error, cx);
-                    return;
+                    return Err(MoveRefusal::shown(error));
                 }
-                self.run_ticket_operation(id, false, window, cx);
+                steps.push(MoveStep::RunOperation { merging: false });
             }
             Stage::InProgress => {
                 let Some(session) = self.ticket_session(&ticket, cx) else {
-                    return;
+                    return Err(MoveRefusal::quiet(
+                        "Prepare the ticket session before implementing",
+                    ));
                 };
                 if !session.read(cx).plan_ready() {
-                    window.push_notification("Wait for a final plan and answer all questions before starting implementation.",cx);
-                    return;
+                    return Err(MoveRefusal::shown(
+                        "Wait for a final plan and answer all questions before starting implementation.",
+                    ));
                 }
                 let via_pr = kanban::via_pull_request(&project, &ticket);
-                let ctx = match self.spawn_context_as(
-                    &session,
-                    Some(crate::session::TicketPhase::Implementing),
-                    cx,
-                ) {
-                    Ok(ctx) => ctx,
-                    Err(error) => {
-                        window.push_notification(error, cx);
-                        return;
-                    }
-                };
+                let ctx = self
+                    .spawn_context_as(
+                        &session,
+                        Some(crate::session::TicketPhase::Implementing),
+                        cx,
+                    )
+                    .map_err(MoveRefusal::shown)?;
                 // GitHub opens no pull request for a branch without commits.
                 if via_pr && let Err(error) = kanban::start_commit(&ticket) {
-                    window.push_notification(
-                        format!("Couldn't open the pull request: {error:#}"),
-                        cx,
-                    );
+                    steps.push(MoveStep::Notify(format!(
+                        "Couldn't open the pull request: {error:#}"
+                    )));
                 }
                 let mut changed = ticket;
                 changed.set_stage(Stage::InProgress);
                 if let Err(error) = changed.save() {
-                    window.push_notification(format!("Cannot save transition: {error:#}"), cx);
-                    return;
+                    return Err(MoveRefusal::shown(format!(
+                        "Cannot save transition: {error:#}"
+                    )));
                 }
                 self.replace_ticket(changed.clone());
                 let prefix = kanban::implement_prefix(&project, &changed);
@@ -99,80 +207,140 @@ impl Workspace {
                     s.record.ticket = Some(changed.stage.phase());
                     s.implement_ticket(changed.setup.mode, &prefix, &ctx, cx)
                 });
-                self.activate_workflow_session(session, window, cx);
+                steps.push(MoveStep::Activate(session));
                 if via_pr {
-                    self.publish_pull_request(id, true, true, window, cx);
+                    steps.push(MoveStep::PublishPullRequest {
+                        draft: true,
+                        starting: true,
+                    });
                 }
             }
             Stage::CodeReview => {
                 let mut changed = ticket;
                 changed.set_stage(Stage::CodeReview);
                 if let Err(error) = changed.save() {
-                    window.push_notification(format!("Cannot save transition: {error:#}"), cx);
-                    return;
+                    return Err(MoveRefusal::shown(format!(
+                        "Cannot save transition: {error:#}"
+                    )));
                 }
                 self.replace_ticket(changed);
-                self.publish_pull_request(id, true, false, window, cx);
-                self.start_review(id, window, cx);
+                steps.push(MoveStep::PublishPullRequest {
+                    draft: true,
+                    starting: false,
+                });
+                steps.push(MoveStep::StartReview);
             }
             Stage::Merge => {
                 let Some(session) = self.ticket_session(&ticket, cx) else {
-                    return;
+                    return Err(MoveRefusal::quiet(
+                        "Prepare the ticket session before merging",
+                    ));
                 };
                 if session.read(cx).is_busy()
                     || session.read(cx).status() == Status::NeedsInput
                     || !session.read(cx).queue.is_empty()
                 {
-                    window.push_notification(
+                    return Err(MoveRefusal::shown(
                         "Finish the ticket turn and pending questions before merging.",
-                        cx,
-                    );
-                    return;
+                    ));
                 }
                 if self.project_merge_busy(&project.id, Some(id), cx) {
-                    window.push_notification(
+                    return Err(MoveRefusal::shown(
                         "Wait for the Orchestrator and other merges to finish.",
-                        cx,
-                    );
-                    return;
+                    ));
                 }
-                self.dismiss_pending_review(id, window, cx);
-                let Some(mut changed) = self.workflow.tickets.iter().find(|t| t.id == id).cloned()
-                else {
-                    return;
-                };
-                changed.set_stage(Stage::Merge);
-                if let Err(error) = changed.save() {
-                    window.push_notification(format!("Cannot save transition: {error:#}"), cx);
-                    return;
-                }
-                let has_pr = changed.pull_request.is_some();
-                self.replace_ticket(changed);
-                if has_pr {
-                    self.publish_pull_request(id, false, false, window, cx);
-                }
-                self.start_merge_chat(id, window, cx);
+                // The review it dismisses settles before the stage changes.
+                steps.push(MoveStep::DismissPendingReview);
+                steps.push(MoveStep::StartMergeChat);
             }
             // Queueing or unqueueing: nothing has started yet.
             Stage::Backlog | Stage::Todo => {
                 let mut changed = ticket;
                 changed.set_stage(destination);
                 if let Err(error) = changed.save() {
-                    window.push_notification(format!("Cannot save transition: {error:#}"), cx);
-                    return;
+                    return Err(MoveRefusal::shown(format!(
+                        "Cannot save transition: {error:#}"
+                    )));
                 }
                 self.replace_ticket(changed);
             }
-            _ => {}
+            _ => return Err(MoveRefusal::quiet("This stage advances automatically")),
         }
-        if !self.workflow.ticket_operations.contains(id) {
-            self.finish_board_move(id, window, cx);
+        cx.notify();
+        Ok(MoveFollowUp {
+            id: id.to_string(),
+            project: project.id,
+            origin,
+            steps,
+        })
+    }
+
+    /// The rest of a move, in the window.
+    pub(in crate::workspace) fn finish_ticket_move(
+        &mut self,
+        follow_up: MoveFollowUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let MoveFollowUp {
+            id,
+            project,
+            origin,
+            steps,
+        } = follow_up;
+        for step in steps {
+            match step {
+                MoveStep::RunOperation { merging } => {
+                    self.run_ticket_operation(&id, merging, window, cx)
+                }
+                MoveStep::Activate(session) => {
+                    if origin == MoveOrigin::Board {
+                        self.activate_workflow_session(session, window, cx);
+                    }
+                }
+                MoveStep::PublishPullRequest { draft, starting } => {
+                    self.publish_pull_request(&id, draft, starting, window, cx)
+                }
+                MoveStep::StartReview => self.start_review(&id, window, cx),
+                MoveStep::DismissPendingReview => {
+                    self.dismiss_pending_review(&id, window, cx);
+                    if !self.enter_merge(&id, window, cx) {
+                        return;
+                    }
+                }
+                MoveStep::StartMergeChat => {
+                    self.start_merge_chat_as(&id, origin == MoveOrigin::Board, window, cx);
+                }
+                MoveStep::Notify(message) => window.push_notification(message, cx),
+            }
         }
-        self.request_issue_sync(&project.id, cx);
+        if !self.workflow.ticket_operations.contains(&id) {
+            self.finish_board_move(&id, window, cx);
+        }
+        self.request_issue_sync(&project, cx);
         // A ticket queued, or moved by hand, may be autopilot's next step.
-        self.schedule_autopilot(&project.id, window, cx);
+        self.schedule_autopilot(&project, window, cx);
         cx.notify();
     }
+
+    /// Puts the ticket in Merge once its pending review is dismissed.
+    fn enter_merge(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(mut changed) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+            return false;
+        };
+        changed.set_stage(Stage::Merge);
+        if let Err(error) = changed.save() {
+            window.push_notification(format!("Cannot save transition: {error:#}"), cx);
+            return false;
+        }
+        let has_pr = changed.pull_request.is_some();
+        self.replace_ticket(changed);
+        if has_pr {
+            self.publish_pull_request(id, false, false, window, cx);
+        }
+        true
+    }
+
     pub(in crate::workspace) fn resume_ticket(
         &mut self,
         id: &str,
@@ -232,6 +400,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_merge_chat_as(id, true, window, cx);
+    }
+
+    /// Starts the merge; `activate` shows its conversation.
+    fn start_merge_chat_as(
+        &mut self,
+        id: &str,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.workflow.workflow_error.is_some() || self.workflow.ticket_operations.contains(id) {
             return;
         }
@@ -281,7 +460,9 @@ impl Workspace {
             Ok(ctx) => {
                 self.workflow.merge_assisting.insert(ticket.id);
                 session.update(cx, |s, cx| s.send_merge_instructions(prompt, &ctx, cx));
-                self.activate_workflow_session(session, window, cx);
+                if activate {
+                    self.activate_workflow_session(session, window, cx);
+                }
             }
             Err(error) => window.push_notification(error, cx),
         }
