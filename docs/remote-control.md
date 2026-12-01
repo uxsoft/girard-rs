@@ -3,12 +3,12 @@
 How a phone, or later another Girard, controls Girard on a desktop: through a relay you host,
 with every session encrypted end to end so the relay is never trusted with what it carries.
 
-Status (2026-11-29): the protocol contract is implemented and tested
+Status (2026-12-01): the protocol contract is implemented and tested
 ([`crates/remote_protocol`](../crates/remote_protocol)); the relay
 ([`crates/relay`](../crates/relay)) authenticates, splices, enforces its limits and delivers
 pushes (APNs `direct`, or `forward` to another relay); the desktop host
-([`crates/girard/src/remote`](../crates/girard/src/remote)) connects, pairs devices and keeps the
-device list, and serves `Hello`/`Welcome` (the session API is next); the iOS app
+([`crates/girard/src/remote`](../crates/girard/src/remote)) connects, pairs devices, keeps the
+device list and answers every v1 method; the iOS app
 ([`apps/ios`](../apps/ios/README.md)) is planned. The Backlog tickets "Relay: …", "Desktop: …",
 "iOS: …" and "Girard-to-Girard: …" build the rest.
 
@@ -290,8 +290,18 @@ The `reason` in a `PushResult` is one of these:
   can be approved. The `Pair` request must name the relay key the relay authenticated for that
   channel, so it can't claim an already paired device's id. A request already waiting for the user
   stays approvable after the 5 minutes.
-- `audit.rs`: the Activity tab, `~/.girard/remote/activity.jsonl`, kept 30 days. This ticket logs
-  pairing, declining, revoking, role changes and connections.
+- `audit.rs`: the Activity tab, `~/.girard/remote/activity.jsonl`, kept 30 days: pairing,
+  declining, revoking, role changes and connections, and every remote action with its device,
+  time, and session or ticket ("Allowed Bash", "Moved a ticket", …). Refusals are logged too
+  ("Refused: session.send").
+- `mapping.rs`: Girard's records as the protocol shows them. `ChatItem` becomes `RemoteItem`:
+  - Tool output is cut at 4 KB (`truncated`), with a one-line summary.
+  - Cards keep their request id.
+  - MCP-request and computer-access cards say to answer them on the desktop.
+  - A message's `sender` names the device, session or automation it came from.
+
+  It also builds `SessionSummary`, `Attention`, `ProjectSummary` (the folder's name, never its
+  path) and `TicketSummary`.
 - `mod.rs`: `RemoteHub`, what Settings › Remote access shows. Its settings are in
   `~/.girard/remote/remote.json`: `enabled` (off by default), `paused` (disconnected until Resume,
   across restarts) and `relay_url` (empty until set).
@@ -299,17 +309,34 @@ The `reason` in a `PushResult` is one of these:
   `/v1/host`, reads the relay's `Challenge` and closes without signing in, so the live connection
   is left alone; *Use this relay* is enabled only after a successful test of that exact URL.
 
-Still to come:
-- `mapping.rs`: `ChatItem` to `RemoteItem`, with long tool output cut.
-
 Requests reach the GPUI app the way agent tools do:
-- A `RemoteRequest { device, call, reply }` goes over a channel drained by
-  `workspace/remote_peer.rs`, copying `Workspace::start_peers` and `PeerReply::{Now, Later}` in
-  `workspace/peers.rs`.
-- It calls `Workspace::send_on_behalf`, the `Session` decision methods in `session/decisions.rs`,
-  `Session::request_stop`, and a windowless `transition_ticket` that returns a `Result`.
-- Subscriptions observe the `Session` entity and diff its transcript by revision.
-- Remote messages are labeled with their device (`Sender::Remote`).
+- **Roles are enforced on the host.** `HostCore` answers `ping` itself and refuses a request
+  that comes before `Hello`. It also refuses every call a *view* device's role doesn't allow
+  (`Call::is_read_only`), so such a call never reaches the app.
+- **The bridge.** Other requests reach `RemoteHub` as `Event::Request`. It keeps a device's push
+  token itself (`device.set_push`) and hands the rest to the workspace as a `RemoteRequest
+  { device, call, reply }`. They go over a channel drained by `workspace/remote_peer.rs`, as
+  `Workspace::start_peers` does for agent tools. Answers and events go back as `Command::Send`
+  and `Command::Broadcast`.
+- **What a call does.** `remote_call` is the only way in, and it has no call for settings, MCP
+  servers, secrets, computer use or pairing:
+  - `session.send` delivers as `Sender::Remote { device }`. It steers a running turn, starts one,
+    or queues.
+  - `session.stop` calls `Session::request_stop`.
+  - `card.respond` finds the card with `Transcript::find_request` and calls the decision
+    methods in `session/decisions.rs`. A card already answered is a `conflict`.
+  - `ticket.move` calls `move_ticket`, which checks and saves the move without a window and
+    returns why it refused. The steps that need the window run right after, in the workspace's
+    own window, and a remote move never switches the conversation shown.
+- **Subscriptions.** A subscription observes the `Session` and diffs its transcript by revision
+  and length. It sends `items` upserts: new rows, the row still streaming as it grows, and cards
+  and tools that changed. It ends when the device unsubscribes or its channel closes.
+- **Events.** Whatever changes the workspace sends connected devices `session_changed`,
+  `session_removed`, `ticket_changed`, `projects_changed` and `attention_changed`, compared with
+  what they were last told and sent at most every 250 ms.
+- **In the transcript.** A message from a device reads "From <device>" under its bubble. A card
+  a device answered reads "Allowed from <device> · 14:02" (`SessionRecord::remote_marks`). The
+  conversation's header says "<device> is watching" while one is subscribed.
 
 ## Threat model
 

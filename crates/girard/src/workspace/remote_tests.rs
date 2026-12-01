@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use futures::{SinkExt as _, channel::mpsc};
+use gpui_kit::test::TestWindowExt as _;
 use remote_protocol::{
     DeviceId, NoiseKeypair, RelayKey,
     relay::{HostData, Peer, RelayMessage},
@@ -117,6 +118,7 @@ impl Seed {
 
 struct Rig {
     cx: HeadlessAppContext,
+    handle: AnyWindowHandle,
     workspace: Entity<Workspace>,
     to_host: mpsc::UnboundedSender<Result<Message, String>>,
     from_host: mpsc::UnboundedReceiver<Message>,
@@ -127,21 +129,37 @@ struct Rig {
 impl Rig {
     /// A workspace whose host knows `devices`, signed in to a test relay.
     fn start(devices: &[&Paired]) -> Self {
-        let mut cx = HeadlessAppContext::with_asset_source(
+        let cx = HeadlessAppContext::with_asset_source(
             Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
             Arc::new(Assets),
         );
+        Self::start_in(cx, devices)
+    }
+
+    /// As [`Rig::start`], drawn by the GPU, for screenshots.
+    fn start_rendered(devices: &[&Paired]) -> Self {
+        let cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        Self::start_in(cx, devices)
+    }
+
+    fn start_in(mut cx: HeadlessAppContext, devices: &[&Paired]) -> Self {
         cx.update(|cx| {
             gpui_kit::init(cx);
             design::init(cx);
         });
         let mut parts = None;
-        cx.open_window(size(px(1100.), px(720.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            parts = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+        let handle = cx
+            .open_window(size(px(1100.), px(720.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap()
+            .into();
         let workspace = parts.unwrap();
         let keys = HostKeys::generate();
         let (to_host, host_stream) = mpsc::unbounded::<Result<Message, String>>();
@@ -163,6 +181,7 @@ impl Rig {
         });
         let mut rig = Self {
             cx,
+            handle,
             workspace,
             to_host,
             from_host,
@@ -877,4 +896,97 @@ fn a_device_that_only_watches_is_refused_on_the_host() {
         session.read(cx).queue.len()
     });
     assert_eq!(messages, 0);
+}
+
+/// Draws what remote actions look like in a conversation, to
+/// `target/remote-ui-test/`: a message from a phone, a card it allowed,
+/// and the phone watching.
+#[::core::prelude::v1::test]
+#[ignore = "needs a GPU; run to look at the screenshots"]
+fn remote_actions_preview() {
+    let seed = Seed::new();
+    let id = seed.session(
+        "Fix the login redirect",
+        vec![user("Fix the double redirect after login.")],
+    );
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start_rendered(&[&phone]);
+    let d = rig.connect(&phone, 1);
+    let (session, handle, workspace) = (rig.session(&id), rig.handle, rig.workspace.clone());
+    rig.cx
+        .update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| w.activate(session.clone(), window, cx))
+        })
+        .unwrap();
+    rig.cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            s.preview_arrive(
+                ChatItem::Permission {
+                    request_id: "p1".into(),
+                    tool_name: "Bash".into(),
+                    input: json!({"command": "cargo nextest run -p auth"}),
+                    reason: None,
+                    suggestions: serde_json::Value::Null,
+                    mcp_server: None,
+                    decision: Decision::Pending,
+                },
+                cx,
+            );
+        })
+    });
+    rig.ok(
+        d,
+        Call::CardRespond {
+            session_id: id.clone(),
+            request_id: "p1".into(),
+            answer: Answer::Permission {
+                choice: PermissionChoice::Allow,
+                message: None,
+            },
+        },
+    );
+    // What delivering a message from the phone adds once the turn is over.
+    let message = super::peers::peer_message(
+        crate::local_server::Sender::Remote { device: IPHONE },
+        "Tests pass. Also add a regression test for the double redirect, then open the PR.",
+    );
+    rig.cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.preview_arrive(
+                ChatItem::User {
+                    text: message.text,
+                    presentation: message.presentation,
+                    attachments: Vec::new(),
+                },
+                cx,
+            );
+            s.preview_arrive(
+                assistant("I’ll add a test that follows two redirects in a row."),
+                cx,
+            );
+        })
+    });
+    rig.ok(
+        d,
+        Call::SessionSubscribe {
+            session_id: id.clone(),
+            from_ix: None,
+            limit: None,
+        },
+    );
+    let output =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/remote-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for _ in 0..2 {
+        rig.cx.run_until_parked();
+        rig.cx
+            .update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    rig.cx
+        .capture_screenshot(handle)
+        .unwrap()
+        .save(output.join("transcript.png"))
+        .unwrap();
 }

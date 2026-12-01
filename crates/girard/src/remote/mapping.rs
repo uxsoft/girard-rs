@@ -301,7 +301,7 @@ pub fn waiting_for(session: &Session) -> Option<(AttentionKind, Option<String>)>
         let id = crate::transcript::card_request_id(item).map(str::to_string);
         Some((kind, id))
     });
-    Some(pending.map_or((AttentionKind::Unknown, None), |(k, id)| (k, id)))
+    Some(pending.unwrap_or((AttentionKind::Unknown, None)))
 }
 
 /// A session as the sessions list shows it. `ticket_id` is the ticket it

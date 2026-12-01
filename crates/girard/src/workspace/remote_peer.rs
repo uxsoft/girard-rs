@@ -203,7 +203,7 @@ impl Workspace {
             .filter(|s| !s.record.skills_sync)
             .map(|s| mapping::session_summary(s, self.remote_ticket_of(s.id())))
             .collect();
-        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         sessions
     }
 
@@ -216,7 +216,7 @@ impl Workspace {
             .filter(|s| !s.record.skills_sync && !s.read_only())
             .filter_map(mapping::attention)
             .collect();
-        items.sort_by(|a, b| b.since.cmp(&a.since));
+        items.sort_by_key(|a| std::cmp::Reverse(a.since));
         items
     }
 
