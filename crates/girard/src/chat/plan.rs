@@ -81,7 +81,13 @@ pub(super) fn render(
         } else {
             ticket_plan_action(session, ix, cx)
                 .map(|action| h_flex().child(action).into_any_element())
-                .unwrap_or_else(|| decided(&theme, decision))
+                .unwrap_or_else(|| {
+                    decided(
+                        &theme,
+                        decision,
+                        crate::chat::remote_mark(session.read(cx), ix),
+                    )
+                })
         })
         .into_any_element()
 }

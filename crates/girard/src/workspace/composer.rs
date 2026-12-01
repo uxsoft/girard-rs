@@ -548,7 +548,10 @@ impl Workspace {
                             )
                             .child(div().flex_1().min_w_0().text_sm().line_clamp(3).child(
                                 match &text.presentation {
-                                    Some(store::ChatPresentation::SessionMessage { from }) => {
+                                    Some(
+                                        store::ChatPresentation::SessionMessage { from }
+                                        | store::ChatPresentation::RemoteDevice { device: from },
+                                    ) => {
                                         format!(
                                             "From {from}: {}",
                                             crate::local_server::message_body(&text.text)

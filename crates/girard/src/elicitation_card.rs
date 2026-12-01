@@ -503,7 +503,11 @@ impl Render for ElicitationCard {
         if !pending {
             return body
                 .children(self.render_summary(content.as_ref(), cx))
-                .child(decided(&theme, decision))
+                .child(decided(
+                    &theme,
+                    decision,
+                    crate::chat::remote_mark(self.session.read(cx), self.ix),
+                ))
                 .into_any_element();
         }
         let fields: Vec<AnyElement> = (0..self.fields.len())

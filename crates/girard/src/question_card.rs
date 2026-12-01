@@ -369,7 +369,11 @@ impl Render for QuestionCard {
             return card(&theme, false, cx)
                 .child(header)
                 .child(self.render_summary(&key, &answers, &theme))
-                .child(decided(&theme, decision));
+                .child(decided(
+                    &theme,
+                    decision,
+                    crate::chat::remote_mark(self.session.read(cx), self.ix),
+                ));
         }
 
         let q = self.step.min(self.questions.len() - 1);
