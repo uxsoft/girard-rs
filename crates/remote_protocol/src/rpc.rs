@@ -346,6 +346,11 @@ pub enum Event {
     Items {
         session_id: String,
         upserts: Vec<ItemUpsert>,
+        /// How many items the transcript has now (since 1.1). Items from
+        /// this index on are gone, as when the conversation was rewound:
+        /// drop them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u32>,
     },
     AttentionChanged {
         items: Vec<Attention>,

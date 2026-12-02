@@ -1,0 +1,913 @@
+//! Answers paired devices (docs/remote-control.md, "Inside a session"):
+//! the v1 calls of `remote_protocol::rpc`, the transcripts they subscribe
+//! to, and the changes every connected device hears about.
+//!
+//! Requests reach the workspace the way agent tools do (`peers.rs`): over
+//! a channel drained here, each answered now or, for a ticket move that
+//! finishes in the window, once it has. The host already refused what a
+//! device's role doesn't allow.
+//!
+//! Remote access can never change settings, add or edit MCP servers or
+//! secrets, turn on computer use, sign in to providers, or pair or revoke
+//! devices. [`Workspace::remote_call`] is the only way in, and it has no
+//! call for any of that: keep it so.
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
+
+use chrono::Utc;
+use futures::{StreamExt as _, channel::oneshot};
+use remote_protocol::rpc::{self, Answer, Call, ErrorCode, ItemUpsert, Reply};
+
+use super::kanban_ui::MoveOrigin;
+use super::*;
+use crate::{
+    kanban::{self, Stage},
+    local_server::Sender,
+    remote::{self, RemoteDevice, RemoteInbound, RemoteRequest, RemoteResult, mapping},
+    store::{ChatItem, Decision, RemoteMark},
+};
+
+/// A snapshot without `limit` has this many items, the latest.
+const PAGE: u32 = 200;
+const MAX_PAGE: u32 = 500;
+/// The longest message a device may send.
+const MAX_TEXT: usize = 100_000;
+/// Changes are sent at most this often.
+const EVENTS_EVERY: Duration = Duration::from_millis(250);
+
+fn refuse(code: ErrorCode, message: impl Into<String>) -> RemoteResult {
+    Err((code, message.into()))
+}
+
+enum RemoteReply {
+    Now(RemoteResult),
+    Later(oneshot::Receiver<RemoteResult>),
+}
+
+/// What the workspace keeps for remote devices.
+#[derive(Default)]
+pub(super) struct RemoteState {
+    /// Each device session's subscriptions, by channel and session id.
+    subs: HashMap<(u32, String), RemoteSub>,
+    /// The pending send of changes.
+    flush: Option<Task<()>>,
+    /// What connected devices were last told.
+    sent: Sent,
+}
+
+struct RemoteSub {
+    device: RemoteDevice,
+    _observe: Subscription,
+    /// The transcript's revision and length when last sent.
+    rev: u64,
+    len: usize,
+    /// Rows sent while they could still change: pending cards and tools
+    /// without a result.
+    open: BTreeSet<usize>,
+}
+
+/// What devices were last told, as cheap marks of what a summary is made
+/// of: a summary is only built again when its mark changed.
+#[derive(Default)]
+struct Sent {
+    sessions: HashMap<String, SessionMark>,
+    tickets: HashMap<String, TicketMark>,
+    projects: Vec<rpc::ProjectSummary>,
+    attention: Vec<rpc::Attention>,
+}
+
+/// What a session's summary and attention entry depend on.
+#[derive(Clone, PartialEq)]
+struct SessionMark {
+    title: String,
+    status: Status,
+    flags: crate::transcript::DigestFlags,
+    project: Option<String>,
+    model: Option<String>,
+    harness: agent_core::HarnessKind,
+    ticket: Option<String>,
+    error: Option<String>,
+}
+
+/// What a ticket's summary depends on, but for the columns it can move to,
+/// which `tickets.list` reads fresh.
+#[derive(Clone, PartialEq)]
+struct TicketMark {
+    title: String,
+    stage: Stage,
+    session: String,
+    branch: String,
+    error: Option<String>,
+    issue: Option<u64>,
+    pull_request: Option<u64>,
+    operating: bool,
+    waiting: bool,
+}
+
+/// Whether a row may still change once sent.
+fn open(item: &ChatItem) -> bool {
+    match item {
+        ChatItem::Tool { result, .. } => result.is_none(),
+        item => mapping::card_decision(item) == Some(Decision::Pending),
+    }
+}
+
+impl Workspace {
+    /// Starts the loop handing remote requests to the workspace.
+    pub(super) fn start_remote(cx: &mut Context<Self>) -> Subscription {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<RemoteInbound>();
+        remote::hub(cx).update(cx, |hub, _| hub.set_bridge(tx));
+        cx.spawn(async move |this, cx| {
+            while let Some(inbound) = rx.next().await {
+                let RemoteRequest {
+                    device,
+                    call,
+                    reply,
+                } = match inbound {
+                    RemoteInbound::Request(request) => request,
+                    RemoteInbound::Closed { channel } => {
+                        this.update(cx, |this, cx| this.remote_closed(Some(channel), cx))
+                            .ok();
+                        continue;
+                    }
+                    RemoteInbound::Stopped => {
+                        this.update(cx, |this, cx| this.remote_closed(None, cx))
+                            .ok();
+                        continue;
+                    }
+                };
+                let result = this
+                    .update(cx, |this, cx| this.remote_call(device, call, cx))
+                    .unwrap_or_else(|_| {
+                        RemoteReply::Now(refuse(ErrorCode::Unavailable, "Girard is closing."))
+                    });
+                match result {
+                    RemoteReply::Now(result) => {
+                        reply.send(result).ok();
+                    }
+                    RemoteReply::Later(answer) => cx
+                        .background_executor()
+                        .spawn(async move {
+                            let result = answer.await.unwrap_or_else(|_| {
+                                refuse(ErrorCode::Unavailable, "Girard is closing.")
+                            });
+                            reply.send(result).ok();
+                        })
+                        .detach(),
+                }
+            }
+        })
+        .detach();
+        // Whatever changes the workspace may change what devices see.
+        cx.observe_self(|this, cx| this.remote_changed(cx))
+    }
+
+    /// Answers `device`'s `call`. The only way a remote device acts.
+    fn remote_call(
+        &mut self,
+        device: RemoteDevice,
+        call: Call,
+        cx: &mut Context<Self>,
+    ) -> RemoteReply {
+        let result = match call {
+            Call::Ping => Ok(Reply::Pong),
+            Call::ProjectsList => Ok(Reply::Projects {
+                projects: self.remote_projects(),
+            }),
+            Call::SessionsList { project_id } => Ok(Reply::Sessions {
+                sessions: self
+                    .remote_sessions(cx)
+                    .into_iter()
+                    .filter(|s| project_id.is_none() || s.project_id == project_id)
+                    .collect(),
+            }),
+            Call::AttentionList => Ok(Reply::Attention {
+                items: self.remote_attention(cx),
+            }),
+            Call::SessionSubscribe {
+                session_id,
+                from_ix,
+                limit,
+            } => self.remote_subscribe(device, &session_id, from_ix, limit, cx),
+            Call::SessionUnsubscribe { session_id } => {
+                if self
+                    .remote
+                    .subs
+                    .remove(&(device.channel, session_id))
+                    .is_some()
+                {
+                    cx.notify();
+                }
+                Ok(Reply::Done)
+            }
+            Call::SessionSend { session_id, text } => {
+                self.remote_send(&device, &session_id, &text, cx)
+            }
+            Call::SessionStop { session_id } => self.remote_stop(&device, &session_id, cx),
+            Call::CardRespond {
+                session_id,
+                request_id,
+                answer,
+            } => self.remote_respond(&device, &session_id, &request_id, answer, cx),
+            Call::TicketsList { project_id, stages } => {
+                if self.project(&project_id).is_none() {
+                    refuse(ErrorCode::NotFound, "There's no such project.")
+                } else {
+                    let stages: Vec<Stage> = stages
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(mapping::girard_stage)
+                        .collect();
+                    Ok(Reply::Tickets {
+                        tickets: self.remote_tickets(&project_id, &stages, cx),
+                    })
+                }
+            }
+            Call::TicketMove { ticket_id, stage } => {
+                return self.remote_move(device, &ticket_id, stage, cx);
+            }
+            // The hub keeps push tokens with the devices.
+            Call::DeviceSetPush { .. } => refuse(ErrorCode::Internal, "Handled by the host."),
+        };
+        RemoteReply::Now(result)
+    }
+
+    // MARK: Reading
+
+    fn remote_projects(&self) -> Vec<rpc::ProjectSummary> {
+        self.sorted_projects()
+            .into_iter()
+            .map(mapping::project)
+            .collect()
+    }
+
+    /// The ticket session `session` works on, if any.
+    fn remote_ticket_of(&self, session: &str) -> Option<&str> {
+        self.workflow
+            .tickets
+            .iter()
+            .find(|t| t.session_id == session && !t.deletion_pending)
+            .map(|t| t.id.as_str())
+    }
+
+    /// The sessions the sidebar lists, newest first.
+    fn remote_sessions(&self, cx: &App) -> Vec<rpc::SessionSummary> {
+        let mut sessions: Vec<rpc::SessionSummary> = self
+            .sessions
+            .iter()
+            .map(|s| s.read(cx))
+            .filter(|s| !s.record.skills_sync)
+            .map(|s| mapping::session_summary(s, self.remote_ticket_of(s.id())))
+            .collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        sessions
+    }
+
+    /// Everything waiting for the user, newest first.
+    fn remote_attention(&self, cx: &App) -> Vec<rpc::Attention> {
+        let mut items: Vec<rpc::Attention> = self
+            .sessions
+            .iter()
+            .map(|s| s.read(cx))
+            .filter(|s| !s.record.skills_sync && !s.read_only())
+            .filter_map(mapping::attention)
+            .collect();
+        items.sort_by_key(|a| std::cmp::Reverse(a.since));
+        items
+    }
+
+    fn remote_ticket(&self, ticket: &kanban::Ticket, cx: &App) -> rpc::TicketSummary {
+        let can_move_to = mapping::STAGES
+            .into_iter()
+            .filter(|&to| {
+                ticket.stage.can_move_to(to) && self.ticket_move_block(ticket, to, cx).is_none()
+            })
+            .collect();
+        let waiting = self
+            .ticket_session(ticket, cx)
+            .is_some_and(|s| s.read(cx).status() == Status::NeedsInput);
+        mapping::ticket(ticket, waiting, can_move_to)
+    }
+
+    /// The project's tickets in `stages` (all when empty), in board order.
+    fn remote_tickets(
+        &self,
+        project_id: &str,
+        stages: &[Stage],
+        cx: &App,
+    ) -> Vec<rpc::TicketSummary> {
+        let mut order = self
+            .workflow
+            .board_orders
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default();
+        order.reconcile(project_id, &self.workflow.tickets);
+        Stage::ALL
+            .into_iter()
+            .filter(|stage| stages.is_empty() || stages.contains(stage))
+            .flat_map(|stage| order.column(stage).to_vec())
+            .filter_map(|id| {
+                let ticket = self
+                    .workflow
+                    .tickets
+                    .iter()
+                    .find(|t| t.id == id && !t.deletion_pending)?;
+                Some(self.remote_ticket(ticket, cx))
+            })
+            .collect()
+    }
+
+    // MARK: Transcripts
+
+    fn remote_subscribe(
+        &mut self,
+        device: RemoteDevice,
+        session_id: &str,
+        from_ix: Option<u32>,
+        limit: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> RemoteResult {
+        let Some(session) = self.session_by_id(session_id, cx) else {
+            return refuse(ErrorCode::NotFound, "There's no such session.");
+        };
+        session.update(cx, |s, cx| s.ensure_transcript(cx));
+        let ticket = self.remote_ticket_of(session_id).map(str::to_string);
+        let s = session.read(cx);
+        let items = &s.record.items;
+        let total = items.len();
+        let limit = limit.unwrap_or(PAGE).clamp(1, MAX_PAGE) as usize;
+        let first = match from_ix {
+            Some(ix) => (ix as usize).min(total),
+            None => total.saturating_sub(limit),
+        };
+        let last = (first + limit).min(total);
+        let busy = s.is_busy();
+        let snapshot = rpc::Snapshot {
+            session: mapping::session_summary(s, ticket.as_deref()),
+            first_ix: first as u32,
+            total: total as u32,
+            items: (first..last)
+                .filter_map(|ix| {
+                    let item = items.get(ix)?;
+                    Some(mapping::item(item, busy && ix + 1 == total))
+                })
+                .collect(),
+        };
+        let open = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| open(item))
+            .map(|(ix, _)| ix)
+            .collect();
+        let rev = items.rev();
+        let channel = device.channel;
+        let id = session_id.to_string();
+        let observe = cx.observe(&session, {
+            let id = id.clone();
+            move |this, session, cx| this.remote_session_changed(channel, &id, &session, cx)
+        });
+        self.remote.subs.insert(
+            (channel, id),
+            RemoteSub {
+                device,
+                _observe: observe,
+                rev,
+                len: total,
+                open,
+            },
+        );
+        cx.notify();
+        Ok(Reply::Snapshot(snapshot))
+    }
+
+    /// Sends a subscribed transcript's new and changed rows. The row still
+    /// streaming is sent again as it grows.
+    fn remote_session_changed(
+        &mut self,
+        channel: u32,
+        id: &str,
+        session: &Entity<Session>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sub) = self.remote.subs.get_mut(&(channel, id.to_string())) else {
+            return;
+        };
+        let s = session.read(cx);
+        let items = &s.record.items;
+        if !items.is_loaded() || items.rev() == sub.rev {
+            return;
+        }
+        let len = items.len();
+        // A shorter transcript was read back or rewound: send its latest page,
+        // and the length that drops the rest.
+        let shrunk = len < sub.len;
+        let start = if shrunk {
+            len.saturating_sub(PAGE as usize)
+        } else {
+            sub.len.saturating_sub(1)
+        };
+        let mut rows: BTreeSet<usize> = (start..len).collect();
+        rows.extend(sub.open.iter().copied().filter(|&ix| ix < len));
+        let busy = s.is_busy();
+        let mut upserts = Vec::new();
+        let mut still_open = BTreeSet::new();
+        for ix in rows {
+            let Some(item) = items.get(ix) else {
+                continue;
+            };
+            let was_open = sub.open.contains(&ix);
+            if open(item) {
+                still_open.insert(ix);
+            }
+            // Rows open before that are still the same need not go again.
+            if ix < start && was_open && open(item) {
+                continue;
+            }
+            upserts.push(ItemUpsert {
+                ix: ix as u32,
+                item: mapping::item(item, busy && ix + 1 == len),
+            });
+        }
+        sub.rev = items.rev();
+        sub.len = len;
+        sub.open = still_open;
+        if upserts.is_empty() && !shrunk {
+            return;
+        }
+        remote::hub(cx).read(cx).send_event(
+            channel,
+            rpc::Event::Items {
+                session_id: id.to_string(),
+                upserts,
+                total: Some(len as u32),
+            },
+        );
+    }
+
+    /// A device's session ended (`None`: every device's, with the host):
+    /// so do its subscriptions.
+    fn remote_closed(&mut self, channel: Option<u32>, cx: &mut Context<Self>) {
+        let before = self.remote.subs.len();
+        self.remote
+            .subs
+            .retain(|(c, _), _| channel.is_some_and(|channel| *c != channel));
+        if self.remote.subs.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// The devices watching `session`, for the conversation's header.
+    pub(super) fn remote_watchers(&self, session: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .remote
+            .subs
+            .iter()
+            .filter(|((_, id), _)| id == session)
+            .map(|(_, sub)| sub.device.name.as_str())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    // MARK: Acting
+
+    /// Records what `device` did, for Settings › Remote access › Activity.
+    fn remote_log(
+        &self,
+        device: &RemoteDevice,
+        what: &str,
+        detail: &str,
+        session: Option<&str>,
+        ticket: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        remote::hub(cx).update(cx, |hub, _| {
+            hub.log_action(
+                device,
+                what,
+                detail,
+                session.map(str::to_string),
+                ticket.map(str::to_string),
+            )
+        });
+    }
+
+    /// A session a device may act on, and its title.
+    fn remote_target(
+        &self,
+        session_id: &str,
+        cx: &App,
+    ) -> Result<(Entity<Session>, String), (ErrorCode, String)> {
+        let Some(session) = self.session_by_id(session_id, cx) else {
+            return Err((ErrorCode::NotFound, "There's no such session.".into()));
+        };
+        if session.read(cx).read_only() {
+            return Err((ErrorCode::Invalid, "This conversation is read-only.".into()));
+        }
+        let title = session.read(cx).record.title.clone();
+        Ok((session, title))
+    }
+
+    fn remote_send(
+        &mut self,
+        device: &RemoteDevice,
+        session_id: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> RemoteResult {
+        let (session, title) = self.remote_target(session_id, cx)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return refuse(ErrorCode::Invalid, "The message is empty.");
+        }
+        if text.len() > MAX_TEXT {
+            return refuse(ErrorCode::Invalid, "The message is too long.");
+        }
+        self.deliver_peer_message(
+            &session,
+            Sender::Remote {
+                device: &device.name,
+            },
+            text,
+            cx,
+        )
+        .map_err(|error| (ErrorCode::Unavailable, error))?;
+        self.remote_log(device, "Sent a message", &title, Some(session_id), None, cx);
+        Ok(Reply::Done)
+    }
+
+    fn remote_stop(
+        &mut self,
+        device: &RemoteDevice,
+        session_id: &str,
+        cx: &mut Context<Self>,
+    ) -> RemoteResult {
+        let (session, title) = self.remote_target(session_id, cx)?;
+        session.update(cx, |s, cx| s.request_stop(cx));
+        self.remote_log(device, "Stopped", &title, Some(session_id), None, cx);
+        Ok(Reply::Done)
+    }
+
+    /// Answers a card, found by its request id.
+    fn remote_respond(
+        &mut self,
+        device: &RemoteDevice,
+        session_id: &str,
+        request_id: &str,
+        answer: Answer,
+        cx: &mut Context<Self>,
+    ) -> RemoteResult {
+        let (session, title) = self.remote_target(session_id, cx)?;
+        session.update(cx, |s, cx| s.ensure_transcript(cx));
+        let s = session.read(cx);
+        let Some(ix) = s.record.items.find_request(request_id) else {
+            return refuse(ErrorCode::NotFound, "There's no such card.");
+        };
+        let Some(item) = s.record.items.get(ix) else {
+            return refuse(ErrorCode::NotFound, "There's no such card.");
+        };
+        if matches!(
+            item,
+            ChatItem::McpRequest { .. } | ChatItem::ComputerAccess { .. }
+        ) {
+            return refuse(ErrorCode::Forbidden, "Answer this on the desktop.");
+        }
+        if mapping::card_decision(item) != Some(Decision::Pending) {
+            return refuse(ErrorCode::Conflict, "This card was already answered.");
+        }
+        // Something that went wrong once the card was answered.
+        let mut after: Option<String> = None;
+        let what = match (item, &answer) {
+            (ChatItem::Permission { tool_name, .. }, Answer::Permission { choice, .. }) => {
+                let choice = match choice {
+                    rpc::PermissionChoice::Allow => crate::session::PermissionChoice::Allow,
+                    rpc::PermissionChoice::AllowAlways => {
+                        crate::session::PermissionChoice::AllowAlways
+                    }
+                    rpc::PermissionChoice::Deny => crate::session::PermissionChoice::Deny,
+                };
+                let what = match choice {
+                    crate::session::PermissionChoice::Deny => format!("Denied {tool_name}"),
+                    crate::session::PermissionChoice::Allow => format!("Allowed {tool_name}"),
+                    _ => format!("Always allowed {tool_name}"),
+                };
+                session.update(cx, |s, cx| s.respond_permission(ix, choice, cx));
+                what
+            }
+            (ChatItem::Question { input, .. }, Answer::Questions { answers }) => {
+                if answers.len() != mapping::question_count(input) {
+                    return refuse(ErrorCode::Invalid, "Answer every question.");
+                }
+                let answers = answers.clone();
+                session.update(cx, |s, cx| s.submit_answers(ix, answers, cx));
+                "Answered a question".into()
+            }
+            (
+                ChatItem::Plan { .. },
+                Answer::Plan {
+                    approve,
+                    mode,
+                    feedback,
+                },
+            ) => {
+                if *approve {
+                    if s.record.ticket == Some(crate::session::TicketPhase::Planning) {
+                        return refuse(
+                            ErrorCode::Conflict,
+                            "Move the ticket to In Progress to start implementing.",
+                        );
+                    }
+                    let harness = s.record.setup.harness;
+                    let plan_mode = harnesses::get(harness).plan_mode();
+                    let modes: Vec<String> = harnesses::modes_for(harness, &s.unsupported_modes)
+                        .into_iter()
+                        .rev()
+                        .map(|m| m.id)
+                        .filter(|id| Some(id) != plan_mode.as_ref())
+                        .collect();
+                    let mode = match mode {
+                        Some(mode) if modes.contains(mode) => mode.clone(),
+                        Some(_) => return refuse(ErrorCode::Invalid, "There's no such mode."),
+                        // The most autonomous, as the card's first button.
+                        None => match modes.first() {
+                            Some(mode) => mode.clone(),
+                            None => {
+                                return refuse(
+                                    ErrorCode::Unavailable,
+                                    "There's no mode to continue in.",
+                                );
+                            }
+                        },
+                    };
+                    session.update(cx, |s, cx| s.respond_plan(ix, Some(mode), cx));
+                    "Approved the plan".into()
+                } else {
+                    let feedback = feedback
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                        .map(str::to_string);
+                    session.update(cx, |s, cx| s.respond_plan(ix, None, cx));
+                    if let Some(feedback) = feedback {
+                        after = self
+                            .deliver_peer_message(
+                                &session,
+                                Sender::Remote {
+                                    device: &device.name,
+                                },
+                                &feedback,
+                                cx,
+                            )
+                            .err()
+                            .map(|error| {
+                                format!("Kept planning, but the feedback couldn't be sent: {error}")
+                            });
+                    }
+                    "Kept planning".into()
+                }
+            }
+            (ChatItem::Elicitation { request, .. }, Answer::Elicitation { action, content }) => {
+                let server = request.server.clone();
+                // Checked as the desktop card checks its form: a decided card
+                // can't be corrected.
+                let content = match action {
+                    rpc::ElicitationAction::Accept => Some(
+                        crate::elicitation_card::check_content(request, content.as_ref())
+                            .map_err(|error| (ErrorCode::Invalid, error))?,
+                    ),
+                    _ => None,
+                };
+                let (action, what) = match action {
+                    rpc::ElicitationAction::Accept => (
+                        agent_core::ElicitationAction::Accept,
+                        format!("Answered {server}"),
+                    ),
+                    rpc::ElicitationAction::Decline => (
+                        agent_core::ElicitationAction::Decline,
+                        format!("Declined {server}"),
+                    ),
+                    rpc::ElicitationAction::Cancel => (
+                        agent_core::ElicitationAction::Cancel,
+                        format!("Cancelled {server}"),
+                    ),
+                };
+                session.update(cx, |s, cx| s.respond_elicitation(ix, action, content, cx));
+                what
+            }
+            _ => return refuse(ErrorCode::Invalid, "That answer doesn't fit this card."),
+        };
+        let answered = session
+            .read(cx)
+            .record
+            .items
+            .get(ix)
+            .and_then(mapping::card_decision)
+            .is_some_and(|d| d != Decision::Pending);
+        if !answered {
+            return refuse(ErrorCode::Conflict, "Girard couldn't take this answer now.");
+        }
+        let mark = RemoteMark {
+            device: device.name.clone(),
+            at: Utc::now(),
+        };
+        session.update(cx, |s, cx| {
+            s.record.remote_marks.insert(request_id.to_string(), mark);
+            s.save();
+            cx.notify();
+        });
+        self.remote_log(device, &what, &title, Some(session_id), None, cx);
+        match after {
+            Some(error) => refuse(ErrorCode::Unavailable, error),
+            None => Ok(Reply::Done),
+        }
+    }
+
+    /// Moves a ticket. The device hears back once the move finished: a
+    /// move to Merge changes the stage only in the window, right after.
+    fn remote_move(
+        &mut self,
+        device: RemoteDevice,
+        ticket_id: &str,
+        stage: rpc::Stage,
+        cx: &mut Context<Self>,
+    ) -> RemoteReply {
+        let Some(destination) = mapping::girard_stage(stage) else {
+            return RemoteReply::Now(refuse(
+                ErrorCode::Invalid,
+                "This version of Girard has no such column.",
+            ));
+        };
+        let Some(ticket) = self
+            .workflow
+            .tickets
+            .iter()
+            .find(|t| t.id == ticket_id && !t.deletion_pending)
+        else {
+            return RemoteReply::Now(refuse(ErrorCode::NotFound, "There's no such ticket."));
+        };
+        let detail = format!("{} → {}", ticket.title, destination.label());
+        let finished = match self.move_ticket(ticket_id, destination, MoveOrigin::Remote, cx) {
+            Ok(finished) => finished,
+            Err(reason) => {
+                self.remote_log(
+                    &device,
+                    "Refused: move a ticket",
+                    &format!("{detail} · {reason}"),
+                    None,
+                    Some(ticket_id),
+                    cx,
+                );
+                return RemoteReply::Now(refuse(ErrorCode::Conflict, reason));
+            }
+        };
+        let (reply, answer) = oneshot::channel();
+        let ticket_id = ticket_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let outcome = finished
+                .await
+                .unwrap_or_else(|_| Err("The move didn't finish: Girard's window closed.".into()));
+            let result = this
+                .update(cx, |this, cx| {
+                    let (what, detail) = match &outcome {
+                        Ok(()) => ("Moved a ticket", detail),
+                        Err(reason) => ("Couldn't move a ticket", format!("{detail} · {reason}")),
+                    };
+                    this.remote_log(&device, what, &detail, None, Some(&ticket_id), cx);
+                    outcome
+                        .map(|()| Reply::Done)
+                        .map_err(|reason| (ErrorCode::Conflict, reason))
+                })
+                .unwrap_or_else(|_| refuse(ErrorCode::Unavailable, "Girard is closing."));
+            reply.send(result).ok();
+        })
+        .detach();
+        RemoteReply::Later(answer)
+    }
+
+    // MARK: Events
+
+    /// Something changed: devices hear about it shortly.
+    fn remote_changed(&mut self, cx: &mut Context<Self>) {
+        if self.remote.flush.is_some() {
+            return;
+        }
+        let online = crate::hub::try_get::<remote::RemoteHub>(cx)
+            .is_some_and(|hub| hub.read(cx).any_online());
+        if !online {
+            return;
+        }
+        self.remote.flush = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EVENTS_EVERY).await;
+            this.update(cx, |this, cx| this.send_remote_changes(cx))
+                .ok();
+        }));
+    }
+
+    fn session_mark(&self, s: &Session) -> SessionMark {
+        SessionMark {
+            title: s.record.title.clone(),
+            status: s.status(),
+            flags: s.record.items.flags(),
+            project: s.record.project_id.clone(),
+            model: s.record.setup.model.clone(),
+            harness: s.record.setup.harness,
+            ticket: self.remote_ticket_of(s.id()).map(str::to_string),
+            error: s.error().map(str::to_string),
+        }
+    }
+
+    fn ticket_mark(&self, ticket: &kanban::Ticket, cx: &App) -> TicketMark {
+        TicketMark {
+            title: ticket.title.clone(),
+            stage: ticket.stage,
+            session: ticket.session_id.clone(),
+            branch: ticket.branch.clone(),
+            error: ticket.error.clone(),
+            issue: ticket.issue.as_ref().map(|i| i.number),
+            pull_request: ticket.pull_request.as_ref().map(|p| p.number),
+            operating: self.workflow.ticket_operations.contains(&ticket.id),
+            waiting: self
+                .ticket_session(ticket, cx)
+                .is_some_and(|s| s.read(cx).status() == Status::NeedsInput),
+        }
+    }
+
+    /// Tells every connected device what changed since it was last told.
+    /// Only what changed is summarized again.
+    fn send_remote_changes(&mut self, cx: &mut Context<Self>) {
+        self.remote.flush = None;
+        let mut events = Vec::new();
+
+        let mut seen = std::collections::HashSet::new();
+        let mut sessions_changed = false;
+        for session in self.sessions.clone() {
+            let s = session.read(cx);
+            if s.record.skills_sync {
+                continue;
+            }
+            seen.insert(s.id().to_string());
+            let mark = self.session_mark(s);
+            if self.remote.sent.sessions.get(s.id()) == Some(&mark) {
+                continue;
+            }
+            sessions_changed = true;
+            let summary = mapping::session_summary(s, mark.ticket.as_deref());
+            self.remote.sent.sessions.insert(s.id().to_string(), mark);
+            events.push(rpc::Event::SessionChanged { session: summary });
+        }
+        let gone: Vec<String> = self
+            .remote
+            .sent
+            .sessions
+            .keys()
+            .filter(|id| !seen.contains(*id))
+            .cloned()
+            .collect();
+        for session_id in gone {
+            sessions_changed = true;
+            self.remote.sent.sessions.remove(&session_id);
+            events.push(rpc::Event::SessionRemoved { session_id });
+        }
+
+        let mut changed_tickets = Vec::new();
+        for ticket in self.workflow.tickets.iter().filter(|t| !t.deletion_pending) {
+            let mark = self.ticket_mark(ticket, cx);
+            if self.remote.sent.tickets.get(&ticket.id) != Some(&mark) {
+                changed_tickets.push((ticket.id.clone(), mark));
+            }
+        }
+        for (id, mark) in changed_tickets {
+            if let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id) {
+                events.push(rpc::Event::TicketChanged {
+                    ticket: self.remote_ticket(ticket, cx),
+                });
+            }
+            self.remote.sent.tickets.insert(id, mark);
+        }
+
+        let projects = self.remote_projects();
+        if projects != self.remote.sent.projects {
+            self.remote.sent.projects = projects.clone();
+            events.push(rpc::Event::ProjectsChanged { projects });
+        }
+        if sessions_changed {
+            let attention = self.remote_attention(cx);
+            if attention != self.remote.sent.attention {
+                self.remote.sent.attention = attention.clone();
+                events.push(rpc::Event::AttentionChanged { items: attention });
+            }
+        }
+
+        if events.is_empty() {
+            return;
+        }
+        let hub = remote::hub(cx);
+        let hub = hub.read(cx);
+        for event in events {
+            hub.broadcast(event);
+        }
+    }
+}

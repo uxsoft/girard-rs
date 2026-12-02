@@ -52,7 +52,8 @@ fn parts(item: &ChatItem) -> &'static [TextPart] {
                 | Some(
                     ChatPresentation::SessionMessage { .. }
                     | ChatPresentation::WakeupCall
-                    | ChatPresentation::AutomationRun { .. },
+                    | ChatPresentation::AutomationRun { .. }
+                    | ChatPresentation::RemoteDevice { .. },
                 ),
             ..
         }

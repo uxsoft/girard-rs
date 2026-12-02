@@ -179,6 +179,28 @@ impl Workspace {
         let usage = self
             .session_usage_line(s)
             .map(|line| line.label("session-usage", cx));
+        // Paired devices following this conversation.
+        let watchers = self.remote_watchers(s.id());
+        let watching = match watchers.as_slice() {
+            [] => None,
+            [device] => Some(format!("{device} is watching")),
+            many => Some(format!("{} devices are watching", many.len())),
+        }
+        .map(|label| {
+            h_flex()
+                .id("session-watching")
+                .flex_shrink_0()
+                .h(px(24.))
+                .px_2()
+                .gap_1p5()
+                .rounded(theme.radius)
+                .bg(theme.warning.opacity(0.15))
+                .text_color(theme.warning)
+                .text_xs()
+                .font_semibold()
+                .child(Icon::new(Lucide::Smartphone).xsmall())
+                .child(label)
+        });
         let project_id = s.record.project_id.clone();
         let ticket = self
             .workflow
@@ -300,6 +322,7 @@ impl Workspace {
             .pr_2()
             .child(crumbs)
             .children(usage.map(|usage| div().flex_shrink_0().px_1().child(usage)))
+            .children(watching)
             .when_some(automation_id, |d, id| {
                 let run_id = id.clone();
                 d.child(

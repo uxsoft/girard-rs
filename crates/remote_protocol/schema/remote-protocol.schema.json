@@ -506,6 +506,15 @@
             "session_id": {
               "type": "string"
             },
+            "total": {
+              "description": "How many items the transcript has now (since 1.1). Items from\nthis index on are gone, as when the conversation was rewound:\ndrop them.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "upserts": {
               "items": {
                 "$ref": "#/$defs/ItemUpsert"

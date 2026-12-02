@@ -521,6 +521,10 @@ pub enum Sender<'a> {
     Automation {
         name: &'a str,
     },
+    /// The user, from a paired device (docs/remote-control.md).
+    Remote {
+        device: &'a str,
+    },
 }
 
 impl Sender<'_> {
@@ -528,6 +532,7 @@ impl Sender<'_> {
     pub fn name(&self) -> &str {
         match self {
             Sender::Session { name, .. } | Sender::Automation { name } => name,
+            Sender::Remote { device } => device,
             Sender::Girard => "Girard",
             Sender::Wakeup => "Wake-up call",
         }
@@ -543,6 +548,9 @@ send_message tool if a response is needed.]"
         ),
         Sender::Girard => "[Girard message from Girard]".into(),
         Sender::Wakeup => "[Girard message from your scheduled wake-up call]".into(),
+        Sender::Remote { device } => format!(
+            "[Girard message from the user's device \"{device}\". It is the user's own message.]"
+        ),
         Sender::Automation { name } => {
             format!("[Girard message from your scheduled automation \"{name}\"]")
         }

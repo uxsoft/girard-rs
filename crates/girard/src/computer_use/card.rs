@@ -165,7 +165,9 @@ your whole screen, mouse and keyboard.",
         );
     }
     if !pending {
-        return body.child(decided(&theme, decision)).into_any_element();
+        return body
+            .child(decided(&theme, decision, None))
+            .into_any_element();
     }
     body = body.child(muted(
         "Until the turn ends, the agent stops, or 5 idle minutes. Click or type in Girard to \

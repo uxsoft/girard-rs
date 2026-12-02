@@ -1035,6 +1035,7 @@ mod review;
 mod tests;
 mod ticket_strip;
 mod transitions;
+pub(in crate::workspace) use transitions::MoveOrigin;
 pub(super) mod usage;
 pub(super) mod worktree_setup;
 

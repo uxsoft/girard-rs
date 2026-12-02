@@ -308,7 +308,8 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
                 | Some(
                     ChatPresentation::SessionMessage { .. }
                     | ChatPresentation::WakeupCall
-                    | ChatPresentation::AutomationRun { .. },
+                    | ChatPresentation::AutomationRun { .. }
+                    | ChatPresentation::RemoteDevice { .. },
                 ),
             ..
         }) => crate::design::layout_px(32.),
@@ -565,6 +566,12 @@ fn render_row(
             attachments,
         } => {
             let group = SharedString::from(format!("user-{sid}-{ix}"));
+            // A message from a paired device says so under it, as the
+            // user's own message.
+            let device = match &presentation {
+                Some(ChatPresentation::RemoteDevice { device }) => Some(device.clone()),
+                _ => None,
+            };
             let from = match presentation {
                 Some(ChatPresentation::SessionMessage { from }) => Some((
                     gpui_kit::assets::IconName::Inbox,
@@ -580,7 +587,7 @@ fn render_row(
                 )),
                 _ => None,
             };
-            let body = if from.is_some() {
+            let body = if from.is_some() || device.is_some() {
                 crate::local_server::message_body(&text)
             } else {
                 &text
@@ -637,6 +644,17 @@ fn render_row(
                                     card
                                 }
                             })),
+                    )
+                })
+                .when_some(device, |row, device| {
+                    row.child(
+                        h_flex()
+                            .id(SharedString::from(format!("user-from-{sid}-{ix}")))
+                            .gap_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(gpui_kit::assets::IconName::Smartphone).xsmall())
+                            .child(format!("From {device}")),
                     )
                 })
                 // Shown while the pointer is over the message.
@@ -881,7 +899,7 @@ fn render_row(
                         )
                         .into_any_element()
                 } else {
-                    decided(&theme, decision)
+                    decided(&theme, decision, remote_mark(session.read(cx), ix))
                 })
                 .into_any_element()
         }
@@ -1150,7 +1168,19 @@ fn always_tooltip(tool_name: &str) -> String {
     }
 }
 
-pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) -> AnyElement {
+/// Who answered card `ix` from another device, if one did.
+pub(crate) fn remote_mark(s: &Session, ix: usize) -> Option<crate::store::RemoteMark> {
+    let id = crate::transcript::card_request_id(s.record.items.get(ix)?)?;
+    s.record.remote_marks.get(id).cloned()
+}
+
+/// A decided card's outcome: "Allowed", or "Allowed from Jan’s iPhone ·
+/// 14:02" when a paired device answered it.
+pub(crate) fn decided(
+    theme: &gpui_kit::component::Theme,
+    decision: Decision,
+    mark: Option<crate::store::RemoteMark>,
+) -> AnyElement {
     let icon = match decision {
         Decision::Pending => None,
         Decision::Allowed | Decision::AllowedAlways => {
@@ -1164,7 +1194,15 @@ pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) ->
         .text_xs()
         .text_color(theme.muted_foreground)
         .children(icon.map(|icon| icon.xsmall()))
-        .child(decision_label(decision))
+        .child(match mark {
+            Some(mark) if decision != Decision::Pending => format!(
+                "{} from {} · {}",
+                decision_label(decision),
+                mark.device,
+                mark.at.with_timezone(&chrono::Local).format("%H:%M")
+            ),
+            _ => decision_label(decision).to_string(),
+        })
         .into_any_element()
 }
 

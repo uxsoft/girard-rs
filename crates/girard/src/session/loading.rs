@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::transcript::{Transcript, TranscriptDigest};
+use crate::transcript::TranscriptDigest;
 
 /// A conversation not shown for this long is let go, if nothing runs in it.
 pub const UNLOAD_IDLE: Duration = Duration::from_secs(10 * 60);
@@ -138,8 +138,9 @@ impl Session {
         crate::perf::count(crate::perf::Counter::TranscriptUnload);
         self.release_view_state(cx);
         let digest = TranscriptDigest::of(&self.record.items, self.record.approved_plan_item);
-        self.record.items =
-            Transcript::unloaded_from(digest, &store::session_path(&self.record.id));
+        self.record
+            .items
+            .unload(digest, &store::session_path(&self.record.id));
         self.tool_index.clear();
         self.expanded.clear();
         self.fresh.clear();
@@ -186,10 +187,11 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{Session, Transcript, UNLOAD_IDLE};
+    use super::{Session, UNLOAD_IDLE};
     use crate::store::{
         self, AgentSetup, ChatItem, Decision, ProjectRecord, SessionRecord, TestDataDir,
     };
+    use crate::transcript::Transcript;
     use crate::transcript::TranscriptDigest;
     use gpui_kit::{AppContext as _, TestAppContext};
     use std::time::Duration;

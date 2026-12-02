@@ -104,6 +104,17 @@ impl Devices {
         }
     }
 
+    /// Sets or clears a device's APNs token; whether it changed.
+    pub fn set_apns_token(&mut self, device_id: &str, token: Option<String>) -> bool {
+        match self.devices.iter_mut().find(|d| d.device_id == device_id) {
+            Some(d) if d.apns_token != token => {
+                d.apns_token = token;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn touch(&mut self, device_id: &str, now: i64) {
         if let Some(d) = self.devices.iter_mut().find(|d| d.device_id == device_id) {
             d.last_seen = Some(now);

@@ -4,11 +4,10 @@
 
 use remote_protocol::{
     DeviceId, NoiseKeypair, RelayKey,
-    framing::{self, Reassembler},
-    noise::{Handshake, Session, Side},
-    pairing::{self, PairingOffer},
+    noise::{Handshake, Side},
+    pairing::PairingOffer,
     relay::{ClientMessage, HostData, Peer, RelayMessage},
-    rpc::{ControllerMessage, HostMessage, PairRequest, PeerInfo, Role},
+    rpc::{HostMessage, PeerInfo, Role},
 };
 
 use super::devices::{self, Devices, PairedDevice};
@@ -16,6 +15,7 @@ use super::host::{Effect, Event, HostCore};
 use super::keys::HostKeys;
 use super::pairing::{Outcome, PairingFlow, PairingView};
 use super::secure::Out;
+use super::test_phone::Phone;
 use crate::store;
 
 const NOW: i64 = 1_800_000_000;
@@ -79,79 +79,6 @@ fn an_unreadable_devices_file_is_never_saved_over() {
     let (loaded, error) = Devices::load();
     assert!(loaded.devices.is_empty());
     assert!(error.is_some());
-}
-
-/// The phone's side of pairing, in memory.
-struct Phone {
-    noise: NoiseKeypair,
-    relay: RelayKey,
-    handshake: Option<Handshake>,
-    session: Option<Session>,
-    reassembler: Reassembler,
-}
-
-impl Phone {
-    fn scan(offer: &PairingOffer, secret: [u8; 32]) -> (Self, Vec<u8>) {
-        let noise = NoiseKeypair::generate();
-        let mut handshake = Handshake::new(
-            Side::PairController {
-                device: &noise,
-                host_public: &offer.host_noise,
-                secret: &secret,
-            },
-            &offer.host,
-        )
-        .unwrap();
-        let first = handshake.write(b"").unwrap();
-        let phone = Self {
-            noise,
-            relay: RelayKey::generate(),
-            handshake: Some(handshake),
-            session: None,
-            reassembler: Reassembler::default(),
-        };
-        (phone, first)
-    }
-
-    /// Reads the host's handshake reply; the phone's confirmation code.
-    fn finish(&mut self, reply: &[u8]) -> String {
-        let mut handshake = self.handshake.take().unwrap();
-        handshake.read(reply).unwrap();
-        let code = pairing::confirmation_code(&handshake.handshake_hash());
-        self.session = Some(handshake.into_session().unwrap());
-        code
-    }
-
-    fn send(&mut self, message: &ControllerMessage) -> Vec<Vec<u8>> {
-        let json = serde_json::to_vec(message).unwrap();
-        let session = self.session.as_mut().unwrap();
-        framing::split(&json)
-            .iter()
-            .map(|frame| session.seal(frame).unwrap())
-            .collect()
-    }
-
-    fn pair_request(&mut self) -> Vec<Vec<u8>> {
-        let request = ControllerMessage::Pair(PairRequest {
-            protocol: remote_protocol::PROTOCOL_VERSION,
-            client: peer_info(),
-            device_name: "Jan’s iPhone".into(),
-            relay_public: self.relay.public(),
-        });
-        self.send(&request)
-    }
-
-    fn receive(&mut self, frames: &[Vec<u8>]) -> Vec<HostMessage> {
-        let session = self.session.as_mut().unwrap();
-        frames
-            .iter()
-            .filter_map(|f| {
-                let plain = session.open(f).unwrap();
-                self.reassembler.push(&plain).unwrap()
-            })
-            .map(|json| serde_json::from_slice(&json).unwrap())
-            .collect()
-    }
 }
 
 fn frames(out: &[Out], channel: u32) -> Vec<Vec<u8>> {
@@ -449,18 +376,8 @@ fn a_paired_device_gets_welcome_with_its_role() {
         Effect::Event(Event::Seen { device_id, .. }) if *device_id == paired.device_id
     )));
     kk.read(&data(&effects, 2)[0]).unwrap();
-    let mut phone = Phone {
-        noise,
-        relay,
-        handshake: None,
-        session: Some(kk.into_session().unwrap()),
-        reassembler: Reassembler::default(),
-    };
-    let hello = ControllerMessage::Hello {
-        protocol: remote_protocol::PROTOCOL_VERSION,
-        client: peer_info(),
-        capabilities: Vec::new(),
-    };
+    let mut phone = Phone::connected(noise, relay, kk.into_session().unwrap());
+    let hello = super::test_phone::hello();
     let mut replies = Vec::new();
     for frame in phone.send(&hello) {
         replies.extend(data(
@@ -692,7 +609,7 @@ fn activity_survives_pruning_and_appends() {
         device_id: "d".into(),
         device_name: "Phone".into(),
         what: what.into(),
-        detail: String::new(),
+        ..Default::default()
     };
     super::audit::append(&path, &entry(NOW - 40 * 86_400, "Old"));
     super::audit::append(&path, &entry(NOW - 60, "Paired"));
@@ -713,4 +630,149 @@ fn an_older_devices_save_never_lands_last() {
     Devices::default().save_as(&path, u64::MAX - 2).unwrap();
     let saved: Devices = store::read_json(&path).unwrap();
     assert_eq!(saved, newer);
+}
+
+/// A paired device with an open `KK` session on `channel`.
+fn open_session(role: Role, channel: u32) -> (HostCore, Phone, String) {
+    let (paired, noise, relay) = device("Jan’s iPhone", role);
+    let (mut core, keys) = ready_core(vec![paired.clone()]);
+    core.on_relay(RelayMessage::Opened {
+        channel,
+        peer: Peer {
+            relay_public: relay.public(),
+            pairing: false,
+        },
+    });
+    let (mut kk, first) = Phone::dial(&noise, &keys.noise.public, &keys.host_id());
+    let effects = core.on_data(HostData {
+        channel,
+        message: first,
+    });
+    kk.read(&data(&effects, channel)[0]).unwrap();
+    let phone = Phone::connected(noise, relay, kk.into_session().unwrap());
+    (core, phone, paired.device_id)
+}
+
+fn say_hello(core: &mut HostCore, phone: &mut Phone, channel: u32) {
+    let effects = feed(core, channel, phone.send(&super::test_phone::hello()));
+    assert!(matches!(
+        &phone.receive(&data(&effects, channel))[..],
+        [HostMessage::Welcome { .. }]
+    ));
+}
+
+/// Feeds `frames` to `core`; every effect.
+fn feed(core: &mut HostCore, channel: u32, frames: Vec<Vec<u8>>) -> Vec<Effect> {
+    frames
+        .into_iter()
+        .flat_map(|message| core.on_data(HostData { channel, message }))
+        .collect()
+}
+
+fn forwarded(effects: &[Effect]) -> Vec<rpc::Request> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Event(Event::Request { request, .. }) => Some(request.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn responses(phone: &mut Phone, effects: &[Effect], channel: u32) -> Vec<rpc::Response> {
+    phone
+        .receive(&data(effects, channel))
+        .into_iter()
+        .filter_map(|m| match m {
+            HostMessage::Response(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+use remote_protocol::rpc::{self, Call, ErrorCode};
+
+#[test]
+fn requests_wait_for_hello() {
+    let (mut core, mut phone, _) = open_session(Role::Full, 4);
+    let effects = feed(&mut core, 4, phone.request(1, Call::ProjectsList));
+    assert!(forwarded(&effects).is_empty());
+    let [response] = &responses(&mut phone, &effects, 4)[..] else {
+        panic!("expected one response");
+    };
+    assert_eq!(response.error.as_ref().unwrap().code, ErrorCode::Invalid);
+}
+
+#[test]
+fn ping_is_answered_by_the_host_and_the_rest_goes_to_the_app() {
+    let (mut core, mut phone, device_id) = open_session(Role::View, 4);
+    say_hello(&mut core, &mut phone, 4);
+    let effects = feed(&mut core, 4, phone.request(1, Call::Ping));
+    assert!(forwarded(&effects).is_empty());
+    assert_eq!(
+        responses(&mut phone, &effects, 4)[0].ok,
+        Some(rpc::Reply::Pong)
+    );
+    let effects = feed(&mut core, 4, phone.request(2, Call::AttentionList));
+    assert!(matches!(
+        &effects[..],
+        [Effect::Event(Event::Request { channel: 4, device_id: id, role: Role::View, request })]
+            if *id == device_id && request.id == 2 && request.call == Call::AttentionList
+    ));
+}
+
+#[test]
+fn a_device_that_only_watches_cant_act() {
+    let (mut core, mut phone, _) = open_session(Role::View, 4);
+    say_hello(&mut core, &mut phone, 4);
+    let calls = [
+        Call::SessionSend {
+            session_id: "s".into(),
+            text: "hi".into(),
+        },
+        Call::SessionStop {
+            session_id: "s".into(),
+        },
+        Call::TicketMove {
+            ticket_id: "t".into(),
+            stage: rpc::Stage::Todo,
+        },
+    ];
+    for (id, call) in calls.into_iter().enumerate() {
+        let effects = feed(&mut core, 4, phone.request(id as u64, call));
+        assert!(forwarded(&effects).is_empty(), "nothing reaches the app");
+        let response = &responses(&mut phone, &effects, 4)[0];
+        assert_eq!(response.error.as_ref().unwrap().code, ErrorCode::Forbidden);
+    }
+    // Its own push token is the one change it may make.
+    let effects = feed(
+        &mut core,
+        4,
+        phone.request(9, Call::DeviceSetPush { apns_token: None }),
+    );
+    assert_eq!(forwarded(&effects).len(), 1);
+}
+
+#[test]
+fn answers_and_events_reach_only_open_sessions() {
+    let (mut core, mut phone, _) = open_session(Role::Full, 4);
+    say_hello(&mut core, &mut phone, 4);
+    let event = HostMessage::Event(rpc::Event::SessionRemoved {
+        session_id: "s".into(),
+    });
+    let effects = core.broadcast(&event);
+    assert_eq!(phone.receive(&data(&effects, 4)), vec![event.clone()]);
+    assert!(core.send(77, &event).is_empty(), "no such channel");
+    // Closing tells the app, which drops what the device subscribed to.
+    let effects = core.on_relay(RelayMessage::Closed { channel: 4 });
+    assert!(effects.contains(&Effect::Event(Event::Closed { channel: 4 })));
+    assert!(core.send(4, &event).is_empty());
+}
+
+#[test]
+fn a_lost_socket_closes_every_session() {
+    let (mut core, mut phone, _) = open_session(Role::Full, 4);
+    say_hello(&mut core, &mut phone, 4);
+    let effects = core.disconnected();
+    assert!(effects.contains(&Effect::Event(Event::Closed { channel: 4 })));
 }

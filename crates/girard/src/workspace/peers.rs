@@ -317,7 +317,9 @@ impl Workspace {
     ) -> Result<Value, String> {
         let caller = match from {
             Sender::Session { id, .. } => id,
-            Sender::Girard | Sender::Wakeup | Sender::Automation { .. } => "",
+            Sender::Girard | Sender::Wakeup | Sender::Automation { .. } | Sender::Remote { .. } => {
+                ""
+            }
         };
         let targets: Vec<(String, Option<Entity<Session>>)> = if to.iter().any(|id| id == "all") {
             peers
@@ -432,6 +434,9 @@ pub(super) fn peer_message(from: Sender, body: &str) -> QueuedMessage {
             Sender::Wakeup => ChatPresentation::WakeupCall,
             Sender::Automation { name } => ChatPresentation::AutomationRun {
                 name: name.to_string(),
+            },
+            Sender::Remote { device } => ChatPresentation::RemoteDevice {
+                device: device.to_string(),
             },
             from => ChatPresentation::SessionMessage {
                 from: from.name().to_string(),
