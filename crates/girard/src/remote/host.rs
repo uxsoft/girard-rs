@@ -58,6 +58,9 @@ pub enum Command {
     },
     /// An event for every device that said hello.
     Broadcast(Box<HostMessage>),
+    /// A sealed push ([`ClientMessage::Push`]), dropped while the relay
+    /// isn't ready.
+    Push(Box<ClientMessage>),
     Shutdown,
 }
 
@@ -95,6 +98,12 @@ pub enum Event {
     Refused {
         device_id: String,
         method: String,
+    },
+    /// The relay's answer to push `id`.
+    PushResult {
+        id: u64,
+        ok: bool,
+        reason: Option<String>,
     },
 }
 
@@ -227,7 +236,10 @@ impl HostCore {
                 self.refusal = Some(error.clone());
                 vec![Effect::Event(Event::Status(HostStatus::Error(error)))]
             }
-            RelayMessage::PushResult { .. } | RelayMessage::Unknown => Vec::new(),
+            RelayMessage::PushResult { id, ok, reason } => {
+                vec![Effect::Event(Event::PushResult { id, ok, reason })]
+            }
+            RelayMessage::Unknown => Vec::new(),
         }
     }
 
@@ -450,6 +462,15 @@ impl HostCore {
     }
 
     /// Seals `message` for every device that said hello.
+    /// A push for the relay to deliver, once it is ready for one.
+    pub fn push(&self, message: ClientMessage) -> Vec<Effect> {
+        if self.ready {
+            vec![Effect::Control(message)]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn broadcast(&mut self, message: &HostMessage) -> Vec<Effect> {
         let mut channels: Vec<u32> = self
             .channels
@@ -897,6 +918,7 @@ fn apply(core: &mut HostCore, command: Command) -> Vec<Effect> {
         Command::CancelPairing => core.cancel_pairing(),
         Command::Send { channel, message } => core.send(channel, &message),
         Command::Broadcast(message) => core.broadcast(&message),
+        Command::Push(message) => core.push(*message),
         Command::Shutdown => Vec::new(),
     }
 }

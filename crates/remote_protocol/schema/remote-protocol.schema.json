@@ -1858,7 +1858,7 @@
           "type": "object"
         },
         {
-          "description": "Sets or clears (`null`) this device's APNs token.",
+          "description": "Sets or clears (`null`) this device's APNs token. Since 1.2,\n`finished` also asks for a push when a turn finishes; off when\nabsent.",
           "properties": {
             "method": {
               "const": "device.set_push",
@@ -1872,6 +1872,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "finished": {
+                  "default": false,
+                  "type": "boolean"
                 }
               },
               "type": "object"

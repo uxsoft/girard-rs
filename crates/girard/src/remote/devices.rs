@@ -33,6 +33,16 @@ pub struct PairedDevice {
     pub apns_token: Option<String>,
     /// The keychain account of its push key.
     pub push_key_id: String,
+    /// Settings › Remote access's per-device switch: pushes go to it.
+    #[serde(default = "yes")]
+    pub push_enabled: bool,
+    /// The device asked for a push when a turn finishes, too.
+    #[serde(default)]
+    pub push_finished: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -104,11 +114,24 @@ impl Devices {
         }
     }
 
-    /// Sets or clears a device's APNs token; whether it changed.
-    pub fn set_apns_token(&mut self, device_id: &str, token: Option<String>) -> bool {
+    /// Sets or clears a device's APNs token, and whether finished turns
+    /// push too; whether either changed.
+    pub fn set_push(&mut self, device_id: &str, token: Option<String>, finished: bool) -> bool {
         match self.devices.iter_mut().find(|d| d.device_id == device_id) {
-            Some(d) if d.apns_token != token => {
+            Some(d) if d.apns_token != token || d.push_finished != finished => {
                 d.apns_token = token;
+                d.push_finished = finished;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The per-device push switch; whether it changed.
+    pub fn set_push_enabled(&mut self, device_id: &str, on: bool) -> bool {
+        match self.devices.iter_mut().find(|d| d.device_id == device_id) {
+            Some(d) if d.push_enabled != on => {
+                d.push_enabled = on;
                 true
             }
             _ => false,

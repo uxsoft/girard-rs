@@ -8161,6 +8161,8 @@ fn seed_remote_access(hub: &gpui_kit::Entity<crate::remote::RemoteHub>, cx: &mut
             last_seen: Some(now - seen),
             apns_token: push.then(|| "ab".repeat(32)),
             push_key_id: format!("push.{id}"),
+            push_enabled: true,
+            push_finished: false,
         }
     };
     let phone = device("Jan’s iPhone", 1, Role::Full, 17, 30, true);
@@ -8301,6 +8303,15 @@ fn remote_access_settings_drive_the_hub() {
     cx.update(|cx| assert_eq!(page.read(cx).tab(), Tab::Activity));
     click(&mut cx, "remote-tab-devices");
     cx.update(|cx| assert_eq!(page.read(cx).tab(), Tab::Devices));
+
+    // The phone's pushes go off and on again; the iPad, without a token,
+    // can't turn them on.
+    click(&mut cx, "remote-push-0");
+    cx.update(|cx| assert!(!hub.read(cx).devices()[0].push_enabled));
+    click(&mut cx, "remote-push-0");
+    cx.update(|cx| assert!(hub.read(cx).devices()[0].push_enabled));
+    click(&mut cx, "remote-push-1");
+    cx.update(|cx| assert!(hub.read(cx).devices()[1].push_enabled));
 
     // The phone becomes watch-only: saved, and the socket told.
     click(&mut cx, "remote-role-view-0");

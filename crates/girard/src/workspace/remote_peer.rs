@@ -54,6 +54,8 @@ pub(super) struct RemoteState {
     flush: Option<Task<()>>,
     /// What connected devices were last told.
     sent: Sent,
+    /// Which session changes are worth a push (`remote_push.rs`).
+    pub(super) push: remote::push::PushTracker,
 }
 
 struct RemoteSub {
@@ -470,6 +472,17 @@ impl Workspace {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// The devices that have `session` open now: they see it already, so
+    /// get no push about it.
+    pub(super) fn remote_subscribers(&self, session: &str) -> Vec<String> {
+        self.remote
+            .subs
+            .iter()
+            .filter(|((_, id), _)| id == session)
+            .map(|(_, sub)| sub.device.id.clone())
+            .collect()
     }
 
     // MARK: Acting
