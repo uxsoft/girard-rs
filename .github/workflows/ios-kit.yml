@@ -1,0 +1,23 @@
+# Runs GirardKit's tests on macOS: the Swift side of crates/remote_protocol,
+# checked against the vectors in crates/remote_protocol/testdata. Run it by
+# hand from the Actions tab (or `gh workflow run ios-kit.yml --ref <branch>`).
+# The "iOS: CI and TestFlight" ticket folds this into check.yml.
+name: GirardKit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-kit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift --version
+      - run: swift test --package-path apps/ios/GirardKit

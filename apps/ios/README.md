@@ -6,7 +6,8 @@ Kanban board. The architecture, protocol and threat model are in
 [`docs/remote-control.md`](../../docs/remote-control.md); the screens are on
 the design canvases linked from [`DESIGN.md`](../../DESIGN.md).
 
-Nothing here is built yet. This is the layout the iOS tickets fill in.
+`GirardKit`, the package with everything that isn't UI, is built and tested. The app, its
+extension and the Xcode project are next; this is the layout the iOS tickets fill in.
 
 ## Layout
 
@@ -16,8 +17,10 @@ apps/ios/
   GirardKit/               # SwiftPM package, no UI, tested on macOS and the simulator
     Package.swift
     Sources/GirardKit/
+      Keys.swift           # Noise (X25519) and relay (Ed25519) keys, host and device ids
       Noise/               # Noise_IKpsk2 and Noise_KK, 25519/ChaChaPoly/SHA256, CryptoKit only
       Protocol/            # Codable types mirroring remote_protocol::rpc and ::relay
+      RelayAuth.swift      # remote_protocol::relay::auth_message, host frames
       Framing.swift        # remote_protocol::framing
       Pairing.swift        # girard-pair: URIs, token hash, confirmation code
       Push.swift           # opens sealed pushes (used by the extension)
@@ -43,12 +46,25 @@ apps/ios/
   keychain access group, so the extension can read the per-host push key.
 - **Forward compatibility.** Decoders ignore unknown fields and map unknown
   enum values to `.unknown`, as the Rust types do.
+- **What the tests can't pin.** CryptoKit's Ed25519 signatures are
+  randomized, so `relay_auth.json`'s signatures are checked by verifying them
+  and our own, with the signed bytes matched exactly. `swift test` has no
+  keychain entitlement, so the keychain logic runs on `InMemorySecretStore`
+  and `KeychainStore`'s queries are checked as built.
 
-## Building (once the project exists)
+## Building
+
+GirardKit's tests run on macOS without a simulator (Xcode 16 or later):
+
+```sh
+swift test --package-path apps/ios/GirardKit
+```
+
+CI runs them in the manually dispatched `GirardKit` workflow
+(`.github/workflows/ios-kit.yml`). Once the app project exists:
 
 ```sh
 brew install xcodegen
 cd apps/ios && xcodegen
-swift test --package-path GirardKit          # protocol and crypto, no simulator
 xcodebuild test -scheme Girard -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
