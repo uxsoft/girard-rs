@@ -305,7 +305,7 @@ impl RemoteSettings {
             .gap_1p5()
             .child(
                 crate::design::switch(SharedString::from(format!("remote-push-{ix}")), cx)
-                    .checked(can_push && device.push_enabled)
+                    .checked(device.takes_pushes())
                     .small()
                     .disabled(!can_push)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {

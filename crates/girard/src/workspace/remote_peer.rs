@@ -54,8 +54,6 @@ pub(super) struct RemoteState {
     flush: Option<Task<()>>,
     /// What connected devices were last told.
     sent: Sent,
-    /// Which session changes are worth a push (`remote_push.rs`).
-    pub(super) push: remote::push::PushTracker,
 }
 
 struct RemoteSub {

@@ -277,7 +277,9 @@ ends at once, including a relay forwarding to its own `/v1/push`.
 
 The host drops a device's token when the `PushResult` of a push to it says `BadDeviceToken` or
 `Unregistered`, unless the device registered another token since, and logs it in Activity
-("Push token dropped"). Other failures are only logged to the console.
+("Push token dropped"). Other failures are only logged to the console. A push the host hands
+over while the relay socket isn't signed in is refused at once (`not_connected`), and pushes
+still unanswered when the socket goes are forgotten.
 
 The `reason` in a `PushResult` is one of these:
 

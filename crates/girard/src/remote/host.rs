@@ -58,8 +58,8 @@ pub enum Command {
     },
     /// An event for every device that said hello.
     Broadcast(Box<HostMessage>),
-    /// A sealed push ([`ClientMessage::Push`]), dropped while the relay
-    /// isn't ready.
+    /// A sealed push ([`ClientMessage::Push`]), refused at once while the
+    /// relay isn't ready.
     Push(Box<ClientMessage>),
     Shutdown,
 }
@@ -461,16 +461,23 @@ impl HostCore {
         self.outs(out)
     }
 
-    /// Seals `message` for every device that said hello.
-    /// A push for the relay to deliver, once it is ready for one.
+    /// An already sealed push ([`ClientMessage::Push`]) for the relay to
+    /// deliver. While it isn't ready the push is refused at once, as
+    /// `not_connected`, so the UI doesn't wait for a result.
     pub fn push(&self, message: ClientMessage) -> Vec<Effect> {
-        if self.ready {
-            vec![Effect::Control(message)]
-        } else {
-            Vec::new()
+        match message {
+            ClientMessage::Push { id, .. } if !self.ready => {
+                vec![Effect::Event(Event::PushResult {
+                    id,
+                    ok: false,
+                    reason: Some("not_connected".into()),
+                })]
+            }
+            message => vec![Effect::Control(message)],
         }
     }
 
+    /// Seals `message` for every device that said hello.
     pub fn broadcast(&mut self, message: &HostMessage) -> Vec<Effect> {
         let mut channels: Vec<u32> = self
             .channels

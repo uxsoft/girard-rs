@@ -12,24 +12,37 @@ use super::*;
 use crate::notifications::{self, Alert};
 use crate::remote::{
     self, mapping,
-    push::{Pending, Trigger},
+    push::{Pending, PushTracker, Trigger},
 };
 use crate::store::ChatItem;
 
-/// What one session's watch keeps for pushes.
+/// What one session's watch keeps for pushes; it goes with the session.
 pub(super) struct PushWatch {
-    /// The session as it was when watched, remembered on the first change.
-    seed: Option<(Status, Vec<Pending>)>,
-    /// Whether its transcript was loaded when last seen.
+    tracker: PushTracker,
+    /// What the last look depended on: the transcript only needs reading
+    /// again when it changed, not on every streamed word.
+    mark: Option<Mark>,
+    /// Whether review findings waited when the transcript was last seen
+    /// unloaded: they did before Girard started, so don't push.
+    old_review: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Mark {
+    status: Status,
+    flags: crate::transcript::DigestFlags,
+    len: usize,
     loaded: bool,
 }
 
 impl Workspace {
     pub(super) fn remote_push_watch(session: &Entity<Session>, cx: &App) -> PushWatch {
         let s = session.read(cx);
+        let items = &s.record.items;
         PushWatch {
-            seed: Some((s.status(), mapping::pending_cards(s))),
-            loaded: s.record.items.is_loaded(),
+            tracker: PushTracker::new(s.status(), &mapping::pending_cards(s)),
+            mark: None,
+            old_review: (!items.is_loaded()).then(|| items.flags().pending_review),
         }
     }
 
@@ -42,19 +55,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let s = session.read(cx);
-        let id = s.id().to_string();
-        if let Some((status, pending)) = watch.seed.take() {
-            self.remote.push.seed(&id, status, &pending);
-        }
-        let status = s.status();
-        let pending = mapping::pending_cards(s);
-        let loaded = s.record.items.is_loaded();
-        // Reading a transcript back shows cards that waited all along.
-        if loaded && !std::mem::replace(&mut watch.loaded, loaded) {
-            self.remote.push.seed(&id, status, &pending);
+        let items = &s.record.items;
+        let loaded = items.is_loaded();
+        let mark = Mark {
+            status: s.status(),
+            flags: items.flags(),
+            // An unloaded transcript has no length to read.
+            len: if loaded { items.len() } else { 0 },
+            loaded,
+        };
+        if watch.mark.replace(mark) == Some(mark) {
             return;
         }
-        let Some(trigger) = self.remote.push.observe(&id, status, &pending) else {
+        let pending = mapping::pending_cards(s);
+        if !mark.loaded {
+            watch.old_review = Some(mark.flags.pending_review);
+        } else if let Some(old_review) = watch.old_review.take() {
+            // Read back: other cards were cancelled when it was saved, so
+            // only review findings can have waited all along.
+            if old_review {
+                let reviews: Vec<Pending> = pending
+                    .iter()
+                    .filter(|p| p.kind == AttentionKind::Review)
+                    .cloned()
+                    .collect();
+                watch.tracker.remember(&reviews);
+            }
+        }
+        let Some(trigger) = watch.tracker.observe(mark.status, &pending) else {
             return;
         };
         let hub = remote::hub(cx);
@@ -72,7 +100,7 @@ impl Workspace {
         let Some(body) = self.push_body(s, trigger) else {
             return;
         };
-        let skip = self.remote_subscribers(&id);
+        let skip = self.remote_subscribers(&body.session_id);
         hub.update(cx, |hub, cx| hub.push(body, &skip, cx));
     }
 

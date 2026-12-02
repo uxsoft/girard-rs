@@ -1357,4 +1357,42 @@ fn a_dead_token_is_dropped() {
         reason: Some("BadDeviceToken".into()),
     });
     rig.pump_until("the iPad's token to go", |rig| rig.token(&ipad).is_none());
+
+    // Revoking forgets the push key along with the device.
+    let phone_id = phone.device.device_id.clone();
+    rig.cx.update(|cx| {
+        remote::hub(cx).update(cx, |hub, cx| {
+            assert!(hub.has_push_key(&phone_id));
+            hub.revoke(&phone_id, cx);
+            assert!(!hub.has_push_key(&phone_id));
+        })
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_card_that_arrives_as_the_transcript_is_read_pushes() {
+    let seed = Seed::new();
+    let id = seed.session("Woken", vec![user("Go")]);
+    let phone = with_push(paired(IPHONE, Role::Full), 'a');
+    let mut rig = Rig::start(&[&phone]);
+    rig.ready_for_pushes(&[&phone]);
+    let session = rig.session(&id);
+    // Put away, as an idle session is.
+    rig.cx
+        .update(|cx| session.update(cx, |s, cx| s.unload_transcript(cx)));
+    rig.step();
+    let session = rig.session(&id);
+    assert!(
+        rig.cx
+            .update(|cx| !session.read(cx).record.items.is_loaded())
+    );
+    // Loaded and asked in one change: the card is new all the same.
+    rig.cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            s.preview_arrive(permission("p1"), cx);
+        })
+    });
+    let tokens: Vec<String> = rig.pushes().into_iter().map(|p| p.token).collect();
+    assert_eq!(tokens, vec![token_of(&phone)]);
 }

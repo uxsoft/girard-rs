@@ -271,6 +271,22 @@ fn ready_core(devices: Vec<PairedDevice>) -> (HostCore, HostKeys) {
 }
 
 #[test]
+fn only_devices_with_a_token_and_the_switch_on_take_pushes() {
+    use remote_protocol::rpc::AttentionKind;
+    let (mut phone, _, _) = device("Jan’s iPhone", Role::Full);
+    assert!(phone.takes(AttentionKind::Permission));
+    assert!(!phone.takes(AttentionKind::Finished), "not asked for");
+    phone.push_finished = true;
+    assert!(phone.takes(AttentionKind::Finished));
+    phone.push_enabled = false;
+    assert!(!phone.takes_pushes());
+    assert!(!phone.takes(AttentionKind::Permission));
+    phone.push_enabled = true;
+    phone.apns_token = None;
+    assert!(!phone.takes(AttentionKind::Permission));
+}
+
+#[test]
 fn pushes_go_out_once_the_relay_is_ready_and_their_results_come_back() {
     let push = ClientMessage::Push {
         id: 1,
@@ -280,7 +296,15 @@ fn pushes_go_out_once_the_relay_is_ready_and_their_results_come_back() {
     };
     let keys = HostKeys::generate();
     let core = HostCore::new(keys, RELAY.into(), Devices::default(), peer_info());
-    assert!(core.push(push.clone()).is_empty(), "not signed in yet");
+    // Not signed in yet: refused at once, so nobody waits for an answer.
+    assert_eq!(
+        core.push(push.clone()),
+        vec![Effect::Event(Event::PushResult {
+            id: 1,
+            ok: false,
+            reason: Some("not_connected".into()),
+        })]
+    );
 
     let (mut core, _) = ready_core(Vec::new());
     assert_eq!(controls(&core.push(push.clone())), vec![push]);

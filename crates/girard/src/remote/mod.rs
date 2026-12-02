@@ -24,9 +24,7 @@ use futures::channel::oneshot;
 use gpui_kit::*;
 use remote_protocol::push::PushBody;
 use remote_protocol::relay::ClientMessage;
-use remote_protocol::rpc::{
-    self, AttentionKind, Call, ErrorCode, HostMessage, Reply, Response, Role,
-};
+use remote_protocol::rpc::{self, Call, ErrorCode, HostMessage, Reply, Response, Role};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -465,7 +463,13 @@ impl RemoteHub {
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Status(status) => self.status = status,
+            Event::Status(status) => {
+                // Results for a socket that is gone never come.
+                if status != HostStatus::Connected {
+                    self.pushes.clear();
+                }
+                self.status = status;
+            }
             Event::Pairing(view) => self.pairing = view,
             Event::Paired(device) => {
                 self.log(
@@ -477,7 +481,10 @@ impl RemoteHub {
                 self.devices.add(device);
                 self.save_devices(cx);
             }
-            Event::ApproveRefused { device_id } => forget_push_key(device_id, cx),
+            Event::ApproveRefused { device_id } => {
+                self.push_keys.remove(&device_id);
+                forget_push_key(device_id, cx);
+            }
             Event::Seen { device_id, at } => {
                 self.devices.touch(&device_id, at);
                 if let Some(device) = self.devices.get(&device_id) {
@@ -617,11 +624,7 @@ impl RemoteHub {
     pub fn wants_pushes(&self) -> bool {
         self.host.is_some()
             && self.status == HostStatus::Connected
-            && self
-                .devices
-                .devices
-                .iter()
-                .any(|d| d.apns_token.is_some() && d.push_enabled)
+            && self.devices.devices.iter().any(PairedDevice::takes_pushes)
     }
 
     /// Seals `body` for each device that takes it (but those in `skip`)
@@ -636,9 +639,7 @@ impl RemoteHub {
             .devices
             .devices
             .iter()
-            .filter(|d| d.apns_token.is_some() && d.push_enabled)
-            .filter(|d| body.kind != AttentionKind::Finished || d.push_finished)
-            .filter(|d| !skip.contains(&d.device_id))
+            .filter(|d| d.takes(body.kind) && !skip.contains(&d.device_id))
             .map(|d| d.device_id.clone())
             .collect();
         for device_id in targets {
@@ -663,10 +664,14 @@ impl RemoteHub {
         cx.spawn(async move |this, cx| {
             let key = task.await;
             this.update(cx, |this, _| {
-                let bodies = this.waiting_for_key.remove(&device_id).unwrap_or_default();
+                // Revoked meanwhile: its pushes were dropped with it.
+                let Some(bodies) = this.waiting_for_key.remove(&device_id) else {
+                    return;
+                };
                 match key {
                     Ok(Some(key)) => {
-                        this.push_keys.insert(device_id.clone(), key);
+                        // Paired again meanwhile: its new key is the one.
+                        this.push_keys.entry(device_id.clone()).or_insert(key);
                         for body in &bodies {
                             this.send_push(&device_id, body);
                         }
@@ -684,10 +689,12 @@ impl RemoteHub {
         let Some(key) = self.push_keys.get(device_id) else {
             return;
         };
-        // The device may have gone, or cleared its token, meanwhile.
+        // While its key was read, the device may have gone, cleared its
+        // token, or been switched off.
         let Some(token) = self
             .devices
             .get(device_id)
+            .filter(|d| d.takes(body.kind))
             .and_then(|d| d.apns_token.clone())
         else {
             return;
@@ -872,6 +879,7 @@ impl RemoteHub {
         };
         self.log(&device.device_id, &device.name, "Revoked", "");
         self.push_keys.remove(device_id);
+        self.waiting_for_key.remove(device_id);
         self.send(Command::SetDevices(self.devices.clone()));
         forget_push_key(device.device_id.clone(), cx);
         self.online.retain(|online| online != device_id);
@@ -965,6 +973,11 @@ impl RemoteHub {
             )
             .await;
         });
+    }
+
+    #[cfg(test)]
+    pub fn has_push_key(&self, device_id: &str) -> bool {
+        self.push_keys.contains_key(device_id)
     }
 
     #[cfg(test)]

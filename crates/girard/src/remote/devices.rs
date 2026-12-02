@@ -4,7 +4,11 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use remote_protocol::{relay::ClientMessage, relay::PendingPairing, rpc::Role};
+use remote_protocol::{
+    relay::ClientMessage,
+    relay::PendingPairing,
+    rpc::{AttentionKind, Role},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::store;
@@ -43,6 +47,19 @@ pub struct PairedDevice {
 
 fn yes() -> bool {
     true
+}
+
+impl PairedDevice {
+    /// Whether pushes go to it: it gave a token and its switch is on.
+    pub fn takes_pushes(&self) -> bool {
+        self.apns_token.is_some() && self.push_enabled
+    }
+
+    /// Whether a push about `kind` goes to it: a finished turn only when
+    /// it asked for those too.
+    pub fn takes(&self, kind: AttentionKind) -> bool {
+        self.takes_pushes() && (kind != AttentionKind::Finished || self.push_finished)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
