@@ -10,16 +10,20 @@ pub mod host;
 pub mod keys;
 pub mod mapping;
 pub mod pairing;
+pub mod push;
 mod secure;
 pub mod settings;
 #[cfg(test)]
 pub mod test_phone;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
 use gpui_kit::*;
+use remote_protocol::push::PushBody;
+use remote_protocol::relay::ClientMessage;
 use remote_protocol::rpc::{self, Call, ErrorCode, HostMessage, Reply, Response, Role};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -116,7 +120,18 @@ pub struct RemoteHub {
     host: Option<Running>,
     /// Where requests go: the workspace that answers them.
     bridge: Option<BridgeSender>,
+    /// Devices' push keys, read from the keychain when first needed.
+    push_keys: HashMap<String, [u8; 32]>,
+    /// The pushes being read from the keychain for, by device.
+    waiting_for_key: HashMap<String, Vec<PushBody>>,
+    /// The last push id given to the relay.
+    last_push: u64,
+    /// Pushes the relay hasn't answered: to which device and token.
+    pushes: HashMap<u64, (String, String)>,
 }
+
+/// APNs reasons that mean the token will never work again.
+const DEAD_TOKEN: &[&str] = &["BadDeviceToken", "Unregistered"];
 
 pub fn init(cx: &mut App) {
     hub(cx);
@@ -163,6 +178,10 @@ impl RemoteHub {
             loading_keys: false,
             host: None,
             bridge: None,
+            push_keys: HashMap::new(),
+            waiting_for_key: HashMap::new(),
+            last_push: 0,
+            pushes: HashMap::new(),
         };
         this.sync(cx);
         this
@@ -347,6 +366,7 @@ impl RemoteHub {
         {
             let _ = running.commands.send(Command::Shutdown);
             self.host = None;
+            self.pushes.clear();
             self.online.clear();
             self.pairing = None;
             // Channel ids mean nothing once the socket is gone: the next
@@ -443,7 +463,13 @@ impl RemoteHub {
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Status(status) => self.status = status,
+            Event::Status(status) => {
+                // Results for a socket that is gone never come.
+                if status != HostStatus::Connected {
+                    self.pushes.clear();
+                }
+                self.status = status;
+            }
             Event::Pairing(view) => self.pairing = view,
             Event::Paired(device) => {
                 self.log(
@@ -455,7 +481,10 @@ impl RemoteHub {
                 self.devices.add(device);
                 self.save_devices(cx);
             }
-            Event::ApproveRefused { device_id } => forget_push_key(device_id, cx),
+            Event::ApproveRefused { device_id } => {
+                self.push_keys.remove(&device_id);
+                forget_push_key(device_id, cx);
+            }
             Event::Seen { device_id, at } => {
                 self.devices.touch(&device_id, at);
                 if let Some(device) = self.devices.get(&device_id) {
@@ -497,6 +526,10 @@ impl RemoteHub {
                 }
                 return;
             }
+            Event::PushResult { id, ok, reason } => {
+                self.push_result(id, ok, reason, cx);
+                return;
+            }
         }
         cx.notify();
     }
@@ -505,14 +538,18 @@ impl RemoteHub {
     /// own push token is kept here, with the devices.
     fn on_request(&mut self, device: RemoteDevice, request: rpc::Request, cx: &mut Context<Self>) {
         let (id, channel) = (request.id, device.channel);
-        if let Call::DeviceSetPush { apns_token } = request.call {
+        if let Call::DeviceSetPush {
+            apns_token,
+            finished,
+        } = request.call
+        {
             let token = apns_token.filter(|t| !t.is_empty());
             let what = if token.is_some() {
                 "Set push"
             } else {
                 "Cleared push"
             };
-            if self.devices.set_apns_token(&device.id, token) {
+            if self.devices.set_push(&device.id, token, finished) {
                 self.log_action(&device, what, "", None, None);
                 self.save_devices(cx);
             }
@@ -580,6 +617,140 @@ impl RemoteHub {
     /// Whether any device has a session open.
     pub fn any_online(&self) -> bool {
         !self.online.is_empty()
+    }
+
+    /// Whether a push could reach any device now: the relay is connected
+    /// and some device takes pushes.
+    pub fn wants_pushes(&self) -> bool {
+        self.host.is_some()
+            && self.status == HostStatus::Connected
+            && self.devices.devices.iter().any(PairedDevice::takes_pushes)
+    }
+
+    /// Seals `body` for each device that takes it (but those in `skip`)
+    /// and hands it to the relay. A finished turn goes only to devices that
+    /// asked for it. Nothing is queued while the relay is away.
+    pub fn push(&mut self, body: PushBody, skip: &[String], cx: &mut Context<Self>) {
+        if !self.wants_pushes() {
+            return;
+        }
+        let body = body.trimmed();
+        let targets: Vec<String> = self
+            .devices
+            .devices
+            .iter()
+            .filter(|d| d.takes(body.kind) && !skip.contains(&d.device_id))
+            .map(|d| d.device_id.clone())
+            .collect();
+        for device_id in targets {
+            if self.push_keys.contains_key(&device_id) {
+                self.send_push(&device_id, &body);
+            } else {
+                self.load_push_key(device_id, body.clone(), cx);
+            }
+        }
+    }
+
+    /// Reads `device_id`'s push key off the UI thread, then sends what
+    /// waited for it.
+    fn load_push_key(&mut self, device_id: String, body: PushBody, cx: &mut Context<Self>) {
+        let waiting = self.waiting_for_key.entry(device_id.clone()).or_default();
+        waiting.push(body);
+        if waiting.len() > 1 {
+            return;
+        }
+        let id = device_id.clone();
+        let task = cx.background_spawn(async move { keys::load_push_key(&id) });
+        cx.spawn(async move |this, cx| {
+            let key = task.await;
+            this.update(cx, |this, _| {
+                // Revoked meanwhile: its pushes were dropped with it.
+                let Some(bodies) = this.waiting_for_key.remove(&device_id) else {
+                    return;
+                };
+                match key {
+                    Ok(Some(key)) => {
+                        // Paired again meanwhile: its new key is the one.
+                        this.push_keys.entry(device_id.clone()).or_insert(key);
+                        for body in &bodies {
+                            this.send_push(&device_id, body);
+                        }
+                    }
+                    Ok(None) => tracing::warn!("remote: a device has no push key"),
+                    Err(err) => tracing::warn!("remote: {err:#}"),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn send_push(&mut self, device_id: &str, body: &PushBody) {
+        let Some(key) = self.push_keys.get(device_id) else {
+            return;
+        };
+        // While its key was read, the device may have gone, cleared its
+        // token, or been switched off.
+        let Some(token) = self
+            .devices
+            .get(device_id)
+            .filter(|d| d.takes(body.kind))
+            .and_then(|d| d.apns_token.clone())
+        else {
+            return;
+        };
+        let sealed = match remote_protocol::push::seal(key, body) {
+            Ok(sealed) => sealed,
+            Err(err) => {
+                tracing::warn!("remote: sealing a push: {err}");
+                return;
+            }
+        };
+        self.last_push += 1;
+        let id = self.last_push;
+        self.pushes
+            .insert(id, (device_id.to_string(), token.clone()));
+        self.send(Command::Push(Box::new(ClientMessage::Push {
+            id,
+            apns_token: token,
+            sealed,
+            collapse_id: Some(body.session_id.clone()),
+        })));
+    }
+
+    /// The relay's answer to a push: a token APNs says is dead is dropped,
+    /// unless the device registered another since.
+    fn push_result(&mut self, id: u64, ok: bool, reason: Option<String>, cx: &mut Context<Self>) {
+        let Some((device_id, token)) = self.pushes.remove(&id) else {
+            return;
+        };
+        if ok {
+            return;
+        }
+        let reason = reason.unwrap_or_default();
+        if !DEAD_TOKEN.contains(&reason.as_str()) {
+            tracing::warn!("remote: a push wasn't delivered: {reason}");
+            return;
+        }
+        let Some(device) = self.devices.get(&device_id) else {
+            return;
+        };
+        if device.apns_token.as_deref() != Some(token.as_str()) {
+            return;
+        }
+        let (name, finished) = (device.name.clone(), device.push_finished);
+        self.devices.set_push(&device_id, None, finished);
+        self.log(&device_id, &name, "Push token dropped", &reason);
+        self.save_devices(cx);
+        cx.notify();
+    }
+
+    /// Settings' per-device switch for pushes.
+    pub fn set_push_enabled(&mut self, device_id: &str, on: bool, cx: &mut Context<Self>) {
+        if self.devices.set_push_enabled(device_id, on) {
+            self.save_devices(cx);
+            cx.notify();
+        }
     }
 
     /// Records what a device did, for the Activity tab.
@@ -662,11 +833,14 @@ impl RemoteHub {
                     Some(PairingView::Approve { device_id: waiting, .. }) if *waiting == device_id
                 );
                 match saved {
-                    Ok(()) if still_waiting => this.send(Command::Approve {
-                        device_id,
-                        role,
-                        push_key,
-                    }),
+                    Ok(()) if still_waiting => {
+                        this.push_keys.insert(device_id.clone(), push_key);
+                        this.send(Command::Approve {
+                            device_id,
+                            role,
+                            push_key,
+                        })
+                    }
                     Ok(()) => forget_push_key(device_id, cx),
                     Err(err) => {
                         tracing::warn!("remote: {err:#}");
@@ -704,6 +878,8 @@ impl RemoteHub {
             return;
         };
         self.log(&device.device_id, &device.name, "Revoked", "");
+        self.push_keys.remove(device_id);
+        self.waiting_for_key.remove(device_id);
         self.send(Command::SetDevices(self.devices.clone()));
         forget_push_key(device.device_id.clone(), cx);
         self.online.retain(|online| online != device_id);
@@ -797,6 +973,16 @@ impl RemoteHub {
             )
             .await;
         });
+    }
+
+    #[cfg(test)]
+    pub fn has_push_key(&self, device_id: &str) -> bool {
+        self.push_keys.contains_key(device_id)
+    }
+
+    #[cfg(test)]
+    pub fn set_push_key_for_test(&mut self, device_id: &str, key: [u8; 32]) {
+        self.push_keys.insert(device_id.into(), key);
     }
 
     #[cfg(test)]

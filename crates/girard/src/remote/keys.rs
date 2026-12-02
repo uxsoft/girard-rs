@@ -63,7 +63,6 @@ pub fn save_push_key(device_id: &str, key: &[u8; 32]) -> Result<()> {
         .context("saving the device's push key")
 }
 
-#[allow(dead_code)] // Read by push delivery (the API bridge ticket).
 pub fn load_push_key(device_id: &str) -> Result<Option<[u8; 32]>> {
     load_key(&service(), &push_account(device_id))
 }

@@ -699,8 +699,11 @@ impl Workspace {
         // Restored sessions start from their current status, so opening Girard
         // doesn't notify about them.
         let mut last_status = session.read(cx).status();
+        let mut push = Self::remote_push_watch(session, cx);
         [
             cx.observe_in(session, window, move |this, session, window, cx| {
+                // Before the summary check: review findings don't change it.
+                this.remote_push(&mut push, &session, window, cx);
                 // Streaming, the turn clock and transcript scrolling notify the
                 // session many times a second; only redraw for what's shown here.
                 // Status is part of the summary, so status alerts still fire.
@@ -1160,6 +1163,7 @@ mod peer_tickets;
 mod peers;
 mod provider_sign_in;
 mod remote_peer;
+mod remote_push;
 #[cfg(test)]
 mod remote_tests;
 mod wakeups;

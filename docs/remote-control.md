@@ -3,12 +3,12 @@
 How a phone, or later another Girard, controls Girard on a desktop: through a relay you host,
 with every session encrypted end to end so the relay is never trusted with what it carries.
 
-Status (2026-12-01): the protocol contract is implemented and tested
+Status (2026-12-02): the protocol contract is implemented and tested
 ([`crates/remote_protocol`](../crates/remote_protocol)); the relay
 ([`crates/relay`](../crates/relay)) authenticates, splices, enforces its limits and delivers
 pushes (APNs `direct`, or `forward` to another relay); the desktop host
 ([`crates/girard/src/remote`](../crates/girard/src/remote)) connects, pairs devices, keeps the
-device list and answers every v1 method; the iOS app
+device list, answers every v1 method and sends sealed pushes; the iOS app
 ([`apps/ios`](../apps/ios/README.md)) is planned. The Backlog tickets "Relay: …", "Desktop: …",
 "iOS: …" and "Girard-to-Girard: …" build the rest.
 
@@ -53,7 +53,9 @@ host and carry another's key.
 
 - **Desktop.** Private keys in the OS keychain through `crates/secrets` (service
   `dev.uxsoft.girard.remote.host`). Paired devices in `~/.girard/remote/devices.json`: name, both
-  public keys, role, paired and last-seen times, APNs token, push key id. The push keys
+  public keys, role, paired and last-seen times, APNs token, push key id, whether pushes are on
+  for it (`push_enabled`, the desktop's switch) and whether it wants finished turns
+  (`push_finished`). The push keys
   themselves are in the keychain.
 - **iOS.** Keychain items with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never synced to
   iCloud, in an access group shared with the Notification Service Extension. Optional Face ID lock.
@@ -163,7 +165,8 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 - **Requests.** `{"type":"request","id":7,"method":"session.send","params":{…}}` is answered by
   `{"type":"response","id":7,"ok":{…}}` or `…"error":{"code","message"}`.
 - **Events.** `{"type":"event","event":"items",…}` arrive for whatever the controller subscribed
-  to. Since 1.1, `items` carries the transcript's `total`. Items from that index on are gone,
+  to. Since 1.1, `items` carries the transcript's `total`. Since 1.2, `device.set_push` takes
+  `finished`. Items from that index on are gone,
   for example after the conversation was rewound, and the controller drops them.
 
 | Method | Role | Does |
@@ -173,7 +176,7 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `attention.list` | view | everything waiting for the user, newest first |
 | `session.subscribe{session_id, from_ix?, limit?}` / `session.unsubscribe` | view | a `Snapshot` of the transcript (paged), then `items` upserts (a streaming reply re-sends its index) and `session_changed` |
 | `tickets.list{project_id, stages?}` | view | the board, with the columns each ticket may move to |
-| `device.set_push{apns_token?}` | view | registers or clears this device's push token; allowed to *view* devices because it only changes how the host reaches that device |
+| `device.set_push{apns_token?, finished?}` | view | registers or clears this device's push token, and whether a finished turn pushes too (off when absent); allowed to *view* devices because it only changes how the host reaches that device |
 | `session.send{session_id, text}` | full | sends as the user: steers a running turn or starts one |
 | `session.stop{session_id}` | full | the Stop button |
 | `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id |
@@ -190,7 +193,21 @@ has a push token:
 1. It seals a `PushBody { session_id, project, title, kind, text }` under that device's
    `push_key` with ChaCha20-Poly1305 (AAD `"girard-push/1"`, `0x01 || nonce || ciphertext`;
    `remote_protocol::push`).
-2. It sends the sealed body to the relay as `Push`.
+2. It sends the sealed body to the relay as `Push`, with the session id as its collapse id, so
+   a newer push about a session replaces the older one on the phone.
+
+What pushes (`crates/girard/src/remote/push.rs`, `workspace/remote_push.rs`):
+- **A new card:** a permission, question, plan, elicitation, MCP request, computer access or
+  review findings. Each card pushes once, however often the session changes while it waits; a
+  second card while the first waits pushes again. Cards already waiting when Girard starts, or
+  shown when a transcript is read back, don't push.
+- **A turn that ended in an error,** once per error.
+- **A finished turn,** only to devices that asked for it with `device.set_push{finished: true}`.
+
+What doesn't: anything while desktop notifications are off (Settings › General), a session in
+view in Girard's focused window, a device that has the session subscribed (it is looking at
+it), a device whose switch is off in Settings › Remote access, and anything while the relay is
+away (pushes aren't queued).
 
 The relay sends APNs a generic alert ("Something needs you") with `mutable-content: 1` and the
 blob in `g`. The app's Notification Service Extension opens it and shows the real text. Neither
@@ -258,6 +275,12 @@ Forwarding is one hop. A relay in `forward` mode answers a request marked `Girar
 with `forward_loop` instead of forwarding it again. A chain that comes back to itself therefore
 ends at once, including a relay forwarding to its own `/v1/push`.
 
+The host drops a device's token when the `PushResult` of a push to it says `BadDeviceToken` or
+`Unregistered`, unless the device registered another token since, and logs it in Activity
+("Push token dropped"). Other failures are only logged to the console. A push the host hands
+over while the relay socket isn't signed in is refused at once (`not_connected`), and pushes
+still unanswered when the socket goes are forgotten.
+
 The `reason` in a `PushResult` is one of these:
 
 | Reason | Meaning |
@@ -291,6 +314,10 @@ The `reason` in a `PushResult` is one of these:
   can be approved. The `Pair` request must name the relay key the relay authenticated for that
   channel, so it can't claim an already paired device's id. A request already waiting for the user
   stays approvable after the 5 minutes.
+- `push.rs`: which session changes push (`PushTracker`). The workspace feeds it each session's
+  status and pending cards (`workspace/remote_push.rs`); `RemoteHub::push` seals the body for
+  each device that takes it, reading its push key from the keychain once, and handles
+  `PushResult`.
 - `audit.rs`: the Activity tab, `~/.girard/remote/activity.jsonl`, kept 30 days: pairing,
   declining, revoking, role changes and connections, and every remote action with its device,
   time, and session or ticket ("Allowed Bash", "Moved a ticket", …). Refusals are logged too

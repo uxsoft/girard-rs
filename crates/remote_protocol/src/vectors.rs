@@ -475,6 +475,7 @@ fn messages(f: &Fixture) -> Value {
         },
         Call::DeviceSetPush {
             apns_token: Some("a1b2c3".into()),
+            finished: true,
         },
     ];
     let mut controller = vec![

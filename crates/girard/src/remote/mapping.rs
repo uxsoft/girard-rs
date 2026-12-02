@@ -260,6 +260,53 @@ pub fn card_decision(item: &ChatItem) -> Option<Decision> {
     }
 }
 
+/// What a pending card asks for; `None` for anything else.
+fn card_kind(item: &ChatItem) -> Option<AttentionKind> {
+    if card_decision(item) != Some(Decision::Pending) {
+        return None;
+    }
+    Some(match item {
+        ChatItem::Permission { tool_name, .. } => match tool_name.as_str() {
+            "ExitPlanMode" => AttentionKind::Plan,
+            "AskUserQuestion" => AttentionKind::Question,
+            _ => AttentionKind::Permission,
+        },
+        ChatItem::Plan { .. } => AttentionKind::Plan,
+        ChatItem::Question { .. } => AttentionKind::Question,
+        ChatItem::McpRequest { .. } => AttentionKind::McpRequest,
+        ChatItem::ComputerAccess { .. } => AttentionKind::ComputerAccess,
+        ChatItem::Elicitation { .. } => AttentionKind::Elicitation,
+        _ => return None,
+    })
+}
+
+/// Every card waiting for the user, oldest first, review findings too.
+/// None while the transcript isn't loaded: only a live session asks.
+pub fn pending_cards(session: &Session) -> Vec<super::push::Pending> {
+    let items = &session.record.items;
+    let flags = items.flags();
+    if !items.is_loaded() || !(flags.pending() || flags.pending_review) {
+        return Vec::new();
+    }
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, item)| {
+            let (kind, key) = match item {
+                ChatItem::ReviewFindings {
+                    decision: Decision::Pending,
+                    ..
+                } => (AttentionKind::Review, format!("review:{ix}")),
+                item => (
+                    card_kind(item)?,
+                    crate::transcript::card_request_id(item)?.to_string(),
+                ),
+            };
+            Some(super::push::Pending { key, kind, ix })
+        })
+        .collect()
+}
+
 /// What a waiting session waits for: the newest pending card's kind and
 /// request id, or an error.
 pub fn waiting_for(session: &Session) -> Option<(AttentionKind, Option<String>)> {
@@ -282,22 +329,7 @@ pub fn waiting_for(session: &Session) -> Option<(AttentionKind, Option<String>)>
         return Some((kind, None));
     }
     let pending = session.record.items.iter().rev().find_map(|item| {
-        if card_decision(item) != Some(Decision::Pending) {
-            return None;
-        }
-        let kind = match item {
-            ChatItem::Permission { tool_name, .. } => match tool_name.as_str() {
-                "ExitPlanMode" => AttentionKind::Plan,
-                "AskUserQuestion" => AttentionKind::Question,
-                _ => AttentionKind::Permission,
-            },
-            ChatItem::Plan { .. } => AttentionKind::Plan,
-            ChatItem::Question { .. } => AttentionKind::Question,
-            ChatItem::McpRequest { .. } => AttentionKind::McpRequest,
-            ChatItem::ComputerAccess { .. } => AttentionKind::ComputerAccess,
-            ChatItem::Elicitation { .. } => AttentionKind::Elicitation,
-            _ => return None,
-        };
+        let kind = card_kind(item)?;
         let id = crate::transcript::card_request_id(item).map(str::to_string);
         Some((kind, id))
     });

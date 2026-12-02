@@ -274,9 +274,9 @@ impl RemoteSettings {
             platform_label(&device.platform).to_string(),
             format!("paired {paired}"),
             if device.apns_token.is_some() {
-                "pushes on".into()
+                String::new()
             } else {
-                "pushes off".into()
+                "notifications off on the device".into()
             },
         ]
         .into_iter()
@@ -298,6 +298,27 @@ impl RemoteSettings {
                 this.hub.update(cx, |hub, cx| hub.set_role(&id, role, cx));
             }))
         };
+        // A device without a token hasn't turned notifications on itself.
+        let can_push = device.apns_token.is_some();
+        let push_id = device.device_id.clone();
+        let push = h_flex()
+            .gap_1p5()
+            .child(
+                crate::design::switch(SharedString::from(format!("remote-push-{ix}")), cx)
+                    .checked(device.takes_pushes())
+                    .small()
+                    .disabled(!can_push)
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.hub
+                            .update(cx, |hub, cx| hub.set_push_enabled(&push_id, *on, cx));
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Notifications"),
+            );
         let revoke_id = device.device_id.clone();
         let name = device.name.clone();
         v_flex()
@@ -364,6 +385,7 @@ impl RemoteSettings {
                                 "Can see sessions and the board, and change nothing",
                             )),
                     )
+                    .child(push)
                     .child(div().flex_1())
                     .child(
                         crate::design::compact_button(SharedString::from(format!(

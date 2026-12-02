@@ -59,6 +59,8 @@ fn paired(name: &str, role: Role) -> Paired {
             last_seen: None,
             apns_token: None,
             push_key_id: format!("push.{id}"),
+            push_enabled: true,
+            push_finished: false,
         },
         noise,
         relay,
@@ -892,7 +894,8 @@ fn a_device_that_only_watches_is_refused_on_the_host() {
         rig.ok(
             d,
             Call::DeviceSetPush {
-                apns_token: Some("ab".repeat(32))
+                apns_token: Some("ab".repeat(32)),
+                finished: false,
             }
         ),
         Reply::Done
@@ -1062,4 +1065,334 @@ fn pausing_remote_control_ends_every_subscription() {
     rig.cx
         .update(|cx| remote::hub(cx).update(cx, |hub, cx| hub.set_paused(true, cx).unwrap()));
     rig.pump_until("the subscription to go", |rig| rig.watchers(&id).is_empty());
+}
+
+// MARK: Pushes
+
+/// A device with an APNs token and the push key only it and the host know.
+fn with_push(mut paired: Paired, token: char) -> Paired {
+    paired.device.apns_token = Some(token.to_string().repeat(64));
+    paired
+}
+
+fn push_key(paired: &Paired) -> [u8; 32] {
+    [paired.device.name.len() as u8; 32]
+}
+
+/// One push the host handed the relay.
+#[derive(Debug)]
+struct SentPush {
+    id: u64,
+    token: String,
+    sealed: Vec<u8>,
+    collapse_id: Option<String>,
+}
+
+impl Rig {
+    /// Gives the hub the devices' push keys, and keeps the session out of
+    /// view so pushes aren't skipped for it.
+    fn ready_for_pushes(&mut self, devices: &[&Paired]) {
+        let keys: Vec<(String, [u8; 32])> = devices
+            .iter()
+            .map(|d| (d.device.device_id.clone(), push_key(d)))
+            .collect();
+        let workspace = self.workspace.clone();
+        self.cx.update(|cx| {
+            remote::hub(cx).update(cx, |hub, _| {
+                for (id, key) in keys {
+                    hub.set_push_key_for_test(&id, key);
+                }
+            });
+            workspace.update(cx, |w, _| w.active = None);
+        });
+        self.pump_until("the relay to be ready", |rig| {
+            rig.cx.update(|cx| remote::hub(cx).read(cx).wants_pushes())
+        });
+    }
+
+    /// Loads `id`'s transcript, as opening it would.
+    fn open_transcript(&mut self, id: &str) -> Entity<Session> {
+        let session = self.session(id);
+        self.cx
+            .update(|cx| session.update(cx, |s, cx| s.ensure_transcript(cx)));
+        self.step();
+        session
+    }
+
+    fn arrive(&mut self, session: &Entity<Session>, item: ChatItem) {
+        self.cx
+            .update(|cx| session.update(cx, |s, cx| s.preview_arrive(item, cx)));
+    }
+
+    /// The pushes sent while the app settles.
+    fn pushes(&mut self) -> Vec<SentPush> {
+        let mut pushes = Vec::new();
+        for _ in 0..10 {
+            let (_, controls) = self.step();
+            for text in controls {
+                if let Ok(remote_protocol::relay::ClientMessage::Push {
+                    id,
+                    apns_token,
+                    sealed,
+                    collapse_id,
+                }) = serde_json::from_str(&text)
+                {
+                    pushes.push(SentPush {
+                        id,
+                        token: apns_token,
+                        sealed,
+                        collapse_id,
+                    });
+                }
+            }
+        }
+        pushes
+    }
+
+    fn token(&mut self, paired: &Paired) -> Option<String> {
+        let id = paired.device.device_id.clone();
+        self.cx.update(|cx| {
+            remote::hub(cx)
+                .read(cx)
+                .devices()
+                .iter()
+                .find(|d| d.device_id == id)
+                .and_then(|d| d.apns_token.clone())
+        })
+    }
+}
+
+fn permission(request_id: &str) -> ChatItem {
+    ChatItem::Permission {
+        request_id: request_id.into(),
+        tool_name: "Bash".into(),
+        input: json!({"command": "cargo nextest run -p auth"}),
+        reason: None,
+        suggestions: serde_json::Value::Null,
+        mcp_server: None,
+        decision: Decision::Pending,
+    }
+}
+
+fn token_of(paired: &Paired) -> String {
+    paired.device.apns_token.clone().unwrap()
+}
+
+#[::core::prelude::v1::test]
+fn a_new_card_pushes_each_device_once_sealed_with_its_key() {
+    use remote_protocol::push::{self, PushBody};
+    let seed = Seed::new();
+    let id = seed.session("Fix the login redirect", vec![user("Go")]);
+    let phone = with_push(paired(IPHONE, Role::Full), 'a');
+    let ipad = with_push(paired("iPad mini", Role::View), 'b');
+    let mut rig = Rig::start(&[&phone, &ipad]);
+    rig.ready_for_pushes(&[&phone, &ipad]);
+    let session = rig.open_transcript(&id);
+
+    rig.arrive(&session, permission("p1"));
+    let pushes = rig.pushes();
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
+    for device in [&phone, &ipad] {
+        let sent = pushes
+            .iter()
+            .find(|p| p.token == token_of(device))
+            .expect("a push to each device");
+        assert_eq!(sent.collapse_id.as_deref(), Some(id.as_str()));
+        assert_eq!(
+            push::open(&push_key(device), &sent.sealed).unwrap(),
+            PushBody {
+                session_id: id.clone(),
+                project: "Girard".into(),
+                title: "Fix the login redirect".into(),
+                kind: rpc::AttentionKind::Permission,
+                text: "Asks to use Bash.".into(),
+            }
+        );
+        assert!(push::open(&[0; 32], &sent.sealed).is_err());
+    }
+
+    // The session changes while the same card waits: no second push.
+    rig.arrive(&session, assistant("Still waiting"));
+    assert!(rig.pushes().is_empty());
+
+    // Another card while the first waits pushes again.
+    rig.arrive(
+        &session,
+        ChatItem::Plan {
+            request_id: "plan1".into(),
+            input: json!({"plan": "1. Do it"}),
+            decision: Decision::Pending,
+        },
+    );
+    let pushes = rig.pushes();
+    assert_eq!(pushes.len(), 2);
+    let body = push::open(
+        &push_key(&phone),
+        &pushes
+            .iter()
+            .find(|p| p.token == token_of(&phone))
+            .unwrap()
+            .sealed,
+    )
+    .unwrap();
+    assert_eq!(body.kind, rpc::AttentionKind::Plan);
+}
+
+#[::core::prelude::v1::test]
+fn a_device_that_has_the_session_open_gets_no_push() {
+    let seed = Seed::new();
+    let id = seed.session("Watched", vec![user("Go")]);
+    let phone = with_push(paired(IPHONE, Role::Full), 'a');
+    let ipad = with_push(paired("iPad mini", Role::View), 'b');
+    let mut rig = Rig::start(&[&phone, &ipad]);
+    rig.ready_for_pushes(&[&phone, &ipad]);
+    let d = rig.connect(&phone, 1);
+    rig.ok(
+        d,
+        Call::SessionSubscribe {
+            session_id: id.clone(),
+            from_ix: None,
+            limit: None,
+        },
+    );
+    let session = rig.open_transcript(&id);
+    rig.arrive(&session, permission("p1"));
+    let pushes = rig.pushes();
+    let tokens: Vec<&str> = pushes.iter().map(|p| p.token.as_str()).collect();
+    assert_eq!(tokens, vec![token_of(&ipad).as_str()]);
+}
+
+#[::core::prelude::v1::test]
+fn finished_turns_push_only_where_asked_and_switches_are_respected() {
+    use remote_protocol::push;
+    let seed = Seed::new();
+    let id = seed.session("Busy", vec![user("Go")]);
+    let phone = with_push(paired(IPHONE, Role::Full), 'a');
+    let ipad = with_push(paired("iPad mini", Role::View), 'b');
+    let mut rig = Rig::start(&[&phone, &ipad]);
+    rig.ready_for_pushes(&[&phone, &ipad]);
+    // The phone asks for finished turns too.
+    let d = rig.connect(&phone, 1);
+    rig.ok(
+        d,
+        Call::DeviceSetPush {
+            apns_token: Some(token_of(&phone)),
+            finished: true,
+        },
+    );
+    let session = rig.open_transcript(&id);
+
+    rig.arrive(&session, assistant("Working on it"));
+    assert!(rig.pushes().is_empty());
+    rig.cx
+        .update(|cx| session.update(cx, |s, cx| s.request_stop(cx)));
+    let pushes = rig.pushes();
+    assert!(rig.cx.update(|cx| !session.read(cx).is_busy()));
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    assert_eq!(pushes[0].token, token_of(&phone));
+    let body = push::open(&push_key(&phone), &pushes[0].sealed).unwrap();
+    assert_eq!(body.kind, rpc::AttentionKind::Finished);
+    assert_eq!(body.text, "Working on it");
+
+    // Desktop notifications off: nothing.
+    rig.cx.update(|cx| {
+        cx.set_global(crate::notifications::NotificationPrefs {
+            enabled: false,
+            ..Default::default()
+        })
+    });
+    rig.arrive(&session, permission("p1"));
+    assert!(rig.pushes().is_empty());
+
+    // Back on, with the phone's own switch off: only the iPad.
+    rig.cx.update(|cx| {
+        cx.set_global(crate::notifications::NotificationPrefs::default());
+        let id = phone.device.device_id.clone();
+        remote::hub(cx).update(cx, |hub, cx| hub.set_push_enabled(&id, false, cx));
+    });
+    rig.arrive(&session, permission("p2"));
+    let tokens: Vec<String> = rig.pushes().into_iter().map(|p| p.token).collect();
+    assert_eq!(tokens, vec![token_of(&ipad)]);
+}
+
+#[::core::prelude::v1::test]
+fn a_dead_token_is_dropped() {
+    let seed = Seed::new();
+    let id = seed.session("Cards", vec![user("Go")]);
+    let phone = with_push(paired(IPHONE, Role::Full), 'a');
+    let ipad = with_push(paired("iPad mini", Role::View), 'b');
+    let mut rig = Rig::start(&[&phone, &ipad]);
+    rig.ready_for_pushes(&[&phone, &ipad]);
+    let session = rig.open_transcript(&id);
+    rig.arrive(&session, permission("p1"));
+    let pushes = rig.pushes();
+    let sent_to = |token: String| pushes.iter().find(|p| p.token == token).unwrap().id;
+    let (to_phone, to_ipad) = (sent_to(token_of(&phone)), sent_to(token_of(&ipad)));
+
+    // A refusal that isn't about the token keeps it.
+    rig.relay(RelayMessage::PushResult {
+        id: to_ipad,
+        ok: false,
+        reason: Some("TooManyRequests".into()),
+    });
+    rig.relay(RelayMessage::PushResult {
+        id: to_phone,
+        ok: false,
+        reason: Some("Unregistered".into()),
+    });
+    rig.pump_until("the token to go", |rig| rig.token(&phone).is_none());
+    assert_eq!(rig.token(&ipad), Some(token_of(&ipad)));
+    assert!(
+        rig.activity()
+            .contains(&format!("Push token dropped · {IPHONE}"))
+    );
+
+    // Only the iPad hears of the next card; its token turns out bad too.
+    rig.arrive(&session, permission("p2"));
+    let pushes = rig.pushes();
+    assert_eq!(pushes.len(), 1);
+    rig.relay(RelayMessage::PushResult {
+        id: pushes[0].id,
+        ok: false,
+        reason: Some("BadDeviceToken".into()),
+    });
+    rig.pump_until("the iPad's token to go", |rig| rig.token(&ipad).is_none());
+
+    // Revoking forgets the push key along with the device.
+    let phone_id = phone.device.device_id.clone();
+    rig.cx.update(|cx| {
+        remote::hub(cx).update(cx, |hub, cx| {
+            assert!(hub.has_push_key(&phone_id));
+            hub.revoke(&phone_id, cx);
+            assert!(!hub.has_push_key(&phone_id));
+        })
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_card_that_arrives_as_the_transcript_is_read_pushes() {
+    let seed = Seed::new();
+    let id = seed.session("Woken", vec![user("Go")]);
+    let phone = with_push(paired(IPHONE, Role::Full), 'a');
+    let mut rig = Rig::start(&[&phone]);
+    rig.ready_for_pushes(&[&phone]);
+    let session = rig.session(&id);
+    // Put away, as an idle session is.
+    rig.cx
+        .update(|cx| session.update(cx, |s, cx| s.unload_transcript(cx)));
+    rig.step();
+    let session = rig.session(&id);
+    assert!(
+        rig.cx
+            .update(|cx| !session.read(cx).record.items.is_loaded())
+    );
+    // Loaded and asked in one change: the card is new all the same.
+    rig.cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            s.preview_arrive(permission("p1"), cx);
+        })
+    });
+    let tokens: Vec<String> = rig.pushes().into_iter().map(|p| p.token).collect();
+    assert_eq!(tokens, vec![token_of(&phone)]);
 }

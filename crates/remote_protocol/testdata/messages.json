@@ -11,7 +11,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 1
+        "minor": 2
       },
       "type": "hello"
     },
@@ -24,7 +24,7 @@
       "device_name": "Jan's iPhone",
       "protocol": {
         "major": 1,
-        "minor": 1
+        "minor": 2
       },
       "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU",
       "type": "pair"
@@ -170,7 +170,8 @@
       "id": 15,
       "method": "device.set_push",
       "params": {
-        "apns_token": "a1b2c3"
+        "apns_token": "a1b2c3",
+        "finished": true
       },
       "type": "request"
     }
@@ -185,7 +186,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 1
+        "minor": 2
       },
       "role": "full",
       "type": "welcome"

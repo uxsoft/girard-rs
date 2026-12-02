@@ -44,6 +44,8 @@ fn device(name: &str, role: Role) -> (PairedDevice, NoiseKeypair, RelayKey) {
         last_seen: None,
         apns_token: Some("ab".repeat(32)),
         push_key_id: format!("push.{id}"),
+        push_enabled: true,
+        push_finished: false,
     };
     (device, noise, relay)
 }
@@ -266,6 +268,58 @@ fn ready_core(devices: Vec<PairedDevice>) -> (HostCore, HostKeys) {
     let effects = core.on_relay(RelayMessage::Ready);
     assert_eq!(last_allow(&effects).1, 0);
     (core, keys)
+}
+
+#[test]
+fn only_devices_with_a_token_and_the_switch_on_take_pushes() {
+    use remote_protocol::rpc::AttentionKind;
+    let (mut phone, _, _) = device("Jan’s iPhone", Role::Full);
+    assert!(phone.takes(AttentionKind::Permission));
+    assert!(!phone.takes(AttentionKind::Finished), "not asked for");
+    phone.push_finished = true;
+    assert!(phone.takes(AttentionKind::Finished));
+    phone.push_enabled = false;
+    assert!(!phone.takes_pushes());
+    assert!(!phone.takes(AttentionKind::Permission));
+    phone.push_enabled = true;
+    phone.apns_token = None;
+    assert!(!phone.takes(AttentionKind::Permission));
+}
+
+#[test]
+fn pushes_go_out_once_the_relay_is_ready_and_their_results_come_back() {
+    let push = ClientMessage::Push {
+        id: 1,
+        apns_token: "ab".repeat(32),
+        sealed: vec![1, 2, 3],
+        collapse_id: Some("s1".into()),
+    };
+    let keys = HostKeys::generate();
+    let core = HostCore::new(keys, RELAY.into(), Devices::default(), peer_info());
+    // Not signed in yet: refused at once, so nobody waits for an answer.
+    assert_eq!(
+        core.push(push.clone()),
+        vec![Effect::Event(Event::PushResult {
+            id: 1,
+            ok: false,
+            reason: Some("not_connected".into()),
+        })]
+    );
+
+    let (mut core, _) = ready_core(Vec::new());
+    assert_eq!(controls(&core.push(push.clone())), vec![push]);
+    assert_eq!(
+        core.on_relay(RelayMessage::PushResult {
+            id: 1,
+            ok: false,
+            reason: Some("Unregistered".into()),
+        }),
+        vec![Effect::Event(Event::PushResult {
+            id: 1,
+            ok: false,
+            reason: Some("Unregistered".into()),
+        })]
+    );
 }
 
 #[test]
@@ -748,7 +802,13 @@ fn a_device_that_only_watches_cant_act() {
     let effects = feed(
         &mut core,
         4,
-        phone.request(9, Call::DeviceSetPush { apns_token: None }),
+        phone.request(
+            9,
+            Call::DeviceSetPush {
+                apns_token: None,
+                finished: false,
+            },
+        ),
     );
     assert_eq!(forwarded(&effects).len(), 1);
 }
