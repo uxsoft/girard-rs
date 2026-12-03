@@ -4,7 +4,8 @@ import Testing
 @testable import GirardKit
 
 /// A full session against a host run by the test itself.
-@Suite struct HostConnectionTests {
+// A regression here tends to wait forever rather than fail.
+@Suite(.timeLimit(.minutes(1))) struct HostConnectionTests {
     let hostKeys = DeviceKeys.generate()
     let deviceKeys = DeviceKeys.generate()
     let client = PeerInfo(name: "Girard for iOS", version: "1.0", platform: "ios")
@@ -38,9 +39,42 @@ import Testing
         return host
     }
 
-    func connection(_ switchboard: Switchboard) -> HostConnection {
+    func connection(
+        _ switchboard: Switchboard, requestTimeout: Duration = .seconds(30), handshakeTimeout: Duration = .seconds(15)
+    ) -> HostConnection {
         HostConnection(
-            host: paired, keys: deviceKeys, client: client, policy: .immediate, connect: switchboard.connect)
+            host: paired, keys: deviceKeys, client: client, policy: .immediate, requestTimeout: requestTimeout,
+            handshakeTimeout: handshakeTimeout, connect: switchboard.connect)
+    }
+
+    /// Connects `connection` and subscribes to `s1`, whose items 0 to 2 the
+    /// host sends.
+    func connectAndSubscribe(
+        _ connection: HostConnection, _ hosts: inout AsyncStream<MemoryTransport>.Iterator
+    ) async throws -> TestHost {
+        async let started: Void = connection.start()
+        let host = try await accept(&hosts)
+        try await started
+        async let subscribed = connection.subscribe(sessionId: "s1", limit: 50)
+        let subscribe = try await host.receiveRequest()
+        let items: [RemoteItem] = [.assistant(text: "a"), .assistant(text: "b"), .assistant(text: "c")]
+        try await host.reply(subscribe.id, .snapshot(Snapshot(session: session(), firstIx: 0, total: 3, items: items)))
+        _ = try await subscribed
+        return host
+    }
+
+    /// Waits until the connection reports a new link: a request sent
+    /// before that fails with `.disconnected`.
+    func connected(_ states: inout AsyncStream<ConnectionState>.Iterator) async {
+        while let state = await states.next() {
+            if case .connected = state {
+                return
+            }
+        }
+    }
+
+    func renewal(fromIx: UInt32?) -> Call {
+        .sessionSubscribe(sessionId: "s1", fromIx: fromIx, limit: fromIx == nil ? 50 : nil)
     }
 
     @Test func helloRequestsAndEvents() async throws {
@@ -220,5 +254,198 @@ import Testing
         _ = try await host.receive()
         try await host.send(.pairRejected(reason: "Declined on the desktop"))
         await #expect(throws: HostConnectionError.rejected("Declined on the desktop")) { try await paired.value }
+    }
+
+    @Test func aDropWhileRenewingReconnectsAgain() async throws {
+        let switchboard = Switchboard()
+        var hosts = switchboard.hostEnds.makeAsyncIterator()
+        let connection = connection(switchboard)
+        let states = await connection.states()
+        var stateIterator = states.makeAsyncIterator()
+        let host = try await connectAndSubscribe(connection, &hosts)
+        #expect(await stateIterator.next() == .connecting)
+        #expect(await stateIterator.next() == .connected(.full))
+
+        host.transport.drop()
+        #expect(await stateIterator.next() == .reconnecting(attempt: 1))
+        let second = try await accept(&hosts)
+        #expect(await stateIterator.next() == .connected(.full))
+        #expect(try await second.receiveRequest().call == renewal(fromIx: 2))
+        // Dropped again before the renewal is answered: the loop goes on.
+        second.transport.drop()
+        #expect(await stateIterator.next() == .reconnecting(attempt: 2))
+        let third = try await accept(&hosts)
+        #expect(await stateIterator.next() == .connected(.full))
+        let renew = try await third.receiveRequest()
+        #expect(renew.call == renewal(fromIx: 2))
+        let snapshot = Snapshot(session: session(), firstIx: 2, total: 3, items: [.assistant(text: "c")])
+        try await third.reply(renew.id, .snapshot(snapshot))
+        #expect(await stateIterator.next() == .resubscribed(snapshot))
+        await connection.close()
+    }
+
+    @Test func anUnreadableReplyFailsItsRequest() async throws {
+        let switchboard = Switchboard()
+        var hosts = switchboard.hostEnds.makeAsyncIterator()
+        let connection = connection(switchboard)
+        async let started: Void = connection.start()
+        let host = try await accept(&hosts)
+        try await started
+
+        let sessions = Task { try await connection.request(.sessionsList(projectId: nil)) }
+        let request = try await host.receiveRequest()
+        let json = #"{"type":"response","id":\#(request.id),"ok":{"kind":"sessions","sessions":[{"id":1}]}}"#
+        try await host.send(json: Data(json.utf8))
+        do {
+            _ = try await sessions.value
+            Issue.record("expected an error")
+        } catch HostConnectionError.unexpected {
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+        // The session goes on.
+        async let pong = connection.request(.ping)
+        try await host.reply(try await host.receiveRequest().id, .pong)
+        #expect(try await pong == .pong)
+        await connection.close()
+    }
+
+    @Test func requestsTimeOutAndCanBeCancelled() async throws {
+        let switchboard = Switchboard()
+        var hosts = switchboard.hostEnds.makeAsyncIterator()
+        let connection = connection(switchboard, requestTimeout: .milliseconds(200))
+        async let started: Void = connection.start()
+        let host = try await accept(&hosts)
+        try await started
+
+        let silent = Task { try await connection.request(.ping) }
+        _ = try await host.receiveRequest()
+        await #expect(throws: HostConnectionError.timeout) { try await silent.value }
+
+        let cancelled = Task { try await connection.request(.projectsList) }
+        let request = try await host.receiveRequest()
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        // A late answer to it is ignored, and the next request works.
+        try await host.reply(request.id, .projects([]))
+        async let pong = connection.request(.ping)
+        try await host.reply(try await host.receiveRequest().id, .pong)
+        #expect(try await pong == .pong)
+        await connection.close()
+    }
+
+    @Test func aSilentHostTimesOutTheHandshake() async throws {
+        let switchboard = Switchboard()
+        var hosts = switchboard.hostEnds.makeAsyncIterator()
+        // No answer to the handshake at all.
+        let silent = connection(switchboard, handshakeTimeout: .milliseconds(200))
+        let first = Task { try await silent.start() }
+        let ignored = try #require(await hosts.next())
+        await #expect(throws: HostConnectionError.timeout) { try await first.value }
+        _ = ignored
+
+        // A handshake, then no welcome.
+        let quiet = connection(switchboard, handshakeTimeout: .milliseconds(200))
+        let second = Task { try await quiet.start() }
+        let host = try await TestHost.accept(
+            try #require(await hosts.next()),
+            side: .sessionHost(host: hostKeys.noise, devicePublic: deviceKeys.noise.publicKey), host: paired.hostId)
+        _ = try await host.receive()
+        await #expect(throws: HostConnectionError.timeout) { try await second.value }
+    }
+
+    @Test func startIsIdempotent() async throws {
+        let switchboard = Switchboard()
+        var hosts = switchboard.hostEnds.makeAsyncIterator()
+        let connection = connection(switchboard)
+        let states = await connection.states()
+        var stateIterator = states.makeAsyncIterator()
+        async let first: Void = connection.start()
+        async let second: Void = connection.start()
+        let host = try await accept(&hosts)
+        try await first
+        try await second
+        try await connection.start()
+        #expect(switchboard.connections == 1)
+
+        // Nor does it race a reconnect.
+        host.transport.drop()
+        let again = try await accept(&hosts)
+        try await connection.start()
+        await connected(&stateIterator)  // the first connection
+        await connected(&stateIterator)  // the reconnect
+        async let pong = connection.request(.ping)
+        try await again.reply(try await again.receiveRequest().id, .pong)
+        #expect(try await pong == .pong)
+        #expect(switchboard.connections == 2)
+        await connection.close()
+    }
+
+    @Test func aNewerMajorOnReconnectFinishesTheStreams() async throws {
+        let switchboard = Switchboard()
+        var hosts = switchboard.hostEnds.makeAsyncIterator()
+        let connection = connection(switchboard)
+        let states = await connection.states()
+        let events = await connection.events()
+        async let started: Void = connection.start()
+        let host = try await accept(&hosts)
+        try await started
+
+        host.transport.drop()
+        let upgraded = try await TestHost.accept(
+            try #require(await hosts.next()),
+            side: .sessionHost(host: hostKeys.noise, devicePublic: deviceKeys.noise.publicKey), host: paired.hostId)
+        _ = try await upgraded.receive()
+        let future = Version(major: 2, minor: 0)
+        try await upgraded.send(.welcome(.init(protocolVersion: future, host: hostInfo, role: .full)))
+
+        var seen: [ConnectionState] = []
+        for await state in states {
+            seen.append(state)
+        }
+        #expect(seen.last == .closed("The computer runs protocol 2.0"))
+        var eventIterator = events.makeAsyncIterator()
+        #expect(await eventIterator.next() == nil)
+        await connection.close()
+        await #expect(throws: HostConnectionError.closed) { try await connection.request(.ping) }
+    }
+
+    @Test func unsubscribingWhileRenewingSticks() async throws {
+        let switchboard = Switchboard()
+        var hosts = switchboard.hostEnds.makeAsyncIterator()
+        let connection = connection(switchboard)
+        let states = await connection.states()
+        var stateIterator = states.makeAsyncIterator()
+        let host = try await connectAndSubscribe(connection, &hosts)
+
+        host.transport.drop()
+        let second = try await accept(&hosts)
+        let renew = try await second.receiveRequest()
+        #expect(renew.call == renewal(fromIx: 2))
+        // The user leaves the transcript before the renewal is answered.
+        async let unsubscribed: Void = connection.unsubscribe(sessionId: "s1")
+        let unsubscribe = try await second.receiveRequest()
+        #expect(unsubscribe.call == .sessionUnsubscribe(sessionId: "s1"))
+        try await second.reply(unsubscribe.id, .done)
+        try await unsubscribed
+        try await second.reply(
+            renew.id, .snapshot(Snapshot(session: session(), firstIx: 2, total: 3, items: [.assistant(text: "c")])))
+        // Once that reply is in, a ping round trip has passed it.
+        async let pong = connection.request(.ping)
+        try await second.reply(try await second.receiveRequest().id, .pong)
+        _ = try await pong
+
+        // The next reconnect renews nothing.
+        second.transport.drop()
+        let third = try await accept(&hosts)
+        for _ in 0..<3 {  // the first connection, the second, the third
+            await connected(&stateIterator)
+        }
+        async let again = connection.request(.ping)
+        let next = try await third.receiveRequest()
+        #expect(next.call == .ping)
+        try await third.reply(next.id, .pong)
+        _ = try await again
+        await connection.close()
     }
 }

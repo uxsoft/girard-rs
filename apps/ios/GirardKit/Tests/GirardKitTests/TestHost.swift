@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import GirardKit
@@ -50,13 +51,18 @@ final class MemoryTransport: FrameTransport {
 final class Switchboard: Sendable {
     let hostEnds: AsyncStream<MemoryTransport>
     private let queue: AsyncStream<MemoryTransport>.Continuation
+    private let count = Mutex(0)
+
+    /// How many connections were made.
+    var connections: Int { count.withLock { $0 } }
 
     init() {
         (hostEnds, queue) = AsyncStream<MemoryTransport>.makeStream()
     }
 
     var connect: HostConnection.Connect {
-        { [queue] in
+        { [queue, self] in
+            count.withLock { $0 += 1 }
             let (controller, host) = MemoryTransport.pair()
             queue.yield(host)
             return controller
@@ -109,7 +115,12 @@ final class TestHost {
     }
 
     func send(_ message: HostMessage) async throws {
-        for frame in Framing.split(try ProtocolJSON.encode(message)) {
+        try await send(json: try ProtocolJSON.encode(message))
+    }
+
+    /// Sends any JSON, such as a message this version can't decode.
+    func send(json: Data) async throws {
+        for frame in Framing.split(json) {
             try await transport.send(session.seal(frame))
         }
     }

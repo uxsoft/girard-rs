@@ -37,6 +37,11 @@ import Testing
     @Test func theConnectURLNamesTheHost() {
         let client = RelayClient(relay: "wss://relay.example.com/girard/", host: HostId("abc"), key: .generate())
         #expect(client.url?.absoluteString == "wss://relay.example.com/girard/v1/connect/abc")
+        // A query stays a query, after the path.
+        let regional = RelayClient(relay: "wss://relay.example.com/?region=eu#x", host: HostId("abc"), key: .generate())
+        #expect(regional.url?.absoluteString == "wss://relay.example.com/v1/connect/abc?region=eu")
+        let bare = RelayClient(relay: "wss://relay.example.com", host: HostId("abc"), key: .generate())
+        #expect(bare.url?.absoluteString == "wss://relay.example.com/v1/connect/abc")
     }
 
     @Test func backoffGrowsToItsCap() {

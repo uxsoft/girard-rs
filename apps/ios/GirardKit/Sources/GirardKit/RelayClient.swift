@@ -19,7 +19,7 @@ public enum RelayClientError: Error, Equatable, Sendable {
     /// The relay refused the connection, e.g. `unavailable` when the host is
     /// offline or this device isn't allowed.
     case refused(RelayError, String)
-    /// The relay didn't send its challenge in time.
+    /// The relay didn't challenge and accept this client in time.
     case timeout
     /// The relay broke the protocol.
     case protocolViolation(String)
@@ -29,7 +29,8 @@ public enum RelayClientError: Error, Equatable, Sendable {
 /// Dials `/v1/connect/{host}` on a relay: answers its challenge with this
 /// device's relay key, then carries binary frames.
 public struct RelayClient: Sendable {
-    public static let challengeTimeout: Duration = .seconds(10)
+    /// How long the challenge, the answer and `ready` may take together.
+    public static let authTimeout: Duration = .seconds(10)
     public static let pingInterval: Duration = .seconds(20)
 
     /// The relay's base URL from the pairing offer, `wss://…`.
@@ -48,12 +49,16 @@ public struct RelayClient: Sendable {
         self.session = session
     }
 
+    /// `/v1/connect/{host}` under the relay's base path, keeping its query.
     public var url: URL? {
-        var base = relay
-        while base.hasSuffix("/") {
-            base.removeLast()
+        guard var components = URLComponents(string: relay) else { return nil }
+        var path = components.path
+        while path.hasSuffix("/") {
+            path.removeLast()
         }
-        return URL(string: base + Relay.connectPath(host: host))
+        components.path = path + Relay.connectPath(host: host)
+        components.fragment = nil
+        return components.url
     }
 
     /// Connects and authenticates; returns once the relay says `ready`.
@@ -64,32 +69,39 @@ public struct RelayClient: Sendable {
         task.maximumMessageSize = Relay.maxControl + Relay.maxControllerFrame
         task.resume()
         do {
-            let challenge = try await withTimeout(Self.challengeTimeout, cancelling: task) {
-                try await Self.receiveControl(task)
+            try await withTimeout(Self.authTimeout, cancelling: task) { [host, key, pairingToken] in
+                try await Self.authenticate(task, host: host, key: key, pairingToken: pairingToken)
             }
-            guard case .challenge(let nonce, _) = challenge else {
-                throw RelayClientError.protocolViolation("expected a challenge")
-            }
-            let message = Relay.authMessage(role: .controller, nonce: nonce, host: host)
-            let auth = ClientMessage.authController(
-                relayPublic: key.publicKey, signature: try key.sign(message), pairingToken: pairingToken)
-            let json = try ProtocolJSON.encode(auth)
-            try await task.send(.string(String(decoding: json, as: UTF8.self)))
-            while true {
-                switch try await Self.receiveControl(task) {
-                case .ready:
-                    return RelayConnection(task: task)
-                case .error(let code, let message):
-                    throw RelayClientError.refused(code, message)
-                case .unknown:
-                    continue
-                default:
-                    throw RelayClientError.protocolViolation("expected ready")
-                }
-            }
+            return RelayConnection(task: task)
         } catch {
             task.cancel(with: .goingAway, reason: nil)
             throw error
+        }
+    }
+
+    /// Answers the relay's challenge and waits for `ready`.
+    private static func authenticate(
+        _ task: URLSessionWebSocketTask, host: HostId, key: RelayKey, pairingToken: Data?
+    ) async throws {
+        guard case .challenge(let nonce, _) = try await receiveControl(task) else {
+            throw RelayClientError.protocolViolation("expected a challenge")
+        }
+        let message = Relay.authMessage(role: .controller, nonce: nonce, host: host)
+        let auth = ClientMessage.authController(
+            relayPublic: key.publicKey, signature: try key.sign(message), pairingToken: pairingToken)
+        let json = try ProtocolJSON.encode(auth)
+        try await task.send(.string(String(decoding: json, as: UTF8.self)))
+        while true {
+            switch try await receiveControl(task) {
+            case .ready:
+                return
+            case .error(let code, let message):
+                throw RelayClientError.refused(code, message)
+            case .unknown:
+                continue
+            default:
+                throw RelayClientError.protocolViolation("expected ready")
+            }
         }
     }
 
@@ -222,7 +234,7 @@ extension Duration {
 private func withTimeout<T: Sendable>(
     _ limit: Duration, cancelling task: URLSessionWebSocketTask, _ operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T?.self) { group in
+    try await withThrowingTaskGroup(of: T?.self, returning: T.self) { group in
         group.addTask { try await operation() }
         group.addTask {
             try await Task.sleep(for: limit)

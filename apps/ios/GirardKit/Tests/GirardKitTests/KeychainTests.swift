@@ -20,6 +20,17 @@ import Testing
             pushKey: Data(repeating: UInt8(pairedAt), count: 32))
     }
 
+    @Test func anUnreadableHostDoesNotHideTheOthers() throws {
+        let store = InMemorySecretStore()
+        let keychain = GirardKeychain(store: store)
+        let good = pairing("good", pairedAt: 1)
+        try keychain.save(good)
+        try store.write(Data("{\"relay\":1}".utf8), account: "host.bad")
+        #expect(try keychain.hosts() == [good.host])
+        try keychain.remove(HostId("bad"))
+        #expect(try store.read("host.bad") == nil)
+    }
+
     @Test func deviceKeysAreMadeOnce() throws {
         let keychain = GirardKeychain(store: InMemorySecretStore())
         let keys = try keychain.deviceKeys()

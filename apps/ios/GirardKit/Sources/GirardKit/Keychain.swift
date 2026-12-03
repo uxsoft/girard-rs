@@ -167,12 +167,14 @@ public struct GirardKeychain: Sendable {
         try store.read(Self.hostPrefix + id.rawValue).map { try JSONDecoder().decode(PairedHost.self, from: $0) }
     }
 
-    /// Every paired host, oldest first.
+    /// Every paired host, oldest first. An entry that doesn't decode (from
+    /// another version, or damaged) is skipped rather than hiding the rest;
+    /// ``remove(_:)`` still deletes it.
     public func hosts() throws -> [PairedHost] {
         try store.accounts()
             .filter { $0.hasPrefix(Self.hostPrefix) }
             .compactMap { try store.read($0) }
-            .map { try JSONDecoder().decode(PairedHost.self, from: $0) }
+            .compactMap { try? JSONDecoder().decode(PairedHost.self, from: $0) }
             .sorted { $0.pairedAt < $1.pairedAt }
     }
 

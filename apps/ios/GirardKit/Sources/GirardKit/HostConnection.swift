@@ -54,6 +54,8 @@ public enum HostConnectionError: Error, Equatable, Sendable {
     case unsupported(String)
     /// The host answered with an error.
     case rpc(RPCError)
+    /// No answer came in time: to a request, or to the handshake.
+    case timeout
 }
 
 /// The state of a ``HostConnection``, as ``HostConnection/states()`` reports it.
@@ -85,6 +87,8 @@ public actor HostConnection {
     private let capabilities: [String]
     private let connect: Connect
     private let policy: ReconnectPolicy
+    private let requestTimeout: Duration
+    private let handshakeTimeout: Duration
 
     /// The device's role on the host, as of the last `welcome`.
     public private(set) var role: Role?
@@ -109,23 +113,33 @@ public actor HostConnection {
 
     private var link: Link?
     private var generation = 0
+    /// An `establish()` is under way, from `start()` or a reconnect.
+    private var establishing = false
     private var closing = false
+    /// `finish(reason:)` ran: the streams are finished.
+    private var finished = false
     private var nextId: UInt64 = 1
     private var pending: [UInt64: CheckedContinuation<Reply, Error>] = [:]
+    private var timeouts: [UInt64: Task<Void, Never>] = [:]
     private var subscriptions: [String: Subscription] = [:]
     private var eventStreams: [UUID: AsyncStream<Event>.Continuation] = [:]
     private var stateStreams: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
     private var reconnecting: Task<Void, Never>?
 
+    /// `requestTimeout` bounds each request; `handshakeTimeout` bounds the
+    /// handshake and `welcome` of each connection attempt.
     public init(
         host: PairedHost, keys: DeviceKeys, client: PeerInfo, capabilities: [String] = ["push"],
-        policy: ReconnectPolicy = ReconnectPolicy(), connect: @escaping Connect
+        policy: ReconnectPolicy = ReconnectPolicy(), requestTimeout: Duration = .seconds(30),
+        handshakeTimeout: Duration = .seconds(15), connect: @escaping Connect
     ) {
         self.host = host
         self.keys = keys
         self.client = client
         self.capabilities = capabilities
         self.policy = policy
+        self.requestTimeout = requestTimeout
+        self.handshakeTimeout = handshakeTimeout
         self.connect = connect
     }
 
@@ -173,20 +187,28 @@ public actor HostConnection {
 
     /// Connects and says hello. Throws if this first attempt fails; after
     /// that, a dropped connection is retried until ``close()``.
+    /// Does nothing while connected, connecting or reconnecting.
     public func start() async throws {
-        guard link == nil, !closing else { return }
+        guard !closing, link == nil, reconnecting == nil, !establishing else { return }
         report(.connecting)
         try await establish()
     }
 
     /// Closes the session and stops reconnecting.
     public func close() async {
-        guard !closing else { return }
+        await finish(reason: nil)
+    }
+
+    /// Closes for good: stops reconnecting, drops the link, reports
+    /// `.closed(reason)` and finishes every stream.
+    private func finish(reason: String?) async {
+        guard !finished else { return }
+        finished = true
         closing = true
         reconnecting?.cancel()
         let transport = tearDown(.closed)
         await transport?.close()
-        report(.closed(nil))
+        report(.closed(reason))
         for continuation in eventStreams.values {
             continuation.finish()
         }
@@ -195,9 +217,15 @@ public actor HostConnection {
         }
     }
 
-    /// Connects, runs the KK handshake and `hello`, and waits for `welcome`.
+    /// Connects, runs the KK handshake and `hello`, and waits for `welcome`,
+    /// all within `handshakeTimeout`.
     private func establish() async throws {
+        establishing = true
+        defer { establishing = false }
         let transport = try await connect()
+        // A host that takes the channel but never answers would hold this
+        // attempt forever while the relay keeps the socket alive.
+        let watchdog = watch(transport, for: handshakeTimeout)
         do {
             var frames = transport.frames.makeAsyncIterator()
             var handshake = try Handshake(
@@ -233,13 +261,16 @@ public actor HostConnection {
             if closing {
                 throw HostConnectionError.closed
             }
+            watchdog.cancel()
+            guard await !watchdog.value else { throw HostConnectionError.timeout }
             role = welcome.role
             hostInfo = welcome.host
             install(transport: transport, session: session, reassembler: reassembler, frames: frames)
             report(.connected(welcome.role))
         } catch {
+            watchdog.cancel()
             await transport.close()
-            throw error
+            throw await watchdog.value ? HostConnectionError.timeout : error
         }
     }
 
@@ -247,6 +278,11 @@ public actor HostConnection {
         transport: any FrameTransport, session: NoiseSession, reassembler: Reassembler,
         frames: AsyncThrowingStream<Data, Error>.Iterator
     ) {
+        // Only one link at a time; `start()` and reconnects don't overlap,
+        // but a stray one must not leak.
+        if let old = tearDown(.disconnected) {
+            Task { await old.close() }
+        }
         generation += 1
         let generation = generation
         let (outgoing, continuation) = AsyncStream<Data>.makeStream()
@@ -285,10 +321,8 @@ public actor HostConnection {
         for task in link.tasks {
             task.cancel()
         }
-        let waiting = pending
-        pending = [:]
-        for continuation in waiting.values {
-            continuation.resume(throwing: error)
+        for id in Array(pending.keys) {
+            finishRequest(id, .failure(error))
         }
         return link.transport
     }
@@ -312,14 +346,17 @@ public actor HostConnection {
             do {
                 try await establish()
             } catch HostConnectionError.incompatible(let version) {
-                report(.closed("The computer runs protocol \(version.major).\(version.minor)"))
-                closing = true
+                await finish(reason: "The computer runs protocol \(version.major).\(version.minor)")
                 return
             } catch {
                 continue
             }
             await resubscribe()
-            return
+            // A link that dropped while renewing was left to this loop:
+            // `linkFailed` doesn't start a second one.
+            if link != nil {
+                return
+            }
         }
     }
 
@@ -330,14 +367,20 @@ public actor HostConnection {
                 sessionId: sessionId, fromIx: subscription.lastIx,
                 limit: subscription.lastIx == nil ? subscription.limit : nil)
             do {
-                guard case .snapshot(let snapshot) = try await request(call) else { continue }
+                guard case .snapshot(let snapshot) = try await request(call),
+                    // Unsubscribed while the renewal was on its way.
+                    subscriptions[sessionId] != nil
+                else { continue }
                 note(snapshot: snapshot, limit: subscription.limit)
                 report(.resubscribed(snapshot))
             } catch HostConnectionError.rpc(let error) where error.code == .notFound {
                 subscriptions[sessionId] = nil
-            } catch {
-                // Disconnected again: the next reconnect retries.
+            } catch HostConnectionError.disconnected {
+                // The reconnect loop tries again.
                 return
+            } catch {
+                // Kept, so the next reconnect renews it.
+                continue
             }
         }
     }
@@ -359,18 +402,29 @@ public actor HostConnection {
             return
         }
         self.link = link
-        guard let json, let message = try? ProtocolJSON.decode(HostMessage.self, from: json) else { return }
+        guard let json else { return }
+        let message: HostMessage
+        do {
+            message = try ProtocolJSON.decode(HostMessage.self, from: json)
+        } catch {
+            // A reply this version can't read still answers its request.
+            if let head = try? ProtocolJSON.decode(ResponseHead.self, from: json), head.type == "response" {
+                finishRequest(head.id, .failure(HostConnectionError.unexpected("an unreadable reply: \(error)")))
+            }
+            return
+        }
         switch message {
         case .response(let response):
-            guard let continuation = pending.removeValue(forKey: response.id) else { return }
             if let error = response.error {
-                continuation.resume(
-                    throwing: error.code == .unsupported
-                        ? HostConnectionError.unsupported(error.message) : HostConnectionError.rpc(error))
+                finishRequest(
+                    response.id,
+                    .failure(
+                        error.code == .unsupported
+                            ? HostConnectionError.unsupported(error.message) : HostConnectionError.rpc(error)))
             } else if let reply = response.ok {
-                continuation.resume(returning: reply)
+                finishRequest(response.id, .success(reply))
             } else {
-                continuation.resume(throwing: HostConnectionError.unexpected("a response without ok or error"))
+                finishRequest(response.id, .failure(HostConnectionError.unexpected("a response without ok or error")))
             }
         case .event(let event):
             if case .items(let sessionId, let upserts, let total) = event, var subscription = subscriptions[sessionId] {
@@ -404,20 +458,49 @@ public actor HostConnection {
     /// Sends a request and waits for its reply. Throws
     /// ``HostConnectionError/rpc(_:)`` for an error answer,
     /// ``HostConnectionError/unsupported(_:)`` when the host is too old for
-    /// the method, and ``HostConnectionError/disconnected`` when the
-    /// connection drops first.
+    /// the method, ``HostConnectionError/disconnected`` when the connection
+    /// drops first, ``HostConnectionError/timeout`` after `requestTimeout`,
+    /// and `CancellationError` when the calling task is cancelled.
     public func request(_ call: Call) async throws -> Reply {
         guard !closing else { throw HostConnectionError.closed }
         let id = nextId
         nextId += 1
-        return try await withCheckedThrowingContinuation { continuation in
-            do {
-                try enqueue(.request(Request(id: id, call: call)))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                do {
+                    try enqueue(.request(Request(id: id, call: call)))
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 pending[id] = continuation
-            } catch {
-                continuation.resume(throwing: error)
+                timeouts[id] = Task { [requestTimeout] in
+                    try? await Task.sleep(for: requestTimeout)
+                    guard !Task.isCancelled else { return }
+                    self.expire(id)
+                }
             }
+        } onCancel: {
+            Task { await self.cancel(id) }
         }
+    }
+
+    private func expire(_ id: UInt64) {
+        finishRequest(id, .failure(HostConnectionError.timeout))
+    }
+
+    private func cancel(_ id: UInt64) {
+        finishRequest(id, .failure(CancellationError()))
+    }
+
+    /// Resumes request `id`'s caller, if it still waits.
+    private func finishRequest(_ id: UInt64, _ result: Result<Reply, Error>) {
+        timeouts.removeValue(forKey: id)?.cancel()
+        pending.removeValue(forKey: id)?.resume(with: result)
     }
 
     /// `session.subscribe`: the transcript's snapshot, then `items` and
@@ -449,9 +532,13 @@ public actor HostConnection {
     /// reports the six-digit code to show while the desktop approves, sends
     /// `pair`, and waits for the answer. Throws
     /// ``HostConnectionError/rejected(_:)`` when the desktop declines.
+    /// The handshake must finish within `handshakeTimeout`; the desktop's
+    /// answer must come before the offer would expire.
     public static func pair(
         offer: PairingOffer, keys: DeviceKeys, deviceName: String, client: PeerInfo,
-        connect: Connect? = nil, onCode: @Sendable (String) async -> Void
+        connect: Connect? = nil, handshakeTimeout: Duration = .seconds(15),
+        approvalTimeout: Duration = .seconds(PairingOffer.ttlSeconds),
+        onCode: @Sendable (String) async -> Void
     ) async throws -> PairingResult {
         let connect =
             connect ?? {
@@ -462,7 +549,8 @@ public actor HostConnection {
         let transport = try await connect()
         do {
             let result = try await pair(
-                over: transport, offer: offer, keys: keys, deviceName: deviceName, client: client, onCode: onCode)
+                over: transport, offer: offer, keys: keys, deviceName: deviceName, client: client,
+                handshakeTimeout: handshakeTimeout, approvalTimeout: approvalTimeout, onCode: onCode)
             await transport.close()
             return result
         } catch {
@@ -473,7 +561,24 @@ public actor HostConnection {
 
     private static func pair(
         over transport: any FrameTransport, offer: PairingOffer, keys: DeviceKeys, deviceName: String,
-        client: PeerInfo, onCode: @Sendable (String) async -> Void
+        client: PeerInfo, handshakeTimeout: Duration, approvalTimeout: Duration,
+        onCode: @Sendable (String) async -> Void
+    ) async throws -> PairingResult {
+        let watchdog = watch(transport, for: handshakeTimeout)
+        do {
+            return try await pairSession(
+                over: transport, offer: offer, keys: keys, deviceName: deviceName, client: client,
+                approvalTimeout: approvalTimeout, handshakeWatchdog: watchdog, onCode: onCode)
+        } catch {
+            watchdog.cancel()
+            throw await watchdog.value ? HostConnectionError.timeout : error
+        }
+    }
+
+    private static func pairSession(
+        over transport: any FrameTransport, offer: PairingOffer, keys: DeviceKeys, deviceName: String,
+        client: PeerInfo, approvalTimeout: Duration, handshakeWatchdog: Task<Bool, Never>,
+        onCode: @Sendable (String) async -> Void
     ) async throws -> PairingResult {
         var frames = transport.frames.makeAsyncIterator()
         var handshake = try Handshake(
@@ -491,11 +596,19 @@ public actor HostConnection {
         for frame in Framing.split(try ProtocolJSON.encode(pair)) {
             try await transport.send(session.seal(frame))
         }
+        handshakeWatchdog.cancel()
+        guard await !handshakeWatchdog.value else { throw HostConnectionError.timeout }
+        // The desktop's user decides now; the offer's lifetime bounds that.
+        let approval = watch(transport, for: approvalTimeout)
+        defer { approval.cancel() }
         await onCode(Pairing.confirmationCode(handshakeHash: session.handshakeHash))
 
         var reassembler = Reassembler()
         while true {
-            guard let frame = try await frames.next() else { throw HostConnectionError.disconnected }
+            guard let frame = try await frames.next() else {
+                approval.cancel()
+                throw await approval.value ? HostConnectionError.timeout : HostConnectionError.disconnected
+            }
             guard let json = try reassembler.push(session.open(frame)) else { continue }
             switch try? ProtocolJSON.decode(HostMessage.self, from: json) {
             case .pairAccepted(let accepted):
@@ -512,4 +625,21 @@ public actor HostConnection {
             }
         }
     }
+}
+
+/// Closes `transport` after `limit` unless cancelled first; its value says
+/// whether it did, so a caller can tell a timeout from a dropped connection.
+private func watch(_ transport: any FrameTransport, for limit: Duration) -> Task<Bool, Never> {
+    Task {
+        try? await Task.sleep(for: limit)
+        guard !Task.isCancelled else { return false }
+        await transport.close()
+        return true
+    }
+}
+
+/// Just enough of a host message to answer the request a reply belongs to.
+private struct ResponseHead: Decodable {
+    let type: String
+    let id: UInt64
 }

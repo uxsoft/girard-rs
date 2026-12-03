@@ -91,50 +91,35 @@ func idOf(relayPublic: Data) -> String {
     return Data(hash.finalize()).prefix(16).base32Lowercase
 }
 
+/// An id the relay knows a party by, derived from its relay key. `Tag`
+/// keeps host and device ids apart.
+public struct RelayId<Tag>: Hashable, Sendable, Codable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(relayPublic: Data) {
+        rawValue = idOf(relayPublic: relayPublic)
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+public enum HostTag {}
+public enum DeviceTag {}
+
 /// A Girard host, as the relay and its devices know it.
-public struct HostId: Hashable, Sendable, Codable, CustomStringConvertible {
-    public let rawValue: String
-
-    public init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-
-    public init(relayPublic: Data) {
-        rawValue = idOf(relayPublic: relayPublic)
-    }
-
-    public var description: String { rawValue }
-
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-}
-
+public typealias HostId = RelayId<HostTag>
 /// A paired controller device.
-public struct DeviceId: Hashable, Sendable, Codable, CustomStringConvertible {
-    public let rawValue: String
-
-    public init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-
-    public init(relayPublic: Data) {
-        rawValue = idOf(relayPublic: relayPublic)
-    }
-
-    public var description: String { rawValue }
-
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-}
+public typealias DeviceId = RelayId<DeviceTag>
