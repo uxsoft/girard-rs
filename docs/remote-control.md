@@ -8,7 +8,9 @@ Status (2026-12-02): the protocol contract is implemented and tested
 ([`crates/relay`](../crates/relay)) authenticates, splices, enforces its limits and delivers
 pushes (APNs `direct`, or `forward` to another relay); the desktop host
 ([`crates/girard/src/remote`](../crates/girard/src/remote)) connects, pairs devices, keeps the
-device list, answers every v1 method and sends sealed pushes; the iOS app
+device list, answers every v1 method and sends sealed pushes; the iOS app's protocol, crypto,
+relay client and keychain package (`apps/ios/GirardKit`) is built and tested against every
+vector, and the app itself
 ([`apps/ios`](../apps/ios/README.md)) is planned. The Backlog tickets "Relay: …", "Desktop: …",
 "iOS: …" and "Girard-to-Girard: …" build the rest.
 
