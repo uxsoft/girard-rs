@@ -54,7 +54,12 @@ import Testing
         let cleared = ControllerMessage.request(Request(id: 1, call: .deviceSetPush(apnsToken: nil)))
         #expect(
             try canonicalJSON(data: ProtocolJSON.encode(cleared))
-                == #"{"id":1,"method":"device.set_push","params":{"apns_token":null},"type":"request"}"#)
+                == #"{"id":1,"method":"device.set_push","params":{"apns_token":null,"finished":false},"type":"request"}"#)
+        // A 1.1 controller sends no `finished`: finished turns stay off.
+        let older = Data(#"{"type":"request","id":2,"method":"device.set_push","params":{"apns_token":"ab"}}"#.utf8)
+        #expect(
+            try ProtocolJSON.decode(ControllerMessage.self, from: older)
+                == .request(Request(id: 2, call: .deviceSetPush(apnsToken: "ab", finished: false))))
     }
 
     /// Every `newer` example decodes, with the `unknown` it names.

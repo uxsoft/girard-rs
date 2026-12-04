@@ -6,7 +6,7 @@ import Foundation
 // decode as `.unknown`; and methods.
 
 /// The protocol version this package speaks.
-public let protocolVersion = Version(major: 1, minor: 1)
+public let protocolVersion = Version(major: 1, minor: 2)
 
 public struct Version: Codable, Sendable, Equatable {
     public var major: UInt16
@@ -195,8 +195,9 @@ public enum Call: Codable, Sendable, Equatable {
     case ticketsList(projectId: String, stages: [Stage]?)
     /// Moves a ticket to another column, as dragging it would.
     case ticketMove(ticketId: String, stage: Stage)
-    /// Sets or clears (`nil`) this device's APNs token.
-    case deviceSetPush(apnsToken: String?)
+    /// Sets or clears (`nil`) this device's APNs token. Since 1.2,
+    /// `finished` also asks for a push when a turn finishes.
+    case deviceSetPush(apnsToken: String?, finished: Bool = false)
     /// A method this version doesn't know. Only decoding makes it.
     case unknown(method: String)
 
@@ -250,6 +251,7 @@ public enum Call: Codable, Sendable, Equatable {
         case ticketId = "ticket_id"
         case stage
         case apnsToken = "apns_token"
+        case finished
     }
 
     public init(from decoder: Decoder) throws {
@@ -295,7 +297,9 @@ public enum Call: Codable, Sendable, Equatable {
                 ticketId: try p.decode(String.self, forKey: .ticketId),
                 stage: try p.decode(Stage.self, forKey: .stage))
         default:
-            self = .deviceSetPush(apnsToken: try p.decodeIfPresent(String.self, forKey: .apnsToken))
+            self = .deviceSetPush(
+                apnsToken: try p.decodeIfPresent(String.self, forKey: .apnsToken),
+                finished: try p.decode(Bool.self, forKey: .finished, default: false))
         }
     }
 
@@ -331,13 +335,14 @@ public enum Call: Codable, Sendable, Equatable {
         case .ticketMove(let ticketId, let stage):
             try p.encode(ticketId, forKey: .ticketId)
             try p.encode(stage, forKey: .stage)
-        case .deviceSetPush(let apnsToken):
-            // Serde writes `null` for a cleared token.
+        case .deviceSetPush(let apnsToken, let finished):
+            // Serde writes `null` for a cleared token, and always `finished`.
             if let apnsToken {
                 try p.encode(apnsToken, forKey: .apnsToken)
             } else {
                 try p.encodeNil(forKey: .apnsToken)
             }
+            try p.encode(finished, forKey: .finished)
         case .ping, .projectsList, .attentionList, .unknown:
             break
         }
