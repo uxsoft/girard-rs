@@ -208,11 +208,15 @@ pub enum Call {
     /// Moves a ticket to another column, as dragging it would.
     #[serde(rename = "ticket.move")]
     TicketMove { ticket_id: String, stage: Stage },
-    /// Sets or clears (`null`) this device's APNs token.
+    /// Sets or clears (`null`) this device's APNs token. Since 1.2,
+    /// `finished` also asks for a push when a turn finishes; off when
+    /// absent.
     #[serde(rename = "device.set_push")]
     DeviceSetPush {
         #[serde(default)]
         apns_token: Option<String>,
+        #[serde(default)]
+        finished: bool,
     },
 }
 
@@ -794,9 +798,33 @@ mod tests {
     }
 
     #[test]
+    fn set_push_without_finished_leaves_finished_turns_off() {
+        let message = serde_json::json!({
+            "type": "request", "id": 1, "method": "device.set_push",
+            "params": { "apns_token": "ab" },
+        });
+        let Ok(ControllerMessage::Request(request)) = serde_json::from_value(message) else {
+            panic!("not a request");
+        };
+        assert_eq!(
+            request.call,
+            Call::DeviceSetPush {
+                apns_token: Some("ab".into()),
+                finished: false
+            }
+        );
+    }
+
+    #[test]
     fn view_devices_may_only_read() {
         assert!(Call::AttentionList.is_read_only());
-        assert!(Call::DeviceSetPush { apns_token: None }.is_read_only());
+        assert!(
+            Call::DeviceSetPush {
+                apns_token: None,
+                finished: false
+            }
+            .is_read_only()
+        );
         assert!(
             !Call::SessionStop {
                 session_id: "s".into()

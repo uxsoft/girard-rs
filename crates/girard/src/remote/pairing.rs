@@ -288,6 +288,8 @@ impl PairingFlow {
             last_seen: Some(now),
             apns_token: None,
             push_key_id: format!("push.{}", device_id.0),
+            push_enabled: true,
+            push_finished: false,
         };
         self.state = State::Finished(Outcome::Accepted {
             device_id: device_id.0,

@@ -472,6 +472,17 @@ impl Workspace {
         names
     }
 
+    /// The devices that have `session` open now: they see it already, so
+    /// get no push about it.
+    pub(super) fn remote_subscribers(&self, session: &str) -> Vec<String> {
+        self.remote
+            .subs
+            .iter()
+            .filter(|((_, id), _)| id == session)
+            .map(|(_, sub)| sub.device.id.clone())
+            .collect()
+    }
+
     // MARK: Acting
 
     /// Records what `device` did, for Settings › Remote access › Activity.
