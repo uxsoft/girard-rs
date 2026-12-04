@@ -60,8 +60,8 @@ GirardKit's tests run on macOS without a simulator (Xcode 16 or later):
 swift test --package-path apps/ios/GirardKit
 ```
 
-CI runs them in the manually dispatched `GirardKit` workflow
-(`.github/workflows/ios-kit.yml`). Once the app project exists:
+CI runs them in the `GirardKit` workflow (`.github/workflows/ios-kit.yml`) on
+pull requests that touch `apps/ios` or `crates/remote_protocol`. Once the app project exists:
 
 ```sh
 brew install xcodegen
