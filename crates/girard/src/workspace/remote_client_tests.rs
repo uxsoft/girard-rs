@@ -54,11 +54,18 @@ struct Girard {
 }
 
 impl Girard {
-    fn start() -> Self {
-        let mut cx = HeadlessAppContext::with_asset_source(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(Assets),
-        );
+    /// `rendered` draws it with the GPU, for screenshots.
+    fn start(rendered: bool) -> Self {
+        let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans"));
+        let mut cx = if rendered {
+            HeadlessAppContext::with_platform(
+                text,
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            )
+        } else {
+            HeadlessAppContext::with_asset_source(text, Arc::new(Assets))
+        };
         cx.update(|cx| {
             gpui_kit::init(cx);
             design::init(cx);
@@ -116,8 +123,18 @@ fn pump_until(
     }
 }
 
-#[::core::prelude::v1::test]
-fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
+/// A workstation and a laptop paired through a real relay, the laptop
+/// online and told a card on the workstation needs it. `arrivals` come in
+/// on the workstation's session before the card.
+struct Paired {
+    _seed: Seed,
+    host: Girard,
+    laptop: Girard,
+    host_id: String,
+    session_id: String,
+}
+
+fn paired(laptop_rendered: bool, arrivals: Vec<ChatItem>) -> Paired {
     secrets::use_memory_store();
     let seed = Seed::new();
     let session_id = seed.session(
@@ -131,7 +148,7 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
     let relay_url = start_relay();
 
     // The workstation: hosting through the relay.
-    let mut host = Girard::start();
+    let mut host = Girard::start(false);
     let host_keys = HostKeys::generate();
     let host_id = host_keys.host_id().0;
     host.cx.update(|cx| {
@@ -140,7 +157,7 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
         })
     });
     // The laptop: a controller with keys of its own.
-    let mut laptop = Girard::start();
+    let mut laptop = Girard::start(laptop_rendered);
     laptop.cx.update(|cx| {
         client::computers(cx).update(cx, |c, _| {
             c.use_keys_for_test(ControllerKeys::generate(), "Laptop")
@@ -218,6 +235,9 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
             .unwrap();
         session.update(cx, |s, cx| {
             s.ensure_transcript(cx);
+            for item in arrivals {
+                s.preview_arrive(item, cx);
+            }
             s.preview_arrive(
                 ChatItem::Permission {
                     request_id: "p1".into(),
@@ -247,6 +267,24 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
         },
     );
 
+    Paired {
+        _seed: seed,
+        host,
+        laptop,
+        host_id,
+        session_id,
+    }
+}
+
+#[::core::prelude::v1::test]
+fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
+    let Paired {
+        _seed,
+        mut host,
+        mut laptop,
+        host_id,
+        session_id,
+    } = paired(false, Vec::new());
     // Subscribe: the session's row in the sidebar opens it.
     laptop.click(&format!("remote-session-{host_id}-{session_id}"));
     pump_until(&mut host, &mut laptop, "the transcript", |_, laptop| {
@@ -258,7 +296,7 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
             let t = transcript.read(cx);
             t.loaded
                 && matches!(
-                    t.window.items.get(1),
+                    t.window.items.last(),
                     Some(RemoteItem::Permission {
                         decision: RemoteDecision::Pending,
                         ..
@@ -273,7 +311,12 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
     });
 
     // Answer the card from the laptop.
-    laptop.click("remote-allow-1");
+    let card = laptop.cx.update(|cx| {
+        let view = laptop.workspace.read(cx).remote_view.clone().unwrap();
+        let transcript = view.read(cx).transcript.clone();
+        transcript.read(cx).window.items.len() - 1
+    });
+    laptop.click(&format!("remote-allow-{card}"));
     pump_until(
         &mut host,
         &mut laptop,
@@ -303,7 +346,7 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
                 };
                 let transcript = view.read(cx).transcript.clone();
                 matches!(
-                    transcript.read(cx).window.items.get(1),
+                    transcript.read(cx).window.items.last(),
                     Some(RemoteItem::Permission {
                         decision: RemoteDecision::Allowed,
                         ..
@@ -313,4 +356,82 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
             on_host && on_laptop
         },
     );
+}
+
+/// Screenshots of a remote session on the laptop, its sidebar fold and the
+/// Add a remote computer dialog: `cargo test -p girard --bin girard
+/// remote_computers_preview -- --ignored`, into `target/remote-client-ui-test/`.
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; run explicitly to inspect the remote computers UI"]
+fn remote_computers_preview() {
+    let arrivals = vec![
+        ChatItem::Assistant {
+            text: "The handler rebuilds the URL from the path only, so `?next=` is lost. \
+                   I'll keep the original query and add a test."
+                .into(),
+            presentation: None,
+        },
+        ChatItem::Tool {
+            id: "t1".into(),
+            name: "Edit".into(),
+            input: json!({"file_path": "src/auth/redirect.rs"}),
+            result: Some("ok".into()),
+            images: Vec::new(),
+            is_error: false,
+            nested: false,
+        },
+    ];
+    let Paired {
+        _seed,
+        mut host,
+        mut laptop,
+        host_id,
+        session_id,
+    } = paired(true, arrivals);
+    laptop.click(&format!("remote-session-{host_id}-{session_id}"));
+    pump_until(&mut host, &mut laptop, "the transcript", |_, laptop| {
+        laptop.cx.update(|cx| {
+            laptop
+                .workspace
+                .read(cx)
+                .remote_view
+                .clone()
+                .is_some_and(|v| v.read(cx).transcript.read(cx).loaded)
+        })
+    });
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/remote-client-ui-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let shoot = |girard: &mut Girard, name: &str| {
+        for _ in 0..3 {
+            girard.step();
+        }
+        girard
+            .cx
+            .capture_screenshot(girard.handle)
+            .unwrap()
+            .save(dir.join(name))
+            .unwrap();
+    };
+    shoot(&mut laptop, "session.png");
+
+    let handle = laptop.handle;
+    laptop
+        .cx
+        .update_window(handle, |_, window, cx| {
+            let view = cx.new(|cx| {
+                let mut dialog = crate::remote::client::dialogs::AddComputerDialog::new(window, cx);
+                dialog.set_link(
+                    "girard-pair:v1?relay=wss%3A%2F%2Frelay.example.com&host=x&hk=x&hr=x&s=x&exp=1",
+                    window,
+                    cx,
+                );
+                dialog
+            });
+            window.open_dialog(cx, move |dialog, _, _| {
+                dialog.w(crate::design::layout_px(440.)).child(view.clone())
+            });
+        })
+        .unwrap();
+    shoot(&mut laptop, "add-computer.png");
 }
