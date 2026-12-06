@@ -4,6 +4,7 @@
 //! socket itself runs on the shared runtime ([`host::run`]).
 
 pub mod audit;
+pub mod client;
 pub mod devices;
 pub mod dialogs;
 pub mod host;
@@ -135,6 +136,7 @@ const DEAD_TOKEN: &[&str] = &["BadDeviceToken", "Unregistered"];
 
 pub fn init(cx: &mut App) {
     hub(cx);
+    client::init(cx);
 }
 
 pub fn hub(cx: &mut App) -> Entity<RemoteHub> {

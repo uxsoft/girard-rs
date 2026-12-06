@@ -930,7 +930,7 @@ fn apply(core: &mut HostCore, command: Command) -> Vec<Effect> {
     }
 }
 
-fn friendly(error: &str) -> String {
+pub fn friendly(error: &str) -> String {
     if error.contains("dns") || error.contains("failed to lookup") {
         "Couldn't find the relay.".into()
     } else if error.contains("Connection refused") {

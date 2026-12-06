@@ -232,6 +232,10 @@ fn rescue_stranded(service: &str, account: &str) -> Option<String> {
 /// in its own item (macOS), or in a fallback store used earlier, is moved to
 /// where it belongs now.
 pub fn load(service: &str, account: &str) -> Result<Option<String>> {
+    #[cfg(feature = "test-support")]
+    if let Some(store) = memory() {
+        return Ok(store.lock().unwrap().get(&key(service, account)).cloned());
+    }
     #[cfg(target_os = "macos")]
     return VAULT.get(service, account);
     #[cfg(not(target_os = "macos"))]
@@ -240,6 +244,16 @@ pub fn load(service: &str, account: &str) -> Result<Option<String>> {
 
 /// Stores `secret`; an empty one removes the entry.
 pub fn save(service: &str, account: &str, secret: &str) -> Result<()> {
+    #[cfg(feature = "test-support")]
+    if let Some(store) = memory() {
+        let mut store = store.lock().unwrap();
+        if secret.is_empty() {
+            store.remove(&key(service, account));
+        } else {
+            store.insert(key(service, account), secret.to_owned());
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     return VAULT.set(service, account, secret);
     #[cfg(not(target_os = "macos"))]
@@ -249,10 +263,40 @@ pub fn save(service: &str, account: &str, secret: &str) -> Result<()> {
 /// Removes the entry, and any stranded one so [`load`] can't bring it back;
 /// a missing one is fine.
 pub fn clear(service: &str, account: &str) -> Result<()> {
+    #[cfg(feature = "test-support")]
+    if let Some(store) = memory() {
+        store.lock().unwrap().remove(&key(service, account));
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     return VAULT.remove(service, account);
     #[cfg(not(target_os = "macos"))]
     item_clear(service, account)
+}
+
+/// Secrets kept in memory instead of the keychain, once
+/// [`use_memory_store`] was called.
+#[cfg(feature = "test-support")]
+static MEMORY: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
+> = std::sync::OnceLock::new();
+
+/// Keeps every secret in memory for the rest of the process, so tests never
+/// touch the real keychain.
+#[cfg(feature = "test-support")]
+pub fn use_memory_store() {
+    MEMORY.get_or_init(Default::default);
+}
+
+#[cfg(feature = "test-support")]
+fn memory() -> Option<&'static std::sync::Mutex<std::collections::HashMap<(String, String), String>>>
+{
+    MEMORY.get()
+}
+
+#[cfg(feature = "test-support")]
+fn key(service: &str, account: &str) -> (String, String) {
+    (service.to_owned(), account.to_owned())
 }
 
 /// The secret kept in its own item for `service` / `account`, moved there
