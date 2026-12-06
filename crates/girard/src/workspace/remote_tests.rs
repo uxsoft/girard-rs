@@ -76,15 +76,15 @@ struct Device {
 }
 
 /// The data directory and a seeded project, kept for the test's length.
-struct Seed {
+pub(super) struct Seed {
     _temp: tempfile::TempDir,
     _data: store::TestDataDir,
     _offline: super::OfflineWorkspaces,
-    project: store::ProjectRecord,
+    pub(super) project: store::ProjectRecord,
 }
 
 impl Seed {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let data = store::TestDataDir::new(temp.path().join("data"));
         let offline = super::OfflineWorkspaces::new();
@@ -99,7 +99,7 @@ impl Seed {
     }
 
     /// A conversation of the project with `items`; its id.
-    fn session(&self, title: &str, items: Vec<ChatItem>) -> String {
+    pub(super) fn session(&self, title: &str, items: Vec<ChatItem>) -> String {
         let mut record = store::SessionRecord::new(&self.project, setup());
         record.title = title.into();
         record.items = items.into();

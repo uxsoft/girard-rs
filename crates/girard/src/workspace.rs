@@ -1168,6 +1168,8 @@ mod peer_mcp;
 mod peer_tickets;
 mod peers;
 mod provider_sign_in;
+#[cfg(test)]
+mod remote_client_tests;
 mod remote_peer;
 mod remote_push;
 #[cfg(test)]

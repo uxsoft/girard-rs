@@ -39,7 +39,7 @@ pub(super) struct CardState {
 
 pub struct RemoteSessionView {
     pub(super) computers: Entity<RemoteComputers>,
-    pub(super) transcript: Entity<RemoteTranscript>,
+    pub transcript: Entity<RemoteTranscript>,
     scroller: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
     /// Rows shown as (a row for earlier items, items, the working row).

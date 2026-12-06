@@ -938,6 +938,19 @@ impl RemoteHub {
         rx
     }
 
+    /// Runs the real host against the relay at `url` with `keys`, without
+    /// saving settings or touching the keychain for its own keys.
+    #[cfg(test)]
+    pub fn start_with_relay(&mut self, keys: HostKeys, url: String, cx: &mut Context<Self>) {
+        self.prefs.enabled = true;
+        self.prefs.relay_url = url.clone();
+        self.keys = Some(keys.clone());
+        let devices = self.devices.clone();
+        self.start_host(cx, move |commands, events| {
+            host::run(keys, url, devices, commands, events)
+        });
+    }
+
     /// Runs the host over `stream`/`sink` in place of a relay socket, as
     /// a test's in-memory relay. Remote control counts as on.
     #[cfg(test)]

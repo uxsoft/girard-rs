@@ -384,7 +384,7 @@ impl Workspace {
     ) -> AnyElement {
         let status = local_status(session.status);
         let (host, id) = (host_id.to_string(), session.id.clone());
-        h_flex()
+        let row = h_flex()
             .id(SharedString::from(format!(
                 "remote-session-{host_id}-{}",
                 session.id
@@ -434,8 +434,11 @@ impl Workspace {
                     } else {
                         project.unwrap_or_default()
                     }),
-            )
-            .into_any_element()
+            );
+        // A plain row is only clickable in tests with this.
+        #[cfg(test)]
+        let row = row.test_support();
+        row.into_any_element()
     }
 
     pub(super) fn render_remote_tile(
