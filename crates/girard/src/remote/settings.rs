@@ -227,7 +227,7 @@ impl RemoteSettings {
             .collect();
         if devices.is_empty() {
             return empty(
-                "No devices yet. Pair your phone to see sessions and answer cards from it.",
+                "No devices yet. Pair your phone or another computer to see sessions and answer cards from it.",
                 theme,
             );
         }
@@ -538,7 +538,7 @@ impl Render for RemoteSettings {
         v_flex()
             .gap_4()
             .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Control Girard from your phone, end-to-end encrypted through a relay you host.",
+                "Control Girard from your phone or another computer, end-to-end encrypted through a relay you host.",
             ))
             .when_some(file_error, |d, error| {
                 d.child(crate::mcp_settings::file_warning(&error, &theme))

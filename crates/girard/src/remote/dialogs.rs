@@ -122,7 +122,7 @@ impl PairDialog {
         vec![
             Self::header(Lucide::Smartphone, "Pair a device".into(), theme, cx).into_any_element(),
             muted(
-                "Open Girard on your iPhone and scan this code. You’ll confirm the device here before it can connect.",
+                "Scan this code with Girard on your iPhone, or choose Copy link and paste it into Girard on another computer. You’ll confirm the device here before it can connect.",
                 theme,
             ),
             h_flex()
@@ -220,7 +220,7 @@ impl PairDialog {
             )
             .into_any_element(),
             muted(
-                "Check that your phone shows the same code. If it doesn’t, decline: someone else scanned the QR code.",
+                "Check that the device shows the same code. If it doesn’t, decline: someone else used this code.",
                 theme,
             ),
             h_flex()
