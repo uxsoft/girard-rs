@@ -72,7 +72,7 @@ impl Computer {
     /// Its sessions, newest first.
     pub fn sessions_by_recency(&self) -> Vec<&SessionSummary> {
         let mut sessions: Vec<&SessionSummary> = self.sessions.iter().collect();
-        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         sessions
     }
 }
@@ -191,30 +191,6 @@ impl RemoteComputers {
         self.keys = Some(keys);
         self.name = name.to_string();
         self.offline = false;
-    }
-
-    /// A computer with a status and lists, without a connection, for
-    /// previews.
-    #[cfg(test)]
-    pub fn preview_computer(
-        &mut self,
-        host: PairedHost,
-        status: ConnStatus,
-        projects: Vec<ProjectSummary>,
-        sessions: Vec<SessionSummary>,
-        attention: Vec<Attention>,
-    ) {
-        let (commands, _) = mpsc::unbounded_channel();
-        self.computers.push(Computer {
-            role: host.role,
-            host,
-            status,
-            projects,
-            sessions,
-            attention,
-            commands,
-            _events: Task::ready(()),
-        });
     }
 
     pub fn computers(&self) -> &[Computer] {

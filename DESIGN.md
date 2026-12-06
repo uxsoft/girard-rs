@@ -37,7 +37,9 @@ Remote access is designed on two canvases. The desktop one has Settings › Remo
 directions (A one column, B connection card), the pairing QR and approval dialogs, and remote
 actions in the transcript: https://claude.ai/artifact/AkU85vJKxaJUCjYh6ZBw8J. The iOS app
 (Needs you, sessions, transcript, cards, board, pairing, notification, settings) has its own:
-https://claude.ai/artifact/YTpc6P2fS9zZ933n6AojyZ
+https://claude.ai/artifact/YTpc6P2fS9zZ933n6AojyZ. Girard controlling another Girard was chosen
+from three directions (variant A · a Remote computers fold in the sidebar tree), with the remote
+session, its cards, pairing and states: https://claude.ai/artifact/MU8R6Gu8cnpzaCQKGJ993v
 
 MCP servers' protocol and capabilities, and adding a server from its URL, were chosen for MCP
 2026-07-28 (variant B · Capability tabs): https://claude.ai/artifact/KxaQ8jWarU3iH7BWf3F1kE

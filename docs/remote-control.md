@@ -11,14 +11,17 @@ pushes (APNs `direct`, or `forward` to another relay); the desktop host
 device list, answers every v1 method and sends sealed pushes; the iOS app's protocol, crypto,
 relay client and keychain package (`apps/ios/GirardKit`) is built and tested against every
 vector, and the app itself
-([`apps/ios`](../apps/ios/README.md)) is planned. The Backlog tickets "Relay: …", "Desktop: …",
-"iOS: …" and "Girard-to-Girard: …" build the rest.
+([`apps/ios`](../apps/ios/README.md)) is planned. Girard also controls other Girards
+([`crates/girard/src/remote/client`](../crates/girard/src/remote/client), "Girard as a
+controller" below). The Backlog tickets "Relay: …", "Desktop: …" and "iOS: …" build the rest.
 
 Designs:
 - Desktop (Settings › Remote access, pairing, remote actions in the transcript):
   https://claude.ai/artifact/AkU85vJKxaJUCjYh6ZBw8J
 - iOS app (Needs you, sessions, transcript, cards, board, pairing, notifications, settings):
   https://claude.ai/artifact/YTpc6P2fS9zZ933n6AojyZ
+- Girard controlling Girard (direction A: a Remote computers fold in the sidebar; the remote
+  session, its cards, pairing and states): https://claude.ai/artifact/MU8R6Gu8cnpzaCQKGJ993v
 
 ## Shape
 
@@ -374,6 +377,51 @@ Requests reach the GPUI app the way agent tools do:
   a device answered reads "Allowed from <device> · 14:02" (`SessionRecord::remote_marks`). The
   conversation's header says "<device> is watching" while one is subscribed.
 
+## Girard as a controller
+
+One Girard can control another, a laptop driving a workstation, with exactly the protocol the
+phone uses and only the v1 methods. Nothing in `remote_protocol` changed for it.
+`crates/girard/src/remote/client/`:
+- `keys.rs`: the controller's Noise and relay keys, one identity for this computer, like a
+  phone's, in the keychain (service `dev.uxsoft.girard.remote.controller`, accounts `noise` and
+  `relay`). The `push_key` a host sends in `PairAccepted` is not kept: the desktop has no APNs.
+- `hosts.rs`: the computers it controls, in `~/.girard/remote/hosts.json`: name (the host's
+  own until renamed), platform, version, relay URL, both host public keys, role, paired and
+  last-seen times. A file that can't be read is kept as `.bad` and never saved over.
+- `core.rs`: `ClientCore`, one controller socket without I/O: `AuthController` (with the
+  pairing token when pairing), the `IKpsk2` or `KK` initiator, framing, `Hello`, and request
+  ids matched to responses. An unknown role counts as *view*.
+- `conn.rs`: `pair`, for a pasted `girard-pair:` link (it shows the confirmation code, then
+  waits for the host's answer; the host closes the channel after `PairAccepted`, so the session
+  dials again with `KK`), and `run`, one `/v1/connect/{host}` socket per paired computer on the
+  shared runtime, opened at startup and reconnected with the host's backoff (1 s doubling to
+  60 s). A relay `unavailable` or a failed `KK` reads as unreachable: asleep, paused, or it
+  removed this computer.
+- `mod.rs`: `RemoteComputers`. When a computer says `Welcome` it asks `projects.list`,
+  `sessions.list` and `attention.list`, then follows the change events. A remote session open
+  in the main pane is a `session.subscribe` (unsubscribed when closed, resubscribed after a
+  reconnect), kept current from `items` upserts (`transcript.rs`).
+- `view.rs`, `cards.rs`: the remote session, rendered from `RemoteItem`s, not through the local
+  transcript: tool rows (output cut at 4 KB says so), markdown, and permission, question, plan
+  and elicitation cards answered with `card.respond`. Plans are approved in the host's most
+  autonomous mode, as from the phone. A form an elicitation card can't fill, a sign-in URL, and
+  MCP-request and computer-access cards are answered on that computer. The composer is text
+  only (`session.send`, Stop is `session.stop`); a *view* role replaces it with a note.
+- `dialogs.rs`: Add a remote computer: paste the link (parsed as you type: relay, expiry, or
+  what's wrong), name this computer, compare the code, wait for approval. Pairing is paste
+  only; the host's Pair a device dialog has Copy link.
+
+In the sidebar (`workspace/sidebar/remote_tree.rs`) each computer is a fold under Remote
+computers: its status (a green dot, a spinner, or Offline), how many sessions need you, and
+its sessions newest first. Its menu renames it, reconnects or forgets it. The rail has a
+Monitor tile with the same in its menu. A remote computer's attention only badges its row and
+tile; it never joins this computer's Needs you group or its notifications.
+
+`workspace/remote_client_tests.rs` runs two Girards in one process, each a headless app with
+its own workspace, through a real relay started in the test: pair, list, open a session from
+the sidebar and answer its card. Secrets are in memory there (`secrets` feature
+`test-support`).
+
 ## Threat model
 
 | Threat | Outcome |
@@ -394,6 +442,7 @@ Requests reach the GPUI app the way agent tools do:
 | `crates/remote_protocol` | The contract: keys, Noise, pairing, framing, RPC and relay messages, push sealing, the JSON schema (`schema/`) and test vectors (`testdata/`) |
 | `crates/relay` | The relay server, `girard-relay`, and its Dockerfile |
 | `crates/girard/src/remote/` | The desktop host |
+| `crates/girard/src/remote/client/` | The desktop as a controller of other Girards |
 | `apps/ios/` | Girard for iOS: the `GirardKit` Swift package, the app, the notification extension |
 | `crates/model_gateway` | Unrelated: the local *model* gateway for harnesses, renamed from `gateway` to free the word |
 
