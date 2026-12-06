@@ -564,6 +564,9 @@ pub struct Settings {
     /// The sidebar's tree lists every automation.
     #[serde(default)]
     pub automations_unfolded: bool,
+    /// The remote computers whose sessions the sidebar's tree hides, by id.
+    #[serde(default)]
+    pub remote_folded: Vec<String>,
     /// The session each project last showed; a project without one shows its
     /// board.
     #[serde(default)]

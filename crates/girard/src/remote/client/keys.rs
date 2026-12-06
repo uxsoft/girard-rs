@@ -30,6 +30,7 @@ impl ControllerKeys {
     }
 
     /// The id the computers it controls know it by.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn device_id(&self) -> DeviceId {
         DeviceId::from_relay_public(&self.relay.public())
     }

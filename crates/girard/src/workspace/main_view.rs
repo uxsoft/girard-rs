@@ -62,6 +62,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(view) = &self.remote_view {
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(view.clone())
+                .into_any_element();
+        }
         let board = self.settings.active_board.clone().filter(|id| {
             self.project(id).is_some() && !self.settings.home.open && !self.settings.all_boards.open
         });

@@ -10,6 +10,7 @@ impl Workspace {
         self.settings.active_board = None;
         self.settings.home.open = false;
         self.settings.all_boards.open = false;
+        self.remote_view = None;
         self.follow_session_into_tree(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));

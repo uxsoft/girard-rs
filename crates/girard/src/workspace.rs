@@ -205,6 +205,9 @@ pub struct Workspace {
     peers: Option<crate::local_server::LocalServer>,
     /// What paired devices subscribed to and were last told.
     remote: remote_peer::RemoteState,
+    /// A session on another computer, shown in the main pane in place of
+    /// the active one.
+    remote_view: Option<Entity<crate::remote::client::view::RemoteSessionView>>,
     /// Wake-up calls sessions scheduled for themselves.
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
@@ -292,7 +295,9 @@ impl Workspace {
         });
         let browser_hub = crate::canvas::browser::hub::hub(cx);
         let skill_hub = crate::skills::hub(cx);
+        let remote_computers = crate::remote::client::computers(cx);
         let mut subs = vec![
+            cx.observe(&remote_computers, |_, _, cx| cx.notify()),
             cx.observe(&mcp, |this, _, cx| {
                 this.refresh_project_mcp(cx);
                 cx.notify();
@@ -616,6 +621,7 @@ impl Workspace {
             browser_targets: HashMap::new(),
             peers,
             remote: Default::default(),
+            remote_view: None,
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
             automations: automation_store,

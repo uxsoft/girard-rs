@@ -92,6 +92,7 @@ impl AddComputerDialog {
     }
 
     /// Fills the link field, as pasting would.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.link.update(cx, |input, cx| {
             input.set_value(link.to_string(), window, cx)
