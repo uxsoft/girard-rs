@@ -21,11 +21,6 @@ impl Window {
         }
     }
 
-    /// How many items before the window are not loaded.
-    pub fn earlier(&self) -> u32 {
-        self.first_ix
-    }
-
     /// Applies an `items` event: upserts by index, and a `total` that drops
     /// whatever is past it (the conversation was rewound).
     pub fn apply(&mut self, upserts: &[ItemUpsert], total: Option<u32>) {

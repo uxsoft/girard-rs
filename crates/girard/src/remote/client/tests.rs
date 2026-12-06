@@ -7,7 +7,7 @@ use remote_protocol::{
     pairing::PairingOffer,
     relay::{ClientMessage, HostData, Peer, RelayError, RelayMessage},
     rpc::{
-        Call, ErrorCode, HostMessage, ItemUpsert, NoticeLevel, PeerInfo, Reply, RemoteItem,
+        Call, ErrorCode, HostMessage, ItemUpsert, NoticeLevel, PeerInfo, RemoteItem, Reply,
         Response, Role, SessionKind, SessionStatus, SessionSummary, Snapshot,
     },
 };
@@ -96,8 +96,8 @@ fn pair_frames(out: &[secure::Out], channel: u32) -> Vec<Vec<u8>> {
 /// the flow, the client, and the code the client showed.
 fn pairing_waiting() -> (PairingFlow, ClientCore, ControllerKeys, String) {
     let host = HostKeys::generate();
-    let offer = PairingOffer::new(RELAY.into(), host.noise.public, host.relay.public(), NOW)
-        .unwrap();
+    let offer =
+        PairingOffer::new(RELAY.into(), host.noise.public, host.relay.public(), NOW).unwrap();
     let uri = offer.to_uri();
     let parsed = PairingOffer::parse(&uri, NOW).unwrap();
     let mut flow = PairingFlow::new(offer, host.noise.clone());
@@ -172,8 +172,8 @@ fn a_declined_pairing_says_so() {
 #[test]
 fn a_link_for_another_host_fails_the_handshake() {
     let host = HostKeys::generate();
-    let offer = PairingOffer::new(RELAY.into(), host.noise.public, host.relay.public(), NOW)
-        .unwrap();
+    let offer =
+        PairingOffer::new(RELAY.into(), host.noise.public, host.relay.public(), NOW).unwrap();
     let mut flow = PairingFlow::new(offer.clone(), host.noise.clone());
     let mut wrong = offer.clone();
     wrong.secret = [7; 32];
@@ -256,7 +256,12 @@ fn session(role: Role) -> (HostCore, ClientCore) {
     while !pending.is_empty() {
         let effects: Vec<Effect> = pending
             .drain(..)
-            .flat_map(|message| core.on_data(HostData { channel: 5, message }))
+            .flat_map(|message| {
+                core.on_data(HostData {
+                    channel: 5,
+                    message,
+                })
+            })
             .collect();
         for frame in host_data(&effects) {
             let out = client.on_frame(&frame);
@@ -276,7 +281,10 @@ fn host_data(effects: &[Effect]) -> Vec<Vec<u8>> {
     effects
         .iter()
         .filter_map(|e| match e {
-            Effect::Data(HostData { channel: 5, message }) => Some(message.clone()),
+            Effect::Data(HostData {
+                channel: 5,
+                message,
+            }) => Some(message.clone()),
             _ => None,
         })
         .collect()
@@ -285,7 +293,12 @@ fn host_data(effects: &[Effect]) -> Vec<Vec<u8>> {
 fn send(core: &mut HostCore, out: Vec<Out>) -> Vec<Effect> {
     client_frames(&out)
         .into_iter()
-        .flat_map(|message| core.on_data(HostData { channel: 5, message }))
+        .flat_map(|message| {
+            core.on_data(HostData {
+                channel: 5,
+                message,
+            })
+        })
         .collect()
 }
 
@@ -307,10 +320,7 @@ fn requests_reach_the_host_and_answers_come_back_by_id() {
         .collect();
     assert_eq!(forwarded.len(), 1);
     assert_eq!(forwarded[0].id, id);
-    assert_eq!(
-        forwarded[0].call,
-        Call::SessionsList { project_id: None }
-    );
+    assert_eq!(forwarded[0].call, Call::SessionsList { project_id: None });
 
     // The host answers ping itself.
     let effects = send(&mut core, out2);

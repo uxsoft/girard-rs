@@ -89,6 +89,27 @@ pub enum PairState {
     Failed(String),
 }
 
+/// Which rows of a [`RemoteTranscript`] changed since its view last drew.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Change {
+    #[default]
+    None,
+    /// Rows from this index in the window on.
+    From(usize),
+    /// Everything: a new first page, or an earlier page in front.
+    Reset,
+}
+
+impl Change {
+    fn from(self, ix: usize) -> Self {
+        match self {
+            Change::None => Change::From(ix),
+            Change::From(was) => Change::From(was.min(ix)),
+            Change::Reset => Change::Reset,
+        }
+    }
+}
+
 /// A remote session open in the main pane.
 pub struct RemoteTranscript {
     pub host_id: String,
@@ -100,6 +121,26 @@ pub struct RemoteTranscript {
     pub error: Option<String>,
     /// Loading an earlier page.
     pub loading_earlier: bool,
+    pub change: Change,
+}
+
+impl RemoteTranscript {
+    /// Row `ix` (the other computer's index) drew differently.
+    pub fn mark(&mut self, ix: u32) {
+        if let Some(at) = ix.checked_sub(self.window.first_ix) {
+            self.change = self.change.from(at as usize);
+        }
+    }
+}
+
+/// How the sidebar names a harness.
+pub fn harness_label(harness: &str) -> &str {
+    match harness {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "copilot" => "Copilot",
+        other => other,
+    }
 }
 
 pub struct RemoteComputers {
@@ -284,7 +325,9 @@ impl RemoteComputers {
     }
 
     fn computer_mut(&mut self, host_id: &str) -> Option<&mut Computer> {
-        self.computers.iter_mut().find(|c| c.host.host_id == host_id)
+        self.computers
+            .iter_mut()
+            .find(|c| c.host.host_id == host_id)
     }
 
     fn on_event(&mut self, host_id: &str, event: ConnEvent, cx: &mut Context<Self>) {
@@ -312,7 +355,11 @@ impl RemoteComputers {
             self.save_hosts(cx);
         }
         let host = host_id.to_string();
-        let lists = [Call::ProjectsList, Call::SessionsList { project_id: None }, Call::AttentionList];
+        let lists = [
+            Call::ProjectsList,
+            Call::SessionsList { project_id: None },
+            Call::AttentionList,
+        ];
         for call in lists {
             let reply = self.request(&host, call);
             let host = host.clone();
@@ -385,7 +432,18 @@ impl RemoteComputers {
             } => {
                 if let Some(t) = self.transcript(host_id, &session_id) {
                     t.update(cx, |t, cx| {
+                        let first = t.window.first_ix;
+                        let lowest = upserts.iter().map(|u| u.ix).min();
+                        let len = t.window.items.len() as u32;
                         t.window.apply(&upserts, total);
+                        // A rewind redraws from where it cut.
+                        let from = [lowest, total.filter(|t| *t < first + len)]
+                            .into_iter()
+                            .flatten()
+                            .min();
+                        if let Some(from) = from {
+                            t.change = t.change.from(from.saturating_sub(first) as usize);
+                        }
                         cx.notify();
                     });
                 }
@@ -443,6 +501,7 @@ impl RemoteComputers {
             loaded: false,
             error: None,
             loading_earlier: false,
+            change: Change::Reset,
         });
         let key = (host_id.to_string(), session_id.to_string());
         self.transcripts.insert(key.clone(), transcript.downgrade());
@@ -504,6 +563,7 @@ impl RemoteComputers {
                             }
                             t.loaded = true;
                             t.error = None;
+                            t.change = Change::Reset;
                         }
                         Ok(Ok(_)) => {}
                         Ok(Err((_, message))) => t.error = Some(message),
@@ -543,7 +603,9 @@ impl RemoteComputers {
         self.cancel_pairing(cx);
         self.pairing = Some(PairState::Connecting);
         cx.notify();
-        self.load_keys(cx, move |this, cx| this.start_pairing(offer, device_name, cx));
+        self.load_keys(cx, move |this, cx| {
+            this.start_pairing(offer, device_name, cx)
+        });
     }
 
     fn start_pairing(&mut self, offer: PairingOffer, device_name: String, cx: &mut Context<Self>) {
@@ -642,7 +704,7 @@ impl RemoteComputers {
         cx.notify();
     }
 
-    pub fn reconnect(&mut self, host_id: &str) {
+    pub fn reconnect(&self, host_id: &str) {
         if let Some(c) = self.computer(host_id) {
             let _ = c.commands.send(Command::Reconnect);
         }

@@ -60,15 +60,24 @@ pub enum ClientEvent {
     /// Pairing: the six-digit code both screens show.
     Code(String),
     /// Pairing: the host approved this computer. It closes the socket next.
-    Paired { role: Role, host: PeerInfo },
+    Paired {
+        role: Role,
+        host: PeerInfo,
+    },
     /// Pairing: the host declined.
     Rejected(String),
     /// A session is open.
-    Welcome { role: Role, host: PeerInfo },
+    Welcome {
+        role: Role,
+        host: PeerInfo,
+    },
     Response(Response),
     Event(rpc::Event),
     /// The relay refused; the socket closes next.
-    Refused { code: RelayError, message: String },
+    Refused {
+        code: RelayError,
+        message: String,
+    },
     /// The host is broken or not who it should be: close.
     Broken(String),
 }

@@ -121,9 +121,11 @@ pub async fn pair(
             },
             Some(Ok(Message::Binary(bytes))) => core.on_frame(&bytes),
             Some(Ok(Message::Close(_))) | None => {
-                return Err("The other computer ended the pairing. Make a new link there to \
+                return Err(
+                    "The other computer ended the pairing. Make a new link there to \
                             try again."
-                    .into());
+                        .into(),
+                );
             }
             Some(Ok(_)) => Vec::new(),
             Some(Err(err)) => return Err(crate::remote::host::friendly(&format!("{err}"))),
@@ -196,7 +198,10 @@ pub async fn run(
     let url = connect_url(&host.relay_url, &host.host_id);
     let mut attempt = 0u32;
     loop {
-        if events.send(ConnEvent::Status(ConnStatus::Connecting)).is_err() {
+        if events
+            .send(ConnEvent::Status(ConnStatus::Connecting))
+            .is_err()
+        {
             return;
         }
         let connect = tokio::time::timeout(
