@@ -3905,6 +3905,7 @@ dependencies = [
  "qrcode",
  "raw-window-handle",
  "reflink-copy",
+ "relay",
  "remote_protocol",
  "reqwest",
  "resvg 0.46.0",

@@ -80,6 +80,7 @@ impl Workspace {
     pub(crate) fn open_home(&mut self, cx: &mut Context<Self>) {
         self.settings.home.open = true;
         self.settings.all_boards.open = false;
+        self.remote_view = None;
         self.settings.active_board = None;
         self.remember_target(crate::palette::Target::Home);
         self.switch_chat_search(None, cx);

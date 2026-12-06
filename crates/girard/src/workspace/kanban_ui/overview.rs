@@ -1181,6 +1181,7 @@ impl Workspace {
         }
         self.settings.all_boards.open = true;
         self.settings.home.open = false;
+        self.remote_view = None;
         self.settings.active_board = None;
         self.remember_target(crate::palette::Target::AllBoards);
         self.switch_chat_search(None, cx);

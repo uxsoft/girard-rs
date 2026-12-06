@@ -1,4 +1,6 @@
 use super::flags;
+
+mod remote_tree;
 use super::*;
 use gpui_kit::component::button::Button;
 
@@ -1762,6 +1764,7 @@ impl Workspace {
             )
             .dropdown_menu_with_anchor(Anchor::LeftCenter, self.automations_menu(cx)),
         );
+        list = list.child(self.render_remote_tile(&badge, theme, cx));
 
         v_flex()
             .w(px(design::SIDEBAR_RAIL))
@@ -2036,13 +2039,10 @@ impl Workspace {
                 ));
             }
         }
-        list.child(rule()).child(self.render_automations_fold(
-            automations,
-            skills_sync,
-            theme,
-            window,
-            cx,
-        ))
+        list.child(rule())
+            .child(self.render_remote_fold(theme, window, cx))
+            .child(rule())
+            .child(self.render_automations_fold(automations, skills_sync, theme, window, cx))
     }
 
     /// A project's row in the tree, which opens its board and unfolds it; its
