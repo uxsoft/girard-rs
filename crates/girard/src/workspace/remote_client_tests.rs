@@ -356,6 +356,16 @@ fn two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay() {
             on_host && on_laptop
         },
     );
+
+    // Forgetting the computer takes its session out of the main pane.
+    laptop
+        .cx
+        .update(|cx| client::computers(cx).update(cx, |c, cx| c.forget(&host_id, cx)));
+    laptop.step();
+    laptop.cx.update(|cx| {
+        assert!(laptop.workspace.read(cx).remote_view.is_none());
+        assert!(client::computers(cx).read(cx).computers().is_empty());
+    });
 }
 
 /// Screenshots of a remote session on the laptop, its sidebar fold and the

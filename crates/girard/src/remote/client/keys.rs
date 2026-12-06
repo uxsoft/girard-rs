@@ -41,11 +41,20 @@ pub fn load_or_create() -> Result<ControllerKeys> {
     let service = service();
     let noise = load_key(&service, NOISE)?;
     let relay = load_key(&service, RELAY)?;
-    if let (Some(noise), Some(relay)) = (noise, relay) {
-        return Ok(ControllerKeys {
-            noise: NoiseKeypair::from_private(noise),
-            relay: RelayKey::from_seed(relay),
-        });
+    match (noise, relay) {
+        (Some(noise), Some(relay)) => {
+            return Ok(ControllerKeys {
+                noise: NoiseKeypair::from_private(noise),
+                relay: RelayKey::from_seed(relay),
+            });
+        }
+        (None, None) => {}
+        // Making new ones would silently cut off every computer paired
+        // with this one; say what is wrong instead.
+        _ => anyhow::bail!(
+            "One of the two remote-computers keys is missing from the keychain ({service}). \
+             Remove the other one there to start over, then pair the computers again."
+        ),
     }
     // Both anew: the computers it paired with know both halves.
     let keys = ControllerKeys::generate();

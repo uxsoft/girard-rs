@@ -53,8 +53,25 @@ impl Hosts {
         }
     }
 
-    pub fn save(&self) -> Result<()> {
-        store::write_json(&path(), self)
+    /// Saves this, the `generation`th snapshot, unless a later one was
+    /// already written: saves run off the UI thread and may finish out of
+    /// order. Saves to one path take turns.
+    pub fn save_as(&self, path: &std::path::Path, generation: u64) -> Result<()> {
+        static WRITTEN: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let ix = match written.iter().position(|(p, _)| p == path) {
+            Some(ix) => ix,
+            None => {
+                written.push((path.to_path_buf(), 0));
+                written.len() - 1
+            }
+        };
+        if generation < written[ix].1 {
+            return Ok(());
+        }
+        store::write_json(path, self)?;
+        written[ix].1 = generation;
+        Ok(())
     }
 
     pub fn get(&self, host_id: &str) -> Option<&PairedHost> {

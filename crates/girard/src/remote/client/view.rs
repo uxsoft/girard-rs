@@ -225,7 +225,13 @@ impl RemoteSessionView {
         let shape = (earlier, len, working);
         let count = earlier as usize + len + working as usize;
         let (was_earlier, was_len, _) = self.shape;
-        let reset = change == Change::Reset || earlier != was_earlier;
+        // Rows that went in front keep what was shown in view; a new page
+        // shows the latest row.
+        let keep = match change {
+            Change::Prepended(n) => Some(earlier as usize + n),
+            _ => None,
+        };
+        let reset = change == Change::Reset || keep.is_some() || earlier != was_earlier;
         let from = match change {
             Change::From(ix) => Some(ix.min(was_len).min(len)),
             _ if shape != self.shape => Some(was_len.min(len)),
@@ -234,9 +240,15 @@ impl RemoteSessionView {
         if reset || from.is_some() {
             let previous = self.scroller.read(cx).item_count();
             self.scroller.update(cx, |s, cx| {
-                if reset {
+                if let Some(row) = keep {
+                    s.reset(count, cx);
+                    s.scroll_to_item(row, cx);
+                } else if change == Change::Reset {
                     s.reset(count, cx);
                     s.scroll_to_end(cx);
+                } else if reset {
+                    // Only the row for earlier items came or went.
+                    s.reset(count, cx);
                 } else if let Some(from) = from {
                     let from = (earlier as usize + from).min(previous);
                     s.splice(from..previous, count - from, cx);

@@ -15,7 +15,7 @@ use remote_protocol::{
 use super::core::{ClientCore, ClientEvent, Out, Purpose, connect_url};
 use super::hosts::{self, Hosts, PairedHost};
 use super::keys::ControllerKeys;
-use super::transcript::Window;
+use super::transcript::{Prepended, Window};
 use crate::remote::devices::{Devices, PairedDevice};
 use crate::remote::host::{Effect, Event, HostCore};
 use crate::remote::keys::HostKeys;
@@ -529,7 +529,7 @@ fn computers_round_trip_and_keep_their_names() {
     assert_eq!(saved.hosts.len(), 1);
     assert_eq!(saved.hosts[0].name, "Big box");
     assert_eq!(saved.hosts[0].role, Role::View);
-    saved.save().unwrap();
+    saved.save_as(&hosts::path(), 1).unwrap();
     assert_eq!(Hosts::load(), (saved, None));
     assert!(hosts::path().ends_with("remote/hosts.json"));
 
@@ -538,4 +538,224 @@ fn computers_round_trip_and_keep_their_names() {
     assert!(loaded.hosts.is_empty() && error.is_some());
     let _ = DeviceId::from_relay_public(&host.relay.public());
     let _ = HostId::from_relay_public(&host.relay.public());
+}
+
+#[test]
+fn upserts_past_the_end_leave_no_blank_rows() {
+    let mut window = Window::default();
+    let applied = window.apply(
+        &[ItemUpsert {
+            ix: 5000,
+            item: notice("late"),
+        }],
+        None,
+    );
+    assert!(applied.gap);
+    assert!(
+        window.items.is_empty(),
+        "no placeholders: {}",
+        window.items.len()
+    );
+
+    let mut window = Window::from_snapshot(&snapshot(2, 4, &["c", "d"]));
+    // Out of order in one event still appends.
+    let applied = window.apply(
+        &[
+            ItemUpsert {
+                ix: 5,
+                item: notice("f"),
+            },
+            ItemUpsert {
+                ix: 4,
+                item: notice("e"),
+            },
+        ],
+        None,
+    );
+    assert!(!applied.gap);
+    assert_eq!(applied.from, Some(2));
+    assert_eq!(texts(&window), ["c", "d", "e", "f"]);
+}
+
+#[test]
+fn a_short_earlier_page_replaces_the_window_rather_than_shifting_it() {
+    let mut window = Window::from_snapshot(&snapshot(400, 600, &["x"]));
+    // The conversation got shorter: the page before 400 holds only 150.
+    let short: Vec<String> = (0..150).map(|i| i.to_string()).collect();
+    let short: Vec<&str> = short.iter().map(String::as_str).collect();
+    assert_eq!(
+        window.prepend(&snapshot(200, 350, &short)),
+        Prepended::Replaced
+    );
+    assert_eq!(window.first_ix, 200);
+    assert_eq!(window.items.len(), 150);
+    assert_eq!(window.total, 350);
+
+    let mut window = Window::from_snapshot(&snapshot(2, 4, &["c", "d"]));
+    assert_eq!(
+        window.prepend(&snapshot(0, 4, &["a", "b"])),
+        Prepended::Rows(2)
+    );
+    assert_eq!(texts(&window), ["a", "b", "c", "d"]);
+}
+
+#[test]
+fn the_latest_page_after_a_reconnect_keeps_earlier_pages() {
+    let mut window = Window::from_snapshot(&snapshot(0, 4, &["a", "b", "c", "d"]));
+    let from = window.merge_latest(&snapshot(2, 5, &["c", "D", "e"]));
+    assert_eq!(from, Some(2));
+    assert_eq!(texts(&window), ["a", "b", "c", "D", "e"]);
+    // A page that doesn't join up replaces the window.
+    assert_eq!(window.merge_latest(&snapshot(9, 10, &["j"])), None);
+    assert_eq!(
+        (window.first_ix, texts(&window)),
+        (9, vec!["j".to_string()])
+    );
+}
+
+#[test]
+fn a_response_this_version_cant_read_still_answers_its_request() {
+    let json = br#"{"type":"response","id":7,"ok":{"kind":"something_new","x":{"y":1}}}"#;
+    let response = super::core::undecodable_response(json).unwrap();
+    assert_eq!(response.id, 7);
+    assert_eq!(response.error.unwrap().code, ErrorCode::Unsupported);
+    assert!(super::core::undecodable_response(br#"{"type":"event"}"#).is_none());
+}
+
+#[test]
+fn an_older_save_never_lands_after_a_newer_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("hosts.json");
+    let named = |name: &str| {
+        let host = HostKeys::generate();
+        Hosts {
+            hosts: vec![PairedHost {
+                host_id: host.host_id().0,
+                name: name.into(),
+                platform: String::new(),
+                version: String::new(),
+                relay_url: RELAY.into(),
+                host_noise: host.noise.public,
+                host_relay: host.relay.public(),
+                role: Role::Full,
+                paired_at: NOW,
+                last_seen: None,
+            }],
+        }
+    };
+    named("new").save_as(&path, 2).unwrap();
+    named("old").save_as(&path, 1).unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("\"new\""));
+}
+
+#[test]
+fn keys_with_one_item_missing_are_reported_not_replaced() {
+    secrets::use_memory_store();
+    let service = super::keys::service();
+    secrets::clear(&service, "noise").unwrap();
+    secrets::clear(&service, "relay").unwrap();
+    let made = super::keys::load_or_create().unwrap();
+    assert_eq!(
+        super::keys::load_or_create().unwrap().device_id(),
+        made.device_id(),
+        "loaded again, not made anew"
+    );
+    secrets::clear(&service, "relay").unwrap();
+    let noise = secrets::load(&service, "noise").unwrap();
+    assert!(super::keys::load_or_create().is_err());
+    assert_eq!(
+        secrets::load(&service, "noise").unwrap(),
+        noise,
+        "the surviving key is left alone"
+    );
+    secrets::clear(&service, "noise").unwrap();
+}
+
+/// A headless app with remote computers and nothing else.
+fn app() -> gpui_kit::HeadlessAppContext {
+    let mut cx = gpui_kit::HeadlessAppContext::with_asset_source(
+        std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        std::sync::Arc::new(crate::assets::Assets),
+    );
+    cx.update(gpui_kit::init);
+    cx
+}
+
+/// A link to a computer nobody answers for, on a port nothing listens on.
+fn dead_link() -> String {
+    let host = HostKeys::generate();
+    PairingOffer::new(
+        "ws://127.0.0.1:9".into(),
+        host.noise.public,
+        host.relay.public(),
+        crate::remote::host::unix_now(),
+    )
+    .unwrap()
+    .to_uri()
+}
+
+fn run_until(
+    cx: &mut gpui_kit::HeadlessAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut gpui_kit::HeadlessAppContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done(cx) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_pairing_started_while_the_keys_load_still_starts() {
+    use gpui_kit::AppContext as _;
+    secrets::use_memory_store();
+    let mut cx = app();
+    let computers = cx.update(|cx| cx.new(super::RemoteComputers::new));
+    let link = dead_link();
+    cx.update(|cx| {
+        computers.update(cx, |c, cx| {
+            // As at startup with saved computers: a load already running.
+            c.load_keys(cx, |_, _| {});
+            c.pair(&link, "Laptop".into(), cx);
+        })
+    });
+    // It got as far as the relay, which isn't there.
+    run_until(&mut cx, "the pairing to fail", |cx| {
+        cx.update(|cx| {
+            matches!(
+                computers.read(cx).pairing(),
+                Some(super::PairState::Failed(_))
+            )
+        })
+    });
+}
+
+#[test]
+fn a_replaced_pairing_never_reports_into_the_next() {
+    use gpui_kit::AppContext as _;
+    secrets::use_memory_store();
+    let mut cx = app();
+    let computers = cx.update(|cx| cx.new(super::RemoteComputers::new));
+    let link = dead_link();
+    cx.update(|cx| {
+        computers.update(cx, |c, cx| {
+            c.use_keys_for_test(ControllerKeys::generate(), "Laptop");
+            c.pair(&link, "Laptop".into(), cx);
+            assert!(c.pair_task.is_some());
+            // A bad paste stops the one under way.
+            c.pair("girard-pair:v1?nonsense", "Laptop".into(), cx);
+            assert!(c.pair_task.is_none());
+        })
+    });
+    let shown = cx.update(|cx| computers.read(cx).pairing().cloned());
+    for _ in 0..40 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(cx.update(|cx| computers.read(cx).pairing().cloned()), shown);
 }

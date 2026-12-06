@@ -233,7 +233,10 @@ impl ClientCore {
         };
         let Ok(message) = serde_json::from_slice::<HostMessage>(&json) else {
             tracing::warn!("remote: a message from the host didn't decode");
-            return Vec::new();
+            // A response still answers its request, as an error.
+            return undecodable_response(&json)
+                .map(|response| vec![Out::Event(ClientEvent::Response(response))])
+                .unwrap_or_default();
         };
         let event = match message {
             HostMessage::Welcome {
@@ -313,4 +316,23 @@ impl ClientCore {
         self.session = None;
         vec![Out::Event(ClientEvent::Broken(why))]
     }
+}
+
+/// A response this version can't read, by its id: answered as
+/// `unsupported` so its caller stops waiting.
+pub(super) fn undecodable_response(json: &[u8]) -> Option<Response> {
+    let value: serde_json::Value = serde_json::from_slice(json).ok()?;
+    if value.get("type")?.as_str()? != "response" {
+        return None;
+    }
+    Some(Response {
+        id: value.get("id")?.as_u64()?,
+        ok: None,
+        error: Some(rpc::RpcError {
+            code: ErrorCode::Unsupported,
+            message: "The other computer answered with something this version of Girard can't \
+                      read. Update Girard here."
+                .into(),
+        }),
+    })
 }

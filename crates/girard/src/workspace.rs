@@ -297,7 +297,15 @@ impl Workspace {
         let skill_hub = crate::skills::hub(cx);
         let remote_computers = crate::remote::client::computers(cx);
         let mut subs = vec![
-            cx.observe(&remote_computers, |_, _, cx| cx.notify()),
+            cx.observe(&remote_computers, |this, computers, cx| {
+                // A forgotten computer's session leaves the main pane.
+                if let Some((host, _)) = this.remote_shown(cx)
+                    && computers.read(cx).computer(&host).is_none()
+                {
+                    this.remote_view = None;
+                }
+                cx.notify();
+            }),
             cx.observe(&mcp, |this, _, cx| {
                 this.refresh_project_mcp(cx);
                 cx.notify();

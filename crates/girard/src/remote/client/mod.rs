@@ -29,7 +29,7 @@ use super::RemoteResult;
 use conn::{Command, ConnEvent, ConnStatus, PairEvent};
 use hosts::{Hosts, PairedHost};
 use keys::ControllerKeys;
-use transcript::Window;
+use transcript::{Prepended, Window};
 
 pub fn init(cx: &mut App) {
     computers(cx);
@@ -96,8 +96,11 @@ pub enum Change {
     None,
     /// Rows from this index in the window on.
     From(usize),
-    /// Everything: a new first page, or an earlier page in front.
+    /// Everything, showing the latest row: a new first page.
     Reset,
+    /// This many rows went in front: everything, keeping the rows that
+    /// were already shown in view.
+    Prepended(usize),
 }
 
 impl Change {
@@ -106,6 +109,7 @@ impl Change {
             Change::None => Change::From(ix),
             Change::From(was) => Change::From(was.min(ix)),
             Change::Reset => Change::Reset,
+            Change::Prepended(n) => Change::Prepended(n),
         }
     }
 }
@@ -143,15 +147,27 @@ pub fn harness_label(harness: &str) -> &str {
     }
 }
 
+/// Something to do once the keys are loaded.
+type AfterKeys = Box<dyn FnOnce(&mut RemoteComputers, &mut Context<RemoteComputers>)>;
+
 pub struct RemoteComputers {
     keys: Option<ControllerKeys>,
     loading_keys: bool,
+    /// What waits for the keys while they load.
+    after_keys: Vec<AfterKeys>,
+    /// Why the keys couldn't be read; tried again on the next pairing.
+    keys_error: Option<String>,
     hosts: Hosts,
+    /// Why `hosts.json` couldn't be read: it is then never saved over.
     file_error: Option<String>,
+    /// Counts saves of `hosts.json`, so an older one never lands last.
+    saves: u64,
     computers: Vec<Computer>,
     transcripts: HashMap<(String, String), WeakEntity<RemoteTranscript>>,
     pairing: Option<PairState>,
     pair_task: Option<tokio::task::JoinHandle<()>>,
+    /// Counts pairings, so what an earlier one finishes with is ignored.
+    pair_generation: u64,
     /// How this computer introduces itself.
     name: String,
     /// Tests start it with keys of their own and no saved computers.
@@ -169,12 +185,16 @@ impl RemoteComputers {
         let mut this = Self {
             keys: None,
             loading_keys: false,
+            after_keys: Vec::new(),
+            keys_error: None,
             hosts,
             file_error,
+            saves: 0,
             computers: Vec::new(),
             transcripts: HashMap::new(),
             pairing: None,
             pair_task: None,
+            pair_generation: 0,
             name,
             #[cfg(test)]
             offline: true,
@@ -201,8 +221,10 @@ impl RemoteComputers {
         self.computers.iter().find(|c| c.host.host_id == host_id)
     }
 
+    /// What keeps remote computers from working: an unreadable
+    /// `hosts.json`, or keys the keychain wouldn't give.
     pub fn file_error(&self) -> Option<&str> {
-        self.file_error.as_deref()
+        self.file_error.as_deref().or(self.keys_error.as_deref())
     }
 
     pub fn pairing(&self) -> Option<&PairState> {
@@ -223,6 +245,7 @@ impl RemoteComputers {
             then(self, cx);
             return;
         }
+        self.after_keys.push(Box::new(then));
         if self.loading_keys {
             return;
         }
@@ -235,12 +258,16 @@ impl RemoteComputers {
                 match keys {
                     Ok(keys) => {
                         this.keys = Some(keys);
+                        this.keys_error = None;
                         this.connect_all(cx);
-                        then(this, cx);
+                        for then in std::mem::take(&mut this.after_keys) {
+                            then(this, cx);
+                        }
                     }
                     Err(err) => {
                         tracing::warn!("remote: {err:#}");
-                        this.file_error = Some(format!("{err:#}"));
+                        this.after_keys.clear();
+                        this.keys_error = Some(format!("{err:#}"));
                         if this.pairing.is_some() {
                             this.pairing = Some(PairState::Failed(format!("{err:#}")));
                         }
@@ -366,7 +393,12 @@ impl RemoteComputers {
             .filter_map(|(_, t)| t.upgrade())
             .collect();
         for transcript in open {
-            self.subscribe(&transcript, None, cx);
+            let page = if transcript.read(cx).loaded {
+                Page::Resync
+            } else {
+                Page::Latest
+            };
+            self.subscribe(&transcript, page, cx);
         }
     }
 
@@ -406,22 +438,24 @@ impl RemoteComputers {
                 upserts,
                 total,
             } => {
-                if let Some(t) = self.transcript(host_id, &session_id) {
-                    t.update(cx, |t, cx| {
-                        let first = t.window.first_ix;
-                        let lowest = upserts.iter().map(|u| u.ix).min();
-                        let len = t.window.items.len() as u32;
-                        t.window.apply(&upserts, total);
-                        // A rewind redraws from where it cut.
-                        let from = [lowest, total.filter(|t| *t < first + len)]
-                            .into_iter()
-                            .flatten()
-                            .min();
-                        if let Some(from) = from {
-                            t.change = t.change.from(from.saturating_sub(first) as usize);
-                        }
-                        cx.notify();
-                    });
+                let Some(t) = self.transcript(host_id, &session_id) else {
+                    return;
+                };
+                // Before the first page, the page itself brings them.
+                if !t.read(cx).loaded {
+                    return;
+                }
+                let applied = t.update(cx, |t, cx| {
+                    let applied = t.window.apply(&upserts, total);
+                    if let Some(from) = applied.from {
+                        t.change = t.change.from(from);
+                    }
+                    cx.notify();
+                    applied
+                });
+                // Rows went missing on the way: catch up from the latest page.
+                if applied.gap {
+                    self.subscribe(&t, Page::Resync, cx);
                 }
             }
             _ => {}
@@ -484,26 +518,37 @@ impl RemoteComputers {
         // Unsubscribe once nothing shows it any more.
         let (host, session) = key;
         cx.observe_release(&transcript, move |this, _, cx| {
-            this.transcripts.remove(&(host.clone(), session.clone()));
-            drop(this.request(
-                &host,
-                Call::SessionUnsubscribe {
-                    session_id: session.clone(),
-                },
-            ));
+            let key = (host.clone(), session.clone());
+            // Unless the session was opened again meanwhile.
+            if this
+                .transcripts
+                .get(&key)
+                .is_some_and(|t| t.upgrade().is_some())
+            {
+                return;
+            }
+            this.transcripts.remove(&key);
+            // A computer forgotten meanwhile isn't told anything.
+            if this.computer(&host).is_some() {
+                drop(this.request(
+                    &host,
+                    Call::SessionUnsubscribe {
+                        session_id: session.clone(),
+                    },
+                ));
+            }
             cx.notify();
         })
         .detach();
-        self.subscribe(&transcript, None, cx);
+        self.subscribe(&transcript, Page::Latest, cx);
         transcript
     }
 
-    /// Subscribes to the transcript: its latest page, or the page before
-    /// `earlier_than` when loading more.
+    /// Subscribes to the transcript, asking for `page`.
     fn subscribe(
         &mut self,
         transcript: &Entity<RemoteTranscript>,
-        earlier_than: Option<u32>,
+        page: Page,
         cx: &mut Context<Self>,
     ) {
         const PAGE: u32 = 200;
@@ -511,9 +556,9 @@ impl RemoteComputers {
             let t = transcript.read(cx);
             (t.host_id.clone(), t.session_id.clone())
         };
-        let (from_ix, limit) = match earlier_than {
-            Some(first) => (Some(first.saturating_sub(PAGE)), Some(first.min(PAGE))),
-            None => (None, Some(PAGE)),
+        let (from_ix, limit) = match page {
+            Page::Earlier(first) => (Some(first.saturating_sub(PAGE)), Some(first.min(PAGE))),
+            Page::Latest | Page::Resync => (None, Some(PAGE)),
         };
         let reply = self.request(
             &host,
@@ -528,18 +573,30 @@ impl RemoteComputers {
             let result = reply.await;
             transcript
                 .update(cx, |t, cx| {
-                    t.loading_earlier = false;
+                    if matches!(page, Page::Earlier(_)) {
+                        t.loading_earlier = false;
+                    }
                     match result {
                         Ok(Ok(Reply::Snapshot(snapshot))) => {
                             t.summary = Some(snapshot.session.clone());
-                            if earlier_than.is_some() && t.loaded {
-                                t.window.prepend(&snapshot);
-                            } else {
-                                t.window = Window::from_snapshot(&snapshot);
-                            }
+                            t.change = match page {
+                                Page::Earlier(_) if t.loaded => match t.window.prepend(&snapshot) {
+                                    Prepended::Rows(n) => Change::Prepended(n),
+                                    Prepended::Replaced => Change::Reset,
+                                },
+                                Page::Resync if t.loaded => {
+                                    match t.window.merge_latest(&snapshot) {
+                                        Some(from) => t.change.from(from),
+                                        None => Change::Reset,
+                                    }
+                                }
+                                _ => {
+                                    t.window = Window::from_snapshot(&snapshot);
+                                    Change::Reset
+                                }
+                            };
                             t.loaded = true;
                             t.error = None;
-                            t.change = Change::Reset;
                         }
                         Ok(Ok(_)) => {}
                         Ok(Err((_, message))) => t.error = Some(message),
@@ -562,7 +619,7 @@ impl RemoteComputers {
             t.window.first_ix
         };
         transcript.update(cx, |t, _| t.loading_earlier = true);
-        self.subscribe(transcript, Some(first), cx);
+        self.subscribe(transcript, Page::Earlier(first), cx);
     }
 
     /// Pairs with the computer whose link is `uri`, introducing this one as
@@ -571,6 +628,8 @@ impl RemoteComputers {
         let offer = match PairingOffer::parse(uri.trim(), crate::remote::host::unix_now()) {
             Ok(offer) => offer,
             Err(err) => {
+                // Whatever was under way stops: this link replaces it.
+                self.cancel_pairing(cx);
                 self.pairing = Some(PairState::Failed(offer_error(&err)));
                 cx.notify();
                 return;
@@ -591,6 +650,7 @@ impl RemoteComputers {
         if self.pairing != Some(PairState::Connecting) {
             return;
         }
+        let generation = self.pair_generation;
         let (event_tx, mut events) = mpsc::unbounded_channel();
         let (done_tx, done) = oneshot::channel();
         self.pair_task = Some(crate::runtime::rt().spawn(async move {
@@ -601,7 +661,9 @@ impl RemoteComputers {
             while let Some(PairEvent::Code(code)) = events.recv().await {
                 let still = this
                     .update(cx, |this, cx| {
-                        if this.pairing == Some(PairState::Connecting) {
+                        if this.pair_generation == generation
+                            && this.pairing == Some(PairState::Connecting)
+                        {
                             this.pairing = Some(PairState::Code(code));
                             cx.notify();
                         }
@@ -614,7 +676,12 @@ impl RemoteComputers {
             let Ok(result) = done.await else {
                 return;
             };
-            this.update(cx, |this, cx| this.paired(result, cx)).ok();
+            this.update(cx, |this, cx| {
+                if this.pair_generation == generation {
+                    this.paired(result, cx)
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -644,6 +711,7 @@ impl RemoteComputers {
 
     /// Stops a pairing under way; the dialog closed.
     pub fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
+        self.pair_generation += 1;
         if let Some(task) = self.pair_task.take() {
             task.abort();
         }
@@ -686,7 +754,7 @@ impl RemoteComputers {
         }
     }
 
-    fn save_hosts(&self, cx: &mut Context<Self>) {
+    fn save_hosts(&mut self, cx: &mut Context<Self>) {
         if self.file_error.is_some() {
             return;
         }
@@ -694,9 +762,10 @@ impl RemoteComputers {
         if self.offline {
             return;
         }
-        let hosts = self.hosts.clone();
+        self.saves += 1;
+        let (hosts, generation) = (self.hosts.clone(), self.saves);
         cx.background_spawn(async move {
-            if let Err(err) = hosts.save() {
+            if let Err(err) = hosts.save_as(&hosts::path(), generation) {
                 tracing::warn!("remote: saving the computers: {err:#}");
             }
         })
@@ -713,6 +782,18 @@ impl Drop for RemoteComputers {
             task.abort();
         }
     }
+}
+
+/// Which page of a transcript to subscribe with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    /// The latest, in place of whatever was loaded.
+    Latest,
+    /// The one before index `.0`, in front of what is loaded.
+    Earlier(u32),
+    /// The latest again (after a reconnect, or rows that went missing),
+    /// keeping earlier pages when it joins up with them.
+    Resync,
 }
 
 fn offer_error(err: &remote_protocol::Error) -> String {

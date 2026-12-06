@@ -57,6 +57,8 @@ pub enum ConnEvent {
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a request waits for its answer.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn jitter() -> f64 {
     let mut b = [0u8; 4];
@@ -292,12 +294,14 @@ where
     K::Error: std::fmt::Display,
     E: std::fmt::Display,
 {
-    let mut pending: HashMap<u64, oneshot::Sender<RemoteResult>> = HashMap::new();
+    // Requests waiting for their answer, with when to stop waiting.
+    let mut pending: HashMap<u64, (oneshot::Sender<RemoteResult>, Instant)> = HashMap::new();
     let mut refused: Option<(bool, String)> = None;
-    let lost = |pending: &mut HashMap<u64, oneshot::Sender<RemoteResult>>,
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let lost = |pending: &mut HashMap<u64, (oneshot::Sender<RemoteResult>, Instant)>,
                 refused: Option<(bool, String)>,
                 why: String| {
-        for (_, reply) in pending.drain() {
+        for (_, (reply, _)) in pending.drain() {
             let _ = reply.send(Err(not_connected()));
         }
         let (unreachable, why) = refused.unwrap_or((false, why));
@@ -324,7 +328,7 @@ where
                 }
                 Some(Command::Request { call, reply }) => match core.request(call) {
                     Ok((id, outs)) => {
-                        pending.insert(id, reply);
+                        pending.insert(id, (reply, Instant::now() + REQUEST_TIMEOUT));
                         outs
                     }
                     Err(error) => {
@@ -334,6 +338,25 @@ where
                 },
                 Some(Command::Reconnect) => Vec::new(),
             },
+            _ = ticker.tick() => {
+                // An answer that never came (too large to read, or lost)
+                // doesn't leave its caller waiting.
+                let now = Instant::now();
+                let late: Vec<u64> = pending
+                    .iter()
+                    .filter(|(_, (_, deadline))| *deadline <= now)
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in late {
+                    if let Some((reply, _)) = pending.remove(&id) {
+                        let _ = reply.send(Err((
+                            ErrorCode::Unavailable,
+                            "The other computer didn't answer in time.".into(),
+                        )));
+                    }
+                }
+                Vec::new()
+            }
         };
         for out in outs {
             match out {
@@ -343,7 +366,7 @@ where
                     let _ = events.send(ConnEvent::Welcome { role, host });
                 }
                 Out::Event(ClientEvent::Response(response)) => {
-                    if let Some(reply) = pending.remove(&response.id) {
+                    if let Some((reply, _)) = pending.remove(&response.id) {
                         let result = match (response.ok, response.error) {
                             (Some(ok), _) => Ok(ok),
                             (None, Some(error)) => Err((error.code, error.message)),
