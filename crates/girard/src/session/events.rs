@@ -33,6 +33,9 @@ impl Session {
     }
 
     pub(super) fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        if progress::from_subagent(&event) {
+            self.time_nested();
+        }
         match event {
             Event::ImplementationRequest { text } => {
                 self.push(ChatItem::ImplementationRequest { text });
@@ -63,16 +66,23 @@ impl Session {
             Event::TextDelta {
                 parent_tool_use_id: None,
                 text,
-            } => self.stream_delta(text, StreamKind::Text),
+            } => {
+                self.time_token();
+                self.stream_delta(text, StreamKind::Text)
+            }
             Event::ThinkingDelta {
                 parent_tool_use_id: None,
                 text,
-            } => self.stream_delta(text, StreamKind::Thinking),
+            } => {
+                self.time_token();
+                self.stream_delta(text, StreamKind::Thinking)
+            }
             Event::OutputTokens {
                 parent_tool_use_id: None,
                 tokens,
             } => {
                 self.count_reported(tokens);
+                self.time_response_end(tokens);
                 // Only the working row changes.
                 cx.notify();
                 return;
@@ -188,6 +198,7 @@ impl Session {
         mcp_problems: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
+        self.time_ready();
         tracing::info!(
             "session {} init: harness={} model={model} mode={permission_mode}",
             self.record.id,
@@ -340,6 +351,9 @@ in again; the session restarts to load it."
                     }
                     if self.progress.is_some() && !progress::runs_subagent(&name) {
                         self.open_tools.insert(id.clone());
+                    }
+                    if progress::runs_subagent(&name) {
+                        self.time_nested();
                     }
                     let reported = !nested && name == crate::kanban::review::REPORT_FINDINGS_TOOL;
                     let push = (!nested && name == "PushNotification")
@@ -660,6 +674,10 @@ in again; the session restarts to load it."
         self.cli_notices.clear();
         self.retry_notice = None;
         let timing = self.finish_turn_clock();
+        let speed = self.finish_response_timer(info.usage.output_tokens);
+        if !speed.is_empty() {
+            cx.emit(SessionEvent::SpeedSamples(speed));
+        }
         self.end_busy();
         self._stop_timer = None;
         // A stopped or failed turn keeps the queue for the user to

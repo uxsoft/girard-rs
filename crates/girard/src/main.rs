@@ -88,6 +88,7 @@ mod shell_env;
 mod shortcuts;
 mod skill_settings;
 mod skills;
+mod speed;
 mod stall_watch;
 mod stderr_log;
 mod store;

@@ -65,7 +65,7 @@ pub(super) const SECTIONS: [Section; 15] = [
     Section {
         label: "Analytics",
         icon: Lucide::ChartColumn,
-        keywords: "usage tokens cost spend price analytics",
+        keywords: "usage tokens cost spend price analytics speed throughput tok/s latency",
     },
     Section {
         label: "Disk usage",

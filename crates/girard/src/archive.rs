@@ -379,7 +379,7 @@ fn open() -> Result<Connection> {
     open_at(&path())
 }
 
-fn open_at(path: &Path) -> Result<Connection> {
+pub(crate) fn open_at(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("Cannot create {}", dir.display()))?;
     }

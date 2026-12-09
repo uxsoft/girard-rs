@@ -830,6 +830,7 @@ impl Workspace {
                         this.push_notification(session, message, window, cx)
                     }
                     SessionEvent::UsageChanged => this.session_usage_changed(session, cx),
+                    SessionEvent::SpeedSamples(samples) => this.record_speed(samples.clone(), cx),
                     SessionEvent::WorktreeSetup(action) => {
                         this.setup_action(session, *action, window, cx)
                     }
@@ -1160,6 +1161,7 @@ impl Workspace {
 }
 
 mod analytics_dialog;
+mod analytics_speed;
 pub(crate) mod analytics_tab;
 mod archiving;
 mod attachments;

@@ -490,6 +490,19 @@ tint, is too faint to tell on from off.
     it, two columns: Projects (ranked bar rows; a live one opens its project analytics, a
     removed one has a muted "removed" chip) and Most expensive tickets. Deleted tickets
     and chats count from the usage archive (`girard.db`).
+  - A fourth toggle, Speed, shows token throughput instead. Its status line gives the median
+    tok/s, the median wait for the first token and the responses timed in the range. A 160px
+    line per model draws its daily (or weekly) median speed, in `category_color` order, for the
+    six most used models with a day of three responses or more; a bar's tooltip lists them.
+    Under it, "By provider and model" ranks every provider's model, fastest first, in 36px rows:
+    the mono model id, the provider's mark and name, the median in mono with a strip of its
+    p10–p90 spread and a median tick on one shared scale, the first-token wait, the responses,
+    and the change from the same length of time before (in `warning` at 5% slower or more).
+    Speed is output tokens over the time from a response's first streamed token to its end;
+    Girard times each top-level response as it streams and keeps the samples in `girard.db`.
+    Copilot CLI counts tokens only per turn, so its samples are whole turns. The directions
+    are on a canvas (variant A · Analytics › Speed):
+    https://claude.ai/artifact/83QPQZT7YHkMrXAk12bzE2
   - Disk usage has a 16px bar of the whole by category (Worktrees, Orphaned worktrees,
     Tickets & chats, CLI logs, Orphaned logs, and Other in gray) with a sized legend. Then a
     Suggested cleanups card on `accent_soft`, its rows on `background`, biggest first: the
