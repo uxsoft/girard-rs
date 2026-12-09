@@ -375,11 +375,11 @@ pub fn path() -> PathBuf {
     store::data_dir().join("girard.db")
 }
 
-fn open() -> Result<Connection> {
+pub(crate) fn open() -> Result<Connection> {
     open_at(&path())
 }
 
-fn open_at(path: &Path) -> Result<Connection> {
+pub(crate) fn open_at(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("Cannot create {}", dir.display()))?;
     }
@@ -389,6 +389,8 @@ fn open_at(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;
+    // Additive tables, which older builds ignore, so the version stays.
+    conn.execute_batch(crate::speed::SCHEMA)?;
     Ok(conn)
 }
 

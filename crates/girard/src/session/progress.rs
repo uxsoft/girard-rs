@@ -16,6 +16,8 @@ pub(super) struct TurnProgress {
     pending_chars: usize,
     /// Where the turn's time goes.
     pub(super) clock: TurnClock,
+    /// Each model response's speed.
+    pub(super) responses: ResponseTimer,
 }
 
 impl TurnProgress {
@@ -26,6 +28,7 @@ impl TurnProgress {
             reported: 0,
             pending_chars: 0,
             clock: TurnClock::new(started),
+            responses: ResponseTimer::new(started),
         }
     }
 
@@ -63,6 +66,10 @@ impl TurnClock {
         }
     }
 
+    pub(super) fn phase(&self) -> Phase {
+        self.phase
+    }
+
     /// Counts the time since the last switch towards the phase it ran in.
     pub(super) fn switch(&mut self, phase: Phase, now: Instant) {
         if phase == self.phase {
@@ -86,6 +93,133 @@ impl TurnClock {
             tool_ms: self.ms[Phase::Tool as usize],
             waiting_ms: self.ms[Phase::Waiting as usize],
         }
+    }
+}
+
+/// A response's measured speed, before it's tied to its model and provider.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Measured {
+    pub output_tokens: u64,
+    pub writing_ms: u64,
+    pub first_token_ms: Option<u64>,
+    pub per_turn: bool,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Times each model response: from its request to its first streamed
+/// token, then to its end. A harness that reports output tokens only per
+/// turn gets one sample for the turn, over the time its responses streamed.
+pub(super) struct ResponseTimer {
+    /// When the model was last asked for a response.
+    request_start: Option<Instant>,
+    /// The open response's first streamed token.
+    first_token: Option<Instant>,
+    /// When the turn moved on from the open response (a tool or a question),
+    /// for harnesses that don't report its end.
+    left_at: Option<Instant>,
+    /// Streaming time and first-token waits of responses closed without a
+    /// count, for the per-turn sample.
+    spans_ms: u64,
+    waits_ms: Vec<u64>,
+    /// The harness reported a response's output tokens.
+    per_response: bool,
+    measured: Vec<Measured>,
+}
+
+fn ms(from: Instant, to: Instant) -> u64 {
+    to.saturating_duration_since(from).as_millis() as u64
+}
+
+impl ResponseTimer {
+    fn new(now: Instant) -> Self {
+        Self {
+            request_start: Some(now),
+            first_token: None,
+            left_at: None,
+            spans_ms: 0,
+            waits_ms: Vec::new(),
+            per_response: false,
+            measured: Vec::new(),
+        }
+    }
+
+    /// The model was asked for a new response.
+    pub(super) fn request(&mut self, now: Instant) {
+        self.close_span();
+        self.request_start = Some(now);
+    }
+
+    /// A token streamed in.
+    pub(super) fn token(&mut self, now: Instant) {
+        if self.first_token.is_none() {
+            self.first_token = Some(now);
+            self.left_at = None;
+        }
+    }
+
+    /// The turn moved on to a tool or to the user.
+    pub(super) fn leave_model(&mut self, now: Instant) {
+        if self.first_token.is_some() && self.left_at.is_none() {
+            self.left_at = Some(now);
+        }
+    }
+
+    /// The harness reported the open response's output tokens.
+    pub(super) fn response_end(&mut self, tokens: u64, now: Instant) {
+        self.per_response = true;
+        if let Some(first) = self.first_token.take() {
+            let writing_ms = ms(first, now);
+            if crate::speed::measurable(tokens, writing_ms) {
+                self.measured.push(Measured {
+                    output_tokens: tokens,
+                    writing_ms,
+                    first_token_ms: self.request_start.map(|start| ms(start, first)),
+                    per_turn: false,
+                    at: chrono::Utc::now(),
+                });
+            }
+        }
+        self.left_at = None;
+        self.request_start = Some(now);
+    }
+
+    /// Ends an open response the harness gave no count for.
+    fn close_span(&mut self) {
+        let Some(first) = self.first_token else {
+            return;
+        };
+        let Some(left) = self.left_at else {
+            return;
+        };
+        self.spans_ms += ms(first, left);
+        if let Some(start) = self.request_start {
+            self.waits_ms.push(ms(start, first));
+        }
+        self.first_token = None;
+        self.left_at = None;
+    }
+
+    /// The turn's samples, given its output tokens: one per counted
+    /// response, or one for the whole turn when none was counted.
+    pub(super) fn finish(&mut self, output_tokens: u64, now: Instant) -> Vec<Measured> {
+        if !self.per_response && output_tokens > 0 {
+            if self.first_token.is_some() && self.left_at.is_none() {
+                self.left_at = Some(now);
+            }
+            self.close_span();
+            if crate::speed::measurable(output_tokens, self.spans_ms) {
+                let mut waits = std::mem::take(&mut self.waits_ms);
+                waits.sort_unstable();
+                self.measured.push(Measured {
+                    output_tokens,
+                    writing_ms: self.spans_ms,
+                    first_token_ms: waits.get(waits.len().saturating_sub(1) / 2).copied(),
+                    per_turn: true,
+                    at: chrono::Utc::now(),
+                });
+            }
+        }
+        std::mem::take(&mut self.measured)
     }
 }
 
@@ -189,8 +323,59 @@ impl Session {
             Phase::Model
         };
         if let Some(p) = &mut self.progress {
-            p.clock.switch(phase, Instant::now());
+            let now = Instant::now();
+            let was = p.clock.phase();
+            p.clock.switch(phase, now);
+            if phase == Phase::Model && was != Phase::Model {
+                p.responses.request(now);
+            } else if was == Phase::Model && phase != Phase::Model {
+                p.responses.leave_model(now);
+            }
         }
+    }
+
+    /// A top-level token streamed in.
+    pub(super) fn time_token(&mut self) {
+        if let Some(p) = &mut self.progress {
+            p.responses.token(Instant::now());
+        }
+    }
+
+    /// The harness counted a top-level response's output tokens.
+    pub(super) fn time_response_end(&mut self, tokens: u64) {
+        if let Some(p) = &mut self.progress {
+            p.responses.response_end(tokens, Instant::now());
+        }
+    }
+
+    /// The turn's speed samples, ending its response timer.
+    pub(super) fn finish_response_timer(
+        &mut self,
+        output_tokens: u64,
+    ) -> Vec<crate::speed::SpeedSample> {
+        let Some(p) = &mut self.progress else {
+            return Vec::new();
+        };
+        let measured = p.responses.finish(output_tokens, Instant::now());
+        let model = self
+            .init_model
+            .clone()
+            .or_else(|| self.record.setup.model.clone())
+            .unwrap_or_else(|| "unknown".into());
+        measured
+            .into_iter()
+            .map(|m| crate::speed::SpeedSample {
+                at: m.at,
+                provider: self.process_provider.clone(),
+                provider_name: String::new(),
+                model: model.clone(),
+                harness: self.process_harness,
+                output_tokens: m.output_tokens,
+                writing_ms: m.writing_ms,
+                first_token_ms: m.first_token_ms,
+                per_turn: m.per_turn,
+            })
+            .collect()
     }
 
     /// The running turn's time split, ending its clock.
@@ -304,6 +489,65 @@ mod tests {
                 waiting_ms: 1000,
             }
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn responses_are_timed_from_their_first_token() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut timer = ResponseTimer::new(start);
+        timer.token(at(1_000));
+        timer.token(at(1_500));
+        // The tool call shows before its message's count arrives.
+        timer.leave_model(at(2_900));
+        timer.response_end(200, at(3_000));
+        // A tool runs, then the model is asked again.
+        timer.request(at(5_000));
+        timer.token(at(5_400));
+        timer.response_end(100, at(6_400));
+        // Too short to say anything.
+        timer.token(at(6_500));
+        timer.response_end(10, at(7_000));
+        let got: Vec<(u64, u64, Option<u64>, bool)> = timer
+            .finish(310, at(7_100))
+            .into_iter()
+            .map(|m| (m.output_tokens, m.writing_ms, m.first_token_ms, m.per_turn))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (200, 2_000, Some(1_000), false),
+                (100, 1_000, Some(400), false)
+            ]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn turns_without_response_counts_make_one_sample() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut timer = ResponseTimer::new(start);
+        timer.token(at(500));
+        timer.leave_model(at(1_500));
+        timer.request(at(4_000));
+        timer.token(at(5_000));
+        let got = timer.finish(300, at(7_000));
+        assert_eq!(got.len(), 1);
+        let m = &got[0];
+        assert_eq!(
+            (m.output_tokens, m.writing_ms, m.first_token_ms, m.per_turn),
+            (300, 3_000, Some(500), true)
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_turn_without_tokens_has_no_sample() {
+        let start = Instant::now();
+        let mut timer = ResponseTimer::new(start);
+        assert!(timer.finish(500, start + Duration::from_secs(3)).is_empty());
+        let mut timer = ResponseTimer::new(start);
+        timer.token(start);
+        assert!(timer.finish(0, start + Duration::from_secs(3)).is_empty());
     }
 
     #[::core::prelude::v1::test]

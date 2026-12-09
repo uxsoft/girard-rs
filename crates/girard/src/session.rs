@@ -160,6 +160,8 @@ pub enum SessionEvent {
     },
     /// The session's token total changed.
     UsageChanged,
+    /// The turn's model responses were timed, for their speed.
+    SpeedSamples(Vec<crate::speed::SpeedSample>),
     /// The user asked for something from a worktree setup card.
     WorktreeSetup(SetupAction),
     /// The session's container runs (or should be prepared again): send

@@ -7269,6 +7269,57 @@ fn settings_analytics_preview() {
         }])
         .unwrap();
 
+        // A month of timed responses, by provider and model.
+        let mut samples = Vec::new();
+        let models = [
+            ("claude", "Claude", "claude-haiku-5-5", 164., 0.6),
+            ("copilot", "GitHub Copilot", "gpt-5-mini", 118., 0.9),
+            ("claude", "Claude", "claude-sonnet-5-5", 88., 1.2),
+            ("bedrock-dev", "Bedrock", "claude-sonnet-5-5", 74., 1.5),
+            ("chatgpt", "ChatGPT", "gpt-5.5-codex", 71., 2.6),
+            ("claude", "Claude", "claude-opus-5-5", 62., 1.9),
+            ("ollama", "Ollama", "qwen3-coder:30b", 41., 0.4),
+        ];
+        for d in 0..40i64 {
+            for (m, (provider, name, model, speed, wait)) in models.iter().enumerate() {
+                // Fewer Bedrock and Ollama runs, and none some days.
+                let runs = if m == 3 || m == 6 {
+                    (d % 3 == 0) as i64
+                } else {
+                    3 + (d + m as i64) % 3
+                };
+                for r in 0..runs {
+                    let wobble = ((d * 7 + m as i64 * 3 + r * 5) % 11) as f64 / 10. - 0.5;
+                    // Sonnet via Claude slowed for a few days.
+                    let dip = if m == 2 && (8..12).contains(&d) {
+                        0.7
+                    } else {
+                        1.
+                    };
+                    let tok_s = speed * dip * (1. + wobble * 0.3);
+                    let writing_ms = 4_000 + (r as u64 * 700);
+                    samples.push(crate::speed::SpeedSample {
+                        at: now - Span::days(d) - Span::minutes(r * 37),
+                        provider: provider.to_string(),
+                        provider_name: name.to_string(),
+                        model: model.to_string(),
+                        harness: if *provider == "copilot" {
+                            agent_core::HarnessKind::CopilotCli
+                        } else if *provider == "chatgpt" {
+                            agent_core::HarnessKind::Codex
+                        } else {
+                            agent_core::HarnessKind::ClaudeCode
+                        },
+                        output_tokens: (tok_s * writing_ms as f64 / 1000.) as u64,
+                        writing_ms,
+                        first_token_ms: Some((wait * 1000. * (1. + wobble * 0.4)) as u64),
+                        per_turn: *provider == "copilot",
+                    });
+                }
+            }
+        }
+        crate::speed::record(&samples).unwrap();
+
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
             Arc::new(Assets),
@@ -7323,7 +7374,7 @@ fn settings_analytics_preview() {
             settings.update(&mut cx, |s, cx| s.preview_section(10, cx));
             shoot(&mut cx, "analytics");
             let (analytics, _) = settings.read_with(&cx, |s, _| s.preview_tabs());
-            let names: Vec<(String, bool)> = analytics.unwrap().read_with(&cx, |a, _| {
+            let names: Vec<(String, bool)> = analytics.clone().unwrap().read_with(&cx, |a, _| {
                 a.counted()
                     .unwrap()
                     .projects
@@ -7333,6 +7384,28 @@ fn settings_analytics_preview() {
             });
             assert!(names.contains(&("dotfiles".to_string(), true)), "{names:?}");
             assert!(names.contains(&("girard".to_string(), false)), "{names:?}");
+
+            let analytics = analytics.unwrap();
+            analytics.update(&mut cx, |a, cx| a.show_speed(true, cx));
+            shoot(&mut cx, "speed");
+            let (rows, status) = analytics.read_with(&cx, |a, _| {
+                let m = a.measured().unwrap();
+                (
+                    m.models
+                        .iter()
+                        .map(|m| (m.provider.clone(), m.model.clone()))
+                        .collect::<Vec<_>>(),
+                    a.status().unwrap(),
+                )
+            });
+            assert_eq!(rows.len(), 7, "{rows:?}");
+            assert_eq!(rows[0].1, "claude-haiku-5-5", "{rows:?}");
+            assert!(
+                rows.contains(&("bedrock-dev".into(), "claude-sonnet-5-5".into())),
+                "{rows:?}"
+            );
+            assert!(status.contains("tok/s median"), "{status}");
+            analytics.update(&mut cx, |a, cx| a.show_speed(false, cx));
 
             settings.update(&mut cx, |s, cx| s.preview_section(11, cx));
             shoot(&mut cx, "disk");

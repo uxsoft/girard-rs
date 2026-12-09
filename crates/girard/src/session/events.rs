@@ -63,16 +63,23 @@ impl Session {
             Event::TextDelta {
                 parent_tool_use_id: None,
                 text,
-            } => self.stream_delta(text, StreamKind::Text),
+            } => {
+                self.time_token();
+                self.stream_delta(text, StreamKind::Text)
+            }
             Event::ThinkingDelta {
                 parent_tool_use_id: None,
                 text,
-            } => self.stream_delta(text, StreamKind::Thinking),
+            } => {
+                self.time_token();
+                self.stream_delta(text, StreamKind::Thinking)
+            }
             Event::OutputTokens {
                 parent_tool_use_id: None,
                 tokens,
             } => {
                 self.count_reported(tokens);
+                self.time_response_end(tokens);
                 // Only the working row changes.
                 cx.notify();
                 return;
@@ -660,6 +667,10 @@ in again; the session restarts to load it."
         self.cli_notices.clear();
         self.retry_notice = None;
         let timing = self.finish_turn_clock();
+        let speed = self.finish_response_timer(info.usage.output_tokens);
+        if !speed.is_empty() {
+            cx.emit(SessionEvent::SpeedSamples(speed));
+        }
         self.end_busy();
         self._stop_timer = None;
         // A stopped or failed turn keeps the queue for the user to
