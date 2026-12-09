@@ -1,0 +1,117 @@
+import Foundation
+import Testing
+
+@testable import GirardKit
+
+/// The in-memory desktop the app's UI tests pair with.
+@Suite(.timeLimit(.minutes(1))) struct LoopbackHostTests {
+    let keys = DeviceKeys.generate()
+    let client = PeerInfo(name: "Girard for iOS", version: "1.0", platform: "ios")
+
+    func pair(_ loopback: LoopbackHost, name: String = "Test iPhone") async throws -> PairingResult {
+        let offer = try PairingOffer.parse(loopback.offerURI(), now: Int64(Date().timeIntervalSince1970))
+        let codes = Collector<String>()
+        let result = try await HostConnection.pair(
+            offer: offer, keys: keys, deviceName: name, client: client, connect: loopback.pairConnect
+        ) { await codes.append($0) }
+        #expect(await codes.values.count == 1)
+        return result
+    }
+
+    func connect(_ loopback: LoopbackHost, _ host: PairedHost) -> HostConnection {
+        HostConnection(
+            host: host, keys: keys, client: client, policy: .immediate,
+            connect: loopback.connect(devicePublic: keys.noise.publicKey))
+    }
+
+    @Test func pairsListsAndAnswersACard() async throws {
+        let loopback = LoopbackHost(pairing: .accept(.full, after: .zero))
+        let result = try await pair(loopback)
+        #expect(result.host.name == LoopbackHost.hostName)
+        #expect(result.host.role == .full)
+        #expect(result.pushKey == LoopbackHost.pushKey)
+
+        let connection = connect(loopback, result.host)
+        let events = await connection.events()
+        try await connection.start()
+        #expect(await connection.role == .full)
+        guard case .attention(let items) = try await connection.request(.attentionList) else {
+            Issue.record("expected attention")
+            return
+        }
+        #expect(items.count == 3)
+        let snapshot = try await connection.subscribe(sessionId: Fixtures.loginSession, fromIx: nil, limit: 50)
+        #expect(snapshot.items.last?.pendingRequest == Fixtures.permissionRequest)
+
+        let reply = try await connection.request(
+            .cardRespond(
+                sessionId: Fixtures.loginSession, requestId: Fixtures.permissionRequest,
+                answer: .permission(choice: .allow, message: nil)))
+        #expect(reply == .done)
+        var seenAttention = false
+        for await event in events {
+            if case .attentionChanged(let items) = event {
+                #expect(items.count == 2)
+                seenAttention = true
+                break
+            }
+        }
+        #expect(seenAttention)
+        // Answering it again is a conflict, as on the desktop.
+        await #expect(throws: HostConnectionError.self) {
+            try await connection.request(
+                .cardRespond(
+                    sessionId: Fixtures.loginSession, requestId: Fixtures.permissionRequest,
+                    answer: .permission(choice: .allow, message: nil)))
+        }
+        #expect(try await connection.request(.deviceRename(name: " Kitchen ")) == .done)
+        #expect(await loopback.deviceName(noisePublic: keys.noise.publicKey) == "Kitchen")
+        await connection.close()
+    }
+
+    @Test func declines() async throws {
+        let loopback = LoopbackHost(pairing: .decline)
+        await #expect(throws: HostConnectionError.rejected("declined")) { try await pair(loopback) }
+    }
+
+    @Test func aViewOnlyDeviceIsRefusedWrites() async throws {
+        let loopback = LoopbackHost(pairing: .accept(.view, after: .zero))
+        let result = try await pair(loopback)
+        let connection = connect(loopback, result.host)
+        try await connection.start()
+        await #expect(throws: HostConnectionError.rpc(RPCError(code: .forbidden, message: "This device can only watch."))) {
+            try await connection.request(.sessionSend(sessionId: Fixtures.loginSession, text: "Hi"))
+        }
+        await connection.close()
+    }
+
+    @Test func pagesLikeTheDesktop() {
+        let session = Fixtures().sessions[0]
+        let items = (0..<120).map { RemoteItem.assistant(text: "\($0)") }
+        let latest = LoopbackHost.page(session: session, items: items, fromIx: nil, limit: 50)
+        #expect(latest.firstIx == 70 && latest.items.count == 50 && latest.total == 120)
+        let earlier = LoopbackHost.page(session: session, items: items, fromIx: 20, limit: 50)
+        #expect(earlier.firstIx == 20 && earlier.items.count == 50)
+    }
+
+    @Test func aFakeConnectionAnswersFromFixtures() async throws {
+        let fake = FakeHostConnection.serving(Fixtures())
+        let states = await fake.states()
+        try await fake.start()
+        var iterator = states.makeAsyncIterator()
+        #expect(await iterator.next() == .connecting)
+        #expect(await iterator.next() == .connected(.full))
+        guard case .projects(let projects) = try await fake.request(.projectsList) else {
+            Issue.record("expected projects")
+            return
+        }
+        #expect(projects.map(\.name) == ["girard", "infra"])
+        await #expect(throws: HostConnectionError.self) {
+            try await fake.request(
+                .cardRespond(
+                    sessionId: Fixtures.loginSession, requestId: Fixtures.answeredRequest,
+                    answer: .permission(choice: .deny, message: nil)))
+        }
+        #expect(await fake.calls.count == 2)
+    }
+}

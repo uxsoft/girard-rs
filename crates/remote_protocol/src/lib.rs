@@ -29,7 +29,7 @@ pub use keys::{DeviceId, HostId, NoiseKeypair, RelayKey};
 
 /// The protocol version spoken inside the Noise session. A peer with another
 /// major version is refused; minor versions only add fields and methods.
-pub const PROTOCOL_VERSION: rpc::Version = rpc::Version { major: 1, minor: 2 };
+pub const PROTOCOL_VERSION: rpc::Version = rpc::Version { major: 1, minor: 3 };
 
 /// Why a protocol operation failed.
 #[derive(Debug, thiserror::Error)]

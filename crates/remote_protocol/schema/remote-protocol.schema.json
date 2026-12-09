@@ -1886,6 +1886,31 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "Renames this device on the host, as its settings show it. Since 1.3.",
+          "properties": {
+            "method": {
+              "const": "device.rename",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -1945,7 +1970,7 @@
         },
         {
           "const": "view",
-          "description": "Listing and subscribing, and managing its own push token\n(`device.set_push`), which changes nothing on the host but how it\nreaches this device.",
+          "description": "Listing and subscribing, and managing its own push token\n(`device.set_push`) and name (`device.rename`), which change nothing\non the host but how it reaches and shows this device.",
           "type": "string"
         },
         {

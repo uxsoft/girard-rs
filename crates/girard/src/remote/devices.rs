@@ -144,6 +144,18 @@ impl Devices {
         }
     }
 
+    /// Renames a device, as it asked with `device.rename`; whether it
+    /// changed.
+    pub fn rename(&mut self, device_id: &str, name: &str) -> bool {
+        match self.devices.iter_mut().find(|d| d.device_id == device_id) {
+            Some(d) if d.name != name => {
+                d.name = name.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The per-device push switch; whether it changed.
     pub fn set_push_enabled(&mut self, device_id: &str, on: bool) -> bool {
         match self.devices.iter_mut().find(|d| d.device_id == device_id) {
