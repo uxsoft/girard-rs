@@ -74,8 +74,8 @@ struct MarkdownView: View {
                 markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)
         for run in string.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            string[run.range].font = .system(.footnote, design: .monospaced)
-            string[run.range].backgroundColor = Theme.code
+            string[run.range].swiftUI.font = .system(.footnote, design: .monospaced)
+            string[run.range].swiftUI.backgroundColor = Theme.code
         }
         return string
     }

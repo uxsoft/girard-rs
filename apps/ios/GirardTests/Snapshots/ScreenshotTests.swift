@@ -10,10 +10,9 @@ import XCTest
 /// fixtures. The PNGs are attached to the results and, when
 /// `SNAPSHOT_DIR` is set (`TEST_RUNNER_SNAPSHOT_DIR` for xcodebuild),
 /// written there. Nothing is compared: they are for looking at.
-@MainActor final class ScreenshotTests: XCTestCase {
-    var app: AppModel!
-
-    override func setUp() async throws {
+final class ScreenshotTests: XCTestCase {
+    /// An app connected to a fake computer serving the fixtures.
+    @MainActor func makeApp() async throws -> AppModel {
         let connections = FakeConnections { .serving(Fixtures(now: Date()), host: $0) }
         let keychain = GirardKeychain(store: InMemorySecretStore())
         try keychain.save(PairedHost.fixture())
@@ -22,82 +21,99 @@ import XCTest
             makeConnection: { host, _, _ in connections.make(host) },
             pair: { _, _, _, _, _ in throw HostConnectionError.closed }, authenticator: FakeAuthenticator(),
             now: { Date() }, defaultDeviceName: "Jan’s iPhone")
-        app = AppModel(deps: deps, defaults: testDefaults())
+        let app = AppModel(deps: deps, defaults: testDefaults())
         await app.hub.setActive(true)
         let host = try XCTUnwrap(app.hub.hosts.first)
         await eventually("the lists") { host.loaded }
+        return app
     }
 
-    override func tearDown() async throws {
-        await app.hub.setActive(false)
-    }
-
-    var host: HostModel { app.hub.hosts[0] }
-
-    func testNeedsYou() async throws {
+    @MainActor func testNeedsYou() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
         app.tab = .needsYou
-        try await shoot("needs-you", MainTabs())
+        try await shoot(app, "needs-you", MainTabs())
     }
 
-    func testProjectSessions() async throws {
-        try await shoot("project-sessions", NavigationStack { SessionsView(host: host, projectId: "p-girard") })
+    @MainActor func testProjectSessions() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
+        try await shoot(app, "project-sessions", NavigationStack { SessionsView(host: app.hub.hosts[0], projectId: "p-girard") })
     }
 
-    func testSession() async throws {
-        let transcript = TranscriptModel(host: host, sessionId: Fixtures.loginSession)
+    @MainActor func testSession() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
+        let transcript = TranscriptModel(host: app.hub.hosts[0], sessionId: Fixtures.loginSession)
         await transcript.open()
-        try await shoot("session", NavigationStack { SessionView(model: transcript) })
+        try await shoot(app, "session", NavigationStack { SessionView(model: transcript) })
     }
 
-    func testPermissionSheet() async throws {
-        try await shootCard("permission-sheet", session: Fixtures.loginSession, request: Fixtures.permissionRequest)
+    @MainActor func testPermissionSheet() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
+        try await shootCard(app, "permission-sheet", session: Fixtures.loginSession, request: Fixtures.permissionRequest)
     }
 
-    func testQuestionSheet() async throws {
-        try await shootCard("question-sheet", session: Fixtures.runnersSession, request: Fixtures.questionRequest)
+    @MainActor func testQuestionSheet() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
+        try await shootCard(app, "question-sheet", session: Fixtures.runnersSession, request: Fixtures.questionRequest)
     }
 
-    func testPlanSheet() async throws {
-        try await shootCard("plan-sheet", session: Fixtures.searchSession, request: Fixtures.planRequest, sheet: false)
+    @MainActor func testPlanSheet() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
+        try await shootCard(app, "plan-sheet", session: Fixtures.searchSession, request: Fixtures.planRequest, sheet: false)
     }
 
-    func testPairScan() async throws {
+    @MainActor func testPairScan() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
         let pairing = PairingModel(deps: app.deps, keys: app.hub.keys, deviceName: "Jan’s iPhone") { _, _, _ in }
-        try await shoot("pair-scan", PairScanView(model: pairing, closable: false))
+        try await shoot(app, "pair-scan", PairScanView(model: pairing, closable: false))
     }
 
-    func testPairConfirmCode() async throws {
+    @MainActor func testPairConfirmCode() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
         let pairing = PairingModel(deps: app.deps, keys: app.hub.keys, deviceName: "Jan’s iPhone") { _, _, _ in }
         pairing.show(.confirm(code: "482913"))
-        try await shoot("pair-confirm-code", PairConfirmView(model: pairing))
+        try await shoot(app, "pair-confirm-code", PairConfirmView(model: pairing))
     }
 
-    func testPairDeclined() async throws {
-        try await shoot("pair-declined", PairFailedView(failure: .declined, closable: true) {})
+    @MainActor func testPairDeclined() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
+        try await shoot(app, "pair-declined", PairFailedView(failure: .declined, closable: true) {})
     }
 
-    func testSettings() async throws {
+    @MainActor func testSettings() async throws {
+        let app = try await makeApp()
+        defer { Task { await app.hub.setActive(false) } }
         app.tab = .settings
-        try await shoot("settings", MainTabs())
+        try await shoot(app, "settings", MainTabs())
     }
 
     // MARK: Rendering
 
-    func shootCard(_ name: String, session: String, request: String, sheet: Bool = true) async throws {
-        app.openCard(host: host, sessionId: session, requestId: request)
+    @MainActor func shootCard(
+        _ app: AppModel, _ name: String, session: String, request: String, sheet: Bool = true
+    ) async throws {
+        app.openCard(host: app.hub.hosts[0], sessionId: session, requestId: request)
         let card = try XCTUnwrap(app.card)
         await card.load()
         let content = CardSheet(model: card)
         if sheet {
-            try await shoot(name, SheetBackdrop { content })
+            try await shoot(app, name, SheetBackdrop { content })
         } else {
-            try await shoot(name, content)
+            try await shoot(app, name, content)
         }
         await card.close()
     }
 
     /// Renders `view` in a phone-sized window in both appearances.
-    func shoot(_ name: String, _ view: some View) async throws {
+    @MainActor func shoot(_ app: AppModel, _ name: String, _ view: some View) async throws {
         for style in [UIUserInterfaceStyle.light, .dark] {
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
             let window = UIWindow(windowScene: scene)

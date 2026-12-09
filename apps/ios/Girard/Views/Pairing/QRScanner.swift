@@ -30,7 +30,7 @@ struct QRScanner: UIViewControllerRepresentable {
         Coordinator(found: found)
     }
 
-    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+    @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         var found: (String) -> Void
         private var reported: Set<String> = []
 

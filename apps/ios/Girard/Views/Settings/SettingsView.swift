@@ -1,5 +1,6 @@
 import GirardKit
 import SwiftUI
+import UIKit
 
 /// Computers, this iPhone's switches, and its key's fingerprint.
 struct SettingsView: View {

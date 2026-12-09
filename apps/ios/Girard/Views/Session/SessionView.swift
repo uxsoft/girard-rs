@@ -1,5 +1,6 @@
 import GirardKit
 import SwiftUI
+import UIKit
 
 /// Resolves a session reference to its screen.
 struct SessionDestination: View {

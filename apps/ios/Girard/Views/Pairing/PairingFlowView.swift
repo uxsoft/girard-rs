@@ -1,6 +1,7 @@
 import AVFoundation
 import GirardKit
 import SwiftUI
+import UIKit
 
 /// Pairing from start to end: scan or paste, the code, the answer.
 struct PairingFlowView: View {
