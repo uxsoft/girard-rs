@@ -1,11 +1,11 @@
-//! Settings › Local models: Ollama's installed models with their sizes and a
-//! delete each, downloads with their progress, and ollama.com's library to
-//! search and download from.
+//! The Ollama row in Settings › Providers opens onto its models: those
+//! installed, with their sizes and a delete each, downloads with their
+//! progress, and ollama.com's library to search and download from.
 
 use std::collections::HashMap;
 
 use gpui_kit::component::{input::InputState, progress::Progress};
-use providers::ollama::{LibraryModel, OllamaStatus};
+use providers::ollama::LibraryModel;
 
 use super::*;
 use crate::{
@@ -13,19 +13,13 @@ use crate::{
     ollama_models::{OllamaEvent, OllamaModels, PullState},
 };
 
-const OLLAMA_DOWNLOAD: &str = "https://ollama.com/download";
+pub(super) const OLLAMA_DOWNLOAD: &str = "https://ollama.com/download";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum LocalTab {
-    #[default]
-    Installed,
-    Discover,
-}
-
-/// The section's own state in the dialog.
+/// The Ollama row's models, in the dialog.
 pub(super) struct LocalModelsForm {
     pub(super) models: Entity<OllamaModels>,
-    pub(super) tab: LocalTab,
+    /// The models show under the row; Hide models folds them.
+    pub(super) open: bool,
     search: Entity<InputState>,
     thinking: bool,
     vision: bool,
@@ -61,7 +55,7 @@ impl LocalModelsForm {
         });
         Self {
             models,
-            tab: LocalTab::default(),
+            open: true,
             search,
             thinking: false,
             vision: false,
@@ -114,229 +108,84 @@ fn capability_chips<'a>(caps: impl IntoIterator<Item = &'a String>, theme: &Them
 }
 
 impl SettingsDialog {
-    pub(super) fn render_local_models(
-        &mut self,
+    /// The Ollama row's models, under the row while Ollama runs and the row
+    /// is open: installed models and downloads, then more to get.
+    pub(super) fn render_ollama_panel(
+        &self,
         theme: &Theme,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let models = self.local.models.clone();
-        models.update(cx, |m, cx| m.watch(cx));
-        let (running, status) = {
-            let m = models.read(cx);
-            (m.running(), m.status().cloned())
-        };
-        let header = self.render_local_header(theme, cx);
-        let body = match status {
-            None => h_flex()
-                .gap_2()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(Spinner::new().xsmall())
-                .child("Looking for Ollama…")
-                .into_any_element(),
-            Some(status) if !status.is_running() => self.render_ollama_missing(status, theme, cx),
-            Some(_) => match self.local.tab {
-                LocalTab::Installed => self.render_installed(theme, cx),
-                LocalTab::Discover => self.render_discover(theme, window, cx),
-            },
-        };
-        v_flex()
-            .gap_3()
-            .child(header)
-            .when(running, |d| d.child(self.render_disk_strip(theme, cx)))
-            .children(
-                self.local
-                    .models
-                    .read(cx)
-                    .error
-                    .clone()
-                    .map(|e| div().text_xs().text_color(theme.danger).child(e)),
-            )
-            .child(body)
-            .into_any_element()
-    }
-
-    fn render_local_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    ) -> Option<AnyElement> {
+        if !self.local.open || !self.local.models.read(cx).running() {
+            return None;
+        }
+        let installed = self.render_installed_list(theme, cx);
+        let more = self.render_get_more(theme, cx);
         let m = self.local.models.read(cx);
-        let host = providers::ollama::display_host(m.host());
-        let (dot, line) = match m.status() {
-            None => (theme.muted_foreground, "Checking…".to_string()),
-            Some(OllamaStatus::Running { version }) => (
-                theme.success,
-                if version.is_empty() {
-                    format!("Ollama running · {host}")
-                } else {
-                    format!("Ollama running · {host} · v{version}")
-                },
-            ),
-            Some(OllamaStatus::NotRunning { installed: true }) => {
-                (theme.warning, format!("Ollama not running · {host}"))
-            }
-            Some(OllamaStatus::NotRunning { installed: false }) => {
-                (theme.muted_foreground, "Ollama not installed".to_string())
-            }
-            Some(OllamaStatus::Unreachable(_)) => {
-                (theme.danger, format!("Can't reach Ollama · {host}"))
-            }
-        };
-        let running = m.running();
-        let count = m.installed().len();
-        let tab = self.local.tab;
-        let segment = |id: &'static str, label: String, which: LocalTab, cx: &mut Context<Self>| {
-            crate::design::segment(id, tab == which, cx)
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.local.tab = which;
-                    cx.notify();
-                }))
-        };
-        h_flex()
-            .gap_3()
-            .justify_between()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "Run open models on this computer with Ollama, and give them to agents.",
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(div().size(px(6.)).rounded_full().bg(dot))
-                            .child(line),
-                    ),
-            )
-            .when(running, |d| {
-                d.child(
-                    crate::design::segmented(cx)
-                        .child(segment(
-                            "local-installed",
-                            format!("Installed · {count}"),
-                            LocalTab::Installed,
-                            cx,
-                        ))
-                        .child(segment(
-                            "local-discover",
-                            "Discover".into(),
-                            LocalTab::Discover,
-                            cx,
-                        )),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn render_disk_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let m = self.local.models.read(cx);
-        let used = m.used();
-        let mut line = format!("Models use {}", human_bytes(used));
-        let mut share = None;
-        if let Some(disk) = m.disk() {
-            line.push_str(&format!(" · {} free", human_bytes(disk.free)));
-            if disk.total > 0 {
-                share = Some((used as f32 / disk.total as f32 * 100.).clamp(0.5, 100.));
-            }
+        let mut disk = format!("Models use {}", human_bytes(m.used()));
+        if let Some(space) = m.disk() {
+            disk.push_str(&format!(" · {} free", human_bytes(space.free)));
         }
         if m.total_ram() > 0 {
-            line.push_str(&format!(" · {} memory", human_bytes(m.total_ram())));
+            disk.push_str(&format!(" · {} memory", human_bytes(m.total_ram())));
         }
-        h_flex()
-            .gap_3()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
-                Icon::new(gpui_kit::assets::IconName::HardDrive)
-                    .size(px(14.))
-                    .text_color(theme.muted_foreground),
-            )
-            .child(div().flex_shrink_0().child(line))
-            .children(share.map(|share| {
-                div().flex_1().min_w(px(60.)).child(
-                    Progress::new("local-disk")
-                        .value(share)
-                        .color(theme.muted_foreground)
-                        .accessibility_label("Disk used by models"),
+        let error = m.error.clone();
+        let caption = |text: &'static str| {
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        Some(
+            v_flex()
+                .id("ollama-models")
+                .ml(px(40.))
+                .p_3()
+                .gap_2()
+                .rounded(theme.radius_lg)
+                .bg(theme.sidebar)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(caption("Installed"))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(disk),
+                        ),
                 )
-            }))
-            .into_any_element()
+                .children(error.map(|e| div().text_xs().text_color(theme.danger).child(e)))
+                .child(installed)
+                .child(div().pt_1().child(caption("Get more")))
+                .child(more)
+                .into_any_element(),
+        )
     }
 
-    /// Ollama isn't installed, running or reachable: what to do about it.
-    fn render_ollama_missing(
-        &self,
-        status: OllamaStatus,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let m = self.local.models.read(cx);
-        let host = m.host().to_string();
-        let checking = m.checking();
-        let problem = status.problem(&host).unwrap_or_default();
-        let (title, color) = match status {
-            OllamaStatus::NotRunning { installed: false } => {
-                ("Ollama isn't installed", theme.muted_foreground)
-            }
-            OllamaStatus::NotRunning { installed: true } => ("Ollama isn't running", theme.warning),
-            _ => ("Can't reach Ollama", theme.danger),
-        };
-        let installed = !matches!(status, OllamaStatus::NotRunning { installed: false });
+    /// Rows in a bordered list on the background, divided by hairlines.
+    fn bordered_list(rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
+        let rows: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                div()
+                    .when(ix > 0, |d| d.border_t_1().border_color(theme.border))
+                    .child(row)
+                    .into_any_element()
+            })
+            .collect();
         v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius_lg)
+            .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().size(px(6.)).rounded_full().bg(color))
-                    .child(div().text_sm().font_semibold().child(title)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(problem),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Girard checks again every few seconds while this page is open. Agents on local models can't start until Ollama runs."),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .when(!installed, |d| {
-                        d.child(
-                            crate::design::compact_button("get-ollama")
-                                .icon(IconName::ExternalLink)
-                                .label("Get Ollama")
-                                .xsmall()
-                                .secondary()
-                                .on_click(|_, _, _| crate::launch::open_url(OLLAMA_DOWNLOAD)),
-                        )
-                    })
-                    .child(
-                        crate::design::compact_button("check-ollama")
-                            .label("Check again")
-                            .xsmall()
-                            .ghost()
-                            .loading(checking)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.local.models.update(cx, |m, cx| m.refresh(cx))
-                            })),
-                    ),
-            )
+            .bg(theme.background)
+            .children(rows)
             .into_any_element()
     }
 
-    fn render_installed(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_installed_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (pulls, installed) = {
             let m = self.local.models.read(cx);
             let pulls: Vec<String> = m.pulls().iter().map(|p| p.name.clone()).collect();
@@ -350,43 +199,13 @@ impl SettingsDialog {
             rows.push(self.render_installed_row(model, theme, cx));
         }
         if rows.is_empty() {
-            return v_flex()
-                .gap_2()
-                .items_start()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("No models yet. Find one that suits agents in Discover."),
-                )
-                .child(
-                    crate::design::compact_button("open-discover")
-                        .label("Discover models")
-                        .xsmall()
-                        .secondary()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.local.tab = LocalTab::Discover;
-                            cx.notify();
-                        })),
-                )
+            return div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("No models yet. Search below for one to download.")
                 .into_any_element();
         }
-        let rows: Vec<AnyElement> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(ix, row)| {
-                div()
-                    .when(ix > 0, |d| d.border_t_1().border_color(theme.border))
-                    .child(row)
-                    .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
-            .children(rows)
-            .into_any_element()
+        Self::bordered_list(rows, theme)
     }
 
     fn render_installed_row(
@@ -601,12 +420,8 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    fn render_discover(
-        &mut self,
-        theme: &Theme,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Searching ollama.com, and its tool-capable models to download.
+    fn render_get_more(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         // The bundled picks show before anything is typed.
         let (ran, searching) = {
             let s = self.local.models.read(cx).search_state();
@@ -675,23 +490,12 @@ impl SettingsDialog {
         } else {
             None
         };
-        let cards: Vec<AnyElement> = results
+        let rows: Vec<AnyElement> = results
             .iter()
-            .map(|r| self.render_library_card(r, theme, cx))
+            .map(|r| self.render_library_row(r, theme, cx))
             .collect();
-        let (left, right): (Vec<_>, Vec<_>) = cards
-            .into_iter()
-            .enumerate()
-            .partition(|(ix, _)| ix % 2 == 0);
-        let column = |cards: Vec<(usize, AnyElement)>| {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .children(cards.into_iter().map(|(_, c)| c))
-        };
         v_flex()
-            .gap_3()
+            .gap_2()
             .child(controls)
             .children(exact.map(|(name, tag)| {
                 let full = format!("{name}:{tag}");
@@ -713,8 +517,6 @@ impl SettingsDialog {
                             .primary()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.local.models.update(cx, |m, cx| m.pull(&pull, cx));
-                                this.local.tab = LocalTab::Installed;
-                                cx.notify();
                             })),
                     )
             }))
@@ -726,17 +528,13 @@ impl SettingsDialog {
                     .when(searching, |d| d.child(Spinner::new().xsmall()))
                     .child(n)
             }))
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_2()
-                    .child(column(left))
-                    .child(column(right)),
-            )
+            .when(!rows.is_empty(), |d| {
+                d.child(Self::bordered_list(rows, theme))
+            })
             .into_any_element()
     }
 
-    fn render_library_card(
+    fn render_library_row(
         &self,
         model: &LibraryModel,
         theme: &Theme,
@@ -764,6 +562,7 @@ impl SettingsDialog {
         let full = format!("{name}:{picked}");
         let installed = m.find(&full).is_some();
         let pull = m.pull_of(&full).cloned();
+        let pulling = pull.is_some();
         let picked_size = m.size_of(&name, &picked);
         let too_big = picked_size.is_some_and(|s| !m.fits(s));
         let brand = crate::design::brand(cx);
@@ -833,7 +632,7 @@ impl SettingsDialog {
                         )
                         .child(
                             crate::design::compact_button(SharedString::from(format!(
-                                "card-retry-{full}"
+                                "row-retry-{full}"
                             )))
                             .label("Retry")
                             .xsmall()
@@ -866,14 +665,14 @@ impl SettingsDialog {
                                         }),
                                 )
                                 .child(
-                                    Progress::new(SharedString::from(format!("card-pull-{full}")))
+                                    Progress::new(SharedString::from(format!("row-pull-{full}")))
                                         .value(pull.progress.fraction().unwrap_or(0.) * 100.)
                                         .color(brand.accent),
                                 ),
                         )
                         .child(
                             crate::design::compact_button(SharedString::from(format!(
-                                "card-cancel-{full}"
+                                "row-cancel-{full}"
                             )))
                             .label("Cancel")
                             .xsmall()
@@ -905,18 +704,12 @@ impl SettingsDialog {
             let pull = full.clone();
             h_flex()
                 .gap_2()
-                .justify_end()
+                .flex_shrink_0()
                 .when(too_big, |d| {
-                    d.child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(theme.warning)
-                            .child(format!(
-                                "Needs more than this computer's {} of memory",
-                                human_bytes(m.total_ram())
-                            )),
-                    )
+                    d.child(div().text_xs().text_color(theme.warning).child(format!(
+                        "Needs more than this computer's {} of memory",
+                        human_bytes(m.total_ram())
+                    )))
                 })
                 .child(
                     crate::design::compact_button(SharedString::from(format!("download-{full}")))
@@ -932,39 +725,52 @@ impl SettingsDialog {
                 .into_any_element()
         };
 
+        let (inline, below) = if pulling {
+            (None, Some(footer))
+        } else {
+            (Some(footer), None)
+        };
         v_flex()
             .id(SharedString::from(format!("library-{name}")))
-            .p_3()
-            .gap_2()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
+            .px_3()
+            .py_2()
+            .gap_1p5()
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(name.clone()),
+                    )
+                    .children(capability_chips(&model.capabilities, theme))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
-                            .font_medium()
-                            .font_family(theme.mono_font_family.clone())
-                            .child(name.clone()),
-                    )
-                    .children(capability_chips(&model.capabilities, theme)),
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(model.description.clone()),
+                    ),
             )
-            .when(!model.description.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .line_clamp(2)
-                        .child(model.description.clone()),
-                )
-            })
-            .child(h_flex().gap_1().flex_wrap().children(tags))
-            .child(footer)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .flex_wrap()
+                            .children(tags),
+                    )
+                    .children(inline),
+            )
+            .children(below)
             .into_any_element()
     }
 

@@ -26,6 +26,8 @@ fn harness_chip(id: &str, label: &'static str, gateway: bool, theme: &Theme) -> 
 
 impl SettingsDialog {
     pub(super) fn render_providers(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        // Ollama's row follows it starting and stopping while this shows.
+        self.local.models.update(cx, |m, cx| m.watch(cx));
         let providers: Vec<_> = self.hub.read(cx).providers().to_vec();
         let editing = self.form.is_some() || self.bedrock.is_some();
         let this = cx.entity().downgrade();
@@ -222,15 +224,33 @@ impl SettingsDialog {
             .collect();
 
         let btn = |suffix: &str| SharedString::from(format!("{suffix}-{id}"));
+        // Ollama isn't on this computer: where to get it.
+        let get_ollama = matches!(&status, ProviderStatus::Error(err)
+            if ollama && err.starts_with("Ollama isn't installed"))
+        .then(|| {
+            crate::design::compact_button(btn("get"))
+                .icon(IconName::ExternalLink)
+                .label("Get Ollama")
+                .xsmall()
+                .secondary()
+                .on_click(|_, _, _| crate::launch::open_url(super::local_models::OLLAMA_DOWNLOAD))
+        });
         // The one thing to do next, in gray: the accent stays for live status.
         let action = match &status {
-            // Its models are managed on a page of their own.
+            // Its models open under the row.
             ProviderStatus::Connected(_) if ollama => Some(
                 crate::design::compact_button(btn("manage"))
-                    .label("Manage models")
+                    .label(if self.local.open {
+                        "Hide models"
+                    } else {
+                        "Manage models"
+                    })
                     .xsmall()
                     .secondary()
-                    .on_click(cx.listener(|this, _, _, cx| this.select(nav::LOCAL_MODELS, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.local.open = !this.local.open;
+                        cx.notify();
+                    })),
             ),
             ProviderStatus::Checking | ProviderStatus::Connected(_) => None,
             ProviderStatus::SigningIn(_) => {
@@ -263,7 +283,10 @@ impl SettingsDialog {
                         .xsmall()
                         .secondary()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.hub.update(cx, |h, cx| h.refresh(&id, cx))
+                            this.hub.update(cx, |h, cx| h.refresh(&id, cx));
+                            if ollama {
+                                this.local.models.update(cx, |m, cx| m.refresh(cx));
+                            }
                         }))
                 })
             }
@@ -446,11 +469,13 @@ impl SettingsDialog {
                         h_flex()
                             .gap_1()
                             .flex_shrink_0()
+                            .children(get_ollama)
                             .children(action)
                             .children(menu),
                     ),
             )
             .children(prompt)
+            .when(ollama, |d| d.children(self.render_ollama_panel(theme, cx)))
             .children(models.map(|m| div().pl(px(40.)).child(m)))
             .into_any_element()
     }

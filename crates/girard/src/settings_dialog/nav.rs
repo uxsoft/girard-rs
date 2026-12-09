@@ -11,11 +11,11 @@ pub(super) struct Section {
     keywords: &'static str,
 }
 
-pub(super) const SECTIONS: [Section; 16] = [
+pub(super) const SECTIONS: [Section; 15] = [
     Section {
         label: "Providers",
         icon: Lucide::Cloud,
-        keywords: "sign in subscription api key endpoint openai bedrock aws models",
+        keywords: "sign in subscription api key endpoint openai bedrock aws models ollama local models download pull delete",
     },
     Section {
         label: "Harnesses",
@@ -87,25 +87,20 @@ pub(super) const SECTIONS: [Section; 16] = [
         icon: Lucide::Smartphone,
         keywords: "remote phone iphone devices relay pair pairing",
     },
-    Section {
-        label: "Local models",
-        icon: Lucide::Cpu,
-        keywords: "ollama local models download pull delete offline llama qwen",
-    },
 ];
 
 /// The Microsoft 365 section's index.
 pub const MICROSOFT_365: usize = 13;
 /// The Remote access section's index.
 pub const REMOTE_ACCESS: usize = 14;
-/// The Local models section's index.
-pub const LOCAL_MODELS: usize = 15;
+/// The Providers section's index; Ollama's local models are in its row.
+pub const PROVIDERS: usize = 0;
 
 /// Sections by group, separated by hairlines in the sidebar. Sections added
 /// later keep their index, so the last one opened stays valid: Analytics and
 /// Disk usage sit above General, Appearance first in its group.
 const GROUPS: [&[usize]; 5] = [
-    &[0, LOCAL_MODELS, 1],
+    &[0, 1],
     &[2, 3, 4, 5, 13, 14],
     &[6, 7],
     &[10, 11],
@@ -368,13 +363,13 @@ impl SettingsDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCAL_MODELS, matching};
+    use super::{PROVIDERS, matching};
 
     #[test]
     fn search_finds_sections_by_label_and_contents() {
-        assert_eq!(matching("").len(), 16);
+        assert_eq!(matching("").len(), 15);
         assert_eq!(matching("iphone"), vec![14]);
-        assert_eq!(matching("ollama"), vec![LOCAL_MODELS]);
+        assert_eq!(matching("ollama"), vec![PROVIDERS]);
         assert_eq!(matching("cost"), vec![10]);
         assert_eq!(matching("worktrees"), vec![11]);
         assert_eq!(matching("  agents "), vec![6]);

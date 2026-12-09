@@ -1,6 +1,6 @@
 //! Local models: what Ollama has installed, downloads one at a time with
-//! their progress, deleting, and searching ollama.com for more. Settings ›
-//! Local models shows it; the provider hub lists the same models to agents
+//! their progress, deleting, and searching ollama.com for more. The Ollama
+//! row in Settings › Providers shows it; the provider hub lists the same models to agents
 //! and is refreshed whenever they change ([`OllamaEvent::ModelsChanged`]).
 
 use std::{
@@ -199,19 +199,6 @@ impl OllamaModels {
         self.search.results = results;
         self.search.offline = offline;
         self.search.ran = true;
-    }
-
-    pub fn host(&self) -> &str {
-        &self.host
-    }
-
-    /// `None` until the first check finishes.
-    pub fn status(&self) -> Option<&OllamaStatus> {
-        self.status.as_ref()
-    }
-
-    pub fn checking(&self) -> bool {
-        self.checking
     }
 
     pub fn running(&self) -> bool {

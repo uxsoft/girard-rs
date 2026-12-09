@@ -1112,11 +1112,7 @@ impl Workspace {
             } else {
                 "Ollama isn't running, so this chat can't start. Start Ollama and send again."
             };
-            return Some((
-                what.into(),
-                true,
-                Some(crate::settings_dialog::LOCAL_MODELS),
-            ));
+            return Some((what.into(), true, Some(crate::settings_dialog::PROVIDERS)));
         }
         if let Some(err) = hub.gateway_error() {
             return Some((

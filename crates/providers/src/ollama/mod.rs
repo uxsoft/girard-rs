@@ -184,7 +184,7 @@ impl OllamaUpstream {
                 }
                 tracing::debug!("reading {model}: {error:#}");
                 bail!(
-                    "{model} isn't installed in Ollama. Download it in Girard's Settings → Local models, or pick another model."
+                    "{model} isn't installed in Ollama. Download it in Girard's Settings → Providers → Ollama, or pick another model."
                 );
             }
         };

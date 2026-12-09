@@ -1,6 +1,6 @@
-//! Settings › Local models, rendered headless in each state: installed
-//! models with a download running and one failed, the Discover tab, and
-//! Ollama not running or not installed.
+//! The Ollama row in Settings › Providers, rendered headless in each state:
+//! its models open with a download running and one failed and ollama.com's
+//! library below, no models yet, and Ollama not running or not installed.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -158,13 +158,7 @@ fn local_models_preview() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/local-models-ui-test");
     std::fs::create_dir_all(&output).unwrap();
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-        for state in [
-            "installed",
-            "discover",
-            "not-running",
-            "not-installed",
-            "empty",
-        ] {
+        for state in ["running", "not-running", "not-installed", "empty"] {
             let mut cx = HeadlessAppContext::with_platform(
                 Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
                 Arc::new(Assets),
@@ -190,14 +184,22 @@ fn local_models_preview() {
             cx.run_until_parked();
             cx.update_window(handle.into(), |_, window, cx| {
                 workspace.update(cx, |w, cx| {
+                    let error = match state {
+                        "not-running" => Some(
+                            "Ollama isn't running at localhost:11434. Open the Ollama app, or run `ollama serve`.",
+                        ),
+                        "not-installed" => {
+                            Some("Ollama isn't installed. Get it from ollama.com, then check again.")
+                        }
+                        _ => None,
+                    };
+                    w.hub.update(cx, |h, _| {
+                        h.seed_providers_preview();
+                        h.seed_ollama_preview(error, &["devstral:24b", "gpt-oss:20b", "qwen3-coder:30b"]);
+                    });
                     let view =
                         cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx));
-                    view.update(cx, |s, cx| {
-                        s.preview_section(settings_dialog::LOCAL_MODELS, cx);
-                        if state == "discover" {
-                            s.preview_local_discover(cx);
-                        }
-                    });
+                    view.update(cx, |s, cx| s.preview_section(settings_dialog::PROVIDERS, cx));
                     let dialog = view.clone();
                     window.open_movable_dialog(cx, "Settings", move |d, _, _| {
                         d.w(design::layout_px(settings_dialog::WIDTH))
@@ -214,8 +216,27 @@ fn local_models_preview() {
             }
             cx.capture_screenshot(handle.into())
                 .unwrap()
-                .save(output.join(format!("local-models-{state}-{appearance}.png")))
+                .save(output.join(format!("ollama-{state}-{appearance}.png")))
                 .unwrap();
+            // The models open under the row: scroll down to them.
+            if state == "running" {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.scroll(
+                        "delete-devstral:24b",
+                        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-600.))),
+                        cx,
+                    );
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("ollama-running-scrolled-{appearance}.png")))
+                    .unwrap();
+            }
         }
     }
 }

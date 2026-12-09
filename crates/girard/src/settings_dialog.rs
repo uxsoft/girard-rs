@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use providers::{LoginPrompt, PRESETS, Provider};
 
-pub use nav::LOCAL_MODELS;
+pub use nav::PROVIDERS;
 
 use crate::{
     form::field,
@@ -85,7 +85,7 @@ pub struct SettingsDialog {
     terminal: terminal_rows::TerminalFontForm,
     accent: appearance_rows::AccentForm,
     search: search_rows::SearchKeyForm,
-    /// Local models: Ollama's models, downloads and library.
+    /// Ollama's models, downloads and library, under its provider row.
     local: local_models::LocalModelsForm,
     /// Analytics and Disk usage read the workspace; without one they say
     /// so.
@@ -112,12 +112,6 @@ impl SettingsDialog {
         let query = query.to_owned();
         self.nav_search
             .update(cx, |input, cx| input.set_value(query, window, cx));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn preview_local_discover(&mut self, cx: &mut Context<Self>) {
-        self.local.tab = local_models::LocalTab::Discover;
-        cx.notify();
     }
 
     #[cfg(test)]
@@ -529,7 +523,6 @@ impl Render for SettingsDialog {
             12 => self.render_appearance(&theme, cx),
             nav::MICROSOFT_365 => self.graph.clone().into_any_element(),
             nav::REMOTE_ACCESS => self.remote.clone().into_any_element(),
-            nav::LOCAL_MODELS => self.render_local_models(&theme, window, cx),
             10 | 11 => self.workspace_tab(cx).unwrap_or_else(|| {
                 div()
                     .text_sm()

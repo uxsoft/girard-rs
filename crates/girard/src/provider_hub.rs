@@ -271,6 +271,25 @@ impl ProviderHub {
         }
     }
 
+    /// Ollama's row in a preview: connected with `models`, or `error`.
+    #[cfg(test)]
+    pub(crate) fn seed_ollama_preview(&mut self, error: Option<&str>, models: &[&str]) {
+        self.tasks.clear();
+        self.ollama_recheck = None;
+        let status = match error {
+            Some(error) => ProviderStatus::Error(error.into()),
+            None => ProviderStatus::Connected(Arc::new(Connection {
+                account: "localhost:11434".into(),
+                detail: Some("v0.23.1".into()),
+                models: models.iter().map(|m| ModelInfo::new(*m, *m)).collect(),
+                upstream: None,
+                direct: None,
+                env: vec![],
+            })),
+        };
+        self.status.insert(providers::OLLAMA_ID.into(), status);
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_effort_preview(&mut self) {
         self.seed_usage_preview(providers::CHATGPT_ID);
