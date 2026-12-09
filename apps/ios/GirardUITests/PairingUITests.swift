@@ -2,16 +2,13 @@ import XCTest
 
 /// Pairs the app with the in-memory desktop (`-girard-test-host`) and
 /// answers a card, the way a person would.
-final class PairingUITests: XCTestCase {
+@MainActor final class PairingUITests: XCTestCase {
     /// `LoopbackHost.uiTestLink`; GirardKit's tests check they match.
     static let link =
         "girard-pair:v1?relay=ws%3A%2F%2F127.0.0.1%3A9&host=vanlsyjmxkrvvhqd6hikhcf6de&hk=E75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe20&hr=_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg&s=BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU&exp=4102444800"
 
-    override func setUp() {
-        continueAfterFailure = false
-    }
-
     func launch(_ mode: String) -> XCUIApplication {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-girard-test-host", mode]
         app.launch()
