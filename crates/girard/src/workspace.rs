@@ -991,6 +991,13 @@ impl Render for Workspace {
                 .text_color(theme.foreground)
                 .child(gpui_web::HoleBackground::new(theme.background)),
         );
+        // A chat on a local model waits for Ollama: look for it until it runs.
+        let wants_ollama = self.active.as_ref().is_some_and(|s| {
+            s.read(cx).record.setup.provider == providers::OLLAMA_ID
+                && !self.hub.read(cx).provider_connected(providers::OLLAMA_ID)
+        });
+        self.hub
+            .update(cx, |hub, cx| hub.want_ollama(wants_ollama, cx));
         let banner = self.banner(cx).map(|(text, danger, section)| {
             h_flex()
                 .px_4()
@@ -1104,15 +1111,20 @@ impl Workspace {
         // A chat on a local model whose Ollama is missing or stopped.
         if let Some(session) = &self.active
             && session.read(cx).record.setup.provider == providers::OLLAMA_ID
-            && let crate::provider_hub::ProviderStatus::Error(err) =
+            && let crate::provider_hub::ProviderStatus::Unavailable(unavailable) =
                 hub.status(providers::OLLAMA_ID)
         {
-            let what = if err.starts_with("Ollama isn't installed") {
-                "Ollama isn't installed, so this chat's local model can't run."
-            } else {
-                "Ollama isn't running, so this chat can't start. Start Ollama and send again."
+            let what = match unavailable.status {
+                providers::ollama::OllamaStatus::NotRunning { installed: false } => {
+                    "Ollama isn't installed, so this chat's local model can't run.".to_string()
+                }
+                providers::ollama::OllamaStatus::NotRunning { installed: true } => {
+                    "Ollama isn't running, so this chat can't start. Start Ollama and send again."
+                        .to_string()
+                }
+                _ => unavailable.message,
             };
-            return Some((what.into(), true, Some(crate::settings_dialog::PROVIDERS)));
+            return Some((what, true, Some(crate::settings_dialog::PROVIDERS)));
         }
         if let Some(err) = hub.gateway_error() {
             return Some((

@@ -151,6 +151,9 @@ pub struct ModelDetails {
     pub capabilities: Vec<String>,
     /// The longest context the model was trained for, in tokens.
     pub context_length: Option<u64>,
+    /// What each token of context costs in key/value cache, in bytes (at
+    /// Ollama's default f16 cache), when the model's shape says.
+    pub kv_bytes_per_token: Option<u64>,
 }
 
 impl ModelDetails {
@@ -269,25 +272,6 @@ impl OllamaClient {
             .json()
             .await?;
         Ok(parse_show(&v))
-    }
-
-    /// The context window Ollama loaded `name` with, when it is loaded.
-    pub async fn loaded_context(&self, name: &str) -> Result<Option<u64>> {
-        let v: Value = self
-            .http
-            .get(self.url("/api/ps"))
-            .timeout(PROBE_TIMEOUT)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(v["models"].as_array().and_then(|models| {
-            models
-                .iter()
-                .find(|m| m["name"] == name || m["model"] == name)
-                .and_then(|m| m["context_length"].as_u64())
-        }))
     }
 
     /// Downloads `name`, reporting progress. Dropping the stream cancels it;
@@ -537,5 +521,24 @@ pub(crate) fn parse_show(v: &Value) -> ModelDetails {
     ModelDetails {
         capabilities,
         context_length,
+        kv_bytes_per_token: kv_bytes_per_token(info, arch),
     }
+}
+
+/// Key and value bytes per token of context: per layer, each key/value head
+/// holds a key and a value vector of f16s. Where a layer count is a list
+/// (models mixing layer kinds), the largest entry counts.
+fn kv_bytes_per_token(info: &Value, arch: &str) -> Option<u64> {
+    let num = |key: &str| {
+        let v = &info[format!("{arch}.{key}")];
+        v.as_u64()
+            .or_else(|| v.as_array()?.iter().filter_map(Value::as_u64).max())
+    };
+    let layers = num("block_count")?;
+    let heads = num("attention.head_count")?;
+    let kv_heads = num("attention.head_count_kv").unwrap_or(heads);
+    let head_dim = num("embedding_length")? / heads.max(1);
+    let key = num("attention.key_length").unwrap_or(head_dim);
+    let value = num("attention.value_length").unwrap_or(head_dim);
+    Some(layers * kv_heads * (key + value) * 2).filter(|b| *b > 0)
 }

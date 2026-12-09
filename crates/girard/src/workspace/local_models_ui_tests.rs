@@ -34,6 +34,7 @@ fn installed(name: &str, size: u64, params: &str, caps: &[&str], ctx: u64) -> In
         details: ModelDetails {
             capabilities: caps.iter().map(|c| c.to_string()).collect(),
             context_length: Some(ctx),
+            kv_bytes_per_token: None,
         },
     }
 }
@@ -185,21 +186,22 @@ fn local_models_preview() {
             cx.update_window(handle.into(), |_, window, cx| {
                 workspace.update(cx, |w, cx| {
                     let error = match state {
-                        "not-running" => Some(
-                            "Ollama isn't running at localhost:11434. Open the Ollama app, or run `ollama serve`.",
-                        ),
-                        "not-installed" => {
-                            Some("Ollama isn't installed. Get it from ollama.com, then check again.")
-                        }
+                        "not-running" => Some(OllamaStatus::NotRunning { installed: true }),
+                        "not-installed" => Some(OllamaStatus::NotRunning { installed: false }),
                         _ => None,
                     };
                     w.hub.update(cx, |h, _| {
                         h.seed_providers_preview();
-                        h.seed_ollama_preview(error, &["devstral:24b", "gpt-oss:20b", "qwen3-coder:30b"]);
+                        h.seed_ollama_preview(
+                            error,
+                            &["devstral:24b", "gpt-oss:20b", "qwen3-coder:30b"],
+                        );
                     });
                     let view =
                         cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx));
-                    view.update(cx, |s, cx| s.preview_section(settings_dialog::PROVIDERS, cx));
+                    view.update(cx, |s, cx| {
+                        s.preview_section(settings_dialog::PROVIDERS, cx)
+                    });
                     let dialog = view.clone();
                     window.open_movable_dialog(cx, "Settings", move |d, _, _| {
                         d.w(design::layout_px(settings_dialog::WIDTH))

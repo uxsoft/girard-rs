@@ -27,8 +27,10 @@ use crate::{
 
 /// How long checking a provider's sign-in and models may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
-/// How often a stopped Ollama is looked for again, so starting it is enough.
-const OLLAMA_RECHECK: Duration = Duration::from_secs(15);
+/// How soon, and at most how seldom, Ollama is looked for again while a
+/// chat waits for it: starting Ollama is then enough.
+const OLLAMA_RECHECK_FIRST: Duration = Duration::from_secs(5);
+const OLLAMA_RECHECK_MAX: Duration = Duration::from_secs(60);
 /// Usage is re-read at most this often unless asked; Anthropic rate-limits
 /// its usage endpoint.
 const USAGE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
@@ -52,6 +54,9 @@ pub enum ProviderStatus {
     SigningIn(Option<LoginPrompt>),
     Connected(Arc<Connection>),
     Error(String),
+    /// Ollama is missing, stopped or unreachable: a state to show, not a
+    /// failure.
+    Unavailable(providers::ollama::Unavailable),
 }
 
 /// How a sign-in started with [`ProviderHub::sign_in`] goes.
@@ -89,8 +94,13 @@ pub struct ProviderHub {
     /// [`Self::models_for`] by harness, until providers change: pickers ask
     /// on every redraw of the workspace.
     models: std::cell::RefCell<HashMap<HarnessKind, Arc<[ModelChoice]>>>,
-    /// Looks for a stopped Ollama again in a while.
+    /// Looks for Ollama again while something waits for it.
     ollama_recheck: Option<Task<()>>,
+    /// A chat on a local model waits for Ollama (its banner shows).
+    ollama_wanted: bool,
+    /// Ollama's models changed (a download finished, a model was deleted,
+    /// Ollama started or stopped), wherever that was seen.
+    _ollama_models: Option<Subscription>,
     _gateway_task: Task<()>,
 }
 
@@ -133,8 +143,21 @@ impl ProviderHub {
             usage_tasks: HashMap::new(),
             models: Default::default(),
             ollama_recheck: None,
+            ollama_wanted: false,
+            _ollama_models: None,
             _gateway_task: gateway_task,
         };
+        // The model manager lives as long as the app, so downloads and
+        // deletes finishing after Settings closed still reach the pickers.
+        let models = crate::ollama_models::models(cx, &this.registry.ollama_host());
+        this._ollama_models = Some(cx.subscribe(
+            &models,
+            |this, _, event: &crate::ollama_models::OllamaEvent, cx| match event {
+                crate::ollama_models::OllamaEvent::ModelsChanged => {
+                    this.refresh_quietly(providers::OLLAMA_ID, cx)
+                }
+            },
+        ));
         this.refresh_all(cx);
         this
     }
@@ -152,6 +175,8 @@ impl ProviderHub {
             usage_tasks: HashMap::new(),
             models: Default::default(),
             ollama_recheck: None,
+            ollama_wanted: false,
+            _ollama_models: None,
             _gateway_task: Task::ready(()),
         }
     }
@@ -261,10 +286,15 @@ impl ProviderHub {
                     "Codex not found. Install it with `npm i -g @openai/codex`, or set GIRARD_CODEX_PATH."
                         .into(),
                 ),
-                providers::OLLAMA_ID => ProviderStatus::Error(
-                    "Ollama isn't running at localhost:11434. Open the Ollama app, or run `ollama serve`."
-                        .into(),
-                ),
+                providers::OLLAMA_ID => {
+                    let status = providers::ollama::OllamaStatus::NotRunning { installed: true };
+                    ProviderStatus::Unavailable(providers::ollama::Unavailable {
+                        message: status
+                            .problem(providers::ollama::DEFAULT_HOST)
+                            .unwrap_or_default(),
+                        status,
+                    })
+                }
                 _ => connected("openrouter.ai", &["DeepSeek V3.1", "Qwen3 Coder", "Kimi K2"]),
             };
             self.status.insert(id, status);
@@ -273,11 +303,20 @@ impl ProviderHub {
 
     /// Ollama's row in a preview: connected with `models`, or `error`.
     #[cfg(test)]
-    pub(crate) fn seed_ollama_preview(&mut self, error: Option<&str>, models: &[&str]) {
+    pub(crate) fn seed_ollama_preview(
+        &mut self,
+        error: Option<providers::ollama::OllamaStatus>,
+        models: &[&str],
+    ) {
         self.tasks.clear();
         self.ollama_recheck = None;
         let status = match error {
-            Some(error) => ProviderStatus::Error(error.into()),
+            Some(status) => ProviderStatus::Unavailable(providers::ollama::Unavailable {
+                message: status
+                    .problem(providers::ollama::DEFAULT_HOST)
+                    .unwrap_or_default(),
+                status,
+            }),
             None => ProviderStatus::Connected(Arc::new(Connection {
                 account: "localhost:11434".into(),
                 detail: Some("v0.23.1".into()),
@@ -375,41 +414,55 @@ impl ProviderHub {
                 },
                 // Keep serving while re-checking; drop it once signed out.
                 ProviderStatus::Checking | ProviderStatus::SigningIn(_) => {}
-                ProviderStatus::SignedOut | ProviderStatus::Error(_) => gateway.remove_upstream(id),
+                ProviderStatus::SignedOut
+                | ProviderStatus::Error(_)
+                | ProviderStatus::Unavailable(_) => gateway.remove_upstream(id),
             }
         }
-        if matches!(status, ProviderStatus::SignedOut | ProviderStatus::Error(_)) {
+        if matches!(
+            status,
+            ProviderStatus::SignedOut | ProviderStatus::Error(_) | ProviderStatus::Unavailable(_)
+        ) {
             self.usage.remove(id);
         }
         self.models.get_mut().clear();
-        self.schedule_ollama_recheck(id, &status, cx);
         self.status.insert(id.to_string(), status);
         cx.notify();
     }
 
-    /// While Ollama is installed but stopped (or a remote one unreachable),
-    /// looks for it again every so often, without showing a check each time.
-    fn schedule_ollama_recheck(
-        &mut self,
-        id: &str,
-        status: &ProviderStatus,
-        cx: &mut Context<Self>,
-    ) {
-        if id != providers::OLLAMA_ID {
-            return;
-        }
-        let stopped = matches!(status, ProviderStatus::Error(err)
-            if !err.starts_with("Ollama isn't installed"));
-        if !stopped {
-            self.ollama_recheck = None;
+    /// Whether a chat on a local model waits for Ollama. While one does and
+    /// Ollama isn't connected, Girard looks for it again, backing off from 5
+    /// seconds to a minute, so starting Ollama is enough. Called as the
+    /// workspace draws; nothing polls while nothing waits.
+    pub fn want_ollama(&mut self, wanted: bool, cx: &mut Context<Self>) {
+        self.ollama_wanted = wanted;
+        if !wanted || self.ollama_recheck.is_some() {
             return;
         }
         self.ollama_recheck = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(OLLAMA_RECHECK).await;
-            this.update(cx, |this, cx| {
-                this.refresh_quietly(providers::OLLAMA_ID, cx)
-            })
-            .ok();
+            let mut delay = OLLAMA_RECHECK_FIRST;
+            loop {
+                cx.background_executor().timer(delay).await;
+                let go_on = this
+                    .update(cx, |this, cx| {
+                        let down = !matches!(
+                            this.status(providers::OLLAMA_ID),
+                            ProviderStatus::Connected(_)
+                        );
+                        let go_on = this.ollama_wanted && down;
+                        if go_on {
+                            this.refresh_quietly(providers::OLLAMA_ID, cx);
+                        } else {
+                            this.ollama_recheck = None;
+                        }
+                        go_on
+                    })
+                    .unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+                delay = (delay * 2).min(OLLAMA_RECHECK_MAX);
+            }
         }));
     }
 
@@ -524,10 +577,16 @@ impl ProviderHub {
                             ProviderStatus::Connected(Arc::new(conn))
                         }
                         Ok(None) => ProviderStatus::SignedOut,
-                        Err(err) => {
-                            tracing::warn!("{id}: {err:#}");
-                            ProviderStatus::Error(format!("{err:#}"))
-                        }
+                        Err(err) => match err.downcast_ref::<providers::ollama::Unavailable>() {
+                            Some(unavailable) => {
+                                tracing::info!("{id}: {unavailable}");
+                                ProviderStatus::Unavailable(unavailable.clone())
+                            }
+                            None => {
+                                tracing::warn!("{id}: {err:#}");
+                                ProviderStatus::Error(format!("{err:#}"))
+                            }
+                        },
                     };
                     this.set_status(&id, status, cx);
                 })
@@ -826,6 +885,7 @@ impl ProviderHub {
         let Some(conn) = self.connection(provider) else {
             if p.kind() == ProviderKind::Ollama {
                 return Err(match self.status(provider) {
+                    ProviderStatus::Unavailable(unavailable) => unavailable.message,
                     ProviderStatus::Error(err) => err,
                     _ => "Girard is still looking for Ollama; try again in a moment.".into(),
                 });

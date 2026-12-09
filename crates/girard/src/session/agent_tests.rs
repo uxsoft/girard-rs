@@ -3590,3 +3590,80 @@ fn girard_reviews_auto_mode_permission_requests(cx: &mut TestAppContext) {
             .contains(&"deny:script".to_string())
     );
 }
+
+/// A review that finishes after the user left auto mode doesn't answer: the
+/// request waits for the user instead.
+#[gpui_kit::test]
+fn leaving_auto_mode_hands_a_reviewed_request_to_the_user(cx: &mut TestAppContext) {
+    use crate::session::auto_review::{Reviewer, Verdict};
+    use crate::store::Decision;
+    use agent_core::PermissionRequest;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::ClaudeCode, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+        auto_review: Some(Reviewer::Fixed(|_| Verdict::Allow("Looks fine.".into()))),
+    };
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let record = SessionRecord::new(
+        &project,
+        AgentSetup {
+            harness: HarnessKind::ClaudeCode,
+            provider: "ollama".into(),
+            model: Some("qwen3:8b".into()),
+            mode: "auto".into(),
+            ..Default::default()
+        },
+    );
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.send("Ship it", &spawn, cx);
+        s.handle_event(
+            Event::PermissionRequest(PermissionRequest {
+                request_id: "push".into(),
+                tool_name: "Bash".into(),
+                tool_use_id: None,
+                input: serde_json::json!({"command": "git push"}),
+                decision_reason: None,
+                blocked_path: None,
+                permission_suggestions: serde_json::Value::Null,
+                mcp_server: None,
+            }),
+            cx,
+        );
+        // While it's reviewed, the user switches to Manual.
+        s.set_mode("default".into(), cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        let cards: Vec<Decision> = s
+            .record
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::Permission { decision, .. } => Some(*decision),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards, [Decision::Pending]);
+    });
+    assert!(
+        !observed
+            .lock()
+            .unwrap()
+            .controls
+            .iter()
+            .any(|c| c.ends_with(":push"))
+    );
+    session.update(cx, |s, cx| s.stop(cx));
+}

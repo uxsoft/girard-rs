@@ -46,7 +46,10 @@ async fn fake_ollama() -> (String, Shared, tokio::task::JoinHandle<()>) {
                 match body["model"].as_str() {
                     Some("qwen3:8b") => Json(json!({
                         "capabilities": ["completion", "tools", "thinking"],
-                        "model_info": {"general.architecture": "qwen3", "qwen3.context_length": 40960},
+                        "model_info": {"general.architecture": "qwen3", "qwen3.context_length": 40960,
+                            "qwen3.block_count": 36, "qwen3.attention.head_count": 32,
+                            "qwen3.attention.head_count_kv": 8, "qwen3.embedding_length": 4096,
+                            "qwen3.attention.key_length": 128, "qwen3.attention.value_length": 128},
                     }))
                     .into_response(),
                     Some("gemma3:12b") => Json(json!({
@@ -57,10 +60,6 @@ async fn fake_ollama() -> (String, Shared, tokio::task::JoinHandle<()>) {
                     _ => (StatusCode::NOT_FOUND, Json(json!({"error": "model not found"}))).into_response(),
                 }
             }),
-        )
-        .route(
-            "/api/ps",
-            get(|| async { Json(json!({"models": [{"name": "girard/qwen3:8b", "context_length": 40960}]})) }),
         )
         .route(
             "/api/pull",
@@ -160,11 +159,37 @@ async fn lists_models_with_details_and_hides_context_copies() {
     let details = client.show("qwen3:8b").await.unwrap();
     assert!(details.tools());
     assert_eq!(details.context_length, Some(40960));
-    assert!(!client.show("gemma3:12b").await.unwrap().tools());
-    assert_eq!(
-        client.loaded_context("girard/qwen3:8b").await.unwrap(),
-        Some(40960)
-    );
+    // 36 layers × 8 key/value heads × (128 + 128) × 2 bytes.
+    assert_eq!(details.kv_bytes_per_token, Some(147_456));
+    let gemma = client.show("gemma3:12b").await.unwrap();
+    assert!(!gemma.tools());
+    assert_eq!(gemma.kv_bytes_per_token, None);
+}
+
+/// A long window's key/value cache is sized against memory beside the
+/// weights; the model's own maximum is the most it gets.
+#[test]
+fn sizes_context_windows_to_memory() {
+    const GB: u64 = 1_000_000_000;
+    let details = |max: u64, per_token: Option<u64>| ModelDetails {
+        capabilities: vec!["tools".into()],
+        context_length: Some(max),
+        kv_bytes_per_token: per_token,
+    };
+    // llama3.1:8b (32 layers, 8 KV heads of 128): 128 KiB a token.
+    let llama = details(131_072, Some(131_072));
+    assert_eq!(context_window(&llama, 5 * GB, 64 * GB), 131_072);
+    let on_16 = context_window(&llama, 5 * GB, 16 * GB);
+    assert!((50_000..70_000).contains(&on_16), "{on_16}");
+    assert_eq!(on_16 % 1024, 0);
+    // gpt-oss:20b barely fits 16 GB: the floor, not 128K.
+    let gpt_oss = details(131_072, Some(49_152));
+    assert_eq!(context_window(&gpt_oss, 14 * GB, 16 * GB), 16_384);
+    // A small model never gets more than it was trained for.
+    assert_eq!(context_window(&details(8192, Some(1)), GB, 64 * GB), 8192);
+    // Unknown shape or memory: a harness-sized window.
+    assert_eq!(context_window(&details(262_144, None), GB, 64 * GB), 32_768);
+    assert_eq!(context_window(&llama, GB, 0), 32_768);
 }
 
 #[tokio::test]
@@ -188,14 +213,29 @@ async fn prepares_the_full_context_window_and_maps_requests_to_it() {
     let upstream = conn.upstream.unwrap();
     assert_eq!(upstream.map_model("qwen3:8b", &[]), None);
 
-    upstream.prepare("qwen3:8b").unwrap().await.unwrap();
+    // Requests arriving together make the copy once.
+    let (a, b) = futures::join!(
+        upstream.prepare("qwen3:8b").unwrap(),
+        upstream.prepare("qwen3:8b").unwrap()
+    );
+    a.unwrap();
+    b.unwrap();
     // Once is enough for this upstream.
     assert!(upstream.prepare("qwen3:8b").is_none());
     let created = calls.lock().unwrap().created.clone();
+    let num_ctx = context_window(
+        &ModelDetails {
+            capabilities: vec![],
+            context_length: Some(40960),
+            kv_bytes_per_token: Some(147_456),
+        },
+        5_225_387_677,
+        total_memory(),
+    );
     assert_eq!(
         created,
         [json!({"model": "girard/qwen3:8b", "from": "qwen3:8b",
-                "parameters": {"num_ctx": 40960}, "stream": false})]
+                "parameters": {"num_ctx": num_ctx}, "stream": false})]
     );
     assert_eq!(
         upstream.map_model("qwen3:8b", &[]).as_deref(),
@@ -254,6 +294,12 @@ async fn reports_a_stopped_server() {
     let provider = OllamaProvider::new(&base);
     let err = provider.connect().await.err().unwrap();
     assert!(err.to_string().contains("Ollama isn"), "{err}");
+    // Told apart from a failure by its type, not its words.
+    let unavailable = err.downcast_ref::<Unavailable>().unwrap();
+    assert!(matches!(
+        unavailable.status,
+        OllamaStatus::NotRunning { .. }
+    ));
     // An upstream from when it ran says it stopped.
     let (base, _, task) = fake_ollama().await;
     let upstream = OllamaProvider::new(&base)

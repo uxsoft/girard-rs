@@ -29,6 +29,7 @@ bytes = "1"
 chrono = "0.4"
 tempfile = "3"
 scraper = "0.20"
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 axum = "0.8"

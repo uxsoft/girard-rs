@@ -1,5 +1,7 @@
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
+use providers::ollama::OllamaStatus;
+
 use super::*;
 
 /// A short pill naming a harness that can use a provider.
@@ -178,20 +180,23 @@ impl SettingsDialog {
                 (dot(theme.success), parts.join(" · "), None)
             }
             // Ollama missing or stopped is a state, not a failure.
-            ProviderStatus::Error(err)
-                if kind == ProviderKind::Ollama && err.starts_with("Ollama isn't installed") =>
-            {
-                (
+            ProviderStatus::Unavailable(u) => match u.status {
+                OllamaStatus::NotRunning { installed: false } => (
                     dot(theme.muted_foreground),
                     "Not installed".into(),
-                    Some(err.clone()),
-                )
-            }
-            ProviderStatus::Error(err)
-                if kind == ProviderKind::Ollama && err.starts_with("Ollama isn't running") =>
-            {
-                (dot(theme.warning), "Not running".into(), Some(err.clone()))
-            }
+                    Some(u.message.clone()),
+                ),
+                OllamaStatus::NotRunning { installed: true } => (
+                    dot(theme.warning),
+                    "Not running".into(),
+                    Some(u.message.clone()),
+                ),
+                _ => (
+                    dot(theme.danger),
+                    "Can't reach".into(),
+                    Some(u.message.clone()),
+                ),
+            },
             ProviderStatus::Error(err) => {
                 (dot(theme.danger), "Can't connect".into(), Some(err.clone()))
             }
@@ -199,10 +204,8 @@ impl SettingsDialog {
         let ollama = kind == ProviderKind::Ollama;
         // Ollama missing or stopped says what to do, in the muted color.
         let error_color = match &status {
-            ProviderStatus::Error(err)
-                if ollama
-                    && (err.starts_with("Ollama isn't installed")
-                        || err.starts_with("Ollama isn't running")) =>
+            ProviderStatus::Unavailable(u)
+                if matches!(u.status, OllamaStatus::NotRunning { .. }) =>
             {
                 theme.muted_foreground
             }
@@ -225,8 +228,8 @@ impl SettingsDialog {
 
         let btn = |suffix: &str| SharedString::from(format!("{suffix}-{id}"));
         // Ollama isn't on this computer: where to get it.
-        let get_ollama = matches!(&status, ProviderStatus::Error(err)
-            if ollama && err.starts_with("Ollama isn't installed"))
+        let get_ollama = matches!(&status, ProviderStatus::Unavailable(u)
+            if u.status == OllamaStatus::NotRunning { installed: false })
         .then(|| {
             crate::design::compact_button(btn("get"))
                 .icon(IconName::ExternalLink)
@@ -265,7 +268,9 @@ impl SettingsDialog {
                         })),
                 )
             }
-            ProviderStatus::SignedOut | ProviderStatus::Error(_) => {
+            ProviderStatus::SignedOut
+            | ProviderStatus::Error(_)
+            | ProviderStatus::Unavailable(_) => {
                 let id = id.clone();
                 Some(if signs_in {
                     crate::design::compact_button(btn("sign-in"))

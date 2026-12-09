@@ -228,6 +228,13 @@ impl Session {
                 {
                     return;
                 }
+                // The user left auto mode meanwhile: the request is theirs.
+                if !this.reviews_automatically() {
+                    this.push(item);
+                    this.save();
+                    this.changed(cx);
+                    return;
+                }
                 this.reviewed(item, verdict, cx);
             })
             .ok();

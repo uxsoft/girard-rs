@@ -94,23 +94,34 @@ OpenAI-compatible endpoints directly:
 - **Context window.** Ollama's OpenAI-compatible API can't set a model's
   context window per request, and its default cuts off a harness's system
   prompt. Before the first request for a model, the gateway
-  (`Upstream::prepare`) has Ollama create `girard/<model>` from it with
-  `num_ctx` set to the model's own maximum, and sends requests there
-  (`map_model`). The copy shares the model's files and is deleted with it.
+  (`Upstream::prepare`, once even when requests arrive together) has Ollama
+  create `girard/<model>` from it and sends requests there (`map_model`).
+  Its `num_ctx` is the model's own maximum, cut to what this computer's
+  memory holds beside the weights: the key/value cache per token comes from
+  the model's shape in `/api/show` (`ollama::context_window`), with 16K as
+  the floor and 32K when the shape is unknown. The copy shares the model's
+  files and is deleted with it.
+- **The server.** `OLLAMA_HOST`, read as Ollama's own CLI reads it, else
+  `localhost:11434`.
 - **Auto mode.** Claude Code refuses its own auto mode for models it doesn't
   know. For `(Claude Code, Ollama)` (`providers::auto_by_girard`) Girard runs
   Claude Code in `acceptEdits`, reports it as Auto, and reviews each
   permission request with the session's own model
   (`session/auto_review.rs`). Allowed and denied requests are answered at
-  once; uncertain ones, errors and timeouts become the usual card. Codex keeps
+  once; uncertain ones, errors and timeouts become the usual card, as does
+  one whose session left auto mode while it was reviewed. Codex keeps
   its own `auto_review` reviewer, which runs on the same local model through
   the gateway; Copilot CLI's autopilot works on any model.
 - **Web search.** As on every gateway provider, the harnesses' own search
   needs their vendor's servers and is off. Agents search with Girard's
   `web_search` tool, which any model that calls tools can use.
-- **Ollama missing or stopped.** The provider reports it instead of failing,
-  re-checks a stopped Ollama every 15 seconds, and a chat on a local model
-  shows a banner rather than starting.
+- **Ollama missing or stopped.** The provider reports it as a state
+  (`ProviderStatus::Unavailable`, carrying `OllamaStatus`) rather than an
+  error, and a chat on a local model shows a banner rather than starting.
+  Girard looks for Ollama again only while something waits for it: the
+  Providers page while it shows, and a chat on a local model, backing off
+  from 5 seconds to a minute. Downloads and deletes reach every model
+  picker through the provider hub, Settings open or not.
 
 ## Results
 

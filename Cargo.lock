@@ -8487,6 +8487,7 @@ dependencies = [
  "secrets",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "tokio",
  "tracing",

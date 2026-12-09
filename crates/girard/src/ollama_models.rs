@@ -287,16 +287,12 @@ impl OllamaModels {
                 if !status.is_running() {
                     return Ok((status, Vec::new()));
                 }
-                let models = client.tags().await?;
-                let details =
-                    futures::future::join_all(models.iter().map(|m| client.show(&m.name))).await;
-                let installed = models
+                // Each model's details are read once, shared with the
+                // provider that lists them to agents.
+                let installed = providers::ollama::installed_models(&client)
+                    .await?
                     .into_iter()
-                    .zip(details)
-                    .map(|(model, details)| Installed {
-                        model,
-                        details: details.unwrap_or_default(),
-                    })
+                    .map(|(model, details)| Installed { model, details })
                     .collect();
                 Ok((status, installed))
             })

@@ -10,7 +10,7 @@ use providers::ollama::LibraryModel;
 use super::*;
 use crate::{
     disk_usage::human_bytes,
-    ollama_models::{OllamaEvent, OllamaModels, PullState},
+    ollama_models::{OllamaModels, PullState},
 };
 
 pub(super) const OLLAMA_DOWNLOAD: &str = "https://ollama.com/download";
@@ -20,6 +20,8 @@ pub(super) struct LocalModelsForm {
     pub(super) models: Entity<OllamaModels>,
     /// The models show under the row; Hide models folds them.
     pub(super) open: bool,
+    /// Why the last "Use in an agent" didn't open the agent editor.
+    notice: Option<String>,
     search: Entity<InputState>,
     thinking: bool,
     vision: bool,
@@ -46,22 +48,19 @@ impl LocalModelsForm {
                 this.local.models.update(cx, |m, cx| m.search(&query, cx));
             }
         });
+        // Agents' model lists follow what's installed through the provider
+        // hub, which listens to the models for as long as the app runs.
         let observe = cx.observe(&models, |_, _, cx| cx.notify());
-        // Agents' model lists follow what's installed.
-        let changed = cx.subscribe(&models, |this, _, event: &OllamaEvent, cx| match event {
-            OllamaEvent::ModelsChanged => this
-                .hub
-                .update(cx, |hub, cx| hub.refresh(providers::OLLAMA_ID, cx)),
-        });
         Self {
             models,
             open: true,
+            notice: None,
             search,
             thinking: false,
             vision: false,
             fits: true,
             picked: HashMap::new(),
-            _subscriptions: vec![typed, observe, changed],
+            _subscriptions: vec![typed, observe],
         }
     }
 }
@@ -128,7 +127,7 @@ impl SettingsDialog {
         if m.total_ram() > 0 {
             disk.push_str(&format!(" · {} memory", human_bytes(m.total_ram())));
         }
-        let error = m.error.clone();
+        let error = m.error.clone().or_else(|| self.local.notice.clone());
         let caption = |text: &'static str| {
             div()
                 .text_xs()
@@ -774,13 +773,23 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    /// Opens Agents with a new Claude Code agent on Ollama's `model`.
+    /// Opens Agents with a new Claude Code agent on Ollama's `model`, or
+    /// says under the models why it can't yet.
     fn new_agent_on(&mut self, model: &str, window: &mut Window, cx: &mut Context<Self>) {
         let model = model.to_string();
-        self.agents.update(cx, |agents, cx| {
+        let opened = self.agents.update(cx, |agents, cx| {
             agents.new_agent_on(providers::OLLAMA_ID, &model, window, cx)
         });
-        self.select(6, cx);
+        match opened {
+            Ok(()) => {
+                self.local.notice = None;
+                self.select(6, cx);
+            }
+            Err(why) => {
+                self.local.notice = Some(why);
+                cx.notify();
+            }
+        }
     }
 }
 

@@ -325,6 +325,9 @@ impl LiveRig {
                 ProviderStatus::Error(e) => {
                     return Err(Outcome::Skipped(format!("{provider} unavailable: {e}")));
                 }
+                ProviderStatus::Unavailable(u) => {
+                    return Err(Outcome::Skipped(format!("{provider} unavailable: {u}")));
+                }
                 _ if Instant::now() > deadline => {
                     return Err(Outcome::Skipped(format!("{provider} didn't connect")));
                 }
