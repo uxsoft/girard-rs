@@ -1,5 +1,7 @@
 import GirardKit
-import GirardKitTesting
+#if canImport(GirardKitTesting)
+    import GirardKitTesting
+#endif
 import SwiftUI
 import UIKit
 import XCTest

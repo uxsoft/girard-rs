@@ -1,6 +1,8 @@
 import Foundation
 import GirardKit
-import GirardKitTesting
+#if canImport(GirardKitTesting)
+    import GirardKitTesting
+#endif
 import Synchronization
 import Testing
 

@@ -7,10 +7,10 @@ let package = Package(
     name: "GirardKit",
     platforms: [.iOS(.v18), .macOS(.v15)],
     products: [
-        // Dynamic, so the app and its hosted tests share one copy of each type.
-        .library(name: "GirardKit", type: .dynamic, targets: ["GirardKit"]),
-        // In-memory hosts for the app's tests and its UI-test mode.
-        .library(name: "GirardKitTesting", type: .dynamic, targets: ["GirardKitTesting"]),
+        .library(name: "GirardKit", targets: ["GirardKit"]),
+        // In-memory hosts for tests. The app compiles these sources itself
+        // (project.yml) for its UI-test mode and hosted tests.
+        .library(name: "GirardKitTesting", targets: ["GirardKitTesting"]),
     ],
     targets: [
         .target(name: "GirardKit"),

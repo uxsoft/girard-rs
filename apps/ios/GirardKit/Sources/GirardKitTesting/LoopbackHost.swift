@@ -41,6 +41,9 @@ public final class LoopbackHost: Sendable {
             secret: secret, expiresAt: expiresAt)
     }
 
+    /// The link the UI tests paste: `offer(expiresAt:)` for 1 Jan 2100.
+    public static let uiTestLink = "girard-pair:v1?relay=ws%3A%2F%2F127.0.0.1%3A9&host=vanlsyjmxkrvvhqd6hikhcf6de&hk=E75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe20&hr=_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg&s=BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU&exp=4102444800"
+
     /// A link valid for an hour from now.
     public func offerURI(now: Date = Date()) -> String {
         offer(expiresAt: Int64(now.timeIntervalSince1970) + 3600).uri

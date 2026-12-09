@@ -29,13 +29,14 @@ targets:
     platform: iOS
     sources:
       - path: Girard
+      # In-memory hosts for the DEBUG `-girard-test-host` mode and the
+      # hosted tests, compiled into the app so one copy of GirardKit is
+      # linked.
+      - path: GirardKit/Sources/GirardKitTesting
+        group: GirardKitTesting
     dependencies:
       - package: GirardKit
         product: GirardKit
-      # In-memory hosts, used only by the DEBUG `-girard-test-host` mode
-      # and by the tests through the app.
-      - package: GirardKit
-        product: GirardKitTesting
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(GIRARD_BUNDLE_ID)
@@ -78,9 +79,6 @@ targets:
       - path: GirardTests
     dependencies:
       - target: Girard
-      - package: GirardKit
-        product: GirardKitTesting
-        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(GIRARD_BUNDLE_ID).tests
@@ -92,8 +90,6 @@ targets:
       - path: GirardUITests
     dependencies:
       - target: Girard
-      - package: GirardKit
-        product: GirardKitTesting
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(GIRARD_BUNDLE_ID).uitests

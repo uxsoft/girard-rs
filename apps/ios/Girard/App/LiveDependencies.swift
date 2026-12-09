@@ -1,6 +1,5 @@
 import Foundation
 import GirardKit
-import GirardKitTesting
 import LocalAuthentication
 import UIKit
 

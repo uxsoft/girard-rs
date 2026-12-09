@@ -85,6 +85,12 @@ import Testing
         await connection.close()
     }
 
+    /// GirardUITests pastes this link as a literal; it must stay the host's.
+    @Test func theUITestLinkIsTheLoopbackHosts() throws {
+        #expect(LoopbackHost().offer(expiresAt: 4_102_444_800).uri == LoopbackHost.uiTestLink)
+        _ = try PairingOffer.parse(LoopbackHost.uiTestLink, now: 1_800_000_000)
+    }
+
     @Test func pagesLikeTheDesktop() {
         let session = Fixtures().sessions[0]
         let items = (0..<120).map { RemoteItem.assistant(text: "\($0)") }
