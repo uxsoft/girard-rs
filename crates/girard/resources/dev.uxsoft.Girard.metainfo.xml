@@ -23,6 +23,7 @@
     <category>Development</category>
   </categories>
   <releases>
+    <release version="0.1.40" date="2026-12-09"/>
     <release version="0.1.39" date="2026-12-06"/>
     <release version="0.1.38" date="2026-12-04"/>
     <release version="0.1.37" date="2026-12-02"/>
