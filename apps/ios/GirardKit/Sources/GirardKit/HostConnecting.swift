@@ -7,6 +7,8 @@ public protocol HostConnecting: AnyObject, Sendable {
     var host: PairedHost { get }
     /// The device's role on the host, as of the last `welcome`.
     var role: Role? { get async }
+    /// The host, as of the last `welcome`.
+    var hostInfo: PeerInfo? { get async }
     /// Connects and says hello; see ``HostConnection/start()``.
     func start() async throws
     /// Closes for good.

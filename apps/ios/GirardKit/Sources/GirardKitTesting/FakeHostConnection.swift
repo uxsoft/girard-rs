@@ -8,6 +8,7 @@ public actor FakeHostConnection: HostConnecting {
 
     public nonisolated let host: PairedHost
     public var role: Role?
+    public var hostInfo: PeerInfo? = PeerInfo(name: "Jan’s workstation", version: "0.1.40", platform: "linux")
     /// Every request, in order.
     public private(set) var calls: [Call] = []
     public private(set) var starts = 0
@@ -18,17 +19,23 @@ public actor FakeHostConnection: HostConnecting {
     private var eventStreams: [UUID: AsyncStream<Event>.Continuation] = [:]
     private var stateStreams: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
 
-    public init(host: PairedHost = .fixture(), role: Role = .full, handler: @escaping Handler = { _ in .done }) {
+    public init(
+        host: PairedHost = .fixture(), role: Role = .full, startError: (any Error)? = nil,
+        handler: @escaping Handler = { _ in .done }
+    ) {
         self.host = host
         self.role = role
+        self.startError = startError
         self.handler = handler
     }
 
     /// A connection that answers from `fixtures` the way the desktop would.
     public static func serving(
-        _ fixtures: Fixtures, host: PairedHost = .fixture(), role: Role = .full
+        _ fixtures: Fixtures, host: PairedHost = .fixture(), role: Role = .full, startError: (any Error)? = nil
     ) -> FakeHostConnection {
-        FakeHostConnection(host: host, role: role) { call in try LoopbackHost.answer(call, from: fixtures) }
+        FakeHostConnection(host: host, role: role, startError: startError) { call in
+            try LoopbackHost.answer(call, from: fixtures)
+        }
     }
 
     public func setHandler(_ handler: @escaping Handler) {

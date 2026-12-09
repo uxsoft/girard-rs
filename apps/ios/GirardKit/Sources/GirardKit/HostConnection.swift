@@ -37,6 +37,11 @@ public struct PairedHost: Codable, Sendable, Equatable {
 public struct PairingResult: Sendable, Equatable {
     public var host: PairedHost
     public var pushKey: Data
+
+    public init(host: PairedHost, pushKey: Data) {
+        self.host = host
+        self.pushKey = pushKey
+    }
 }
 
 public enum HostConnectionError: Error, Equatable, Sendable {
