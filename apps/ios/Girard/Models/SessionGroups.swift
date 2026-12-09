@@ -16,10 +16,15 @@ enum SessionGroup: String, CaseIterable, Identifiable, Sendable {
         return session.status == .working ? .working : .idle
     }
 
+    /// One group's sessions.
+    struct Section: Identifiable {
+        let group: SessionGroup
+        let sessions: [SessionSummary]
+        var id: SessionGroup { group }
+    }
+
     /// `sessions` grouped, newest first within each group; empty groups left out.
-    static func group(_ sessions: [SessionSummary], matching query: String = "")
-        -> [(group: SessionGroup, sessions: [SessionSummary])]
-    {
+    static func group(_ sessions: [SessionSummary], matching query: String = "") -> [Section] {
         let query = query.trimmingCharacters(in: .whitespaces)
         let matching =
             query.isEmpty
@@ -30,7 +35,7 @@ enum SessionGroup: String, CaseIterable, Identifiable, Sendable {
             }
         return allCases.compactMap { group in
             let members = matching.filter { of($0) == group }.sorted { $0.updatedAt > $1.updatedAt }
-            return members.isEmpty ? nil : (group, members)
+            return members.isEmpty ? nil : Section(group: group, sessions: members)
         }
     }
 

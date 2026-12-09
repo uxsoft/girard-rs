@@ -18,6 +18,8 @@ enum AppTab: Hashable, Sendable {
     private(set) var pairing: PairingModel?
     /// The card sheet on screen.
     var card: CardModel?
+    /// Why an answer from a transcript's buttons didn't go through.
+    var cardError: String?
 
     init(deps: Dependencies, defaults: UserDefaults) {
         self.deps = deps

@@ -171,6 +171,12 @@ enum PairingFailure: Equatable, Sendable {
         step = .scanning
     }
 
+    /// Shows `step` as it is, for previews and screenshots.
+    func show(_ step: Step) {
+        attempt += 1
+        self.step = step
+    }
+
     /// Back to scanning after a failure.
     func retry() {
         cancel()

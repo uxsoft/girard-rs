@@ -1,0 +1,365 @@
+import GirardKit
+import SwiftUI
+
+/// One transcript item: messages as prose, tools as compact rows, cards inline.
+struct TranscriptRowView: View {
+    let row: TranscriptRow
+    let transcript: TranscriptModel
+
+    var body: some View {
+        switch row.item {
+        case .user(let user):
+            UserBubble(user: user)
+        case .assistant(let text):
+            MarkdownView(text)
+        case .thinking(let text):
+            ThinkingRow(text: text)
+        case .tool(let tool):
+            ToolRow(tool: tool)
+        case .permission, .question, .plan, .elicitation:
+            InlineCard(item: row.item, transcript: transcript)
+        case .result(let result):
+            ResultRow(result: result)
+        case .notice(let level, let text):
+            Label(text, systemImage: level == .error ? "exclamationmark.octagon" : level == .warning ? "exclamationmark.triangle" : "info.circle")
+                .font(.footnote)
+                .foregroundStyle(level == .error ? Theme.danger : level == .warning ? Theme.warning : Theme.muted)
+        case .other(let label):
+            Text(label).font(.footnote).foregroundStyle(Theme.muted)
+        case .unknown:
+            EmptyView()
+        }
+    }
+}
+
+struct UserBubble: View {
+    let user: RemoteItem.User
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            if let sender = user.sender {
+                Text(sender).font(.caption).foregroundStyle(Theme.muted)
+            }
+            Text(user.text)
+                .font(.subheadline)
+                .foregroundStyle(Theme.foreground)
+                .lineSpacing(3)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 16))
+            if user.images > 0 {
+                Label(user.images == 1 ? "1 image" : "\(user.images) images", systemImage: "photo")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 48)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(user.sender ?? "You"): \(user.text)")
+    }
+}
+
+struct ThinkingRow: View {
+    let text: String
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text("Thinking").font(.footnote).foregroundStyle(Theme.muted)
+        }
+        .tint(Theme.muted)
+    }
+}
+
+/// A tool call in one line; tap to see its output.
+struct ToolRow: View {
+    let tool: RemoteItem.Tool
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if tool.output != nil {
+                    open.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    icon.frame(width: 14)
+                    Text(tool.name)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.foreground)
+                    Text(tool.summary)
+                        .font(.monoSmall)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(tool.name), \(tool.summary), \(status)")
+            .accessibilityHint(tool.output == nil ? "" : open ? "Hides the output" : "Shows the output")
+            if open, let output = tool.output {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(output + (tool.truncated ? "\n…" : ""))
+                        .font(.monoSmall)
+                        .foregroundStyle(tool.isError ? Theme.danger : Theme.foreground)
+                        .padding(10)
+                }
+                .frame(maxHeight: 220)
+                .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private var status: String {
+        tool.running ? "running" : tool.isError ? "failed" : "done"
+    }
+
+    @ViewBuilder private var icon: some View {
+        if tool.running {
+            Spinner(size: 12)
+        } else if tool.isError {
+            Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(Theme.danger)
+        } else {
+            Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(Theme.success)
+        }
+    }
+}
+
+struct ResultRow: View {
+    let result: RemoteItem.Result
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: result.isError ? "exclamationmark.triangle" : "flag.checkered")
+                .accessibilityHidden(true)
+            Text(text)
+        }
+        .font(.footnote)
+        .foregroundStyle(result.isError ? Theme.danger : Theme.muted)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var text: String {
+        var parts = [result.isError ? (result.text ?? "The turn failed") : "Turn finished"]
+        if let ms = result.durationMs {
+            parts.append(Duration.milliseconds(ms).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow)))
+        }
+        if let cost = result.costUsd {
+            parts.append(cost.formatted(.currency(code: "USD")))
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// A card in the transcript: what it asks and, while pending, how to answer.
+struct InlineCard: View {
+    let item: RemoteItem
+    let transcript: TranscriptModel
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                IconTile(systemName: icon, size: 26)
+                Text(title).font(.callout.weight(.semibold)).foregroundStyle(Theme.foreground)
+                Spacer(minLength: 0)
+            }
+            detail
+            if pending {
+                actions
+            } else if let decided {
+                Text(decided).font(.footnote).foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(12)
+        .cardSurface(waiting: pending)
+        .overlay {
+            if !pending {
+                RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.border)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private var pending: Bool { item.cardDecision == .pending }
+
+    private var icon: String {
+        switch item {
+        case .permission: "terminal"
+        case .question: "questionmark.bubble"
+        case .plan: "list.bullet.clipboard"
+        default: "doc.text"
+        }
+    }
+
+    private var title: String {
+        switch item {
+        case .permission(let card): PermissionText.title(card.toolName)
+        case .question(let card): card.questions.count == 1 ? "A question" : "\(card.questions.count) questions"
+        case .plan: "Plan ready"
+        case .elicitation(let card): "\(card.server) asks for details"
+        default: ""
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch item {
+        case .permission(let card):
+            Text(card.summary)
+                .font(.monoBody)
+                .foregroundStyle(Theme.foreground)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
+        case .question(let card):
+            Text(card.questions.first?.question ?? "").font(.subheadline).foregroundStyle(Theme.foreground)
+        case .plan(let card):
+            Text(PlanText.headline(card.plan)).font(.subheadline).foregroundStyle(Theme.foreground)
+        case .elicitation(let card):
+            Text(card.message).font(.subheadline).foregroundStyle(Theme.foreground)
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        switch item {
+        case .permission(let card):
+            if transcript.canWrite {
+                HStack(spacing: 8) {
+                    Button("Allow") { answer(card.requestId, .permission(choice: .allow, message: nil)) }
+                        .buttonStyle(CompactButtonStyle(kind: .primary))
+                    if card.canAlways {
+                        Button("Always") { answer(card.requestId, .permission(choice: .allowAlways, message: nil)) }
+                            .buttonStyle(CompactButtonStyle(kind: .secondary))
+                    }
+                    Button("Deny") { open(card.requestId) }
+                        .buttonStyle(CompactButtonStyle(kind: .plain))
+                        .accessibilityHint("Opens the card, to add a note for the agent")
+                }
+            } else {
+                ViewOnlyNote(host: transcript.host.name)
+            }
+        case .question(let card):
+            Button("Answer") { open(card.requestId) }.buttonStyle(CompactButtonStyle(kind: .primary))
+        case .plan(let card):
+            Button("Review the plan") { open(card.requestId) }.buttonStyle(CompactButtonStyle(kind: .primary))
+        default:
+            Text("Answer this on the computer.").font(.footnote).foregroundStyle(Theme.muted)
+        }
+    }
+
+    private var decided: String? {
+        switch item {
+        case .permission(let card): Self.label(card.decision)
+        case .question(let card):
+            card.answers.isEmpty ? Self.label(card.decision) : "Answered: \(card.answers.joined(separator: "; "))"
+        case .plan(let card): card.decision == .allowed ? "Approved" : card.decision == .denied ? "Kept planning" : Self.label(card.decision)
+        case .elicitation(let card): Self.label(card.decision)
+        default: nil
+        }
+    }
+
+    static func label(_ decision: Decision) -> String {
+        switch decision {
+        case .allowed: "Allowed"
+        case .allowedAlways: "Always allowed"
+        case .denied: "Denied"
+        case .cancelled: "Cancelled"
+        case .pending, .unknown: "Answered"
+        }
+    }
+
+    private func open(_ requestId: String) {
+        app.openCard(host: transcript.host, sessionId: transcript.sessionId, requestId: requestId, transcript: transcript)
+    }
+
+    private func answer(_ requestId: String, _ answer: Answer) {
+        let card = CardModel(transcript: transcript, requestId: requestId, lock: app.lock, shared: true)
+        Task {
+            await card.respond(answer)
+            if case .failed(let message) = card.outcome {
+                app.cardError = message
+            }
+        }
+    }
+}
+
+/// The transcript card's buttons: 44 pt tall, in a row.
+struct CompactButtonStyle: ButtonStyle {
+    enum Kind { case primary, secondary, plain }
+    let kind: Kind
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(kind == .primary ? .subheadline.weight(.semibold) : .subheadline)
+            .foregroundStyle(kind == .primary ? Theme.onPrimary : Theme.foreground)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(background, in: RoundedRectangle(cornerRadius: 10))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+
+    private var background: Color {
+        switch kind {
+        case .primary: Theme.primary
+        case .secondary: Theme.secondary
+        case .plain: .clear
+        }
+    }
+}
+
+struct ViewOnlyNote: View {
+    let host: String
+
+    var body: some View {
+        Label("This iPhone can only watch \(host). Answer on the computer.", systemImage: "eye")
+            .font(.footnote)
+            .foregroundStyle(Theme.muted)
+    }
+}
+
+enum PermissionText {
+    static func title(_ tool: String) -> String {
+        switch tool {
+        case "Bash": "Run a command?"
+        case "Edit", "MultiEdit", "Write", "NotebookEdit": "Edit a file?"
+        case "WebFetch": "Open a web page?"
+        default: "Use \(tool)?"
+        }
+    }
+
+    static func field(_ tool: String) -> String {
+        switch tool {
+        case "Bash": "Command"
+        case "Edit", "MultiEdit", "Write", "NotebookEdit": "File"
+        case "WebFetch": "Page"
+        default: "Details"
+        }
+    }
+}
+
+enum PlanText {
+    /// The plan's first heading or line.
+    static func headline(_ plan: String) -> String {
+        for block in Markdown.blocks(plan) {
+            switch block {
+            case .heading(_, let text), .paragraph(let text): return text
+            default: continue
+            }
+        }
+        return "A plan"
+    }
+}
