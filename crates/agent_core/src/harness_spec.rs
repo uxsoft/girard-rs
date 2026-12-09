@@ -170,7 +170,10 @@ impl ProviderKind {
     /// The subscriptions can't: their sign-in belongs to their own CLI, and
     /// their vendors don't allow it to be used from other clients.
     pub fn serves_gateway(self) -> bool {
-        matches!(self, Self::Copilot | Self::OpenAiCompatible | Self::Bedrock)
+        matches!(
+            self,
+            Self::Copilot | Self::OpenAiCompatible | Self::Bedrock | Self::Ollama
+        )
     }
 
     /// Harnesses can reach the provider's endpoint with its API key.

@@ -80,6 +80,14 @@ fn repairs_openai_requests() {
     assert!(req["stream_options"].get("include_usage").is_none());
     assert!(!repair_openai_request(&mut req, "model 'm' not found"));
     assert!(!repair_openai_request(&mut req, "rate limited"));
+
+    // Ollama, for a model that doesn't think.
+    let mut req = json!({"model": "m", "reasoning_effort": "high", "messages": []});
+    let ollama = "\"qwen2.5-coder:7b\" does not support thinking";
+    assert!(!repair_openai_with_effort(&mut req.clone(), ollama, true));
+    assert!(repair_openai_with_effort(&mut req, ollama, false));
+    assert!(req.get("reasoning_effort").is_none());
+    assert!(!repair_openai_request(&mut req, ollama));
 }
 
 #[test]
@@ -1158,4 +1166,88 @@ async fn whole_answers_to_streaming_requests_are_streamed() {
     assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
     assert!(text.trim_end().ends_with("data: [DONE]"), "{text}");
     assert_eq!(upstream.requests.lock().unwrap()[0]["stream"], true);
+}
+
+/// Ollama's shape: a local OpenAI-compatible server whose agents run on a
+/// copy of each model (`girard/<name>`), which `map_model` names.
+struct OllamaLike {
+    base: String,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+impl Upstream for OllamaLike {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+        Box::pin(async {
+            Ok(UpstreamCredentials {
+                api_base: self.base.clone(),
+                headers: vec![],
+            })
+        })
+    }
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn map_model(&self, requested: &str, _models: &[UpstreamModel]) -> Option<String> {
+        (requested == "qwen3:8b").then(|| "girard/qwen3:8b".into())
+    }
+}
+
+#[tokio::test]
+async fn ollama_models_are_mapped_and_a_model_without_tools_is_explained() {
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let app = Router::new().route(
+        CHAT_PATH,
+        post({
+            let requests = requests.clone();
+            move |Json(body): Json<Value>| {
+                let requests = requests.clone();
+                async move {
+                    requests.lock().unwrap().push(body.clone());
+                    if body["model"] == "plain:1b" {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": {"message": "\"plain:1b\" does not support tools"}})),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({"choices": [{"message": {"role": "assistant", "content": "ok"},
+                                             "finish_reason": "stop"}]}))
+                    .into_response()
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("ollama", Arc::new(OllamaLike { base, _task: task }));
+    let url = format!("{}/chat/completions", gateway.openai_base("ollama"));
+    let prompt = |model: &str| {
+        json!({"model": model, "messages": [{"role": "user", "content": "hi"}],
+               "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {"type": "object"}}}]})
+    };
+    let (status, text) = post_json(url.clone(), &gateway.secret, prompt("qwen3:8b")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(requests.lock().unwrap()[0]["model"], "girard/qwen3:8b");
+    // Translated, the answer names the model as the client did (Claude
+    // Code's Messages to Ollama's Chat Completions).
+    let (status, text) = post_json(
+        format!("{}/v1/messages", gateway.anthropic_base("ollama")),
+        &gateway.secret,
+        json!({"model": "qwen3:8b", "max_tokens": 64,
+               "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let answer: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["model"], "qwen3:8b");
+    assert_eq!(requests.lock().unwrap()[1]["model"], "girard/qwen3:8b");
+
+    let (status, text) = post_json(url, &gateway.secret, prompt("plain:1b")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(text.contains("can't call tools"), "{text}");
+    assert_eq!(requests.lock().unwrap().len(), 3, "not retried");
 }

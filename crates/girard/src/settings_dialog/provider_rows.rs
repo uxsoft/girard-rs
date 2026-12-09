@@ -1,5 +1,7 @@
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
+use providers::ollama::OllamaStatus;
+
 use super::*;
 
 /// A short pill naming a harness that can use a provider.
@@ -26,6 +28,8 @@ fn harness_chip(id: &str, label: &'static str, gateway: bool, theme: &Theme) -> 
 
 impl SettingsDialog {
     pub(super) fn render_providers(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        // Ollama's row follows it starting and stopping while this shows.
+        self.local.models.update(cx, |m, cx| m.watch(cx));
         let providers: Vec<_> = self.hub.read(cx).providers().to_vec();
         let editing = self.form.is_some() || self.bedrock.is_some();
         let this = cx.entity().downgrade();
@@ -139,6 +143,7 @@ impl SettingsDialog {
             // The component set has no cloud; the icon assets do.
             ProviderKind::Bedrock => Icon::new(gpui_kit::assets::IconName::Cloud),
             ProviderKind::ClaudeSubscription | ProviderKind::ChatGpt => Icon::new(IconName::Bot),
+            ProviderKind::Ollama => Icon::new(gpui_kit::assets::IconName::Cpu),
         };
         let dot = |color: Hsla| {
             div()
@@ -174,9 +179,37 @@ impl SettingsDialog {
                 parts.push(crate::text::count(conn.models.len(), "model", "models"));
                 (dot(theme.success), parts.join(" · "), None)
             }
+            // Ollama missing or stopped is a state, not a failure.
+            ProviderStatus::Unavailable(u) => match u.status {
+                OllamaStatus::NotRunning { installed: false } => (
+                    dot(theme.muted_foreground),
+                    "Not installed".into(),
+                    Some(u.message.clone()),
+                ),
+                OllamaStatus::NotRunning { installed: true } => (
+                    dot(theme.warning),
+                    "Not running".into(),
+                    Some(u.message.clone()),
+                ),
+                _ => (
+                    dot(theme.danger),
+                    "Can't reach".into(),
+                    Some(u.message.clone()),
+                ),
+            },
             ProviderStatus::Error(err) => {
                 (dot(theme.danger), "Can't connect".into(), Some(err.clone()))
             }
+        };
+        let ollama = kind == ProviderKind::Ollama;
+        // Ollama missing or stopped says what to do, in the muted color.
+        let error_color = match &status {
+            ProviderStatus::Unavailable(u)
+                if matches!(u.status, OllamaStatus::NotRunning { .. }) =>
+            {
+                theme.muted_foreground
+            }
+            _ => theme.danger,
         };
 
         // Which harnesses can use it; the tooltip says when through the gateway.
@@ -194,8 +227,34 @@ impl SettingsDialog {
             .collect();
 
         let btn = |suffix: &str| SharedString::from(format!("{suffix}-{id}"));
+        // Ollama isn't on this computer: where to get it.
+        let get_ollama = matches!(&status, ProviderStatus::Unavailable(u)
+            if u.status == OllamaStatus::NotRunning { installed: false })
+        .then(|| {
+            crate::design::compact_button(btn("get"))
+                .icon(IconName::ExternalLink)
+                .label("Get Ollama")
+                .xsmall()
+                .secondary()
+                .on_click(|_, _, _| crate::launch::open_url(super::local_models::OLLAMA_DOWNLOAD))
+        });
         // The one thing to do next, in gray: the accent stays for live status.
         let action = match &status {
+            // Its models open under the row.
+            ProviderStatus::Connected(_) if ollama => Some(
+                crate::design::compact_button(btn("manage"))
+                    .label(if self.local.open {
+                        "Hide models"
+                    } else {
+                        "Manage models"
+                    })
+                    .xsmall()
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.local.open = !this.local.open;
+                        cx.notify();
+                    })),
+            ),
             ProviderStatus::Checking | ProviderStatus::Connected(_) => None,
             ProviderStatus::SigningIn(_) => {
                 let id = id.clone();
@@ -209,7 +268,9 @@ impl SettingsDialog {
                         })),
                 )
             }
-            ProviderStatus::SignedOut | ProviderStatus::Error(_) => {
+            ProviderStatus::SignedOut
+            | ProviderStatus::Error(_)
+            | ProviderStatus::Unavailable(_) => {
                 let id = id.clone();
                 Some(if signs_in {
                     crate::design::compact_button(btn("sign-in"))
@@ -223,11 +284,14 @@ impl SettingsDialog {
                         }))
                 } else {
                     crate::design::compact_button(btn("retry"))
-                        .label("Retry")
+                        .label(if ollama { "Check again" } else { "Retry" })
                         .xsmall()
                         .secondary()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.hub.update(cx, |h, cx| h.refresh(&id, cx))
+                            this.hub.update(cx, |h, cx| h.refresh(&id, cx));
+                            if ollama {
+                                this.local.models.update(cx, |m, cx| m.refresh(cx));
+                            }
                         }))
                 })
             }
@@ -402,8 +466,7 @@ impl SettingsDialog {
                                     .child(line),
                             )
                             .children(
-                                error
-                                    .map(|err| div().text_xs().text_color(theme.danger).child(err)),
+                                error.map(|err| div().text_xs().text_color(error_color).child(err)),
                             ),
                     )
                     .child(h_flex().gap_1().pt_0p5().flex_wrap().children(harnesses))
@@ -411,11 +474,13 @@ impl SettingsDialog {
                         h_flex()
                             .gap_1()
                             .flex_shrink_0()
+                            .children(get_ollama)
                             .children(action)
                             .children(menu),
                     ),
             )
             .children(prompt)
+            .when(ollama, |d| d.children(self.render_ollama_panel(theme, cx)))
             .children(models.map(|m| div().pl(px(40.)).child(m)))
             .into_any_element()
     }

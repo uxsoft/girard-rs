@@ -104,6 +104,7 @@ impl Harness for ClaudeHarness {
             extra_args,
             tags: req.tags,
             container: req.container,
+            auto_by_girard: req.auto_by_girard,
         })?;
         Ok((Box::new(process), events))
     }

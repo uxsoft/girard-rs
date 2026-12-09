@@ -21,6 +21,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use providers::{LoginPrompt, PRESETS, Provider};
 
+pub use nav::PROVIDERS;
+
 use crate::{
     form::field,
     harnesses,
@@ -83,6 +85,8 @@ pub struct SettingsDialog {
     terminal: terminal_rows::TerminalFontForm,
     accent: appearance_rows::AccentForm,
     search: search_rows::SearchKeyForm,
+    /// Ollama's models, downloads and library, under its provider row.
+    local: local_models::LocalModelsForm,
     /// Analytics and Disk usage read the workspace; without one they say
     /// so.
     workspace: Option<WeakEntity<crate::workspace::Workspace>>,
@@ -283,6 +287,7 @@ impl SettingsDialog {
         // A server just added shows under MCP servers, where it is checked
         // and signed in to.
         let added = cx.subscribe(&marketplace, |this, _, _, cx| this.select(2, cx));
+        let local = local_models::LocalModelsForm::new(&hub, window, cx);
         Self {
             hub,
             agents,
@@ -304,6 +309,7 @@ impl SettingsDialog {
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
             accent: appearance_rows::AccentForm::new(window, cx),
             search: search_rows::SearchKeyForm::new(window, cx),
+            local,
             workspace: None,
             analytics: None,
             disk: None,
@@ -571,6 +577,7 @@ mod bedrock_rows;
 mod endpoints;
 mod general_rows;
 mod harness_rows;
+mod local_models;
 pub(crate) mod nav;
 mod provider_rows;
 mod search_rows;

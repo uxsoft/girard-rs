@@ -12,6 +12,7 @@ mod chatgpt;
 mod claude;
 pub use claude::{sign_in_expiry, subscription_access_token};
 mod copilot;
+pub mod ollama;
 mod openai;
 mod registry;
 mod usage;
@@ -32,6 +33,7 @@ pub use bedrock::{BedrockConfig, BedrockProvider};
 pub use chatgpt::ChatGptProvider;
 pub use claude::ClaudeProvider;
 pub use copilot::{CopilotProvider, CopilotUpstream};
+pub use ollama::OllamaProvider;
 pub use openai::{DevProvider, OpenAiCompatibleProvider};
 pub use registry::{EndpointConfig, PRESETS, Preset, Registry};
 pub use usage::{ApiValue, Spend, Usage, UsageMeter, money};
@@ -40,6 +42,7 @@ pub const CLAUDE_ID: &str = "claude";
 pub const CHATGPT_ID: &str = "chatgpt";
 pub const COPILOT_ID: &str = "copilot";
 pub const DEV_ID: &str = "dev";
+pub const OLLAMA_ID: &str = "ollama";
 
 /// Runs blocking work (keychain access, which may wait on a system prompt)
 /// off the async workers.
@@ -123,6 +126,13 @@ pub trait Provider: Send + Sync {
     fn usage(&self) -> BoxFuture<'_, Result<Option<Usage>>> {
         Box::pin(async { Ok(None) })
     }
+}
+
+/// Whether Girard, rather than `harness`, reviews the auto mode's
+/// permission requests on `kind`'s models: Claude Code refuses its own auto
+/// mode for models it doesn't know, which local models are.
+pub fn auto_by_girard(harness: HarnessKind, kind: ProviderKind) -> bool {
+    harness == HarnessKind::ClaudeCode && kind == ProviderKind::Ollama
 }
 
 /// How long a usage request may take.
@@ -456,6 +466,74 @@ mod tests {
             ["NATIVE"]
         );
         assert!(keys(HarnessKind::Codex, ProviderKind::Bedrock, &plain, None).is_empty());
+    }
+
+    /// Every harness reaches Ollama through the gateway, so each runs with
+    /// its vendor's server-side web search off (Claude Code's
+    /// `--disallowedTools=WebSearch`, Codex's `web_search="disabled"`) and
+    /// searches with Girard's `web_search` tool. Only Claude Code, which
+    /// refuses its own auto mode for local models, gets Girard's reviewer.
+    #[tokio::test]
+    async fn ollama_runs_every_harness_through_the_gateway() {
+        let gateway = model_gateway::start().await.unwrap();
+        gateway.set_upstream(
+            "fake",
+            Arc::new(model_gateway::OpenAiUpstream::new(
+                "http://x",
+                "",
+                Vec::new(),
+            )),
+        );
+        let conn = Connection {
+            account: "localhost:11434".into(),
+            detail: None,
+            models: models(&["qwen3:8b"]),
+            upstream: Some(Arc::new(model_gateway::OpenAiUpstream::new(
+                "http://x",
+                "",
+                Vec::new(),
+            ))),
+            direct: None,
+            env: Vec::new(),
+        };
+        for (harness, wire) in [
+            (HarnessKind::ClaudeCode, WireApi::Messages),
+            (HarnessKind::Codex, WireApi::Responses),
+            (HarnessKind::CopilotCli, WireApi::ChatCompletions),
+        ] {
+            let (binding, env) = launch(
+                harness,
+                &FakeProvider(ProviderKind::Ollama),
+                &conn,
+                Some(&gateway),
+                Some("qwen3:8b"),
+            )
+            .unwrap();
+            let Binding::Endpoint {
+                wire: got,
+                gateway: through,
+                ..
+            } = binding
+            else {
+                panic!("{harness:?}: {binding:?}");
+            };
+            assert_eq!((got, through), (wire, true), "{harness:?}");
+            if harness == HarnessKind::ClaudeCode {
+                // No Sonnet to pin the classifier to: none is asked for.
+                assert_eq!(
+                    env,
+                    [("CLAUDE_CODE_AUTO_MODE_SERVER".to_string(), "0".to_string())]
+                );
+            }
+            assert_eq!(
+                auto_by_girard(harness, ProviderKind::Ollama),
+                harness == HarnessKind::ClaudeCode
+            );
+        }
+        assert!(!auto_by_girard(
+            HarnessKind::ClaudeCode,
+            ProviderKind::Copilot
+        ));
     }
 
     #[test]

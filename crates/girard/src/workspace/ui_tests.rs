@@ -6178,7 +6178,7 @@ fn settings_ui_preview() {
                 .update_window(handle.into(), |_, window, cx| {
                     workspace.update(cx, |w, cx| {
                         w.hub.update(cx, |h, cx| {
-                            if h.providers().len() < 4 {
+                            if h.providers().len() < 5 {
                                 h.save_endpoint(
                                     None,
                                     "OpenRouter",

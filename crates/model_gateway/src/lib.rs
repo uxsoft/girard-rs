@@ -184,6 +184,14 @@ pub trait Upstream: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Gets `model` ready before a request for it is sent, when the
+    /// upstream has something to do first; an error is the client's answer.
+    /// Ollama makes the copy of the model with its full context window here.
+    fn prepare(&self, model: &str) -> Option<BoxFuture<'_, Result<()>>> {
+        let _ = model;
+        None
+    }
+
     /// The upstream's id for a model a client asked for by another name.
     fn map_model(&self, requested: &str, models: &[UpstreamModel]) -> Option<String> {
         let _ = (requested, models);

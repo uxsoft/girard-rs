@@ -245,6 +245,50 @@ impl AgentSettings {
         cx.notify();
     }
 
+    /// Opens a new agent on `provider`'s `model` in the editor: Claude Code
+    /// when it can use the model, else the first harness that can. Leaves
+    /// the editor as it is and says why when no harness lists the model
+    /// yet, as right after a download, while the model list reloads.
+    pub(crate) fn new_agent_on(
+        &mut self,
+        provider: &str,
+        model: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let harness = {
+            let providers = self.providers.read(cx);
+            HarnessKind::ALL.into_iter().find(|&h| {
+                providers
+                    .models_for(h)
+                    .iter()
+                    .any(|c| c.provider_id == provider && c.model.id == model)
+            })
+        };
+        let Some(harness) = harness else {
+            let provider = provider.to_string();
+            self.providers
+                .update(cx, |hub, cx| hub.refresh_quietly(&provider, cx));
+            return Err(format!(
+                "Agents can't pick {model} yet: Girard is still reloading the models. Try again in a moment."
+            ));
+        };
+        self.select(None, window, cx);
+        let name = format!("Local {}", model.split(':').next().unwrap_or(model));
+        let Some(form) = self.form.as_mut().filter(|f| f.editing.is_none()) else {
+            // Another agent's unsaved changes keep the editor; it says so.
+            return Ok(());
+        };
+        form.harness = harness;
+        form.provider = provider.to_string();
+        form.model = Some(model.to_string());
+        form.effort = None;
+        form.name
+            .update(cx, |input, cx| input.set_value(name, window, cx));
+        cx.notify();
+        Ok(())
+    }
+
     /// Opens agent `id` (a new one for `None`) in the editor, unless it
     /// holds changes: those are saved or reverted first.
     fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {

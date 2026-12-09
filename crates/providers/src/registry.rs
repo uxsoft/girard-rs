@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BedrockConfig, BedrockProvider, ChatGptProvider, ClaudeProvider, CopilotProvider, DevProvider,
-    OpenAiCompatibleProvider, Provider,
+    OllamaProvider, OpenAiCompatibleProvider, Provider,
     openai::{clear_key, save_key},
 };
 
@@ -45,11 +45,6 @@ pub const PRESETS: &[Preset] = &[
         base_url: "https://api.openai.com/v1",
         supports_responses: true,
     },
-    Preset {
-        name: "Ollama",
-        base_url: "http://localhost:11434/v1",
-        supports_responses: false,
-    },
 ];
 
 #[derive(Default, Serialize, Deserialize)]
@@ -82,8 +77,58 @@ impl Registry {
             load_error,
             providers: Vec::new(),
         };
+        registry.free_builtin_ids();
         registry.rebuild();
         registry
+    }
+
+    /// Renames user-added providers whose id is now a built-in one's: the
+    /// endpoint the old Ollama preset made is `ollama`, the built-in Ollama
+    /// provider's id. Its API key moves with it.
+    fn free_builtin_ids(&mut self) {
+        let clashing: Vec<(String, String)> = self
+            .config
+            .endpoints
+            .iter()
+            .map(|e| (e.id.clone(), e.name.clone()))
+            .chain(
+                self.config
+                    .bedrock
+                    .iter()
+                    .map(|b| (b.id.clone(), b.name.clone())),
+            )
+            .filter(|(id, _)| BUILTIN_IDS.contains(&id.as_str()))
+            .collect();
+        if clashing.is_empty() {
+            return;
+        }
+        for (old, name) in clashing {
+            let taken = |id: &str| {
+                self.config.endpoints.iter().any(|e| e.id == id)
+                    || self.config.bedrock.iter().any(|b| b.id == id)
+            };
+            let new = new_id(&name, taken);
+            tracing::info!("renaming provider {old} to {new}: {old} is built in now");
+            if let Some(e) = self.config.endpoints.iter_mut().find(|e| e.id == old) {
+                e.id = new.clone();
+                match crate::openai::load_key(&old) {
+                    Ok(Some(key)) => {
+                        if let Err(error) = save_key(&new, &key).and_then(|()| clear_key(&old)) {
+                            tracing::warn!("moving {old}'s API key: {error:#}");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!("reading {old}'s API key: {error:#}"),
+                }
+            } else if let Some(b) = self.config.bedrock.iter_mut().find(|b| b.id == old) {
+                b.id = new;
+            }
+        }
+        if self.load_error.is_none()
+            && let Err(error) = self.save()
+        {
+            tracing::warn!("saving renamed providers: {error:#}");
+        }
     }
 
     /// Why the file couldn't be read, if it couldn't. Until it is fixed and
@@ -108,6 +153,7 @@ impl Registry {
             Arc::new(CopilotProvider),
             Arc::new(ClaudeProvider),
             Arc::new(ChatGptProvider),
+            Arc::new(OllamaProvider::new(&self.ollama_host())),
         ];
         providers.extend(
             self.config
@@ -130,6 +176,12 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<Arc<dyn Provider>> {
         self.providers.iter().find(|p| p.id() == id).cloned()
+    }
+
+    /// The Ollama server Girard uses: `OLLAMA_HOST`, as Ollama's own CLI
+    /// reads it, else this computer's.
+    pub fn ollama_host(&self) -> String {
+        crate::ollama::resolve_host(None)
     }
 
     pub fn endpoint(&self, id: &str) -> Option<&EndpointConfig> {
@@ -284,6 +336,15 @@ fn read_config(path: &Path) -> std::result::Result<Config, String> {
     })
 }
 
+/// The built-in providers' ids, which user-added ones can't take.
+const BUILTIN_IDS: [&str; 5] = [
+    crate::CLAUDE_ID,
+    crate::CHATGPT_ID,
+    crate::COPILOT_ID,
+    crate::DEV_ID,
+    crate::OLLAMA_ID,
+];
+
 /// A readable, unused id derived from `name`.
 fn new_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
     let slug: String = name
@@ -300,13 +361,7 @@ fn new_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
     } else {
         slug
     };
-    let builtin = [
-        crate::CLAUDE_ID,
-        crate::CHATGPT_ID,
-        crate::COPILOT_ID,
-        crate::DEV_ID,
-    ];
-    let free = |id: &str| !taken(id) && !builtin.contains(&id);
+    let free = |id: &str| !taken(id) && !BUILTIN_IDS.contains(&id);
     if free(&slug) {
         return slug;
     }
@@ -340,7 +395,7 @@ mod tests {
         .unwrap();
         let reg = Registry::load(&path);
         if std::env::var("GIRARD_DEV_UPSTREAM").is_err() {
-            assert_eq!(reg.providers().len(), 4);
+            assert_eq!(reg.providers().len(), 5);
             assert_eq!(reg.get("or").unwrap().name(), "OpenRouter");
             assert!(reg.get("or").unwrap().removable());
         }
@@ -380,6 +435,35 @@ mod tests {
         assert!(reg.get(&id).is_none());
         assert!(Registry::load(&path).bedrock(&id).is_none());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The old Ollama preset saved an endpoint as `ollama`, now the
+    /// built-in Ollama's id: it is renamed, once, and both are listed.
+    #[test]
+    fn renames_an_endpoint_that_holds_a_builtin_id() {
+        if std::env::var("GIRARD_DEV_UPSTREAM").is_ok() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        std::fs::write(
+            &path,
+            r#"{"endpoints":[{"id":"ollama","name":"Ollama","base_url":"http://localhost:11434/v1"}]}"#,
+        )
+        .unwrap();
+        let reg = Registry::load(&path);
+        let ids: Vec<&str> = reg.providers().iter().map(|p| p.id()).collect();
+        assert_eq!(ids.iter().filter(|id| **id == crate::OLLAMA_ID).count(), 1);
+        assert!(ids.contains(&"ollama-2"), "{ids:?}");
+        assert_eq!(reg.get("ollama-2").unwrap().name(), "Ollama");
+        assert_eq!(
+            reg.get(crate::OLLAMA_ID).unwrap().kind(),
+            agent_core::ProviderKind::Ollama
+        );
+        // Saved, so it happens once.
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("ollama-2"), "{saved}");
+        assert!(Registry::load(&path).endpoint("ollama-2").is_some());
     }
 
     #[test]

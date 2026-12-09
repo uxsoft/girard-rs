@@ -87,6 +87,7 @@ async fn main() -> Result<()> {
         extra_args: vec![],
         tags: Vec::new(),
         container: None,
+        auto_by_girard: false,
     })?;
     proc.send_user_message(&prompt, &[]);
 

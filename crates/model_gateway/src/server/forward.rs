@@ -12,6 +12,9 @@ pub(super) struct Target<'a> {
     /// repair may drop it.
     pub(super) explicit_effort: bool,
     pub(super) model: &'a str,
+    /// The model as the client named it, which a translated answer names
+    /// too: the upstream may serve it under another id (`map_model`).
+    pub(super) requested: &'a str,
     /// The error shape the client expects.
     pub(super) api: Api,
 }
@@ -72,6 +75,11 @@ fn upstream_failure(api: Api, status: StatusCode, text: &str, kind: &str) -> Res
         _ => api_error(api, status, kind, format!("upstream error: {text}")),
     }
 }
+
+/// What an agent is told when its model can't call tools (Ollama's
+/// `"<model>" does not support tools`): it can't work without them.
+pub(crate) const NO_TOOLS: &str =
+    "This model can't call tools, so agents can't use it. Pick another model.";
 
 /// Drops what the upstream complained about from `req`, unless that is the
 /// effort the user chose. False when there is nothing to drop.
@@ -139,6 +147,18 @@ pub(super) async fn send_upstream(
         }
         let text = resp.text().await.unwrap_or_default();
         let message = error_message(&text);
+        if message
+            .to_ascii_lowercase()
+            .contains("does not support tools")
+        {
+            tracing::warn!("upstream 400 for model {}: {text}", t.model);
+            return Err(api_error(
+                t.api,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                NO_TOOLS,
+            ));
+        }
         if !repair(wire, &mut req, &message, t.explicit_effort) {
             tracing::warn!("upstream 400 for model {}: {text}", t.model);
             return Err(upstream_failure(
@@ -234,7 +254,7 @@ pub(super) async fn translated(
             );
         }
     };
-    ctx.model = t.model.to_string();
+    ctx.model = t.requested.to_string();
     let mut body = up.encode_request(&request);
     let mut headers = Vec::new();
     if wire == WireApi::Messages {

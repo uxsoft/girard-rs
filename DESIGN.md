@@ -44,6 +44,10 @@ session, its cards, pairing and states: https://claude.ai/artifact/MU8R6Gu8cnpza
 MCP servers' protocol and capabilities, and adding a server from its URL, were chosen for MCP
 2026-07-28 (variant B · Capability tabs): https://claude.ai/artifact/KxaQ8jWarU3iH7BWf3F1kE
 
+Ollama's local models were chosen from four directions (variant A · Inside the provider row),
+with the states, an agent on a local model in the sandbox, and the architecture:
+https://claude.ai/artifact/5sggGXgHjQa58UWU8Tdj6W
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -410,6 +414,21 @@ tint, is too faint to tell on from off.
     (Sign in, Retry, Cancel) and a `⋯` menu for the rest: show and reload models, sign out, edit,
     remove. "Add provider ▾" sits at the top right and its forms open under it, in a card with
     labels above fields and "Start from" chips. A missing keyring is one muted line below.
+    Ollama is always listed: its row says Not installed (muted dot, Get Ollama and Check
+    again) or Not running (`warning` dot, Check again) in muted text rather than failing.
+  - While Ollama runs, its row opens onto its models (Hide models / Manage models toggles
+    them): a `sidebar`-filled panel aligned with the row's text. "Installed", with what models
+    use, free space and memory on the right, heads one bordered list on the background:
+    downloads first (name, a blue status line with size, speed and time left, an accent
+    `Progress` bar, Cancel; a failed one in `danger` with Retry and Dismiss), then a row per
+    model with its mono name, parameters and quantization, capability and context chips, its
+    size and a ghost trash button behind an irreversible `Confirm` naming the agents that use
+    it. A model without tool calling is muted with a `warning` "No tools · not for agents".
+    "Get more" follows: the search field (ollama.com, or a `name:tag` to pull) with filter
+    toggles (Thinking, Vision, Fits in memory), then a bordered list with a row per model: mono
+    name, capability chips and its description on one line, then a chip per tag with its size
+    (installed in `success`, the picked one in the soft accent, too large for memory faded) and
+    one action: Download (primary), its progress, or "Use in an agent".
   - Harnesses is a table of harnesses against provider kinds. A cell's Lucide mark says how the
     harness reaches the provider (circle-dot: signs in itself, arrow-up-right: directly,
     arrow-left-right: through the gateway, minus: not at all), with a tooltip. Columns of

@@ -1,0 +1,93 @@
+[
+  {
+    "name": "qwen3-coder",
+    "description": "Qwen's coding model for agentic work across large repositories.",
+    "capabilities": ["tools"],
+    "tags": [{"tag": "30b", "size": 18556700222}]
+  },
+  {
+    "name": "gpt-oss",
+    "description": "OpenAI's open-weight reasoning models, with adjustable reasoning effort.",
+    "capabilities": ["tools", "thinking"],
+    "tags": [{"tag": "20b", "size": 13793441427}, {"tag": "120b", "size": 65369819443}]
+  },
+  {
+    "name": "devstral",
+    "description": "Mistral's model for software-engineering agents that edit across files.",
+    "capabilities": ["tools"],
+    "tags": [{"tag": "24b", "size": 14333927558}]
+  },
+  {
+    "name": "qwen3.6",
+    "description": "Qwen's general models for coding and long agentic tasks.",
+    "capabilities": ["tools", "thinking", "vision"],
+    "tags": [{"tag": "27b", "size": 17769076719}, {"tag": "35b", "size": 22621314161}]
+  },
+  {
+    "name": "qwen3.5",
+    "description": "Qwen's general models, from small to mid-size.",
+    "capabilities": ["tools", "thinking", "vision"],
+    "tags": [{"tag": "4b", "size": 3324173757}, {"tag": "9b", "size": 6550825373}, {"tag": "27b", "size": 17478556413}]
+  },
+  {
+    "name": "qwen3",
+    "description": "Qwen's dense and mixture-of-experts models; the small ones suit quick tasks.",
+    "capabilities": ["tools", "thinking"],
+    "tags": [
+      {"tag": "0.6b", "size": 522653277},
+      {"tag": "1.7b", "size": 1359292957},
+      {"tag": "4b", "size": 2497293444},
+      {"tag": "8b", "size": 5225387677},
+      {"tag": "14b", "size": 9276198077},
+      {"tag": "30b", "size": 18556698820},
+      {"tag": "32b", "size": 20201253341}
+    ]
+  },
+  {
+    "name": "qwen2.5-coder",
+    "description": "Code-specific Qwen models for generation, reasoning and fixing.",
+    "capabilities": ["tools"],
+    "tags": [
+      {"tag": "1.5b", "size": 986061602},
+      {"tag": "7b", "size": 4683087074},
+      {"tag": "14b", "size": 8988123810},
+      {"tag": "32b", "size": 19851349410}
+    ]
+  },
+  {
+    "name": "mistral-small3.2",
+    "description": "Mistral's mid-size model, tuned for instruction following and function calling.",
+    "capabilities": ["tools", "vision"],
+    "tags": [{"tag": "24b", "size": 15177384294}]
+  },
+  {
+    "name": "magistral",
+    "description": "Mistral's reasoning model.",
+    "capabilities": ["tools", "thinking"],
+    "tags": [{"tag": "24b", "size": 14333920644}]
+  },
+  {
+    "name": "deepseek-r1",
+    "description": "Open reasoning models distilled into smaller sizes.",
+    "capabilities": ["tools", "thinking"],
+    "tags": [{"tag": "8b", "size": 5225375560}, {"tag": "14b", "size": 8988111721}, {"tag": "32b", "size": 19851337321}]
+  },
+  {
+    "name": "llama3.1",
+    "description": "Meta's general models with tool calling.",
+    "capabilities": ["tools"],
+    "tags": [{"tag": "8b", "size": 4920752841}, {"tag": "70b", "size": 42520412073}]
+  },
+  {
+    "name": "granite4",
+    "description": "IBM's small models built for tool calling and enterprise tasks.",
+    "capabilities": ["tools"],
+    "tags": [{"tag": "micro", "size": 2099520968}, {"tag": "tiny-h", "size": 4230994792}, {"tag": "small-h", "size": 19476640424}]
+  },
+  {
+    "name": "phi4-mini",
+    "description": "Microsoft's small model with function calling.",
+    "capabilities": ["tools"],
+    "tags": [{"tag": "3.8b", "size": 2491876363}]
+  }
+]
