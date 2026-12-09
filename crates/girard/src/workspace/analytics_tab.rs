@@ -41,8 +41,10 @@ pub(crate) struct AnalyticsTab {
     /// `None` until first measured.
     speed_analytics: Option<SpeedAnalytics>,
     speed_counting: Option<Task<()>>,
-    /// Samples may have arrived since the running speed count read them.
+    /// Samples arrived since the running speed count read them.
     speed_stale: bool,
+    /// The samples' revision the last speed count read.
+    speed_seen: u64,
     _workspace_changed: Subscription,
 }
 
@@ -59,10 +61,12 @@ impl AnalyticsTab {
             speed_analytics: None,
             speed_counting: None,
             speed_stale: false,
+            speed_seen: 0,
             _workspace_changed: cx.observe(workspace, |this: &mut Self, _, cx| {
                 this.stale = true;
                 this.count(RECOUNT, cx);
-                if this.speed {
+                // Speed changes only with new samples, not as agents stream.
+                if this.speed && crate::speed::revision() != this.speed_seen {
                     this.count_speed(RECOUNT, cx);
                 }
             }),
@@ -121,7 +125,8 @@ impl AnalyticsTab {
         }
     }
 
-    /// Measures speed again after `delay`, from the samples in `girard.db`.
+    /// Measures speed again after `delay`, from the samples in `girard.db`,
+    /// unless a count is already due.
     fn count_speed(&mut self, delay: Duration, cx: &mut Context<Self>) {
         if self.speed_counting.is_some() {
             self.speed_stale = true;
@@ -133,6 +138,7 @@ impl AnalyticsTab {
             }
             let Ok(range) = this.update(cx, |this, _| {
                 this.speed_stale = false;
+                this.speed_seen = crate::speed::revision();
                 this.range
             }) else {
                 return;
@@ -156,8 +162,12 @@ impl AnalyticsTab {
                 if current {
                     this.speed_analytics = Some(measured);
                 }
-                if this.speed && (this.speed_stale || !current) {
-                    this.count_speed(Duration::ZERO, cx);
+                if this.speed {
+                    if !current {
+                        this.count_speed(Duration::ZERO, cx);
+                    } else if this.speed_stale {
+                        this.count_speed(RECOUNT, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -658,13 +668,17 @@ impl Workspace {
                 .map(|p| p.name())
                 .unwrap_or_else(|| sample.provider.clone());
         }
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(e) = crate::speed::record(&samples) {
-                    tracing::warn!("Cannot save speed samples: {e:#}");
-                }
-            })
-            .detach();
+        let write = cx.background_executor().spawn(async move {
+            if let Err(e) = crate::speed::record(&samples) {
+                tracing::warn!("Cannot save speed samples: {e:#}");
+            }
+        });
+        // Once they're in, Settings › Analytics › Speed counts again.
+        cx.spawn(async move |this, cx| {
+            write.await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     /// What Settings › Analytics counts of every project, with the turns in

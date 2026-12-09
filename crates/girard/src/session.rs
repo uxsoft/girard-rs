@@ -412,6 +412,8 @@ pub struct Session {
     pub todos: Option<Arc<[Todo]>>,
     /// The model the running process said it uses.
     init_model: Option<String>,
+    /// The process was started and hasn't said it's ready yet.
+    process_fresh: bool,
     /// Modes the session's model refuses, as last checked.
     pub unsupported_modes: Vec<String>,
     /// Girard reviews the running process's auto mode, with this.
@@ -540,6 +542,7 @@ impl Session {
             workflow_running: false,
             todos,
             init_model: None,
+            process_fresh: false,
             unsupported_modes: Vec::new(),
             auto_review: None,
             auto_reviewing: HashSet::new(),

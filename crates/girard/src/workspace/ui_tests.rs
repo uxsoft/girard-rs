@@ -7298,8 +7298,10 @@ fn settings_analytics_preview() {
                     };
                     let tok_s = speed * dip * (1. + wobble * 0.3);
                     let writing_ms = 4_000 + (r as u64 * 700);
+                    let at = now - Span::days(d) - Span::minutes(r * 37);
                     samples.push(crate::speed::SpeedSample {
-                        at: now - Span::days(d) - Span::minutes(r * 37),
+                        at,
+                        day: crate::speed::SpeedSample::local_day(at),
                         provider: provider.to_string(),
                         provider_name: name.to_string(),
                         model: model.to_string(),

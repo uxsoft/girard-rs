@@ -96,33 +96,41 @@ impl TurnClock {
     }
 }
 
-/// A response's measured speed, before it's tied to its model and provider.
+/// A response's measured speed, before it's tied to its provider.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Measured {
     pub output_tokens: u64,
     pub writing_ms: u64,
     pub first_token_ms: Option<u64>,
     pub per_turn: bool,
+    /// The model when the count arrived.
+    pub model: String,
     pub at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Times each model response: from its request to its first streamed
-/// token, then to its end. A harness that reports output tokens only per
-/// turn gets one sample for the turn, over the time its responses streamed.
+/// token, then to its end. A count covers the responses that streamed since
+/// the last one, each up to where the turn moved on from it. A harness that
+/// reports output tokens only per turn gets one sample for the turn, over
+/// the time its responses streamed.
 pub(super) struct ResponseTimer {
     /// When the model was last asked for a response.
     request_start: Option<Instant>,
+    /// The process was started for this turn: until it says it's ready, the
+    /// wait for a first token is the CLI starting, not the model.
+    cold: bool,
     /// The open response's first streamed token.
     first_token: Option<Instant>,
-    /// When the turn moved on from the open response (a tool or a question),
-    /// for harnesses that don't report its end.
+    /// When the turn moved on from the open response (a tool or a question).
     left_at: Option<Instant>,
-    /// Streaming time and first-token waits of responses closed without a
-    /// count, for the per-turn sample.
+    /// Streaming time and first-token waits of the responses closed since
+    /// the last count.
     spans_ms: u64,
     waits_ms: Vec<u64>,
     /// The harness reported a response's output tokens.
     per_response: bool,
+    /// A subagent ran this turn, whose output the turn's total includes.
+    nested: bool,
     measured: Vec<Measured>,
 }
 
@@ -130,23 +138,51 @@ fn ms(from: Instant, to: Instant) -> u64 {
     to.saturating_duration_since(from).as_millis() as u64
 }
 
+/// The middle of `values`, the lower one of an even count.
+fn middle(mut values: Vec<u64>) -> Option<u64> {
+    values.sort_unstable();
+    values.get(values.len().saturating_sub(1) / 2).copied()
+}
+
+/// A per-turn total more than this many times what streamed at the top
+/// level holds output Girard didn't see, such as a compaction's.
+const UNSEEN_OUTPUT_FACTOR: u64 = 4;
+
 impl ResponseTimer {
     fn new(now: Instant) -> Self {
         Self {
             request_start: Some(now),
+            cold: false,
             first_token: None,
             left_at: None,
             spans_ms: 0,
             waits_ms: Vec::new(),
             per_response: false,
+            nested: false,
             measured: Vec::new(),
+        }
+    }
+
+    /// The process was started for this turn.
+    pub(super) fn set_cold(&mut self) {
+        self.cold = true;
+    }
+
+    /// The harness said it's ready: the request goes out now.
+    pub(super) fn ready(&mut self, now: Instant) {
+        if self.first_token.is_none() {
+            self.request_start = Some(now);
+            self.cold = false;
         }
     }
 
     /// The model was asked for a new response.
     pub(super) fn request(&mut self, now: Instant) {
-        self.close_span();
+        if let Some(left) = self.left_at {
+            self.close(left);
+        }
         self.request_start = Some(now);
+        self.cold = false;
     }
 
     /// A token streamed in.
@@ -164,62 +200,103 @@ impl ResponseTimer {
         }
     }
 
-    /// The harness reported the open response's output tokens.
-    pub(super) fn response_end(&mut self, tokens: u64, now: Instant) {
-        self.per_response = true;
-        if let Some(first) = self.first_token.take() {
-            let writing_ms = ms(first, now);
-            if crate::speed::measurable(tokens, writing_ms) {
-                self.measured.push(Measured {
-                    output_tokens: tokens,
-                    writing_ms,
-                    first_token_ms: self.request_start.map(|start| ms(start, first)),
-                    per_turn: false,
-                    at: chrono::Utc::now(),
-                });
-            }
+    /// A subagent's event arrived, or one started.
+    pub(super) fn nested(&mut self) {
+        self.nested = true;
+    }
+
+    /// Ends the open response at `end`.
+    fn close(&mut self, end: Instant) {
+        let Some(first) = self.first_token.take() else {
+            return;
+        };
+        self.spans_ms += ms(first, end);
+        if !self.cold
+            && let Some(start) = self.request_start
+        {
+            self.waits_ms.push(ms(start, first));
         }
         self.left_at = None;
+    }
+
+    /// The streaming time and first-token wait since the last count.
+    fn take(&mut self, end: Instant) -> (u64, Option<u64>) {
+        self.close(self.left_at.unwrap_or(end));
+        let spans = std::mem::take(&mut self.spans_ms);
+        (spans, middle(std::mem::take(&mut self.waits_ms)))
+    }
+
+    /// The harness reported the output tokens of the responses since its
+    /// last count.
+    pub(super) fn response_end(&mut self, tokens: u64, model: &str, now: Instant) {
+        self.per_response = true;
+        let (writing_ms, first_token_ms) = self.take(now);
+        if crate::speed::measurable(tokens, writing_ms) {
+            self.measured.push(Measured {
+                output_tokens: tokens,
+                writing_ms,
+                first_token_ms,
+                per_turn: false,
+                model: model.to_string(),
+                at: chrono::Utc::now(),
+            });
+        }
+        self.cold = false;
         self.request_start = Some(now);
     }
 
-    /// Ends an open response the harness gave no count for.
-    fn close_span(&mut self) {
-        let Some(first) = self.first_token else {
-            return;
-        };
-        let Some(left) = self.left_at else {
-            return;
-        };
-        self.spans_ms += ms(first, left);
-        if let Some(start) = self.request_start {
-            self.waits_ms.push(ms(start, first));
-        }
-        self.first_token = None;
-        self.left_at = None;
-    }
-
-    /// The turn's samples, given its output tokens: one per counted
-    /// response, or one for the whole turn when none was counted.
-    pub(super) fn finish(&mut self, output_tokens: u64, now: Instant) -> Vec<Measured> {
-        if !self.per_response && output_tokens > 0 {
-            if self.first_token.is_some() && self.left_at.is_none() {
-                self.left_at = Some(now);
-            }
-            self.close_span();
-            if crate::speed::measurable(output_tokens, self.spans_ms) {
-                let mut waits = std::mem::take(&mut self.waits_ms);
-                waits.sort_unstable();
+    /// The turn's samples, given its output tokens and an estimate of the
+    /// tokens that streamed at the top level: one per counted response, or
+    /// one for the whole turn when none was counted.
+    pub(super) fn finish(
+        &mut self,
+        output_tokens: u64,
+        streamed: u64,
+        model: &str,
+        now: Instant,
+    ) -> Vec<Measured> {
+        // The turn's total is only this model's writing when no subagent ran
+        // and it's about what streamed.
+        let only_streamed =
+            !self.nested && output_tokens <= streamed.saturating_mul(UNSEEN_OUTPUT_FACTOR);
+        if !self.per_response && output_tokens > 0 && only_streamed {
+            let (writing_ms, first_token_ms) = self.take(now);
+            if crate::speed::measurable(output_tokens, writing_ms) {
                 self.measured.push(Measured {
                     output_tokens,
-                    writing_ms: self.spans_ms,
-                    first_token_ms: waits.get(waits.len().saturating_sub(1) / 2).copied(),
+                    writing_ms,
+                    first_token_ms,
                     per_turn: true,
+                    model: model.to_string(),
                     at: chrono::Utc::now(),
                 });
             }
         }
         std::mem::take(&mut self.measured)
+    }
+}
+
+/// Whether `event` is a subagent's.
+pub(super) fn from_subagent(event: &agent_core::Event) -> bool {
+    use agent_core::Event;
+    match event {
+        Event::MessageStart { parent_tool_use_id }
+        | Event::TextDelta {
+            parent_tool_use_id, ..
+        }
+        | Event::ThinkingDelta {
+            parent_tool_use_id, ..
+        }
+        | Event::OutputTokens {
+            parent_tool_use_id, ..
+        }
+        | Event::Assistant {
+            parent_tool_use_id, ..
+        }
+        | Event::ToolResults {
+            parent_tool_use_id, ..
+        } => parent_tool_use_id.is_some(),
+        _ => false,
     }
 }
 
@@ -341,10 +418,35 @@ impl Session {
         }
     }
 
-    /// The harness counted a top-level response's output tokens.
-    pub(super) fn time_response_end(&mut self, tokens: u64) {
+    /// The harness said it's ready, as its init does.
+    pub(super) fn time_ready(&mut self) {
+        self.process_fresh = false;
         if let Some(p) = &mut self.progress {
-            p.responses.response_end(tokens, Instant::now());
+            p.responses.ready(Instant::now());
+        }
+    }
+
+    /// A subagent is at work this turn.
+    pub(super) fn time_nested(&mut self) {
+        if let Some(p) = &mut self.progress {
+            p.responses.nested();
+        }
+    }
+
+    /// The model the session's responses come from now: what the harness
+    /// said at its start, unless the model was switched in place since.
+    fn current_model(&self) -> String {
+        self.init_model
+            .clone()
+            .or_else(|| self.record.setup.model.clone())
+            .unwrap_or_else(|| "unknown".into())
+    }
+
+    /// The harness counted top-level output tokens.
+    pub(super) fn time_response_end(&mut self, tokens: u64) {
+        let model = self.current_model();
+        if let Some(p) = &mut self.progress {
+            p.responses.response_end(tokens, &model, Instant::now());
         }
     }
 
@@ -353,22 +455,25 @@ impl Session {
         &mut self,
         output_tokens: u64,
     ) -> Vec<crate::speed::SpeedSample> {
+        self.process_fresh = false;
+        let model = self.current_model();
         let Some(p) = &mut self.progress else {
             return Vec::new();
         };
-        let measured = p.responses.finish(output_tokens, Instant::now());
-        let model = self
-            .init_model
-            .clone()
-            .or_else(|| self.record.setup.model.clone())
-            .unwrap_or_else(|| "unknown".into());
+        // What streamed since the last count: the whole turn for harnesses
+        // that count only per turn.
+        let streamed = p.estimate();
+        let measured = p
+            .responses
+            .finish(output_tokens, streamed, &model, Instant::now());
         measured
             .into_iter()
             .map(|m| crate::speed::SpeedSample {
                 at: m.at,
+                day: crate::speed::SpeedSample::local_day(m.at),
                 provider: self.process_provider.clone(),
                 provider_name: String::new(),
-                model: model.clone(),
+                model: m.model,
                 harness: self.process_harness,
                 output_tokens: m.output_tokens,
                 writing_ms: m.writing_ms,
@@ -491,6 +596,21 @@ mod tests {
         );
     }
 
+    fn got(measured: Vec<Measured>) -> Vec<(u64, u64, Option<u64>, bool, String)> {
+        measured
+            .into_iter()
+            .map(|m| {
+                (
+                    m.output_tokens,
+                    m.writing_ms,
+                    m.first_token_ms,
+                    m.per_turn,
+                    m.model,
+                )
+            })
+            .collect()
+    }
+
     #[::core::prelude::v1::test]
     fn responses_are_timed_from_their_first_token() {
         let start = Instant::now();
@@ -498,27 +618,80 @@ mod tests {
         let mut timer = ResponseTimer::new(start);
         timer.token(at(1_000));
         timer.token(at(1_500));
-        // The tool call shows before its message's count arrives.
-        timer.leave_model(at(2_900));
-        timer.response_end(200, at(3_000));
-        // A tool runs, then the model is asked again.
+        timer.response_end(200, "sonnet", at(3_000));
+        // A tool runs, then the model is asked again, now another model.
         timer.request(at(5_000));
         timer.token(at(5_400));
-        timer.response_end(100, at(6_400));
+        timer.response_end(100, "haiku", at(6_400));
         // Too short to say anything.
         timer.token(at(6_500));
-        timer.response_end(10, at(7_000));
-        let got: Vec<(u64, u64, Option<u64>, bool)> = timer
-            .finish(310, at(7_100))
-            .into_iter()
-            .map(|m| (m.output_tokens, m.writing_ms, m.first_token_ms, m.per_turn))
-            .collect();
+        timer.response_end(10, "haiku", at(7_000));
         assert_eq!(
-            got,
+            got(timer.finish(310, 100, "haiku", at(7_100))),
             vec![
-                (200, 2_000, Some(1_000), false),
-                (100, 1_000, Some(400), false)
+                (200, 2_000, Some(1_000), false, "sonnet".into()),
+                (100, 1_000, Some(400), false, "haiku".into())
             ]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_late_count_ends_where_the_turn_moved_on() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut timer = ResponseTimer::new(start);
+        timer.token(at(1_000));
+        // A tool starts; its count arrives while it runs.
+        timer.leave_model(at(3_000));
+        timer.response_end(200, "m", at(9_000));
+        assert_eq!(
+            got(timer.finish(200, 100, "m", at(9_500))),
+            vec![(200, 2_000, Some(1_000), false, "m".into())]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_count_for_two_responses_covers_both() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut timer = ResponseTimer::new(start);
+        timer.token(at(1_000));
+        timer.leave_model(at(2_000));
+        timer.request(at(5_000));
+        timer.token(at(5_500));
+        timer.response_end(400, "m", at(7_500));
+        assert_eq!(
+            got(timer.finish(400, 100, "m", at(8_000))),
+            vec![(400, 3_000, Some(500), false, "m".into())]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_cold_start_waits_from_the_harness_being_ready() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        // Without a ready signal, the first wait is unknown.
+        let mut timer = ResponseTimer::new(start);
+        timer.set_cold();
+        timer.token(at(8_000));
+        timer.response_end(200, "m", at(9_000));
+        timer.request(at(10_000));
+        timer.token(at(10_500));
+        timer.response_end(200, "m", at(11_500));
+        let firsts: Vec<Option<u64>> = got(timer.finish(400, 100, "m", at(12_000)))
+            .into_iter()
+            .map(|g| g.2)
+            .collect();
+        assert_eq!(firsts, vec![None, Some(500)]);
+        // Ready after starting: the wait starts there.
+        let mut timer = ResponseTimer::new(start);
+        timer.set_cold();
+        timer.ready(at(7_000));
+        timer.token(at(8_000));
+        timer.response_end(200, "m", at(9_000));
+        assert_eq!(
+            got(timer.finish(200, 100, "m", at(9_100)))[0].2,
+            Some(1_000)
         );
     }
 
@@ -531,23 +704,47 @@ mod tests {
         timer.leave_model(at(1_500));
         timer.request(at(4_000));
         timer.token(at(5_000));
-        let got = timer.finish(300, at(7_000));
-        assert_eq!(got.len(), 1);
-        let m = &got[0];
         assert_eq!(
-            (m.output_tokens, m.writing_ms, m.first_token_ms, m.per_turn),
-            (300, 3_000, Some(500), true)
+            got(timer.finish(300, 100, "m", at(7_000))),
+            vec![(300, 3_000, Some(500), true, "m".into())]
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn per_turn_totals_with_unseen_output_are_not_measured() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let streamed = |nested: bool, total: u64| {
+            let mut timer = ResponseTimer::new(start);
+            if nested {
+                timer.nested();
+            }
+            timer.token(at(500));
+            timer.finish(total, 100, "m", at(4_500)).len()
+        };
+        assert_eq!(streamed(false, 300), 1);
+        // A subagent wrote some of it.
+        assert_eq!(streamed(true, 300), 0);
+        // Far more than streamed, as a compaction's would be.
+        assert_eq!(streamed(false, 5_000), 0);
     }
 
     #[::core::prelude::v1::test]
     fn a_turn_without_tokens_has_no_sample() {
         let start = Instant::now();
         let mut timer = ResponseTimer::new(start);
-        assert!(timer.finish(500, start + Duration::from_secs(3)).is_empty());
+        assert!(
+            timer
+                .finish(500, 500, "m", start + Duration::from_secs(3))
+                .is_empty()
+        );
         let mut timer = ResponseTimer::new(start);
         timer.token(start);
-        assert!(timer.finish(0, start + Duration::from_secs(3)).is_empty());
+        assert!(
+            timer
+                .finish(0, 500, "m", start + Duration::from_secs(3))
+                .is_empty()
+        );
     }
 
     #[::core::prelude::v1::test]

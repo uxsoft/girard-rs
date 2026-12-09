@@ -375,7 +375,7 @@ pub fn path() -> PathBuf {
     store::data_dir().join("girard.db")
 }
 
-pub(crate) fn open() -> Result<Connection> {
+fn open() -> Result<Connection> {
     open_at(&path())
 }
 
@@ -389,8 +389,6 @@ pub(crate) fn open_at(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;
-    // Additive tables, which older builds ignore, so the version stays.
-    conn.execute_batch(crate::speed::SCHEMA)?;
     Ok(conn)
 }
 

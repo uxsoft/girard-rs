@@ -137,6 +137,7 @@ pub(super) fn body(
 
 /// The median speed per day (or week) of the charted models, one line each.
 fn chart(a: &SpeedAnalytics, theme: &Theme, cx: &App) -> AnyElement {
+    let period = if a.bucket_days == 1 { "day" } else { "week" };
     let charted: Vec<&ModelSpeed> = a.charted().collect();
     let top = charted
         .iter()
@@ -150,7 +151,7 @@ fn chart(a: &SpeedAnalytics, theme: &Theme, cx: &App) -> AnyElement {
             .items_center()
             .justify_center()
             .child(muted(
-                "Too few responses to chart yet: a day needs three of one model.",
+                &format!("Too few responses to chart yet: a {period} needs three of one model."),
                 theme,
             ))
             .into_any_element();
@@ -297,7 +298,7 @@ fn chart(a: &SpeedAnalytics, theme: &Theme, cx: &App) -> AnyElement {
                     div()
                         .font_medium()
                         .text_color(theme.foreground)
-                        .child("Median speed per day"),
+                        .child(format!("Median speed per {period}")),
                 )
                 .child("tok/s"),
         )
@@ -387,9 +388,17 @@ fn table(a: &SpeedAnalytics, icons: &dyn Fn(&str) -> Icon, theme: &Theme, cx: &A
             tok_s_text(m.p90),
             crate::text::count(m.responses, "response", "responses"),
         );
-        if m.per_turn {
-            details
-                .push_str("\nCopilot CLI reports tokens per turn, so its samples are whole turns.");
+        if !m.per_turn.is_empty() {
+            let labels: Vec<&str> = m.per_turn.iter().map(|h| h.label()).collect();
+            let verb = if labels.len() == 1 {
+                "reports"
+            } else {
+                "report"
+            };
+            details.push_str(&format!(
+                "\n{} {verb} no tokens per response, so some samples are whole turns.",
+                crate::text::join_and(&labels)
+            ));
         }
         list = list.child(
             h_flex()

@@ -5,16 +5,20 @@
 //! here.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent_core::HarnessKind;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDate, Utc};
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use crate::app_analytics::{self, Range};
 
-/// The samples' table, created on every open of `girard.db`. It is additive,
-/// so the archive's schema version stays and older builds still read it.
+/// The samples' table in `girard.db`, made sure of once per process. It is
+/// additive, so the archive's schema version stays and older builds still
+/// read the archive.
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS speed_samples (
     at TEXT NOT NULL,
@@ -51,6 +55,9 @@ pub fn measurable(tokens: u64, writing_ms: u64) -> bool {
 pub struct SpeedSample {
     /// When the response ended.
     pub at: DateTime<Utc>,
+    /// Its local day then, which the ranges go by even after the time zone
+    /// changes.
+    pub day: NaiveDate,
     /// The provider's id: `claude`, `chatgpt`, `copilot`, `ollama`, or a
     /// Bedrock profile's or endpoint's.
     pub provider: String,
@@ -74,9 +81,51 @@ impl SpeedSample {
         self.output_tokens as f64 * 1000. / self.writing_ms.max(1) as f64
     }
 
-    pub fn day(&self) -> NaiveDate {
-        self.at.with_timezone(&Local).date_naive()
+    /// The local day of `at`, for a new sample.
+    pub fn local_day(at: DateTime<Utc>) -> NaiveDate {
+        at.with_timezone(&Local).date_naive()
     }
+}
+
+/// Bumped whenever samples are saved, so views know to count again.
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// The samples' revision: it changes when samples are saved.
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Acquire)
+}
+
+/// The database paths whose table this process made sure of.
+static READY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// A connection to the database at `path`. The first one in a process
+/// runs the archive's migration and creates the table; later ones only open.
+fn connect_at(path: &Path) -> Result<Connection> {
+    let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if !ready.iter().any(|p| p == path) {
+        let conn = crate::archive::open_at(path)?;
+        conn.execute_batch(SCHEMA)?;
+        ready.push(path.to_path_buf());
+        return Ok(conn);
+    }
+    drop(ready);
+    let conn = Connection::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// Runs `f` on a connection; on failure the table is made sure of again
+/// next time, in case the database was removed meanwhile.
+fn with_connection<T>(f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+    let path = crate::archive::path();
+    let result = connect_at(&path).and_then(|mut conn| f(&mut conn));
+    if result.is_err() {
+        READY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p != &path);
+    }
+    result
 }
 
 /// Saves `samples` in one transaction.
@@ -84,7 +133,12 @@ pub fn record(samples: &[SpeedSample]) -> Result<()> {
     if samples.is_empty() {
         return Ok(());
     }
-    let mut conn = crate::archive::open()?;
+    with_connection(|conn| insert(conn, samples))?;
+    REVISION.fetch_add(1, Ordering::AcqRel);
+    Ok(())
+}
+
+fn insert(conn: &mut Connection, samples: &[SpeedSample]) -> Result<()> {
     let tx = conn.transaction()?;
     {
         let mut insert = tx.prepare(
@@ -95,7 +149,7 @@ pub fn record(samples: &[SpeedSample]) -> Result<()> {
         for s in samples {
             insert.execute(params![
                 s.at.to_rfc3339(),
-                s.day().to_string(),
+                s.day.to_string(),
                 s.provider,
                 s.provider_name,
                 s.model,
@@ -113,11 +167,14 @@ pub fn record(samples: &[SpeedSample]) -> Result<()> {
 
 /// The samples from `since` on (all of them for `None`), oldest first.
 pub fn load_since(since: Option<NaiveDate>) -> Result<Vec<SpeedSample>> {
-    let conn = crate::archive::open()?;
+    with_connection(|conn| select(conn, since))
+}
+
+fn select(conn: &mut Connection, since: Option<NaiveDate>) -> Result<Vec<SpeedSample>> {
     let since = since.map(|d| d.to_string()).unwrap_or_default();
     let mut query = conn.prepare(
         "SELECT at, provider, provider_name, model, harness, output_tokens, writing_ms,
-             first_token_ms, per_turn
+             first_token_ms, per_turn, day
          FROM speed_samples WHERE day >= ?1 ORDER BY at",
     )?;
     let rows = query.query_map(params![since], |r| {
@@ -131,11 +188,13 @@ pub fn load_since(since: Option<NaiveDate>) -> Result<Vec<SpeedSample>> {
             r.get::<_, i64>(6)?,
             r.get::<_, Option<i64>>(7)?,
             r.get::<_, bool>(8)?,
+            r.get::<_, String>(9)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (at, provider, provider_name, model, harness, output, writing, first, per_turn) = row?;
+        let (at, provider, provider_name, model, harness, output, writing, first, per_turn, day) =
+            row?;
         // A harness this build doesn't know is skipped, not an error.
         let Some(harness) = HarnessKind::from_id(&harness) else {
             continue;
@@ -144,6 +203,9 @@ pub fn load_since(since: Option<NaiveDate>) -> Result<Vec<SpeedSample>> {
             at: DateTime::parse_from_rfc3339(&at)
                 .with_context(|| format!("Bad sample time {at}"))?
                 .with_timezone(&Utc),
+            day: day
+                .parse()
+                .with_context(|| format!("Bad sample day {day}"))?,
             provider,
             provider_name,
             model,
@@ -184,8 +246,9 @@ pub struct ModelSpeed {
     pub p90: f64,
     pub first_token_ms: Option<u64>,
     pub responses: usize,
-    /// Some samples are whole turns.
-    pub per_turn: bool,
+    /// The harnesses some of whose samples are whole turns, as they
+    /// reported no per-response counts.
+    pub per_turn: Vec<HarnessKind>,
     /// The median per chart bucket, `None` with too few samples.
     pub buckets: Vec<Option<f64>>,
     /// The median over the same length of time before the range.
@@ -266,18 +329,18 @@ pub fn compute(samples: &[SpeedSample], range: Range, today: NaiveDate) -> Speed
     let since = range.since(today);
     let in_range: Vec<&SpeedSample> = samples
         .iter()
-        .filter(|s| since.is_none_or(|since| s.day() >= since) && s.day() <= today)
+        .filter(|s| since.is_none_or(|since| s.day >= since) && s.day <= today)
         .collect();
     let prior_from = load_from(range, today);
     let prior: Vec<&SpeedSample> = match (prior_from, since) {
         (Some(from), Some(since)) => samples
             .iter()
-            .filter(|s| s.day() >= from && s.day() < since)
+            .filter(|s| s.day >= from && s.day < since)
             .collect(),
         _ => Vec::new(),
     };
     let (starts, bucket_days) =
-        app_analytics::bucket_starts(range, today, in_range.iter().map(|s| s.day()).min());
+        app_analytics::bucket_starts(range, today, in_range.iter().map(|s| s.day).min());
     let first = starts[0];
 
     let mut groups: BTreeMap<(&str, &str), Vec<&SpeedSample>> = BTreeMap::new();
@@ -293,7 +356,7 @@ pub fn compute(samples: &[SpeedSample], range: Range, today: NaiveDate) -> Speed
             let speeds = sorted(group.iter().map(|s| s.tok_s()));
             let mut per_bucket: Vec<Vec<f64>> = vec![Vec::new(); starts.len()];
             for s in &group {
-                let ix = (s.day() - first).num_days() / bucket_days as i64;
+                let ix = (s.day - first).num_days() / bucket_days as i64;
                 if let Some(b) = usize::try_from(ix)
                     .ok()
                     .and_then(|ix| per_bucket.get_mut(ix))
@@ -339,7 +402,15 @@ pub fn compute(samples: &[SpeedSample], range: Range, today: NaiveDate) -> Speed
                 p90: percentile(&speeds, 0.9).unwrap_or(0.),
                 first_token_ms: median_ms(group.iter().filter_map(|s| s.first_token_ms)),
                 responses: group.len(),
-                per_turn: group.iter().any(|s| s.per_turn),
+                per_turn: {
+                    let mut per_turn: Vec<HarnessKind> = Vec::new();
+                    for s in group.iter().filter(|s| s.per_turn) {
+                        if !per_turn.contains(&s.harness) {
+                            per_turn.push(s.harness);
+                        }
+                    }
+                    per_turn
+                },
                 buckets,
                 prior_median,
                 color: None,
@@ -394,6 +465,7 @@ mod tests {
     fn sample(day: NaiveDate, provider: &str, model: &str, tok_s: u64) -> SpeedSample {
         SpeedSample {
             at: at(day),
+            day,
             provider: provider.into(),
             provider_name: provider.to_uppercase(),
             model: model.into(),
@@ -557,7 +629,7 @@ mod tests {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
         drop(conn);
-        let conn = crate::archive::open_at(&path).unwrap();
+        let conn = connect_at(&path).unwrap();
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
@@ -566,5 +638,21 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM speed_samples", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 0);
+        // Later connections only open it.
+        let conn = connect_at(&path).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM speed_samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
+    fn ranges_go_by_the_day_a_sample_was_taken() {
+        // Taken late on the 1st in another time zone: it counts for the 1st
+        // wherever Girard runs now.
+        let mut s = sample(days_ago(6), "claude", "opus", 60);
+        s.at = at(days_ago(7)) + chrono::Duration::hours(11);
+        let a = compute(&[s], Range::Week, today());
+        assert_eq!(a.responses, 1);
     }
 }

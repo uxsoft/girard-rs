@@ -3712,10 +3712,23 @@ fn turns_report_the_speed_of_their_responses(cx: &mut TestAppContext) {
     };
     let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
 
-    // Claude Code counts each response's output tokens.
+    // Claude Code counts each response's output tokens. Its process was
+    // started for this turn: the wait for the first token starts once it's
+    // ready.
     let (claude, _sub) = new_session(HarnessKind::ClaudeCode, "claude", cx);
     claude.update(cx, |s, cx| {
         s.send("Go", &spawn(HarnessKind::ClaudeCode), cx);
+        s.handle_event(
+            Event::Init {
+                session_id: "conversation".into(),
+                model: "model-x".into(),
+                cwd: String::new(),
+                permission_mode: "default".into(),
+                tools: vec![],
+                mcp_problems: vec![],
+            },
+            cx,
+        );
         s.handle_event(
             Event::MessageStart {
                 parent_tool_use_id: None,
@@ -3766,14 +3779,43 @@ fn turns_report_the_speed_of_their_responses(cx: &mut TestAppContext) {
     }
     samples.lock().unwrap().clear();
 
+    // A model switched in place names the responses after it.
+    claude.update(cx, |s, cx| {
+        s.set_model("claude".into(), "model-y".into(), cx);
+        s.send("Again", &spawn(HarnessKind::ClaudeCode), cx);
+        s.handle_event(
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "Hello".into(),
+            },
+            cx,
+        );
+        pause();
+        s.handle_event(
+            Event::OutputTokens {
+                parent_tool_use_id: None,
+                tokens: 300,
+            },
+            cx,
+        );
+        s.handle_event(result(false), cx);
+    });
+    {
+        let got = samples.lock().unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].model, "model-y");
+    }
+    samples.lock().unwrap().clear();
+
     // Copilot CLI counts only the turn's tokens: one sample for the turn.
+    // Its process never said it was ready, so the first wait is unknown.
     let (copilot, _sub2) = new_session(HarnessKind::CopilotCli, "copilot", cx);
     copilot.update(cx, |s, cx| {
         s.send("Go", &spawn(HarnessKind::CopilotCli), cx);
         s.handle_event(
             Event::TextDelta {
                 parent_tool_use_id: None,
-                text: "Hello".into(),
+                text: "Hello world, this is a reply long enough to be counted ".repeat(4),
             },
             cx,
         );
@@ -3803,4 +3845,5 @@ fn turns_report_the_speed_of_their_responses(cx: &mut TestAppContext) {
         ),
         ("copilot", 200, true)
     );
+    assert_eq!(got[0].first_token_ms, None);
 }
