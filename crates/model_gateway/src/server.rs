@@ -254,6 +254,7 @@ async fn serve(
         },
         explicit_effort,
         model: &model,
+        requested: &requested,
         api,
     };
     let streaming = req["stream"].as_bool().unwrap_or(false);

@@ -12,6 +12,9 @@ pub(super) struct Target<'a> {
     /// repair may drop it.
     pub(super) explicit_effort: bool,
     pub(super) model: &'a str,
+    /// The model as the client named it, which a translated answer names
+    /// too: the upstream may serve it under another id (`map_model`).
+    pub(super) requested: &'a str,
     /// The error shape the client expects.
     pub(super) api: Api,
 }
@@ -251,7 +254,7 @@ pub(super) async fn translated(
             );
         }
     };
-    ctx.model = t.model.to_string();
+    ctx.model = t.requested.to_string();
     let mut body = up.encode_request(&request);
     let mut headers = Vec::new();
     if wire == WireApi::Messages {

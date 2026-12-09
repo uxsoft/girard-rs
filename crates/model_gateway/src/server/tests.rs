@@ -1232,9 +1232,22 @@ async fn ollama_models_are_mapped_and_a_model_without_tools_is_explained() {
     let (status, text) = post_json(url.clone(), &gateway.secret, prompt("qwen3:8b")).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(requests.lock().unwrap()[0]["model"], "girard/qwen3:8b");
+    // Translated, the answer names the model as the client did (Claude
+    // Code's Messages to Ollama's Chat Completions).
+    let (status, text) = post_json(
+        format!("{}/v1/messages", gateway.anthropic_base("ollama")),
+        &gateway.secret,
+        json!({"model": "qwen3:8b", "max_tokens": 64,
+               "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let answer: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["model"], "qwen3:8b");
+    assert_eq!(requests.lock().unwrap()[1]["model"], "girard/qwen3:8b");
 
     let (status, text) = post_json(url, &gateway.secret, prompt("plain:1b")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(text.contains("can't call tools"), "{text}");
-    assert_eq!(requests.lock().unwrap().len(), 2, "not retried");
+    assert_eq!(requests.lock().unwrap().len(), 3, "not retried");
 }

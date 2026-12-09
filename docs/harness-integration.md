@@ -122,6 +122,15 @@ OpenAI-compatible endpoints directly:
   Providers page while it shows, and a chat on a local model, backing off
   from 5 seconds to a minute. Downloads and deletes reach every model
   picker through the provider hub, Settings open or not.
+- **Checked live** (Ollama 0.40.21, gemma4 7.5B, 2026-12-09): the
+  `live_ollama*` tests in `providers` (list, search, pull, delete, a tool
+  call through the gateway) and `session::auto_review` (allow, deny and ask
+  verdicts) pass. In the live suite, `start_stream`, `question`,
+  `perm_allow`, `modes` and `web_search` pass on Claude Code and Codex.
+  Copilot CLI passes all but `web_search`, which fails as on every
+  provider (above), and `start_stream`, where the short reply came in one
+  chunk. A small model may answer Plan mode with a plan when asked only
+  for a reply.
 
 ## Results
 

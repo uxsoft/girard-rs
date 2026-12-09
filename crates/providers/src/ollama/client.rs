@@ -328,6 +328,11 @@ impl OllamaClient {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) async fn delete_one_for_test(&self, name: &str) -> Result<()> {
+        self.delete_one(name).await
+    }
+
     async fn delete_one(&self, name: &str) -> Result<()> {
         let resp = self
             .http

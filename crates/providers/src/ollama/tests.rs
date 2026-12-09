@@ -372,3 +372,142 @@ fn reads_exact_names_to_pull() {
     assert_eq!(exact_name("qwen3"), None);
     assert_eq!(exact_name("qwen 3:8b"), None);
 }
+
+/// Against the Ollama on this computer (`OLLAMA_HOST` or localhost):
+/// lists its models, then sends Claude Code's kind of request (Messages,
+/// with a tool) through Girard's gateway to `GIRARD_LIVE_OLLAMA_MODEL` (the
+/// first tool-capable model by default) and expects a tool call back. The
+/// model's `girard/` copy is deleted afterwards; the model itself stays.
+///
+/// `cargo test -p providers live_ollama -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "needs a running Ollama with a tool-capable model"]
+async fn live_ollama_through_the_gateway() {
+    let host = resolve_host(None);
+    let client = OllamaClient::new(&host);
+    let OllamaStatus::Running { version } = client.probe().await else {
+        panic!("no Ollama at {host}");
+    };
+    let models = installed_models(&client).await.unwrap();
+    for (m, d) in &models {
+        eprintln!(
+            "{} · {} · {:?} · max {:?} · runs with {}",
+            m.name,
+            m.size,
+            d.capabilities,
+            d.context_length,
+            context_window(d, m.size, total_memory())
+        );
+    }
+    let model = std::env::var("GIRARD_LIVE_OLLAMA_MODEL").unwrap_or_else(|_| {
+        models
+            .iter()
+            .find(|(_, d)| d.tools())
+            .map(|(m, _)| m.name.clone())
+            .expect("no tool-capable model installed")
+    });
+    eprintln!("Ollama {version}, testing {model}");
+
+    let provider = OllamaProvider::new(&host);
+    let conn = provider.connect().await.unwrap().unwrap();
+    assert!(conn.models.iter().any(|m| m.id == model));
+    let gateway = model_gateway::start().await.unwrap();
+    gateway.set_upstream(OLLAMA_ID, conn.upstream.clone().unwrap());
+
+    let started = std::time::Instant::now();
+    let resp = reqwest::Client::new()
+        .post(format!("{}/v1/messages", gateway.anthropic_base(OLLAMA_ID)))
+        .header("x-api-key", &gateway.secret)
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": model,
+            "max_tokens": 1024,
+            "system": "You are a coding agent. Use the tools to act; don't describe what you would do.",
+            "messages": [{"role": "user", "content": "List the files in the current directory."}],
+            "tools": [{
+                "name": "Bash",
+                "description": "Run a shell command and return its output.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"command": {"type": "string"}},
+                    "required": ["command"],
+                },
+            }],
+        }))
+        .timeout(std::time::Duration::from_secs(600))
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap();
+    eprintln!("{status} in {:?}: {body}", started.elapsed());
+    assert!(status.is_success(), "{body}");
+    assert_eq!(body["model"], model.as_str(), "named as asked");
+    let call = body["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "tool_use")
+        .unwrap_or_else(|| panic!("no tool call: {body}"));
+    assert_eq!(call["name"], "Bash");
+    assert!(
+        call["input"]["command"]
+            .as_str()
+            .is_some_and(|c| !c.is_empty())
+    );
+
+    // The copy was made with the sized window, and cleans up.
+    let variant = context_variant(&model);
+    let copy = client.show(&variant).await.unwrap();
+    assert!(copy.tools());
+    client.delete_one_for_test(&variant).await.unwrap();
+}
+
+/// Against the Ollama on this computer: finds a small model on ollama.com,
+/// downloads it with progress, sees it installed with its size, and
+/// deletes it. Skipped when that model is already installed, so it never
+/// deletes one of the user's.
+///
+/// `cargo test -p providers live_ollama_pull -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "needs a running Ollama and downloads about 520 MB"]
+async fn live_ollama_pull_and_delete() {
+    const MODEL: &str = "qwen3:0.6b";
+    let client = OllamaClient::new(&resolve_host(None));
+    assert!(client.probe().await.is_running(), "no Ollama running");
+    if client.tags().await.unwrap().iter().any(|m| m.name == MODEL) {
+        eprintln!("{MODEL} is already installed; leaving it alone");
+        return;
+    }
+    let found = search("qwen3").await;
+    eprintln!(
+        "search: offline={} {:?}",
+        found.offline,
+        found.models.iter().map(|m| &m.name).collect::<Vec<_>>()
+    );
+    assert!(
+        found
+            .models
+            .iter()
+            .any(|m| m.name == "qwen3" && m.has("tools"))
+    );
+    let size = tag_size("qwen3", "0.6b").await.unwrap();
+    eprintln!("{MODEL} is {size} bytes");
+
+    let mut last = PullProgress::default();
+    let mut updates = 0;
+    let mut stream = std::pin::pin!(client.pull(MODEL));
+    while let Some(progress) = stream.next().await {
+        last = progress.unwrap();
+        updates += 1;
+    }
+    eprintln!("{updates} updates, last {last:?}");
+    assert_eq!(last.status, "success");
+    assert!(last.total >= size * 9 / 10, "{last:?} vs {size}");
+
+    let installed = installed_models(&client).await.unwrap();
+    let (model, details) = installed.iter().find(|(m, _)| m.name == MODEL).unwrap();
+    assert!(model.size > 0 && details.tools(), "{model:?} {details:?}");
+    client.delete(MODEL).await.unwrap();
+    assert!(!client.tags().await.unwrap().iter().any(|m| m.name == MODEL));
+}
