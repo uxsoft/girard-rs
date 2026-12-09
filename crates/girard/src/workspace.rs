@@ -991,7 +991,7 @@ impl Render for Workspace {
                 .text_color(theme.foreground)
                 .child(gpui_web::HoleBackground::new(theme.background)),
         );
-        let banner = self.banner(cx).map(|(text, danger)| {
+        let banner = self.banner(cx).map(|(text, danger, section)| {
             h_flex()
                 .px_4()
                 .py_1()
@@ -1008,9 +1008,12 @@ impl Render for Workspace {
                         .label("Open settings")
                         .xsmall()
                         .ghost()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(section) = section {
+                                crate::settings_dialog::nav::open_at(section, cx);
+                            }
+                            this.open_settings(window, cx)
+                        })),
                 )
         });
         root.child(
@@ -1094,12 +1097,32 @@ impl Workspace {
 
     /// What keeps the active session from running, if anything; and whether
     /// it's an error rather than setup to do.
-    fn banner(&self, cx: &App) -> Option<(String, bool)> {
+    /// What the band above the workspace says: the text, whether it is an
+    /// error, and the settings section its button opens.
+    fn banner(&self, cx: &App) -> Option<(String, bool, Option<usize>)> {
         let hub = self.hub.read(cx);
+        // A chat on a local model whose Ollama is missing or stopped.
+        if let Some(session) = &self.active
+            && session.read(cx).record.setup.provider == providers::OLLAMA_ID
+            && let crate::provider_hub::ProviderStatus::Error(err) =
+                hub.status(providers::OLLAMA_ID)
+        {
+            let what = if err.starts_with("Ollama isn't installed") {
+                "Ollama isn't installed, so this chat's local model can't run."
+            } else {
+                "Ollama isn't running, so this chat can't start. Start Ollama and send again."
+            };
+            return Some((
+                what.into(),
+                true,
+                Some(crate::settings_dialog::LOCAL_MODELS),
+            ));
+        }
         if let Some(err) = hub.gateway_error() {
             return Some((
                 format!("The local model gateway failed to start: {err}"),
                 true,
+                None,
             ));
         }
         if hub.checking() && hub.connected_count() == 0 {
@@ -1107,8 +1130,9 @@ impl Workspace {
         }
         if hub.connected_count() == 0 {
             return Some((
-                "Connect a provider (Claude, ChatGPT, GitHub Copilot or an OpenAI-compatible endpoint) to start.".into(),
+                "Connect a provider (Claude, ChatGPT, GitHub Copilot, Ollama or an OpenAI-compatible endpoint) to start.".into(),
                 false,
+                None,
             ));
         }
         let harness = self.active_harness(cx);
@@ -1120,6 +1144,7 @@ impl Workspace {
                     harness.spec().install_hint()
                 ),
                 true,
+                None,
             ));
         }
         None
@@ -1143,6 +1168,8 @@ mod harness_live;
 mod home_setup;
 mod home_view;
 mod launch_dev;
+#[cfg(all(test, target_os = "linux"))]
+mod local_models_ui_tests;
 mod main_view;
 #[cfg(all(test, target_os = "linux"))]
 mod perf_bench;

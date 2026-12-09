@@ -513,6 +513,10 @@ in again; the session restarts to load it."
         if matches!(item, ChatItem::Question { .. }) {
             self.record.final_plan = None;
         }
+        if matches!(item, ChatItem::Permission { .. }) && self.reviews_automatically() {
+            self.review_permission(item, cx);
+            return;
+        }
         self.push(item);
         self.save();
         if auto_allow {
@@ -534,6 +538,9 @@ in again; the session restarts to load it."
 
     /// Marks the pending request `request_id` as cancelled.
     pub(crate) fn permission_cancelled(&mut self, request_id: String, cx: &mut Context<Self>) {
+        if self.review_cancelled(&request_id) {
+            return;
+        }
         let rows: Vec<usize> = self
             .record
             .items

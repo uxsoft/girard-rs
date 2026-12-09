@@ -245,6 +245,39 @@ impl AgentSettings {
         cx.notify();
     }
 
+    /// Opens a new agent on `provider`'s `model` in the editor: Claude Code
+    /// when it can use the model, else the first harness that can.
+    pub(crate) fn new_agent_on(
+        &mut self,
+        provider: &str,
+        model: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(None, window, cx);
+        let providers = self.providers.read(cx);
+        let harness = HarnessKind::ALL.into_iter().find(|&h| {
+            providers
+                .models_for(h)
+                .iter()
+                .any(|c| c.provider_id == provider && c.model.id == model)
+        });
+        let Some(harness) = harness else {
+            return;
+        };
+        let name = format!("Local {}", model.split(':').next().unwrap_or(model));
+        let Some(form) = self.form.as_mut().filter(|f| f.editing.is_none()) else {
+            return;
+        };
+        form.harness = harness;
+        form.provider = provider.to_string();
+        form.model = Some(model.to_string());
+        form.effort = None;
+        form.name
+            .update(cx, |input, cx| input.set_value(name, window, cx));
+        cx.notify();
+    }
+
     /// Opens agent `id` (a new one for `None`) in the editor, unless it
     /// holds changes: those are saved or reverted first.
     fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {

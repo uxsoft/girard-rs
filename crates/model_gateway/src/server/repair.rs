@@ -23,6 +23,14 @@ pub(crate) fn repair_openai_request(req: &mut Value, message: &str) -> bool {
         return remove_path(req, &path);
     }
     let lower = message.to_ascii_lowercase();
+    // Ollama refuses reasoning for a model that doesn't think, in its own
+    // words: `"qwen2.5-coder:7b" does not support thinking`.
+    if lower.contains("does not support thinking") {
+        let effort = remove_path(req, &["reasoning_effort"]);
+        let reasoning = remove_path(req, &["reasoning"]);
+        let think = remove_path(req, &["think"]);
+        return effort || reasoning || think;
+    }
     // Some upstreams (Copilot) don't run OpenAI's server-side search tool.
     if lower.contains("web search tool is not supported") {
         let Some(tools) = req["tools"].as_array_mut() else {

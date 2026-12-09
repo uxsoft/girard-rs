@@ -47,6 +47,9 @@ pub struct SpawnContext {
     pub read_dirs: Vec<std::path::PathBuf>,
     /// Modes the harness refuses for the session's model.
     pub unsupported_modes: Vec<String>,
+    /// Girard reviews the auto mode's permission requests, with this
+    /// session's model, because the harness can't for it.
+    pub auto_review: Option<auto_review::Reviewer>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,6 +412,10 @@ pub struct Session {
     init_model: Option<String>,
     /// Modes the session's model refuses, as last checked.
     pub unsupported_modes: Vec<String>,
+    /// Girard reviews the running process's auto mode, with this.
+    auto_review: Option<auto_review::Reviewer>,
+    /// Permission requests the auto reviewer is deciding, by request id.
+    auto_reviewing: HashSet<String>,
     /// When the transcript was last drawn, by the executor's clock: its
     /// spinners turn while it shows, and it is let go after a while hidden.
     pub(crate) last_render: std::time::Instant,
@@ -532,6 +539,8 @@ impl Session {
             todos,
             init_model: None,
             unsupported_modes: Vec::new(),
+            auto_review: None,
+            auto_reviewing: HashSet::new(),
             last_render: cx.background_executor().now(),
             loading: None,
             saved_rev: Default::default(),
@@ -1350,6 +1359,7 @@ pub fn pretty_json(v: &Value) -> String {
 
 #[cfg(test)]
 mod agent_tests;
+pub(crate) mod auto_review;
 mod container;
 pub use container::ContainerAction;
 mod cli_notices;

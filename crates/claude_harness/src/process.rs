@@ -116,6 +116,11 @@ pub struct SpawnOptions {
     /// Runs Claude Code in this container; `claude_path` is then the name
     /// it has on the image's `PATH`.
     pub container: Option<ContainerExec>,
+    /// Girard reviews the auto mode's permission requests (see
+    /// [`agent_core::SpawnRequest::auto_by_girard`]): auto runs Claude Code
+    /// in [`PermissionMode::AcceptEdits`], which asks for everything else,
+    /// and reports itself as auto.
+    pub auto_by_girard: bool,
 }
 
 enum Outgoing {
@@ -140,6 +145,11 @@ pub struct ClaudeProcess {
     /// isn't passed on.
     ending: Arc<AtomicBool>,
     turn: Arc<Mutex<Turn>>,
+    /// See [`SpawnOptions::auto_by_girard`].
+    auto_by_girard: bool,
+    /// Auto mode is on, with Girard reviewing: Claude Code's
+    /// `acceptEdits` is reported as `auto`.
+    girard_auto: Arc<AtomicBool>,
 }
 
 /// Whether a turn runs, and the messages steered into it that it hasn't
@@ -268,6 +278,29 @@ pub fn mcp_tool_timeout_ms(servers: &[McpServer]) -> Option<u64> {
         .map(|secs| secs.saturating_mul(1000))
 }
 
+/// The mode Claude Code runs in for the requested `mode`. With Girard
+/// reviewing, auto is `acceptEdits`: edits in the workspace go ahead and
+/// everything else asks, which Girard's reviewer answers.
+fn cli_mode(mode: PermissionMode, auto_by_girard: bool) -> PermissionMode {
+    if auto_by_girard && mode == PermissionMode::Auto {
+        PermissionMode::AcceptEdits
+    } else {
+        mode
+    }
+}
+
+/// Reports the `acceptEdits` that stands in for Girard's auto mode as auto,
+/// so Girard doesn't take it for a refused mode.
+fn reported_as_auto(ev: &mut Event) {
+    if let Event::Init {
+        permission_mode, ..
+    } = ev
+        && permission_mode == PermissionMode::AcceptEdits.cli_value()
+    {
+        *permission_mode = PermissionMode::Auto.cli_value().into();
+    }
+}
+
 impl ClaudeProcess {
     /// Spawns Claude Code. Must be called from within a tokio runtime context.
     pub fn spawn(opts: SpawnOptions) -> Result<(Self, fmpsc::UnboundedReceiver<Event>)> {
@@ -312,7 +345,7 @@ impl ClaudeProcess {
             "--permission-prompt-tool",
             "stdio",
             "--permission-mode",
-            opts.mode.cli_value(),
+            cli_mode(opts.mode, opts.auto_by_girard).cli_value(),
         ]);
         cmd.arg("--settings").arg(&settings_path);
         if let Some(path) = &mcp_path {
@@ -391,6 +424,10 @@ impl ClaudeProcess {
         let pending_context = context_requests.clone();
         let turn = Arc::new(Mutex::new(Turn::default()));
         let reader_turn = turn.clone();
+        let girard_auto = Arc::new(AtomicBool::new(
+            opts.auto_by_girard && opts.mode == PermissionMode::Auto,
+        ));
+        let reader_girard_auto = girard_auto.clone();
         // Weak, so the reader doesn't keep the writer task alive.
         let reply_tx = tx.downgrade();
         tokio::spawn(for_each_line(stdout, "stdout", move |line| {
@@ -412,7 +449,10 @@ impl ClaudeProcess {
                         tracing::debug!("steered message runs next; the turn goes on");
                     }
                 }
-                Some(Parsed::Event(ev @ Event::Init { .. })) => {
+                Some(Parsed::Event(mut ev @ Event::Init { .. })) => {
+                    if reader_girard_auto.load(Ordering::Relaxed) {
+                        reported_as_auto(&mut ev);
+                    }
                     let version = cli_version(line);
                     let began = {
                         let mut turn = reader_turn.lock().unwrap_or_else(|e| e.into_inner());
@@ -556,6 +596,8 @@ impl ClaudeProcess {
             exited,
             ending,
             turn,
+            auto_by_girard: opts.auto_by_girard,
+            girard_auto,
         };
         process.control(json!({ "subtype": "initialize", "hooks": null }));
         Ok((process, events_rx))
@@ -660,6 +702,11 @@ impl ClaudeProcess {
     }
 
     pub fn set_permission_mode(&self, mode: PermissionMode) {
+        self.girard_auto.store(
+            self.auto_by_girard && mode == PermissionMode::Auto,
+            Ordering::Relaxed,
+        );
+        let mode = cli_mode(mode, self.auto_by_girard);
         self.control(json!({ "subtype": "set_permission_mode", "mode": mode.cli_value() }));
     }
 
@@ -1034,6 +1081,37 @@ mod tests {
                 "Bearer tok_secret".to_string()
             )]
         );
+    }
+
+    /// With Girard reviewing, auto runs as acceptEdits and is reported back
+    /// as auto; other modes, and auto without Girard, are left alone.
+    #[test]
+    fn girard_reviewed_auto_runs_as_accept_edits() {
+        use super::{PermissionMode::*, cli_mode, reported_as_auto};
+        assert_eq!(cli_mode(Auto, true), AcceptEdits);
+        assert_eq!(cli_mode(Auto, false), Auto);
+        assert_eq!(cli_mode(Plan, true), Plan);
+        assert_eq!(cli_mode(Manual, true), Manual);
+        let init = |mode: &str| agent_core::Event::Init {
+            session_id: "s".into(),
+            model: "m".into(),
+            cwd: "/".into(),
+            permission_mode: mode.into(),
+            tools: vec![],
+            mcp_problems: vec![],
+        };
+        let mode = |ev: agent_core::Event| match ev {
+            agent_core::Event::Init {
+                permission_mode, ..
+            } => permission_mode,
+            _ => unreachable!(),
+        };
+        let mut ev = init("acceptEdits");
+        reported_as_auto(&mut ev);
+        assert_eq!(mode(ev), "auto");
+        let mut ev = init("plan");
+        reported_as_auto(&mut ev);
+        assert_eq!(mode(ev), "plan");
     }
 
     #[test]

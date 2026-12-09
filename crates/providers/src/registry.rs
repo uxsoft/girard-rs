@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BedrockConfig, BedrockProvider, ChatGptProvider, ClaudeProvider, CopilotProvider, DevProvider,
-    OpenAiCompatibleProvider, Provider,
+    OllamaProvider, OpenAiCompatibleProvider, Provider,
     openai::{clear_key, save_key},
 };
 
@@ -45,12 +45,14 @@ pub const PRESETS: &[Preset] = &[
         base_url: "https://api.openai.com/v1",
         supports_responses: true,
     },
-    Preset {
-        name: "Ollama",
-        base_url: "http://localhost:11434/v1",
-        supports_responses: false,
-    },
 ];
+
+/// Where Girard finds Ollama; `None` follows `OLLAMA_HOST` or the default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OllamaConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct Config {
@@ -58,6 +60,12 @@ struct Config {
     endpoints: Vec<EndpointConfig>,
     #[serde(default)]
     bedrock: Vec<BedrockConfig>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    ollama: OllamaConfig,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 pub struct Registry {
@@ -108,6 +116,7 @@ impl Registry {
             Arc::new(CopilotProvider),
             Arc::new(ClaudeProvider),
             Arc::new(ChatGptProvider),
+            Arc::new(OllamaProvider::new(&self.ollama_host())),
         ];
         providers.extend(
             self.config
@@ -130,6 +139,30 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<Arc<dyn Provider>> {
         self.providers.iter().find(|p| p.id() == id).cloned()
+    }
+
+    /// The Ollama server Girard uses.
+    pub fn ollama_host(&self) -> String {
+        crate::ollama::resolve_host(self.config.ollama.host.as_deref())
+    }
+
+    /// The host as configured, without the `OLLAMA_HOST` fallback.
+    pub fn ollama_config(&self) -> &OllamaConfig {
+        &self.config.ollama
+    }
+
+    /// Points Girard at another Ollama server; an empty `host` goes back to
+    /// `OLLAMA_HOST` or the default.
+    pub fn set_ollama_host(&mut self, host: &str) -> Result<()> {
+        self.writable()?;
+        let host = host.trim().trim_end_matches('/');
+        if !host.is_empty() && host.contains(char::is_whitespace) {
+            bail!("Enter a host such as localhost:11434");
+        }
+        self.config.ollama.host = (!host.is_empty()).then(|| host.to_string());
+        self.save()?;
+        self.rebuild();
+        Ok(())
     }
 
     pub fn endpoint(&self, id: &str) -> Option<&EndpointConfig> {
@@ -305,6 +338,7 @@ fn new_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
         crate::CHATGPT_ID,
         crate::COPILOT_ID,
         crate::DEV_ID,
+        crate::OLLAMA_ID,
     ];
     let free = |id: &str| !taken(id) && !builtin.contains(&id);
     if free(&slug) {
@@ -340,7 +374,7 @@ mod tests {
         .unwrap();
         let reg = Registry::load(&path);
         if std::env::var("GIRARD_DEV_UPSTREAM").is_err() {
-            assert_eq!(reg.providers().len(), 4);
+            assert_eq!(reg.providers().len(), 5);
             assert_eq!(reg.get("or").unwrap().name(), "OpenRouter");
             assert!(reg.get("or").unwrap().removable());
         }

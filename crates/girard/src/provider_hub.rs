@@ -27,6 +27,8 @@ use crate::{
 
 /// How long checking a provider's sign-in and models may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How often a stopped Ollama is looked for again, so starting it is enough.
+const OLLAMA_RECHECK: Duration = Duration::from_secs(15);
 /// Usage is re-read at most this often unless asked; Anthropic rate-limits
 /// its usage endpoint.
 const USAGE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
@@ -87,6 +89,8 @@ pub struct ProviderHub {
     /// [`Self::models_for`] by harness, until providers change: pickers ask
     /// on every redraw of the workspace.
     models: std::cell::RefCell<HashMap<HarnessKind, Arc<[ModelChoice]>>>,
+    /// Looks for a stopped Ollama again in a while.
+    ollama_recheck: Option<Task<()>>,
     _gateway_task: Task<()>,
 }
 
@@ -128,6 +132,7 @@ impl ProviderHub {
             usage: HashMap::new(),
             usage_tasks: HashMap::new(),
             models: Default::default(),
+            ollama_recheck: None,
             _gateway_task: gateway_task,
         };
         this.refresh_all(cx);
@@ -146,6 +151,7 @@ impl ProviderHub {
             usage: HashMap::new(),
             usage_tasks: HashMap::new(),
             models: Default::default(),
+            ollama_recheck: None,
             _gateway_task: Task::ready(()),
         }
     }
@@ -255,6 +261,10 @@ impl ProviderHub {
                     "Codex not found. Install it with `npm i -g @openai/codex`, or set GIRARD_CODEX_PATH."
                         .into(),
                 ),
+                providers::OLLAMA_ID => ProviderStatus::Error(
+                    "Ollama isn't running at localhost:11434. Open the Ollama app, or run `ollama serve`."
+                        .into(),
+                ),
                 _ => connected("openrouter.ai", &["DeepSeek V3.1", "Qwen3 Coder", "Kimi K2"]),
             };
             self.status.insert(id, status);
@@ -285,6 +295,11 @@ impl ProviderHub {
 
     pub fn providers(&self) -> &[Arc<dyn Provider>] {
         self.registry.providers()
+    }
+
+    /// The Ollama server Girard uses.
+    pub fn ollama_host(&self) -> String {
+        self.registry.ollama_host()
     }
 
     pub fn endpoint(&self, id: &str) -> Option<&EndpointConfig> {
@@ -348,8 +363,35 @@ impl ProviderHub {
             self.usage.remove(id);
         }
         self.models.get_mut().clear();
+        self.schedule_ollama_recheck(id, &status, cx);
         self.status.insert(id.to_string(), status);
         cx.notify();
+    }
+
+    /// While Ollama is installed but stopped (or a remote one unreachable),
+    /// looks for it again every so often, without showing a check each time.
+    fn schedule_ollama_recheck(
+        &mut self,
+        id: &str,
+        status: &ProviderStatus,
+        cx: &mut Context<Self>,
+    ) {
+        if id != providers::OLLAMA_ID {
+            return;
+        }
+        let stopped = matches!(status, ProviderStatus::Error(err)
+            if !err.starts_with("Ollama isn't installed"));
+        if !stopped {
+            self.ollama_recheck = None;
+            return;
+        }
+        self.ollama_recheck = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OLLAMA_RECHECK).await;
+            this.update(cx, |this, cx| {
+                this.refresh_quietly(providers::OLLAMA_ID, cx)
+            })
+            .ok();
+        }));
     }
 
     pub fn usage(&self, id: &str) -> Option<&UsageEntry> {
@@ -426,11 +468,22 @@ impl ProviderHub {
 
     /// Checks the sign-in of provider `id` and loads its models.
     pub fn refresh(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.refresh_with(id, false, cx);
+    }
+
+    /// [`Self::refresh`] that keeps showing the current state meanwhile.
+    pub fn refresh_quietly(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.refresh_with(id, true, cx);
+    }
+
+    fn refresh_with(&mut self, id: &str, quiet: bool, cx: &mut Context<Self>) {
         let Some(provider) = self.registry.get(id) else {
             return;
         };
         let id = id.to_string();
-        self.set_status(&id, ProviderStatus::Checking, cx);
+        if !quiet {
+            self.set_status(&id, ProviderStatus::Checking, cx);
+        }
         let task = cx.spawn({
             let id = id.clone();
             async move |this, cx| {
@@ -752,6 +805,12 @@ impl ProviderHub {
             );
         };
         let Some(conn) = self.connection(provider) else {
+            if p.kind() == ProviderKind::Ollama {
+                return Err(match self.status(provider) {
+                    ProviderStatus::Error(err) => err,
+                    _ => "Girard is still looking for Ollama; try again in a moment.".into(),
+                });
+            }
             return Err(format!(
                 "Sign in to {} in Settings → Providers, or pick another model.",
                 p.name()
@@ -777,6 +836,14 @@ impl ProviderHub {
         }
         let (binding, env) = providers::launch(harness, &*p, conn, self.gateway.as_ref(), model)
             .map_err(|e| format!("{e:#}"))?;
+        let auto_review = self
+            .gateway
+            .as_ref()
+            .filter(|_| providers::auto_by_girard(harness, p.kind()))
+            .map(|gateway| crate::session::auto_review::Reviewer::Gateway {
+                base_url: gateway.openai_base(provider),
+                api_key: gateway.secret.clone(),
+            });
         Ok(SpawnContext {
             effort: self.effort_capabilities(harness, provider, model),
             harness: harnesses::get(harness),
@@ -788,13 +855,14 @@ impl ProviderHub {
             agent_context: None,
             read_dirs: Vec::new(),
             unsupported_modes: self.unsupported_modes(provider, model),
+            auto_review,
         })
     }
 }
 
 /// What the provider kind needs to connect, for the settings UI.
 pub fn signs_in(kind: ProviderKind) -> bool {
-    kind != ProviderKind::OpenAiCompatible
+    !matches!(kind, ProviderKind::OpenAiCompatible | ProviderKind::Ollama)
 }
 
 /// The model `harness` starts on when nothing was chosen before: the newest

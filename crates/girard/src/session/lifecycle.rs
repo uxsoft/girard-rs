@@ -205,6 +205,7 @@ impl Session {
         // A chat saved in a mode its model refuses (Claude's Auto on Haiku
         // 4.5) starts in the default instead, without a fallback notice.
         self.unsupported_modes = spawn.unsupported_modes.clone();
+        self.auto_review = spawn.auto_review.clone();
         let fitted = harnesses::fit_mode(
             self.record.setup.harness,
             &self.record.setup.mode,
@@ -256,6 +257,7 @@ impl Session {
             mcp_servers: spawn.mcp_servers.clone(),
             read_dirs: spawn.read_dirs.clone(),
             container,
+            auto_by_girard: spawn.auto_review.is_some(),
         };
         for skip in &spawn.mcp_skipped {
             match &skip.sign_in {

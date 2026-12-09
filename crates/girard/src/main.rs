@@ -61,6 +61,7 @@ mod motion;
 mod movable_dialog;
 mod new_project_dialog;
 mod notifications;
+mod ollama_models;
 mod palette;
 mod perf;
 mod pinned_models;

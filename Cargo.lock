@@ -8473,6 +8473,7 @@ version = "0.1.39"
 dependencies = [
  "agent_core",
  "anyhow",
+ "axum",
  "bedrock",
  "bytes",
  "chrono",
@@ -8482,6 +8483,7 @@ dependencies = [
  "futures",
  "model_gateway",
  "reqwest",
+ "scraper",
  "secrets",
  "serde",
  "serde_json",

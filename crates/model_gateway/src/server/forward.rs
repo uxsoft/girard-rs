@@ -73,6 +73,11 @@ fn upstream_failure(api: Api, status: StatusCode, text: &str, kind: &str) -> Res
     }
 }
 
+/// What an agent is told when its model can't call tools (Ollama's
+/// `"<model>" does not support tools`): it can't work without them.
+pub(crate) const NO_TOOLS: &str =
+    "This model can't call tools, so agents can't use it. Pick another model.";
+
 /// Drops what the upstream complained about from `req`, unless that is the
 /// effort the user chose. False when there is nothing to drop.
 fn repair(wire: WireApi, req: &mut Value, message: &str, explicit_effort: bool) -> bool {
@@ -139,6 +144,18 @@ pub(super) async fn send_upstream(
         }
         let text = resp.text().await.unwrap_or_default();
         let message = error_message(&text);
+        if message
+            .to_ascii_lowercase()
+            .contains("does not support tools")
+        {
+            tracing::warn!("upstream 400 for model {}: {text}", t.model);
+            return Err(api_error(
+                t.api,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                NO_TOOLS,
+            ));
+        }
         if !repair(wire, &mut req, &message, t.explicit_effort) {
             tracing::warn!("upstream 400 for model {}: {text}", t.model);
             return Err(upstream_failure(

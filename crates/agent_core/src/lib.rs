@@ -73,6 +73,8 @@ pub enum ProviderKind {
     Bedrock,
     /// Any OpenAI-compatible endpoint with an API key (OpenRouter, ...).
     OpenAiCompatible,
+    /// Local models served by an Ollama server the user installed.
+    Ollama,
 }
 
 impl ProviderKind {
@@ -83,6 +85,7 @@ impl ProviderKind {
             Self::Copilot => "GitHub Copilot",
             Self::Bedrock => "AWS Bedrock",
             Self::OpenAiCompatible => "OpenAI-compatible",
+            Self::Ollama => "Ollama",
         }
     }
 }
@@ -251,6 +254,11 @@ pub struct SpawnRequest {
     /// Run the harness in this container rather than on the host. Its CLI
     /// is then the image's, found on the image's `PATH`.
     pub container: Option<container::ContainerExec>,
+    /// Girard, not the harness, reviews permission requests in the `auto`
+    /// mode: the harness refuses its own auto mode for the model (Claude
+    /// Code on a local model), so it runs in a mode that asks, and Girard's
+    /// reviewer answers.
+    pub auto_by_girard: bool,
 }
 
 /// Writes `body` to a new file in `dir` only the user can read.
@@ -412,6 +420,11 @@ mod tests {
                 OpenAiCompatible,
                 Some(Route::Direct(ChatCompletions)),
             ),
+            // Local models go through the gateway on every harness, so it
+            // can size the model's context window and repair its errors.
+            (ClaudeCode, Ollama, Some(Route::Gateway(Messages))),
+            (Codex, Ollama, Some(Route::Gateway(Responses))),
+            (CopilotCli, Ollama, Some(Route::Gateway(ChatCompletions))),
         ];
         for (harness, provider, route_) in expected {
             assert_eq!(route(harness, provider), route_, "{harness:?} {provider:?}");

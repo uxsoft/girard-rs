@@ -21,6 +21,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use providers::{LoginPrompt, PRESETS, Provider};
 
+pub use nav::LOCAL_MODELS;
+
 use crate::{
     form::field,
     harnesses,
@@ -83,6 +85,8 @@ pub struct SettingsDialog {
     terminal: terminal_rows::TerminalFontForm,
     accent: appearance_rows::AccentForm,
     search: search_rows::SearchKeyForm,
+    /// Local models: Ollama's models, downloads and library.
+    local: local_models::LocalModelsForm,
     /// Analytics and Disk usage read the workspace; without one they say
     /// so.
     workspace: Option<WeakEntity<crate::workspace::Workspace>>,
@@ -108,6 +112,12 @@ impl SettingsDialog {
         let query = query.to_owned();
         self.nav_search
             .update(cx, |input, cx| input.set_value(query, window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_local_discover(&mut self, cx: &mut Context<Self>) {
+        self.local.tab = local_models::LocalTab::Discover;
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -283,6 +293,7 @@ impl SettingsDialog {
         // A server just added shows under MCP servers, where it is checked
         // and signed in to.
         let added = cx.subscribe(&marketplace, |this, _, _, cx| this.select(2, cx));
+        let local = local_models::LocalModelsForm::new(&hub, window, cx);
         Self {
             hub,
             agents,
@@ -304,6 +315,7 @@ impl SettingsDialog {
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
             accent: appearance_rows::AccentForm::new(window, cx),
             search: search_rows::SearchKeyForm::new(window, cx),
+            local,
             workspace: None,
             analytics: None,
             disk: None,
@@ -517,6 +529,7 @@ impl Render for SettingsDialog {
             12 => self.render_appearance(&theme, cx),
             nav::MICROSOFT_365 => self.graph.clone().into_any_element(),
             nav::REMOTE_ACCESS => self.remote.clone().into_any_element(),
+            nav::LOCAL_MODELS => self.render_local_models(&theme, window, cx),
             10 | 11 => self.workspace_tab(cx).unwrap_or_else(|| {
                 div()
                     .text_sm()
@@ -571,6 +584,7 @@ mod bedrock_rows;
 mod endpoints;
 mod general_rows;
 mod harness_rows;
+mod local_models;
 pub(crate) mod nav;
 mod provider_rows;
 mod search_rows;

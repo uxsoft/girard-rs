@@ -7,15 +7,16 @@ use gpui_kit::component::tooltip::Tooltip;
 use super::*;
 use crate::assets::harness_icon;
 
-const PROVIDERS: [ProviderKind; 5] = [
+const PROVIDERS: [ProviderKind; 6] = [
     ProviderKind::ClaudeSubscription,
     ProviderKind::ChatGpt,
     ProviderKind::Copilot,
     ProviderKind::Bedrock,
     ProviderKind::OpenAiCompatible,
+    ProviderKind::Ollama,
 ];
 
-/// A column's heading: short enough for five columns side by side.
+/// A column's heading: short enough for six columns side by side.
 fn column_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::ClaudeSubscription => "Claude",
@@ -23,6 +24,7 @@ fn column_label(kind: ProviderKind) -> &'static str {
         ProviderKind::Copilot => "Copilot",
         ProviderKind::Bedrock => "Bedrock",
         ProviderKind::OpenAiCompatible => "Endpoints",
+        ProviderKind::Ollama => "Ollama",
     }
 }
 

@@ -38,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
         mcp_servers: Vec::new(),
         read_dirs: Vec::new(),
         container: None,
+        auto_by_girard: false,
         cwd: cwd.clone(),
         model: Some(model.clone()),
         mode: "auto".into(),

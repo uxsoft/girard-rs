@@ -28,3 +28,7 @@ reqwest.workspace = true
 bytes = "1"
 chrono = "0.4"
 tempfile = "3"
+scraper = "0.20"
+
+[dev-dependencies]
+axum = "0.8"

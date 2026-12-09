@@ -218,6 +218,19 @@ async fn serve(
         Err(r) => return r,
     };
     let requested = req["model"].as_str().unwrap_or_default().to_string();
+    if let Some(preparing) = upstream.prepare(&requested)
+        && let Err(e) = preparing.await
+    {
+        tracing::warn!("preparing {requested} failed: {e:#}");
+        // Not a 5xx, which harnesses retry for minutes: it won't fix itself
+        // until the user acts on what it says.
+        return api_error(
+            api,
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            format!("{e:#}"),
+        );
+    }
     if let Some(mapped) = upstream.map_model(&requested, &models) {
         tracing::debug!("mapping model {requested} -> {mapped}");
         req["model"] = Value::String(mapped);

@@ -139,6 +139,7 @@ impl SettingsDialog {
             // The component set has no cloud; the icon assets do.
             ProviderKind::Bedrock => Icon::new(gpui_kit::assets::IconName::Cloud),
             ProviderKind::ClaudeSubscription | ProviderKind::ChatGpt => Icon::new(IconName::Bot),
+            ProviderKind::Ollama => Icon::new(gpui_kit::assets::IconName::Cpu),
         };
         let dot = |color: Hsla| {
             div()
@@ -174,9 +175,36 @@ impl SettingsDialog {
                 parts.push(crate::text::count(conn.models.len(), "model", "models"));
                 (dot(theme.success), parts.join(" · "), None)
             }
+            // Ollama missing or stopped is a state, not a failure.
+            ProviderStatus::Error(err)
+                if kind == ProviderKind::Ollama && err.starts_with("Ollama isn't installed") =>
+            {
+                (
+                    dot(theme.muted_foreground),
+                    "Not installed".into(),
+                    Some(err.clone()),
+                )
+            }
+            ProviderStatus::Error(err)
+                if kind == ProviderKind::Ollama && err.starts_with("Ollama isn't running") =>
+            {
+                (dot(theme.warning), "Not running".into(), Some(err.clone()))
+            }
             ProviderStatus::Error(err) => {
                 (dot(theme.danger), "Can't connect".into(), Some(err.clone()))
             }
+        };
+        let ollama = kind == ProviderKind::Ollama;
+        // Ollama missing or stopped says what to do, in the muted color.
+        let error_color = match &status {
+            ProviderStatus::Error(err)
+                if ollama
+                    && (err.starts_with("Ollama isn't installed")
+                        || err.starts_with("Ollama isn't running")) =>
+            {
+                theme.muted_foreground
+            }
+            _ => theme.danger,
         };
 
         // Which harnesses can use it; the tooltip says when through the gateway.
@@ -196,6 +224,14 @@ impl SettingsDialog {
         let btn = |suffix: &str| SharedString::from(format!("{suffix}-{id}"));
         // The one thing to do next, in gray: the accent stays for live status.
         let action = match &status {
+            // Its models are managed on a page of their own.
+            ProviderStatus::Connected(_) if ollama => Some(
+                crate::design::compact_button(btn("manage"))
+                    .label("Manage models")
+                    .xsmall()
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| this.select(nav::LOCAL_MODELS, cx))),
+            ),
             ProviderStatus::Checking | ProviderStatus::Connected(_) => None,
             ProviderStatus::SigningIn(_) => {
                 let id = id.clone();
@@ -223,7 +259,7 @@ impl SettingsDialog {
                         }))
                 } else {
                     crate::design::compact_button(btn("retry"))
-                        .label("Retry")
+                        .label(if ollama { "Check again" } else { "Retry" })
                         .xsmall()
                         .secondary()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -402,8 +438,7 @@ impl SettingsDialog {
                                     .child(line),
                             )
                             .children(
-                                error
-                                    .map(|err| div().text_xs().text_color(theme.danger).child(err)),
+                                error.map(|err| div().text_xs().text_color(error_color).child(err)),
                             ),
                     )
                     .child(h_flex().gap_1().pt_0p5().flex_wrap().children(harnesses))
