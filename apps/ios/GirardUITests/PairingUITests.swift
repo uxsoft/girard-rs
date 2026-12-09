@@ -15,6 +15,19 @@ import XCTest
         return app
     }
 
+    /// Saves what the app shows to `SNAPSHOT_DIR`, to see where a run stopped.
+    func capture(_ app: XCUIApplication, _ name: String) {
+        let shot = app.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let dir = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? shot.pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ui-\(name).png"))
+        }
+    }
+
     /// Pastes the loopback desktop's pairing link.
     func paste(into app: XCUIApplication) {
         app.buttons["Paste a pairing link"].tap()
@@ -31,6 +44,7 @@ import XCTest
 
         // The six digits while the desktop approves; the name stays editable.
         XCTAssertTrue(app.staticTexts["pairing-code"].waitForExistence(timeout: 10))
+        capture(app, "1-code")
         XCTAssertTrue(app.staticTexts["Waiting for approval"].exists)
         let name = app.textFields["device-name"]
         name.tap()
@@ -42,10 +56,15 @@ import XCTest
         // Needs you lists the desktop's cards; answer the permission.
         let card = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Fix the login redirect'")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
+        capture(app, "2-needs-you")
         card.tap()
         let allow = app.buttons["Allow"].firstMatch
         XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        capture(app, "3-sheet")
         allow.tap()
+        // The sheet closes and the card leaves Needs you.
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 10))
+        capture(app, "4-answered")
         XCTAssertTrue(card.waitForNonExistence(timeout: 10))
     }
 
@@ -53,6 +72,7 @@ import XCTest
         let app = launch("decline")
         paste(into: app)
         XCTAssertTrue(app.staticTexts["The computer declined"].waitForExistence(timeout: 10))
+        capture(app, "declined")
         XCTAssertTrue(app.buttons["Scan again"].exists)
     }
 }

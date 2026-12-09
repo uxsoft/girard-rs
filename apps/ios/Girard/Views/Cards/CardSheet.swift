@@ -11,7 +11,7 @@ struct CardSheet: View {
             switch model.card {
             case .permission(let card) where model.isPending:
                 PermissionSheet(model: model, card: card)
-                    .presentationDetents([.medium, .large])
+                    .presentationDetents([.fraction(0.72), .large])
             case .question(let card) where model.isPending:
                 QuestionSheet(model: model, card: card)
                     .presentationDetents([.large])
