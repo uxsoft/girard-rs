@@ -862,6 +862,35 @@ fn a_device_moves_tickets_as_the_board_allows() {
 }
 
 #[::core::prelude::v1::test]
+fn a_device_renames_itself() {
+    let ipad = paired("iPad mini", Role::View);
+    let mut rig = Rig::start(&[&ipad]);
+    let d = rig.connect(&ipad, 2);
+    let rename = |name: &str| Call::DeviceRename { name: name.into() };
+    // Even a device that only watches may, and the name is trimmed.
+    assert_eq!(rig.ok(d, rename("  Kitchen iPad ")), Reply::Done);
+    let name = |rig: &mut Rig| {
+        rig.cx
+            .update(|cx| remote::hub(cx).read(cx).devices()[0].name.clone())
+    };
+    assert_eq!(name(&mut rig), "Kitchen iPad");
+    assert_eq!(rig.error(d, rename("   ")), ErrorCode::Invalid);
+    assert_eq!(rig.error(d, rename(&"x".repeat(65))), ErrorCode::Invalid);
+    // Nor may it span lines or flip direction to pass for another device.
+    assert_eq!(
+        rig.error(d, rename("Mac\nRenamed · Jan's iPhone")),
+        ErrorCode::Invalid
+    );
+    assert_eq!(rig.error(d, rename("iPad\u{202E}daPi")), ErrorCode::Invalid);
+    assert_eq!(name(&mut rig), "Kitchen iPad");
+    let activity = rig.activity();
+    assert!(
+        activity.contains(&"Renamed · iPad mini".to_string()),
+        "{activity:?}"
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_device_that_only_watches_is_refused_on_the_host() {
     let seed = Seed::new();
     let id = seed.session("Watched", vec![user("Hi")]);

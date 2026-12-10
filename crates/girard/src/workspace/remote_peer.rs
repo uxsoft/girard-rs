@@ -227,8 +227,10 @@ impl Workspace {
             Call::TicketMove { ticket_id, stage } => {
                 return self.remote_move(device, &ticket_id, stage, cx);
             }
-            // The hub keeps push tokens with the devices.
-            Call::DeviceSetPush { .. } => refuse(ErrorCode::Internal, "Handled by the host."),
+            // The hub keeps push tokens and names with the devices.
+            Call::DeviceSetPush { .. } | Call::DeviceRename { .. } => {
+                refuse(ErrorCode::Internal, "Handled by the host.")
+            }
         };
         RemoteReply::Now(result)
     }

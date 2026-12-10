@@ -477,6 +477,9 @@ fn messages(f: &Fixture) -> Value {
             apns_token: Some("a1b2c3".into()),
             finished: true,
         },
+        Call::DeviceRename {
+            name: "Jan's iPhone".into(),
+        },
     ];
     let mut controller = vec![
         serde_json::to_value(ControllerMessage::Hello {
