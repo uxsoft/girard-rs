@@ -292,6 +292,7 @@ impl Session {
             spawn.harness.spawn(req)?
         };
         self.process = Some(process);
+        self.process_fresh = true;
         self.process_in_container = spawn.container.is_some();
         self.process_effort = process_effort;
         self.process_provider = self.record.setup.provider.clone();
@@ -515,12 +516,14 @@ impl Session {
         };
         self.record.setup.provider = provider;
         self.record.setup.model = Some(model);
-        if !in_place {
-            if self.busy {
-                self.restart_after_turn = true;
-            } else {
-                self.restart();
-            }
+        if in_place {
+            // The process's word on its model is out of date now. A restart
+            // instead brings a new one, and until then the old model runs.
+            self.init_model = None;
+        } else if self.busy {
+            self.restart_after_turn = true;
+        } else {
+            self.restart();
         }
         self.save();
         cx.notify();

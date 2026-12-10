@@ -359,6 +359,12 @@ impl Session {
         // Every turn restarts the clock.
         self.progress = None;
         self.start_busy(cx);
+        // A process started for this turn takes a while to come up.
+        if self.process_fresh
+            && let Some(p) = &mut self.progress
+        {
+            p.responses.set_cold();
+        }
         self.turn_serial += 1;
         self._stop_timer = None;
         self.queue_ready = false;

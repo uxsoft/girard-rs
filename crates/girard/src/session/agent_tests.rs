@@ -3667,3 +3667,183 @@ fn leaving_auto_mode_hands_a_reviewed_request_to_the_user(cx: &mut TestAppContex
     );
     session.update(cx, |s, cx| s.stop(cx));
 }
+
+#[gpui_kit::test]
+fn turns_report_the_speed_of_their_responses(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = |kind| SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(kind, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+        auto_review: None,
+    };
+    let samples = Arc::new(Mutex::new(Vec::new()));
+    let new_session = |kind: HarnessKind, provider: &str, cx: &mut TestAppContext| {
+        let mut record = SessionRecord::new(
+            &project,
+            AgentSetup {
+                harness: kind,
+                provider: provider.into(),
+                model: Some("model-x".into()),
+                ..Default::default()
+            },
+        );
+        record.setup.harness = kind;
+        let session = cx.new(|cx| Session::new(record, cx));
+        let seen = samples.clone();
+        let sub = cx.update(|cx| {
+            cx.subscribe(&session, move |_, event, _| {
+                if let SessionEvent::SpeedSamples(got) = event {
+                    seen.lock().unwrap().extend(got.iter().cloned());
+                }
+            })
+        });
+        (session, sub)
+    };
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // Claude Code counts each response's output tokens. Its process was
+    // started for this turn: the wait for the first token starts once it's
+    // ready.
+    let (claude, _sub) = new_session(HarnessKind::ClaudeCode, "claude", cx);
+    claude.update(cx, |s, cx| {
+        s.send("Go", &spawn(HarnessKind::ClaudeCode), cx);
+        s.handle_event(
+            Event::Init {
+                session_id: "conversation".into(),
+                model: "model-x".into(),
+                cwd: String::new(),
+                permission_mode: "default".into(),
+                tools: vec![],
+                mcp_problems: vec![],
+            },
+            cx,
+        );
+        s.handle_event(
+            Event::MessageStart {
+                parent_tool_use_id: None,
+            },
+            cx,
+        );
+        s.handle_event(
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "Hello".into(),
+            },
+            cx,
+        );
+        pause();
+        // A subagent's tokens aren't this session's responses.
+        s.handle_event(
+            Event::OutputTokens {
+                parent_tool_use_id: Some("task".into()),
+                tokens: 99,
+            },
+            cx,
+        );
+        s.handle_event(
+            Event::OutputTokens {
+                parent_tool_use_id: None,
+                tokens: 300,
+            },
+            cx,
+        );
+        s.handle_event(result(false), cx);
+    });
+    {
+        let got = samples.lock().unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        let s = &got[0];
+        assert_eq!(
+            (
+                s.provider.as_str(),
+                s.model.as_str(),
+                s.harness,
+                s.output_tokens,
+                s.per_turn
+            ),
+            ("claude", "model-x", HarnessKind::ClaudeCode, 300, false)
+        );
+        assert!(s.writing_ms >= 300, "{s:?}");
+        assert!(s.first_token_ms.is_some());
+    }
+    samples.lock().unwrap().clear();
+
+    // A model switched in place names the responses after it.
+    claude.update(cx, |s, cx| {
+        s.set_model("claude".into(), "model-y".into(), cx);
+        s.send("Again", &spawn(HarnessKind::ClaudeCode), cx);
+        s.handle_event(
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "Hello".into(),
+            },
+            cx,
+        );
+        pause();
+        s.handle_event(
+            Event::OutputTokens {
+                parent_tool_use_id: None,
+                tokens: 300,
+            },
+            cx,
+        );
+        s.handle_event(result(false), cx);
+    });
+    {
+        let got = samples.lock().unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].model, "model-y");
+    }
+    samples.lock().unwrap().clear();
+
+    // Copilot CLI counts only the turn's tokens: one sample for the turn.
+    // Its process never said it was ready, so the first wait is unknown.
+    let (copilot, _sub2) = new_session(HarnessKind::CopilotCli, "copilot", cx);
+    copilot.update(cx, |s, cx| {
+        s.send("Go", &spawn(HarnessKind::CopilotCli), cx);
+        s.handle_event(
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "Hello world, this is a reply long enough to be counted ".repeat(4),
+            },
+            cx,
+        );
+        pause();
+        s.handle_event(
+            Event::Result(ResultInfo {
+                subtype: "success".into(),
+                is_error: false,
+                result: None,
+                duration_ms: 1,
+                num_turns: 1,
+                usage: Usage {
+                    output_tokens: 200,
+                    ..Default::default()
+                },
+            }),
+            cx,
+        );
+    });
+    let got = samples.lock().unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        (
+            got[0].provider.as_str(),
+            got[0].output_tokens,
+            got[0].per_turn
+        ),
+        ("copilot", 200, true)
+    );
+    assert_eq!(got[0].first_token_ms, None);
+}

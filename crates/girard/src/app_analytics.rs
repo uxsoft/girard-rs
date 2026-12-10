@@ -126,27 +126,15 @@ pub fn compute(
     let in_range = |at: DateTime<Utc>| {
         since.is_none_or(|since| at.with_timezone(&Local).date_naive() >= since)
     };
-    let (first, bucket_days) = match since {
-        Some(since) => (since, 1),
-        None => {
-            let earliest = projects
-                .iter()
-                .flat_map(|(_, input)| &input.sessions)
-                .flat_map(|s| &s.turns)
-                .map(|t| t.day)
-                .min()
-                .unwrap_or(today)
-                .max(today - chrono::Days::new(MAX_WEEKS as u64 * 7));
-            // Weeks start on Monday.
-            let monday =
-                earliest - chrono::Days::new(earliest.weekday().num_days_from_monday() as u64);
-            (monday, 7)
-        }
-    };
-    let count = ((today - first).num_days() / bucket_days as i64 + 1).max(1) as usize;
-    let starts: Vec<NaiveDate> = (0..count)
-        .map(|ix| first + chrono::Days::new((ix * bucket_days as usize) as u64))
-        .collect();
+    let earliest = projects
+        .iter()
+        .flat_map(|(_, input)| &input.sessions)
+        .flat_map(|s| &s.turns)
+        .map(|t| t.day)
+        .min();
+    let (starts, bucket_days) = bucket_starts(range, today, earliest);
+    let first = starts[0];
+    let count = starts.len();
 
     let mut out = Vec::new();
     let mut tickets = Vec::new();
@@ -244,6 +232,34 @@ pub fn compute(
         total,
         tickets,
     }
+}
+
+/// The chart's bars for `range`: each one's first day, oldest first, and
+/// how many days each covers (1, or 7 for all time, from the Monday of the
+/// `earliest` day's week). Never empty.
+pub fn bucket_starts(
+    range: Range,
+    today: NaiveDate,
+    earliest: Option<NaiveDate>,
+) -> (Vec<NaiveDate>, u32) {
+    let (first, bucket_days) = match range.since(today) {
+        Some(since) => (since, 1),
+        None => {
+            let earliest = earliest
+                .unwrap_or(today)
+                .min(today)
+                .max(today - chrono::Days::new(MAX_WEEKS as u64 * 7));
+            // Weeks start on Monday.
+            let monday =
+                earliest - chrono::Days::new(earliest.weekday().num_days_from_monday() as u64);
+            (monday, 7)
+        }
+    };
+    let count = ((today - first).num_days() / bucket_days as i64 + 1).max(1) as usize;
+    let starts = (0..count)
+        .map(|ix| first + chrono::Days::new((ix * bucket_days as usize) as u64))
+        .collect();
+    (starts, bucket_days)
 }
 
 /// Adds `archived` to the live projects' inputs, and gives projects only
