@@ -54,7 +54,9 @@ import XCTest
         app.buttons["Done"].tap()
 
         // Needs you lists the desktop's cards; answer the permission.
-        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Fix the login redirect'")).firstMatch
+        let card = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Permission' AND label CONTAINS 'Fix the login redirect'")
+        ).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         capture(app, "2-needs-you")
         card.tap()
@@ -66,6 +68,9 @@ import XCTest
         XCTAssertTrue(allow.waitForNonExistence(timeout: 10))
         capture(app, "4-answered")
         XCTAssertTrue(card.waitForNonExistence(timeout: 10))
+        // The session goes on working.
+        let working = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Working: Fix the login redirect'"))
+        XCTAssertTrue(working.firstMatch.waitForExistence(timeout: 10))
     }
 
     func testADeclineSaysSo() {
