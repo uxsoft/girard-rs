@@ -213,7 +213,10 @@ impl PairingFlow {
                             Some(channel),
                         )
                     }
-                    Ok(ControllerMessage::Pair(request)) => {
+                    Ok(ControllerMessage::Pair(mut request)) => {
+                        // Shown in the approval prompt, then the device
+                        // list and activity log.
+                        request.device_name = super::devices::cleaned_name(&request.device_name);
                         self.state = State::AwaitingApproval {
                             secure,
                             noise_public,

@@ -31,7 +31,7 @@ targets:
       - path: Girard
       # In-memory hosts for the DEBUG `-girard-test-host` mode and the
       # hosted tests, compiled into the app so one copy of GirardKit is
-      # linked.
+      # linked; excluded from Release below.
       - path: GirardKit/Sources/GirardKitTesting
         group: GirardKitTesting
     dependencies:
@@ -45,6 +45,11 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_PREVIEWS: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+      configs:
+        # The in-memory hosts are only for the DEBUG `-girard-test-host`
+        # mode and the tests; release builds leave them out.
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: FakeHostConnection.swift Fixtures.swift LoopbackHost.swift MemoryTransport.swift
     info:
       path: Girard/Info.plist
       properties:

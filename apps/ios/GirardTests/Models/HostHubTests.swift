@@ -54,6 +54,19 @@ import Testing
         #expect(hub.connectedCount == 2)
     }
 
+    @Test func comingBackWhileDisconnectingKeepsEveryComputerConnected() async throws {
+        let hub = HostHub(deps: try testDeps(hosts: [.fixture(), otherHost]))
+        await hub.setActive(true)
+        await eventually("both connected") { hub.connectedCount == 2 }
+        // Backgrounded, and back before the disconnect finished.
+        let leaving = Task { await hub.setActive(false) }
+        await Task.yield()
+        await hub.setActive(true)
+        await leaving.value
+        #expect(hub.isActive)
+        await eventually("both connected again") { hub.connectedCount == 2 }
+    }
+
     @Test func anUnreachableComputerIsRetried() async throws {
         let connections = FakeConnections { host in
             .serving(Fixtures(), host: host, startError: RelayClientError.timeout)

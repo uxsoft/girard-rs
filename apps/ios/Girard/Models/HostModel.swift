@@ -288,15 +288,19 @@ enum HostSignal: Sendable {
 
     /// A name to give this device there once connected.
     private(set) var pendingRename: String?
+    /// Told the name once the rename went through.
+    private var renamed: (@MainActor (String) -> Void)?
 
     /// Renames this device there.
     func rename(device name: String) async throws {
         _ = try await request(.deviceRename(name: name))
     }
 
-    /// Renames this device there now if connected, else on connecting.
-    func renameWhenConnected(_ name: String) {
+    /// Renames this device there now if connected, else on connecting;
+    /// `done` hears the name once the computer took it.
+    func renameWhenConnected(_ name: String, done: (@MainActor (String) -> Void)? = nil) {
         pendingRename = name
+        renamed = done
         if status.isConnected {
             Task { await sendPendingRename() }
         }
@@ -308,10 +312,13 @@ enum HostSignal: Sendable {
             try await rename(device: name)
             if pendingRename == name {
                 pendingRename = nil
+                renamed?(name)
+                renamed = nil
             }
         } catch HostConnectionError.unsupported {
             // An older computer keeps the first name.
             pendingRename = nil
+            renamed = nil
         } catch {}
     }
 

@@ -55,9 +55,12 @@ struct WorkingItem: Identifiable {
     }
 
     /// Connects every computer when `active`, disconnects them otherwise.
+    /// A later call wins: a disconnect still under way stops as soon as the
+    /// app comes back, so it can't stop what the reconnect started.
     func setActive(_ active: Bool) async {
         isActive = active
         for host in hosts {
+            guard isActive == active else { return }
             if active {
                 host.start()
             } else {

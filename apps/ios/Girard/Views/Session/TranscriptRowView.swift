@@ -250,6 +250,7 @@ struct InlineCard: View {
                         .buttonStyle(CompactButtonStyle(kind: .plain))
                         .accessibilityHint("Opens the card, to add a note for the agent")
                 }
+                .disabled(transcript.answering.contains(card.requestId))
             } else {
                 ViewOnlyNote(host: transcript.host.name)
             }

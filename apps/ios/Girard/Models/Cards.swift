@@ -53,7 +53,7 @@ struct QuestionDraft: Equatable, Sendable {
 
     /// Whether question `index` has an answer.
     func isAnswered(_ index: Int) -> Bool {
-        !selected[index].isEmpty || !other[index].trimmingCharacters(in: .whitespaces).isEmpty
+        !selected[index].isEmpty || !other[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The answers, in the options' order, with the user's own words last;
@@ -117,13 +117,34 @@ enum PlanMode: String, CaseIterable, Identifiable, Sendable {
     var host: HostModel { transcript.host }
     var card: RemoteItem? { transcript.items.last { $0.cardRequestId == requestId } }
     var isPending: Bool { card?.cardDecision == .pending }
-    var canAnswer: Bool { host.canWrite && isPending && !sending }
-    /// The card was found answered, or never found once loaded.
-    var isGone: Bool { transcript.loaded && !isPending }
+    var canAnswer: Bool {
+        host.canWrite && isPending && !sending && !transcript.answering.contains(requestId)
+    }
+    /// The card was found answered, or never found once the whole
+    /// transcript was searched.
+    var isGone: Bool { transcript.loaded && !searching && card?.cardDecision != .pending }
+    /// Still paging back for a card older than the loaded page.
+    private(set) var searching = false
+
+    /// How far back to look for the card, in pages.
+    static let maxPages = 40
 
     func load() async {
+        searching = true
+        defer { searching = false }
         if ownsTranscript {
             await transcript.open()
+        }
+        // A card waiting while the agent's subagents keep writing can be
+        // older than the latest page.
+        var pages = 0
+        while card == nil, transcript.hasEarlier, pages < Self.maxPages {
+            let first = transcript.firstIx
+            await transcript.loadEarlier()
+            pages += 1
+            if transcript.firstIx == first {
+                break
+            }
         }
     }
 
@@ -133,18 +154,26 @@ enum PlanMode: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// Sends `answer` once: taps while Face ID is up or the reply is on its
+    /// way, from this sheet or the transcript's buttons, are ignored.
     func respond(_ answer: Answer) async {
         guard canAnswer else { return }
-        guard await lock.authorize("Answer on \(host.name)") else { return }
         sending = true
+        transcript.answering.insert(requestId)
         defer { sending = false }
+        guard await lock.authorize("Answer on \(host.name)") else {
+            transcript.answering.remove(requestId)
+            return
+        }
         do {
             _ = try await host.request(
                 .cardRespond(sessionId: transcript.sessionId, requestId: requestId, answer: answer))
+            // Stays in `answering` until the transcript shows the decision.
             outcome = .answered
         } catch HostConnectionError.rpc(let error) where error.code == .conflict {
             outcome = .failed("Already answered on \(host.name).")
         } catch {
+            transcript.answering.remove(requestId)
             outcome = .failed(TranscriptModel.message(error, host: host.name))
         }
     }

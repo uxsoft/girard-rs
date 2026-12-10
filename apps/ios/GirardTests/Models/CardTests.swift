@@ -77,6 +77,42 @@ import Testing
                     answer: .plan(approve: true, mode: "acceptEdits", feedback: nil)))
     }
 
+    @Test func aSecondTapSendsNothing() async throws {
+        let (card, fake, _) = try await model(
+            requestId: Fixtures.permissionRequest, session: Fixtures.loginSession, lockOn: true)
+        // The transcript's own buttons make their own models.
+        let inline = CardModel(
+            transcript: card.transcript, requestId: Fixtures.permissionRequest,
+            lock: AppLock(settings: SettingsStore(defaults: testDefaults()), authenticator: FakeAuthenticator()),
+            shared: true)
+        async let first: Void = card.respond(.permission(choice: .allow, message: nil))
+        async let second: Void = card.respond(.permission(choice: .deny, message: nil))
+        async let third: Void = inline.respond(.permission(choice: .deny, message: nil))
+        _ = await (first, second, third)
+        let responses = await fake.calls.filter {
+            if case .cardRespond = $0 { return true }
+            return false
+        }
+        #expect(responses == [
+            .cardRespond(
+                sessionId: Fixtures.loginSession, requestId: Fixtures.permissionRequest,
+                answer: .permission(choice: .allow, message: nil))
+        ])
+        #expect(card.outcome == .answered)
+        #expect(!card.canAnswer && !inline.canAnswer)
+    }
+
+    @Test func aCardOlderThanTheLatestPageIsFound() async throws {
+        var fixtures = Fixtures()
+        var items = fixtures.transcripts[Fixtures.loginSession] ?? []
+        items += (0..<130).map { .assistant(text: "subagent \($0)") }
+        fixtures.transcripts[Fixtures.loginSession] = items
+        let (card, _, _) = try await model(
+            requestId: Fixtures.permissionRequest, session: Fixtures.loginSession, fixtures: fixtures)
+        #expect(card.isPending && !card.isGone)
+        #expect(card.canAnswer)
+    }
+
     @Test func anAnsweredCardIsGone() async throws {
         var fixtures = Fixtures()
         fixtures.transcripts[Fixtures.loginSession] = [.user(.init(text: "Hi"))]
@@ -108,5 +144,9 @@ import Testing
         draft.other = ["Something else", "weekly"]
         #expect(draft.answers(for: questions) == ["Something else", "check, nightly, weekly"])
         #expect(draft.isAnswered(0) && draft.isAnswered(1))
+        // A bare return isn't an answer.
+        var blank = QuestionDraft(questions: questions)
+        blank.other[0] = "\n "
+        #expect(!blank.isAnswered(0))
     }
 }

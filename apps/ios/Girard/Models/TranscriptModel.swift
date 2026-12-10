@@ -23,6 +23,9 @@ struct TranscriptRow: Identifiable, Equatable, Sendable {
     private(set) var loaded = false
     private(set) var loadingEarlier = false
     private(set) var error: String?
+    /// Cards with an answer on its way, and answered ones the transcript
+    /// hasn't caught up with; no second answer goes out for them.
+    var answering: Set<String> = []
     var draft = ""
     private(set) var sending = false
     private(set) var sendError: String?

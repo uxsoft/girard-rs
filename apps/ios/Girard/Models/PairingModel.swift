@@ -11,6 +11,8 @@ enum PairingFailure: Equatable, Sendable {
     case unreachable
     case wrongHost
     case closed
+    /// Paired, but this phone couldn't keep the computer in its keychain.
+    case notSaved
 
     var title: String {
         switch self {
@@ -21,6 +23,7 @@ enum PairingFailure: Equatable, Sendable {
         case .unreachable: "Can’t reach the relay"
         case .wrongHost: "This code belongs to another pairing"
         case .closed: "The computer stopped pairing"
+        case .notSaved: "This iPhone couldn’t save the computer"
         }
     }
 
@@ -40,6 +43,8 @@ enum PairingFailure: Equatable, Sendable {
             "The computer didn’t recognise this code. It may have shown a new one; scan the latest."
         case .closed:
             "The computer closed the pairing before answering. Try again from the start."
+        case .notSaved:
+            "The keychain refused it. Unlock this iPhone and pair again; remove the old entry on the computer first."
         }
     }
 
@@ -88,7 +93,10 @@ enum PairingFailure: Equatable, Sendable {
     var deviceName: String
     private let deps: Dependencies
     private let keys: DeviceKeys?
-    private let onPaired: @MainActor (PairingResult, _ deviceName: String, _ rename: String?) -> Void
+    /// Keeps the new computer: `sentName` is what it knows this phone by,
+    /// `rename` a newer name to give it once connected. Throws when it
+    /// can't be saved.
+    private let onPaired: @MainActor (PairingResult, _ sentName: String, _ rename: String?) throws -> Void
     private var task: Task<Void, Never>?
     private var sentName = ""
     /// Bumped by every attempt, so a cancelled one can't report.
@@ -96,7 +104,7 @@ enum PairingFailure: Equatable, Sendable {
 
     init(
         deps: Dependencies, keys: DeviceKeys?, deviceName: String,
-        onPaired: @escaping @MainActor (PairingResult, String, String?) -> Void
+        onPaired: @escaping @MainActor (PairingResult, String, String?) throws -> Void
     ) {
         self.deps = deps
         self.keys = keys
@@ -151,8 +159,12 @@ enum PairingFailure: Equatable, Sendable {
         guard isWorking, attempt == self.attempt else { return }
         let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let rename = !name.isEmpty && name != sentName ? name : nil
-        onPaired(result, rename ?? sentName, rename)
-        step = .paired(hostName: result.host.name)
+        do {
+            try onPaired(result, sentName, rename)
+            step = .paired(hostName: result.host.name)
+        } catch {
+            step = .failed(.notSaved)
+        }
     }
 
     private func fail(_ error: any Error, attempt: Int) {

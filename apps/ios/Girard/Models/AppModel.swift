@@ -47,8 +47,8 @@ enum AppTab: Hashable, Sendable {
     func startPairing(link: String? = nil) {
         let model = PairingModel(
             deps: deps, keys: hub.keys, deviceName: deps.defaultDeviceName
-        ) { [weak self] result, name, rename in
-            self?.paired(result, name: name, rename: rename)
+        ) { [weak self] result, sentName, rename in
+            try self?.paired(result, sentName: sentName, rename: rename)
         }
         pairing = model
         if let link {
@@ -61,15 +61,16 @@ enum AppTab: Hashable, Sendable {
         pairing = nil
     }
 
-    private func paired(_ result: PairingResult, name: String, rename: String?) {
-        do {
-            let host = try hub.add(result)
-            settings.setDeviceName(name, on: result.host.hostId)
-            if let rename {
-                host.renameWhenConnected(rename)
+    /// Saves a paired computer. The name it knows this phone by changes in
+    /// settings only once a rename there has gone through.
+    private func paired(_ result: PairingResult, sentName: String, rename: String?) throws {
+        let host = try hub.add(result)
+        let id = result.host.hostId
+        settings.setDeviceName(sentName, on: id)
+        if let rename {
+            host.renameWhenConnected(rename) { [weak self] name in
+                self?.settings.setDeviceName(name, on: id)
             }
-        } catch {
-            pairing?.cancel()
         }
     }
 
@@ -85,7 +86,9 @@ enum AppTab: Hashable, Sendable {
     /// Renames this phone on `host`.
     func rename(on host: HostModel, to name: String) async throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        guard !name.isEmpty else {
+            throw HostConnectionError.rpc(RPCError(code: .invalid, message: "Enter a name."))
+        }
         try await host.rename(device: name)
         settings.setDeviceName(name, on: host.id)
     }

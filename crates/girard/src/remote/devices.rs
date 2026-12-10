@@ -181,3 +181,72 @@ pub fn allow_message(devices: &Devices, pending: Option<PendingPairing>) -> Clie
         pairing: pending.into_iter().collect(),
     }
 }
+
+/// The longest device name, in characters.
+pub const MAX_DEVICE_NAME: usize = 64;
+
+/// Characters a device name may not hold: control characters (newlines
+/// among them) and bidirectional formatting, which could make a name span
+/// lines in the device list and activity log, or read as another device's.
+fn unsafe_in_name(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+}
+
+/// A name a device asked for with `device.rename`, trimmed; `None` when
+/// it's empty, too long, or holds characters a name may not.
+pub fn checked_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    let ok = !name.is_empty()
+        && name.chars().count() <= MAX_DEVICE_NAME
+        && !name.chars().any(unsafe_in_name);
+    ok.then_some(name)
+}
+
+/// The name a pairing device sent, made safe to show: characters a name
+/// may not hold are dropped, and it's trimmed and cut to length.
+pub fn cleaned_name(name: &str) -> String {
+    let kept: String = name.chars().filter(|c| !unsafe_in_name(*c)).collect();
+    let name: String = kept.trim().chars().take(MAX_DEVICE_NAME).collect();
+    let name = name.trim_end();
+    if name.is_empty() {
+        "Device".into()
+    } else {
+        name.into()
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn names_with_line_breaks_or_direction_marks_are_refused() {
+        assert_eq!(checked_name("  Kitchen iPad "), Some("Kitchen iPad"));
+        assert_eq!(checked_name("Jan’s iPhone"), Some("Jan’s iPhone"));
+        assert_eq!(checked_name("   "), None);
+        assert_eq!(checked_name(&"x".repeat(65)), None);
+        assert_eq!(checked_name("Mac\nRenamed · Jan's iPhone"), None);
+        assert_eq!(checked_name("iPhone\u{202E}enohPi"), None);
+        assert_eq!(checked_name("a\u{2066}b"), None);
+    }
+
+    #[test]
+    fn a_pairing_name_is_cleaned() {
+        assert_eq!(cleaned_name("Mac\nRenamed"), "MacRenamed");
+        assert_eq!(cleaned_name(" \u{202E}\t"), "Device");
+        assert_eq!(
+            cleaned_name(&"y".repeat(80)).chars().count(),
+            MAX_DEVICE_NAME
+        );
+    }
+}

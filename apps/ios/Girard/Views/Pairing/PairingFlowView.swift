@@ -372,6 +372,7 @@ struct PairFailedView: View {
         case .wrongHost: "questionmark.diamond"
         case .insecureRelay: "lock.slash"
         case .invalidLink, .closed: "exclamationmark.triangle"
+        case .notSaved: "key.slash"
         }
     }
 }

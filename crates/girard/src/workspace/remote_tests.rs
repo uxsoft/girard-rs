@@ -876,6 +876,12 @@ fn a_device_renames_itself() {
     assert_eq!(name(&mut rig), "Kitchen iPad");
     assert_eq!(rig.error(d, rename("   ")), ErrorCode::Invalid);
     assert_eq!(rig.error(d, rename(&"x".repeat(65))), ErrorCode::Invalid);
+    // Nor may it span lines or flip direction to pass for another device.
+    assert_eq!(
+        rig.error(d, rename("Mac\nRenamed · Jan's iPhone")),
+        ErrorCode::Invalid
+    );
+    assert_eq!(rig.error(d, rename("iPad\u{202E}daPi")), ErrorCode::Invalid);
     assert_eq!(name(&mut rig), "Kitchen iPad");
     let activity = rig.activity();
     assert!(

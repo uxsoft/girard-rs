@@ -56,10 +56,10 @@ let fixedNow = Date(timeIntervalSince1970: 1_796_000_000)
 
 func testDeps(
     hosts: [PairedHost] = [.fixture()], connections: FakeConnections = FakeConnections(),
-    authenticator: FakeAuthenticator = FakeAuthenticator(),
+    authenticator: FakeAuthenticator = FakeAuthenticator(), store: any SecretStore = InMemorySecretStore(),
     pair: @escaping Dependencies.Pair = { _, _, _, _, _ in throw HostConnectionError.closed }
 ) throws -> Dependencies {
-    let keychain = GirardKeychain(store: InMemorySecretStore())
+    let keychain = GirardKeychain(store: store)
     for host in hosts {
         try keychain.save(host)
     }
@@ -88,6 +88,22 @@ func testDefaults() -> UserDefaults {
         try? await Task.sleep(for: .milliseconds(10))
     }
     Issue.record("timed out waiting for \(what)", sourceLocation: sourceLocation)
+}
+
+/// A keychain that refuses to save computers, as a locked or full one does.
+final class HostRefusingStore: SecretStore {
+    let inner = InMemorySecretStore()
+    struct Refused: Error {}
+
+    func read(_ account: String) throws -> Data? { try inner.read(account) }
+    func delete(_ account: String) throws { try inner.delete(account) }
+    func accounts() throws -> [String] { try inner.accounts() }
+    func write(_ data: Data, account: String) throws {
+        if account.hasPrefix("host.") {
+            throw Refused()
+        }
+        try inner.write(data, account: account)
+    }
 }
 
 /// A second computer.

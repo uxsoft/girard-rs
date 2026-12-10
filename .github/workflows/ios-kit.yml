@@ -57,6 +57,13 @@ jobs:
             > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || status=$?
           grep -E '(error:|warning: |Test Case .*(passed|failed)|Test case|✔|✘|\*\* )' "$RUNNER_TEMP/xcodebuild.log" | grep -v '^ld: warning' || true
           exit $status
+      - name: Build for release
+        working-directory: apps/ios
+        # Release leaves out the in-memory test hosts; this checks it still builds.
+        run: |
+          xcodebuild build -project Girard.xcodeproj -scheme Girard -configuration Release \
+            -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO \
+            > "$RUNNER_TEMP/release.log" 2>&1 || { grep -E 'error:' "$RUNNER_TEMP/release.log"; tail -30 "$RUNNER_TEMP/release.log"; exit 1; }
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v7

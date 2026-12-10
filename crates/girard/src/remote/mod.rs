@@ -52,9 +52,6 @@ fn prefs_path() -> PathBuf {
     store::data_dir().join("remote").join("remote.json")
 }
 
-/// The longest name `device.rename` accepts, in characters.
-const MAX_DEVICE_NAME: usize = 64;
-
 /// A paired device with an open session, as the app sees a request's
 /// sender.
 #[derive(Clone, Debug, PartialEq)]
@@ -562,18 +559,20 @@ impl RemoteHub {
             return;
         }
         if let Call::DeviceRename { name } = &request.call {
-            let name = name.trim();
-            if name.is_empty() || name.chars().count() > MAX_DEVICE_NAME {
+            let Some(name) = devices::checked_name(name) else {
                 self.respond(
                     channel,
                     Response::error(
                         id,
                         ErrorCode::Invalid,
-                        format!("A device name has 1 to {MAX_DEVICE_NAME} characters."),
+                        format!(
+                            "A device name has 1 to {} characters, without line breaks or direction marks.",
+                            devices::MAX_DEVICE_NAME
+                        ),
                     ),
                 );
                 return;
-            }
+            };
             if self.devices.rename(&device.id, name) {
                 self.log_action(&device, "Renamed", name, None, None);
                 self.save_devices(cx);

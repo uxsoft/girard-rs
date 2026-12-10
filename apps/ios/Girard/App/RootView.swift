@@ -20,7 +20,7 @@ struct RootView: View {
                     .fullScreenCover(isPresented: pairingShown) {
                         PairingFlowView(model: app.pairing, closable: true)
                     }
-                    .sheet(item: $app.card) { card in
+                    .sheet(item: cardShown) { card in
                         CardSheet(model: card)
                     }
             }
@@ -31,7 +31,9 @@ struct RootView: View {
         }
         .animation(.easeOut(duration: 0.18), value: app.lock.isLocked)
         .alert(
-            "Couldn’t answer", isPresented: Binding(get: { app.cardError != nil }, set: { if !$0 { app.cardError = nil } })
+            "Couldn’t answer",
+            isPresented: Binding(
+                get: { app.cardError != nil && !app.lock.isLocked }, set: { if !$0 { app.cardError = nil } })
         ) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -39,11 +41,24 @@ struct RootView: View {
         }
     }
 
+    // Sheets and covers sit above the lock in the window, so they step
+    // aside while it's locked and come back once unlocked.
+
+    private var cardShown: Binding<CardModel?> {
+        Binding(
+            get: { app.lock.isLocked ? nil : app.card },
+            set: { card in
+                if !app.lock.isLocked {
+                    app.card = card
+                }
+            })
+    }
+
     private var pairingShown: Binding<Bool> {
         Binding(
-            get: { app.pairing != nil && !app.needsPairing },
+            get: { app.pairing != nil && !app.needsPairing && !app.lock.isLocked },
             set: { shown in
-                if !shown {
+                if !shown && !app.lock.isLocked {
                     app.endPairing()
                 }
             })
