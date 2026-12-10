@@ -1,0 +1,183 @@
+//! How much the harness decides for the model.
+//!
+//! [`Profile::Freehand`] follows the Freehand paper (arXiv 2612.02442): a
+//! short descriptive prompt, one shell tool whose timeout the model sets,
+//! and a context the model manages itself with a meter to go by.
+//! [`Profile::Guided`] is for models that do better with presets: file
+//! tools, a prescriptive prompt and compaction at a threshold. The defaults
+//! of each knob are what the benchmark (`docs/benchmarks.md`) settled on;
+//! [`Overrides`] changes them for an experiment.
+
+use serde::{Deserialize, Serialize};
+
+/// The environment variable that picks the profile: `auto` (the default),
+/// `freehand` or `guided`.
+pub const PROFILE_VAR: &str = "GIRARD_HARNESS_PROFILE";
+/// The environment variable holding [`Overrides`] as JSON.
+pub const OVERRIDES_VAR: &str = "GIRARD_HARNESS_OVERRIDES";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Profile {
+    Freehand,
+    Guided,
+}
+
+impl Profile {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Freehand => "freehand",
+            Self::Guided => "guided",
+        }
+    }
+
+    /// The profile `choice` (`auto`, `freehand`, `guided`) means for `model`.
+    pub fn resolve(choice: Option<&str>, model: &str) -> Self {
+        match choice.map(str::trim) {
+            Some("freehand") => Self::Freehand,
+            Some("guided") => Self::Guided,
+            _ => Self::for_model(model),
+        }
+    }
+
+    /// The profile that served `model`'s tier best in the benchmark:
+    /// frontier models do better deciding for themselves, smaller ones with
+    /// presets (the paper's "crutch to cage" finding, which our runs agree
+    /// with; see `docs/benchmarks.md`).
+    pub fn for_model(model: &str) -> Self {
+        let m = model.to_ascii_lowercase();
+        const SMALL: &[&str] = &[
+            "haiku", "mini", "nano", "flash", "lite", "small", "tiny", "gemma", "llama", "qwen",
+            "phi", "mistral", "-7b", "-8b", "-14b", "-32b",
+        ];
+        if SMALL.iter().any(|s| m.contains(s)) {
+            Self::Guided
+        } else {
+            Self::Freehand
+        }
+    }
+}
+
+/// Changes to a profile's knobs, for experiments.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Overrides {
+    /// Append the meter line to every tool result.
+    pub footer: Option<bool>,
+    /// A command's timeout when the model gives none, in seconds.
+    pub bash_timeout_s: Option<u64>,
+    /// The most characters of a command's output the model sees.
+    pub max_output_chars: Option<usize>,
+    /// Save a long output's whole text to a file the model can read.
+    pub spill: Option<bool>,
+    /// Let the model edit its transcript.
+    pub self_managed_context: Option<bool>,
+    /// Compact once the context passes this share of the window.
+    pub compact_at: Option<f64>,
+    /// Text added to the end of the system prompt.
+    pub prompt_suffix: Option<String>,
+    /// Offer the file tools (Read, Edit, Write, Grep, Glob).
+    pub file_tools: Option<bool>,
+}
+
+impl Overrides {
+    /// Reads [`OVERRIDES_VAR`]'s JSON; malformed JSON is logged and ignored.
+    pub fn parse(json: Option<&str>) -> Self {
+        match json.filter(|j| !j.trim().is_empty()) {
+            Some(json) => serde_json::from_str(json).unwrap_or_else(|e| {
+                tracing::warn!("{OVERRIDES_VAR} is not valid: {e}");
+                Self::default()
+            }),
+            None => Self::default(),
+        }
+    }
+}
+
+/// A profile with its knobs worked out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub profile: Profile,
+    pub footer: bool,
+    pub bash_timeout_s: u64,
+    pub max_timeout_s: u64,
+    pub max_output_chars: usize,
+    pub spill: bool,
+    pub self_managed_context: bool,
+    /// Compact once the context passes this share of the window; `None`
+    /// compacts only when the next request would not fit.
+    pub compact_at: Option<f64>,
+    pub prompt_suffix: String,
+    pub file_tools: bool,
+}
+
+impl Settings {
+    pub fn new(profile: Profile, overrides: &Overrides) -> Self {
+        let base = match profile {
+            Profile::Freehand => Self {
+                profile,
+                footer: true,
+                bash_timeout_s: 120,
+                max_timeout_s: 86_400,
+                max_output_chars: 30_000,
+                spill: true,
+                self_managed_context: true,
+                compact_at: None,
+                prompt_suffix: String::new(),
+                file_tools: false,
+            },
+            Profile::Guided => Self {
+                profile,
+                footer: false,
+                bash_timeout_s: 120,
+                max_timeout_s: 3_600,
+                max_output_chars: 30_000,
+                spill: true,
+                self_managed_context: false,
+                compact_at: Some(0.85),
+                prompt_suffix: String::new(),
+                file_tools: true,
+            },
+        };
+        Self {
+            profile,
+            footer: overrides.footer.unwrap_or(base.footer),
+            bash_timeout_s: overrides.bash_timeout_s.unwrap_or(base.bash_timeout_s),
+            max_timeout_s: base.max_timeout_s,
+            max_output_chars: overrides
+                .max_output_chars
+                .unwrap_or(base.max_output_chars)
+                .max(1_000),
+            spill: overrides.spill.unwrap_or(base.spill),
+            self_managed_context: overrides
+                .self_managed_context
+                .unwrap_or(base.self_managed_context),
+            compact_at: overrides.compact_at.or(base.compact_at),
+            prompt_suffix: overrides.prompt_suffix.clone().unwrap_or_default(),
+            file_tools: overrides.file_tools.unwrap_or(base.file_tools),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_picks_by_tier_and_overrides_apply() {
+        assert_eq!(Profile::resolve(None, "claude-opus-5-5"), Profile::Freehand);
+        assert_eq!(
+            Profile::resolve(Some("auto"), "claude-haiku-4.5"),
+            Profile::Guided
+        );
+        assert_eq!(
+            Profile::resolve(Some("freehand"), "gpt-5-mini"),
+            Profile::Freehand
+        );
+        let o = Overrides::parse(Some(r#"{"footer": false, "bash_timeout_s": 600}"#));
+        let s = Settings::new(Profile::Freehand, &o);
+        assert!(!s.footer);
+        assert_eq!(s.bash_timeout_s, 600);
+        assert!(s.self_managed_context);
+        assert_eq!(Overrides::parse(Some("{nope")), Overrides::default());
+    }
+}

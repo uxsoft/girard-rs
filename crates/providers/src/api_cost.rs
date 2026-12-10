@@ -208,7 +208,7 @@ impl TokenCount {
         self.cache_write_1h += other.cache_write_1h;
     }
 
-    fn cost(&self, p: ModelPrice) -> f64 {
+    pub fn cost(&self, p: ModelPrice) -> f64 {
         self.input as f64 * p.input
             + self.output as f64 * p.output
             + self.cache_read as f64 * p.cache_read
