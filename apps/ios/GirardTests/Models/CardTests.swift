@@ -95,8 +95,12 @@ import Testing
         }
         // Whichever tap got there first is the only answer sent.
         #expect(responses.count == 1)
-        #expect([card.outcome, inline.outcome].filter { $0 == .answered }.count == 1)
-        #expect(card.outcome != .failed("Already answered on Jan’s workstation."))
+        let outcomes: [CardModel.Outcome?] = [card.outcome, inline.outcome]
+        let answered = outcomes.filter { $0 == .answered }.count
+        #expect(answered == 1)
+        // The other tap sent nothing, so it never heard a conflict.
+        let failed = outcomes.filter { $0 != nil && $0 != .answered }.count
+        #expect(failed == 0)
         #expect(!card.canAnswer && !inline.canAnswer)
     }
 
