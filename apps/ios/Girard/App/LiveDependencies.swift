@@ -46,16 +46,16 @@ extension AppModel {
 
     #if DEBUG
         /// The loopback desktop the UI tests pair with.
-        @MainActor static let loopback = LoopbackHost(pairing: .accept(.full, after: .seconds(3)))
+        @MainActor static let loopback = LoopbackHost(pairing: .accept(.full, after: .seconds(8)))
 
         static func testHost(_ mode: String) -> AppModel {
             let loopback = loopback
             let answer: LoopbackHost.PairingAnswer =
                 switch mode {
-                case "view": .accept(.view, after: .seconds(3))
+                case "view": .accept(.view, after: .seconds(8))
                 case "decline": .decline
                 case "silent": .silent
-                default: .accept(.full, after: .seconds(3))
+                default: .accept(.full, after: .seconds(8))
                 }
             Task { await loopback.setPairing(answer) }
             let deps = Dependencies(

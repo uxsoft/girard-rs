@@ -46,7 +46,9 @@ import XCTest
         XCTAssertTrue(app.staticTexts["pairing-code"].waitForExistence(timeout: 10))
         capture(app, "1-code")
         XCTAssertTrue(app.staticTexts["Waiting for approval"].exists)
+        // The test desktop approves eight seconds after the code shows.
         let name = app.textFields["device-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
         name.typeText(" Pro")
 
