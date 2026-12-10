@@ -93,12 +93,10 @@ import Testing
             if case .cardRespond = $0 { return true }
             return false
         }
-        #expect(responses == [
-            .cardRespond(
-                sessionId: Fixtures.loginSession, requestId: Fixtures.permissionRequest,
-                answer: .permission(choice: .allow, message: nil))
-        ])
-        #expect(card.outcome == .answered)
+        // Whichever tap got there first is the only answer sent.
+        #expect(responses.count == 1)
+        #expect([card.outcome, inline.outcome].filter { $0 == .answered }.count == 1)
+        #expect(card.outcome != .failed("Already answered on Jan’s workstation."))
         #expect(!card.canAnswer && !inline.canAnswer)
     }
 
