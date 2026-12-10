@@ -272,6 +272,27 @@ didn't exercise:
 - Codex on ChatGPT.
 - Errors from the real Copilot API and the gateway's repairs for them.
 
+### Girard's harness
+
+Girard's own harness ([`girard-harness.md`](girard-harness.md)) runs inside the app and
+reaches the dev provider in process, through the gateway's client. The simulated run
+of 2026-12-10 (`GIRARD_LIVE_HARNESSES=girard`) passes all 43 scenarios. Its first run
+found five problems, fixed the same day:
+
+- **`interrupt_early`** (⚠️): a Stop pressed before the turn began was lost, because
+  the turn's cancel token was made when the turn started. It is now made when the turn
+  is asked for.
+- **`plan_approve`** (❌): once a plan was approved mid-turn, the tool list dropped
+  `ExitPlanMode`, and the scripted model wrote its plan again rather than carrying it
+  out. The tool is now offered in every mode, as Claude Code does, which also keeps the
+  prompt cache across the switch.
+- **`code_review`** (❌): reviews read findings only from Claude Code's `ReportFindings`.
+  They now read Girard's harness's too, and the scripted model answers its review
+  prompt.
+- **`token_tally`** (⚠️): the tally read `~/.girard` rather than Girard's data folder.
+- **`background_shell`** and **`effort_switch_gateway`**: the scenarios now run on the
+  in-process route.
+
 ### Codex
 
 Codex ran behind Girard's gateway, so several results are **gateway-specific**.
