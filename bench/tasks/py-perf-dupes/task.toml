@@ -1,0 +1,5 @@
+id = "py-perf-dupes"
+category = "performance"
+timeout_s = 900
+tags = []
+prompt = "`find_duplicates` in dupes.py is far too slow on real inputs (hundreds of thousands of items). Make it fast while returning exactly the same result."

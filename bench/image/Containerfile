@@ -1,0 +1,20 @@
+# An image to run benchmark tasks in, isolated from the host: the tasks'
+# toolchains (Python, Node, Rust, a C compiler, git, ripgrep) and the
+# harness CLIs. Start one container per run and pass its name to
+# `girard-bench run --container <name>`; mount the scratch folder the runner
+# prints at the same path. Girard's own harness runs on the host and only
+# its commands run here.
+FROM docker.io/library/node:22-bookworm-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl git ripgrep python3 build-essential jq procps \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+ENV PATH=/root/.cargo/bin:$PATH
+
+RUN npm install -g @anthropic-ai/claude-code @openai/codex
+
+WORKDIR /work
+CMD ["sleep", "infinity"]

@@ -1,0 +1,12 @@
+diff --git a/pager.py b/pager.py
+index 3745be8..bcd399a 100644
+--- a/pager.py
++++ b/pager.py
+@@ -1,5 +1,5 @@
+ def paginate(items, page, size):
+     """Return the items on 1-based page `page` of `size` items, and the page count."""
+-    pages = len(items) // size
+-    start = page * size
++    pages = (len(items) + size - 1) // size
++    start = (page - 1) * size
+     return items[start:start + size], pages

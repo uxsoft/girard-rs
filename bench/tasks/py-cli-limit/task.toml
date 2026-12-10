@@ -1,0 +1,5 @@
+id = "py-cli-limit"
+category = "feature"
+timeout_s = 900
+tags = []
+prompt = "Add a `--limit N` option to the `todo` CLI's `list` command (todo.py) that shows at most N items, and `--done` that shows only completed ones. Keep the existing output format."

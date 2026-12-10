@@ -1,0 +1,29 @@
+diff --git a/app/settings.py b/app/settings.py
+index 8aaf9c9..9ff036c 100644
+--- a/app/settings.py
++++ b/app/settings.py
+@@ -4,4 +4,5 @@ import json
+ def load(path):
+     with open(path) as f:
+         data = json.load(f)
+-    return {"title": data.get("title", "App")}
++    features = data.get("features", {})
++    return {"title": data.get("title", "App"), "dark_mode": bool(features.get("dark_mode", False))}
+diff --git a/app/state.py b/app/state.py
+index 2cf0fd2..7ebe8ac 100644
+--- a/app/state.py
++++ b/app/state.py
+@@ -5,3 +5,4 @@ class AppState:
+     def __init__(self, path):
+         s = settings.load(path)
+         self.title = s["title"]
++        self.dark_mode = s["dark_mode"]
+diff --git a/app/views.py b/app/views.py
+index 950c063..514115a 100644
+--- a/app/views.py
++++ b/app/views.py
+@@ -1,2 +1,3 @@
+ def render_header(state):
+-    return f'<header class="top">{state.title}</header>'
++    cls = "top dark" if getattr(state, "dark_mode", False) else "top"
++    return f'<header class="{cls}">{state.title}</header>'

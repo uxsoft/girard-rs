@@ -1,0 +1,22 @@
+diff --git a/emitter.js b/emitter.js
+index f6faaa1..1a07e7d 100644
+--- a/emitter.js
++++ b/emitter.js
+@@ -1,6 +1,17 @@
+ class Emitter {
+   constructor() { this.listeners = {}; }
+   on(event, fn) { (this.listeners[event] ||= []).push(fn); return this; }
++  once(event, fn) {
++    const wrapper = (...args) => { this.off(event, wrapper); fn(...args); };
++    wrapper.original = fn;
++    return this.on(event, wrapper);
++  }
++  off(event, fn) {
++    const list = this.listeners[event] || [];
++    const i = list.findIndex((l) => l === fn || l.original === fn);
++    if (i >= 0) list.splice(i, 1);
++    return this;
++  }
+   emit(event, ...args) {
+     for (const fn of [...(this.listeners[event] || [])]) fn(...args);
+   }

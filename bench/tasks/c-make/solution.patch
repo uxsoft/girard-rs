@@ -1,0 +1,21 @@
+diff --git a/Makefile b/Makefile
+index 44411a6..e0515ed 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,13 +1,13 @@
+ CC ?= cc
+ CFLAGS = -Wall -O2
+ 
+-OBJS = main.o
++OBJS = main.o calc.o
+ 
+ calc: $(OBJS)
+ 	$(CC) $(CFLAGS) -o $@ $(OBJS)
+ 
+-test_calc: test.o
+-	$(CC) $(CFLAGS) -o $@ test.o
++test_calc: test.o calc.o
++	$(CC) $(CFLAGS) -o $@ test.o calc.o
+ 
+ test: test_calc
+ 	./test_calc

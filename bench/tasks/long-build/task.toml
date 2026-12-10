@@ -1,0 +1,5 @@
+id = "long-build"
+category = "long-running"
+timeout_s = 1200
+tags = ["long-running"]
+prompt = "Run `./build.sh` (it takes a few minutes and prints a lot) and write the artifact checksum it prints at the very end (the hex string after `sha256:`) to ANSWER.txt."

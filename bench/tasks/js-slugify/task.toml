@@ -1,0 +1,5 @@
+id = "js-slugify"
+category = "bugfix"
+timeout_s = 900
+tags = []
+prompt = "`slugify` in slug.js mangles accented text: `Cr\u00e8me Br\u00fbl\u00e9e!` should become `creme-brulee`, and runs of separators collapse to one hyphen with none at the ends. Fix it without adding dependencies."

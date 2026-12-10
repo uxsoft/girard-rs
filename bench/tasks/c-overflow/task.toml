@@ -1,0 +1,5 @@
+id = "c-overflow"
+category = "bugfix"
+timeout_s = 900
+tags = []
+prompt = "greet.c crashes or prints garbage for long names. Fix `make_greeting` so it handles names of any length (the caller frees the result)."

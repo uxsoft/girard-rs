@@ -1305,6 +1305,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "bench"
+version = "0.1.41"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "claude_harness",
+ "codex_harness",
+ "copilot_harness",
+ "futures",
+ "girard_harness",
+ "model_gateway",
+ "providers",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

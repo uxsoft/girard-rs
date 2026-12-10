@@ -1,0 +1,5 @@
+id = "multi-feature-flag"
+category = "multi-file"
+timeout_s = 900
+tags = []
+prompt = "Add a `dark_mode` feature flag: read it from settings.json (`\"features\": {\"dark_mode\": bool}`, default false) in app/settings.py, expose it through `AppState.dark_mode` in app/state.py, and make `render_header` in app/views.py add the CSS class `dark` to the header when it is on (`<header class=\"top dark\">`), keeping `<header class=\"top\">` otherwise."

@@ -1,0 +1,15 @@
+diff --git a/slug.js b/slug.js
+index 2d0738a..a21863e 100644
+--- a/slug.js
++++ b/slug.js
+@@ -1,4 +1,9 @@
+ function slugify(text) {
+-  return text.toLowerCase().replace(/[^a-z0-9]/g, "-");
++  return text
++    .normalize("NFKD")
++    .replace(/[\u0300-\u036f]/g, "")
++    .toLowerCase()
++    .replace(/[^a-z0-9]+/g, "-")
++    .replace(/^-+|-+$/g, "");
+ }
+ module.exports = { slugify };

@@ -1,0 +1,5 @@
+id = "py-paginate"
+category = "bugfix"
+timeout_s = 900
+tags = []
+prompt = "Pages of `paginate` in pager.py come out wrong: the last items go missing and page numbers seem off. Fix it. Pages are 1-based."

@@ -1,0 +1,5 @@
+id = "py-retry"
+category = "feature"
+timeout_s = 900
+tags = []
+prompt = "Implement the `retry` decorator in retry.py as its docstring describes."

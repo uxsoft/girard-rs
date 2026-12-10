@@ -1,0 +1,5 @@
+id = "sh-ini-to-json"
+category = "data"
+timeout_s = 900
+tags = []
+prompt = "Convert config.ini to config.json: one object per section, keys as in the file; values that are integers become numbers and true/false become booleans; everything else stays a string. Keep the section order."

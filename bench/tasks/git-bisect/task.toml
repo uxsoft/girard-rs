@@ -1,0 +1,5 @@
+id = "git-bisect"
+category = "debugging"
+timeout_s = 900
+tags = ["git"]
+prompt = "`python3 check.py` used to print OK but now fails. Find the commit in this repository's history that broke it and write that commit's subject line to ANSWER.txt (nothing else)."

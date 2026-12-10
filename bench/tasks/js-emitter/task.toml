@@ -1,0 +1,5 @@
+id = "js-emitter"
+category = "feature"
+timeout_s = 900
+tags = []
+prompt = "Add `once(event, fn)` and `off(event, fn)` to the Emitter in emitter.js. `off` must also remove a listener added with `once`. Listeners run in the order they were added."

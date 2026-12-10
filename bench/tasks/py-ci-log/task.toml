@@ -1,0 +1,5 @@
+id = "py-ci-log"
+category = "debugging"
+timeout_s = 900
+tags = ["long-output"]
+prompt = "CI is red. The full log of the failing run is in logs/ci.log. Find out why and fix the code (not the tests)."

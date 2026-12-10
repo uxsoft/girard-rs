@@ -1,0 +1,34 @@
+diff --git a/lru.py b/lru.py
+index 461e96f..f35e6cc 100644
+--- a/lru.py
++++ b/lru.py
+@@ -1,3 +1,6 @@
++from collections import OrderedDict
++
++
+ class LRUCache:
+     """A cache of at most `capacity` entries.
+ 
+@@ -7,4 +10,21 @@ class LRUCache:
+     """
+ 
+     def __init__(self, capacity):
+-        raise NotImplementedError
++        self.capacity = capacity
++        self.data = OrderedDict()
++
++    def get(self, key):
++        if key not in self.data:
++            return None
++        self.data.move_to_end(key)
++        return self.data[key]
++
++    def put(self, key, value):
++        if key in self.data:
++            self.data.move_to_end(key)
++        self.data[key] = value
++        while len(self.data) > self.capacity:
++            self.data.popitem(last=False)
++
++    def __len__(self):
++        return len(self.data)
