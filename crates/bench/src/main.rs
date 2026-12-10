@@ -59,6 +59,10 @@ struct RunArgs {
     /// requests (Copilot).
     #[arg(long)]
     max_premium: Option<f64>,
+    /// Skip the runs this arm already has in results.jsonl, to finish an
+    /// interrupted run.
+    #[arg(long)]
+    resume: bool,
     /// Runs at once.
     #[arg(long, default_value_t = 1)]
     jobs: usize,
@@ -185,12 +189,26 @@ async fn arm(args: &RunArgs) -> Result<(run::Arm, model_gateway::GatewayHandle)>
 }
 
 async fn run_arm(arm: Arc<run::Arm>, args: &RunArgs, tasks: Vec<tasks::Task>) -> Result<()> {
-    let runs: Vec<(tasks::Task, u32)> = (1..=args.rounds)
+    let mut runs: Vec<(tasks::Task, u32)> = (1..=args.rounds)
         .flat_map(|round| tasks.iter().cloned().map(move |t| (t, round)))
         .collect();
+    if args.resume {
+        let done: Vec<run::Row> = read_rows(&args.out).unwrap_or_default();
+        runs.retain(|(task, round)| {
+            !done.iter().any(|r| {
+                r.exp == args.exp
+                    && r.task == task.id
+                    && r.round == *round
+                    && r.harness == arm.harness.id()
+                    && r.profile == arm.profile
+                    && r.variant == arm.variant
+                    && r.model == arm.model
+            })
+        });
+    }
     let estimate = runs.len() as f64 * arm.multiplier;
     eprintln!(
-        "{} runs of {} on {} · about {estimate:.0} premium requests",
+        "{} runs of {} on {} · about {estimate:.0} premium requests if billed per prompt",
         runs.len(),
         arm.harness.label(),
         arm.model
@@ -324,6 +342,7 @@ async fn real_main() -> Result<()> {
                 rounds: 1,
                 tasks: None,
                 max_premium: None,
+                resume: false,
                 jobs: 2,
                 out: out.clone(),
                 container: None,

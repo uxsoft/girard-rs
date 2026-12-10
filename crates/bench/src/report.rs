@@ -170,13 +170,23 @@ pub fn render(rows: &[Row]) -> String {
         let base = &order[0];
         out.push_str(&format!(
             "\nPaired by task against **{base}** (per-task mean over rounds; Δ in points, 95% bootstrap CI; sign test on tasks that differ):\n\n\
-             | Arm | Tasks | Δ score | 95% CI | Wins / losses | p | Δ cost |\n|---|--:|--:|--:|--:|--:|--:|\n"
+             | Arm | Tasks | Δ score | 95% CI | Wins / losses | p | Δ cost | Δ input tokens |\n|---|--:|--:|--:|--:|--:|--:|--:|\n"
         ));
         for arm in order.iter().skip(1) {
             let (a, b) = (&arms[arm], &arms[base]);
             let mut diffs = Vec::new();
             let (mut wins, mut losses) = (0, 0);
             let (mut cost_a, mut cost_b) = (0., 0.);
+            let (mut tok_a, mut tok_b) = (0., 0.);
+            let tokens = |s: &ArmStats, task: &str| {
+                let rows: Vec<f64> = s
+                    .rows
+                    .iter()
+                    .filter(|r| r.task == task)
+                    .map(|r| (r.input + r.cached + r.cache_write) as f64)
+                    .collect();
+                mean(&rows)
+            };
             for (task, scores) in &a.by_task {
                 let Some(base_scores) = b.by_task.get(task) else {
                     continue;
@@ -190,10 +200,12 @@ pub fn render(rows: &[Row]) -> String {
                 }
                 cost_a += mean(&a.cost_by_task[task]);
                 cost_b += mean(&b.cost_by_task[task]);
+                tok_a += tokens(a, task);
+                tok_b += tokens(b, task);
             }
             let (lo, hi) = bootstrap_ci(&diffs);
             out.push_str(&format!(
-                "| {arm} | {} | {:+.1} | [{:+.1}, {:+.1}] | {wins} / {losses} | {:.2} | {} |\n",
+                "| {arm} | {} | {:+.1} | [{:+.1}, {:+.1}] | {wins} / {losses} | {:.2} | {} | {} |\n",
                 diffs.len(),
                 mean(&diffs),
                 lo,
@@ -201,6 +213,11 @@ pub fn render(rows: &[Row]) -> String {
                 sign_test(wins, losses),
                 if cost_b > 0. {
                     format!("{:+.0}%", 100. * (cost_a / cost_b - 1.))
+                } else {
+                    "–".into()
+                },
+                if tok_b > 0. {
+                    format!("{:+.0}%", 100. * (tok_a / tok_b - 1.))
                 } else {
                     "–".into()
                 },
