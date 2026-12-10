@@ -11,7 +11,8 @@
 # Completions (BYOK). The harnesses run on throwaway configuration folders, so
 # your own ~/.claude, ~/.codex and ~/.copilot stay out of it.
 #
-# GIRARD_LIVE_HARNESSES (default claude,codex,copilot) and GIRARD_LIVE_ONLY
+# GIRARD_LIVE_HARNESSES (default claude,codex,copilot; add girard for
+# Girard's own harness) and GIRARD_LIVE_ONLY
 # pass through. Results already in target/harness-live/results.jsonl are
 # replaced, unless GIRARD_SIM_KEEP=1 (for re-running a few scenarios).
 # Every request the model got is logged to target/harness-live/fake-requests.jsonl.
@@ -53,10 +54,11 @@ echo "fake model at $url"
 
 export GIRARD_DEV_UPSTREAM=$url GIRARD_LIVE_SIMULATED=1
 export GIRARD_LIVE_HARNESSES=${GIRARD_LIVE_HARNESSES:-claude,codex,copilot}
-for h in CLAUDE CODEX COPILOT; do
+for h in CLAUDE CODEX COPILOT GIRARD; do
     export "GIRARD_LIVE_${h}_PROVIDER=dev" "GIRARD_LIVE_${h}_MODEL=claude-haiku-4.5"
 done
-export GIRARD_LIVE_CLAUDE_GATEWAY_PROVIDER=dev GIRARD_LIVE_CODEX_GATEWAY_PROVIDER=dev
+export GIRARD_LIVE_CLAUDE_GATEWAY_PROVIDER=dev GIRARD_LIVE_CODEX_GATEWAY_PROVIDER=dev \
+    GIRARD_LIVE_GIRARD_GATEWAY_PROVIDER=dev
 
 cargo build -p girard --release
 suite=(cargo test -p girard --release harness_live -- --ignored --test-threads=1 --skip harness_live_report)

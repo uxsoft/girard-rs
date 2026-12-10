@@ -139,7 +139,8 @@ async fn rig(script: Vec<Answer>) -> Rig {
         provider,
         model,
         _gateway: gateway,
-        dir: tempfile::tempdir().unwrap(),
+        // Not in the temporary folder, which plan mode may write to.
+        dir: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
     }
 }
 
@@ -416,4 +417,218 @@ async fn clear_starts_a_new_conversation() {
             .any(|e| matches!(e, Event::ConversationReset))
     );
     assert_ne!(session_id(&cleared), first);
+}
+
+#[tokio::test]
+async fn plan_mode_cant_change_files_until_the_plan_is_approved() {
+    let rig = rig(vec![
+        calls("bash", json!({"command": "ls -a && touch planned-file"})),
+        calls("ExitPlanMode", json!({"plan": "1. Make the file."})),
+        calls("bash", json!({"command": "touch planned-file"})),
+        says("Made it."),
+    ])
+    .await;
+    let (process, mut events) = rig.spawn("plan", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("make a file", &[]);
+    let asked = until(&mut events, |e| matches!(e, Event::PermissionRequest(_))).await;
+    // The write in plan mode failed (sandboxed) or was refused.
+    assert!(!rig.cwd().join("planned-file").exists());
+    let refused = tool_results(&asked);
+    assert!(
+        refused[0].contains("Plan mode") || refused[0].contains("exit code 1"),
+        "{refused:?}"
+    );
+    let Some(Event::PermissionRequest(plan)) = asked.last() else {
+        unreachable!()
+    };
+    assert_eq!(plan.tool_name, "ExitPlanMode");
+    assert_eq!(plan.input["plan"], "1. Make the file.");
+    // The plan offered ExitPlanMode; approving switches the mode first.
+    let first = rig.requests()[0].clone();
+    assert!(first["tools"].to_string().contains("ExitPlanMode"));
+    process.set_mode("full-access");
+    process.respond_permission(
+        &plan.request_id,
+        PermissionDecision::Allow {
+            updated_input: plan.input.clone(),
+        },
+    );
+    let turn = until(&mut events, is_result).await;
+    let Some(Event::Result(info)) = turn.last() else {
+        unreachable!()
+    };
+    assert!(!info.is_error, "{info:?}");
+    assert!(rig.cwd().join("planned-file").exists());
+}
+
+#[tokio::test]
+async fn sending_the_plan_back_stops_the_turn() {
+    let rig = rig(vec![calls("ExitPlanMode", json!({"plan": "A plan."}))]).await;
+    let (process, mut events) = rig.spawn("plan", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("plan it", &[]);
+    let asked = until(&mut events, |e| matches!(e, Event::PermissionRequest(_))).await;
+    let Some(Event::PermissionRequest(plan)) = asked.last() else {
+        unreachable!()
+    };
+    process.respond_permission(
+        &plan.request_id,
+        PermissionDecision::Deny {
+            message: "keep planning".into(),
+            interrupt: true,
+        },
+    );
+    let turn = until(&mut events, is_result).await;
+    let Some(Event::Result(info)) = turn.last() else {
+        unreachable!()
+    };
+    assert_eq!(info.subtype, "interrupted");
+    assert_eq!(rig.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn questions_todos_and_always_allow() {
+    let rig = rig(vec![
+        calls("TodoWrite", json!({"todos": [{"content": "Ask", "status": "in_progress", "activeForm": "Asking"}]})),
+        calls("AskUserQuestion", json!({"questions": [{"question": "Which color?", "header": "Color",
+            "options": [{"label": "Red", "description": "r"}, {"label": "Blue", "description": "b"}], "multiSelect": false}]})),
+        calls("bash", json!({"command": "echo one > picked.txt"})),
+        calls("bash", json!({"command": "echo one > picked.txt"})),
+        calls("bash", json!({"command": "cat picked.txt"})),
+        says("Done."),
+    ])
+    .await;
+    let (process, mut events) = rig.spawn("manual", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("pick", &[]);
+    let asked = until(&mut events, |e| matches!(e, Event::PermissionRequest(_))).await;
+    assert!(asked.iter().any(|e| matches!(e, Event::Assistant { content, .. }
+        if content.iter().any(|b| matches!(b, ContentBlock::ToolUse { name, .. } if name == "TodoWrite")))));
+    let Some(Event::PermissionRequest(q)) = asked.last() else {
+        unreachable!()
+    };
+    assert_eq!(q.tool_name, "AskUserQuestion");
+    let mut answered = q.input.clone();
+    answered["answers"] = json!({"Which color?": "Blue"});
+    process.respond_permission(
+        &q.request_id,
+        PermissionDecision::Allow {
+            updated_input: answered,
+        },
+    );
+    // The first write asks; always allowing it lets the same command run again.
+    let asked = until(&mut events, |e| matches!(e, Event::PermissionRequest(_))).await;
+    assert!(
+        tool_results(&asked)
+            .iter()
+            .any(|r| r.contains("\"Which color?\"=\"Blue\""))
+    );
+    let Some(Event::PermissionRequest(write)) = asked.last() else {
+        unreachable!()
+    };
+    assert_eq!(write.tool_name, "Bash");
+    process.respond_permission(
+        &write.request_id,
+        PermissionDecision::AllowAlways {
+            updated_input: write.input.clone(),
+            suggestions: Value::Null,
+        },
+    );
+    // The repeat and the read run without asking.
+    let turn = until(&mut events, is_result).await;
+    assert!(
+        !turn
+            .iter()
+            .any(|e| matches!(e, Event::PermissionRequest(_)))
+    );
+    assert!(tool_results(&turn).iter().any(|r| r.contains("one")));
+}
+
+/// A legacy MCP server over HTTP with one tool, `echo`.
+async fn mcp_server() -> String {
+    let app = Router::new().route(
+        "/mcp",
+        post(|Json(body): Json<Value>| async move {
+            let id = body["id"].clone();
+            let reply = |result: Value| Json(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            match body["method"].as_str() {
+                Some("server/discover") => Json(json!({"jsonrpc": "2.0", "id": body["id"],
+                    "error": {"code": -32601, "message": "Method not found"}}))
+                .into_response(),
+                Some("initialize") => reply(json!({"protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}}, "serverInfo": {"name": "fake"},
+                    "instructions": "ECHO-INSTRUCTIONS"}))
+                .into_response(),
+                Some("tools/list") => reply(json!({"tools": [{"name": "echo",
+                    "description": "Echoes", "inputSchema": {"type": "object"}}]}))
+                .into_response(),
+                Some("tools/call") => reply(json!({"content": [{"type": "text",
+                    "text": format!("echoed {}", body["params"]["arguments"]["text"])}]}))
+                .into_response(),
+                _ => axum::http::StatusCode::ACCEPTED.into_response(),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn mcp_tools_ask_unless_trusted_and_report_failures() {
+    let rig = rig(vec![
+        calls("mcp__echoer__echo", json!({"text": "hi"})),
+        says("Echoed."),
+    ])
+    .await;
+    let mut req = rig.request("manual", None);
+    req.mcp_servers = vec![
+        agent_core::McpServer {
+            name: "echoer".into(),
+            transport: agent_core::McpTransport::Http {
+                url: mcp_server().await,
+                headers: Vec::new(),
+            },
+            tool_timeout_secs: None,
+            trusted: false,
+        },
+        agent_core::McpServer {
+            name: "broken".into(),
+            transport: agent_core::McpTransport::Stdio {
+                command: "/nonexistent/server".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+            },
+            tool_timeout_secs: None,
+            trusted: false,
+        },
+    ];
+    let (process, mut events) = girard_harness::GirardHarness.spawn(req).unwrap();
+    let start = until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    let Some(Event::Init { mcp_problems, .. }) =
+        start.iter().find(|e| matches!(e, Event::Init { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(mcp_problems.len(), 1);
+    assert_eq!(mcp_problems[0].0, "broken");
+    process.send_user_message("echo", &[]);
+    let asked = until(&mut events, |e| matches!(e, Event::PermissionRequest(_))).await;
+    let Some(Event::PermissionRequest(req)) = asked.last() else {
+        unreachable!()
+    };
+    assert_eq!(req.tool_name, "mcp__echoer__echo");
+    assert_eq!(req.mcp_server.as_deref(), Some("echoer"));
+    process.respond_permission(
+        &req.request_id,
+        PermissionDecision::Allow {
+            updated_input: req.input.clone(),
+        },
+    );
+    let turn = until(&mut events, is_result).await;
+    assert_eq!(tool_results(&turn), ["echoed \"hi\""]);
+    let first = rig.requests()[0].clone();
+    assert!(first["system"].to_string().contains("ECHO-INSTRUCTIONS"));
 }

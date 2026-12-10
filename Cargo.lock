@@ -3895,6 +3895,7 @@ dependencies = [
  "latex-rust",
  "libc",
  "markdown",
+ "mcp_client",
  "merman",
  "model_gateway",
  "notify-rust",
@@ -3945,6 +3946,7 @@ dependencies = [
  "futures",
  "landlock",
  "libc",
+ "mcp_client",
  "model_gateway",
  "providers",
  "serde",
@@ -6579,6 +6581,21 @@ checksum = "8ea1f30cedd69f0a2954655f7188c6a834246d2bcf1e315e2ac40c4b24dc9519"
 dependencies = [
  "cfg-if",
  "rayon",
+]
+
+[[package]]
+name = "mcp_client"
+version = "0.1.41"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "futures",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

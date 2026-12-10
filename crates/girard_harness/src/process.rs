@@ -143,7 +143,6 @@ impl Shared {
         lock(&self.permissions).remove(id);
     }
 
-    #[allow(dead_code)] // MCP elicitations, with the MCP client.
     pub fn wait_elicitation(
         &self,
         id: &str,

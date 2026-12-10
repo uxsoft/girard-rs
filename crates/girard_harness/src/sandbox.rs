@@ -8,8 +8,10 @@ use std::path::PathBuf;
 
 use crate::tools::Env;
 
-/// The folders plan-mode commands may write to.
+/// The folders plan-mode commands may write to: the session's own and the
+/// temporary folders, unless the project is inside one of them.
 fn writable(env: &Env) -> Vec<PathBuf> {
+    let cwd = env.cwd.canonicalize().unwrap_or_else(|_| env.cwd.clone());
     let mut dirs = vec![
         env.session_dir.clone(),
         std::env::temp_dir(),
@@ -17,6 +19,10 @@ fn writable(env: &Env) -> Vec<PathBuf> {
         PathBuf::from("/dev"),
     ];
     dirs.retain(|d| d.exists());
+    dirs.retain(|d| {
+        let d = d.canonicalize().unwrap_or_else(|_| d.clone());
+        !cwd.starts_with(&d)
+    });
     dirs
 }
 
@@ -46,7 +52,8 @@ mod imp {
     use std::path::PathBuf;
 
     use landlock::{
-        ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, path_beneath_rules,
+        ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
+        RulesetStatus, path_beneath_rules,
     };
 
     const ABI_USED: ABI = ABI::V2;
@@ -54,11 +61,18 @@ mod imp {
     pub fn available() -> bool {
         static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *AVAILABLE.get_or_init(|| {
-            // A ruleset that can be created means the kernel has Landlock.
-            Ruleset::default()
-                .handle_access(AccessFs::from_all(ABI_USED))
-                .and_then(|r| r.create())
-                .is_ok()
+            // A ruleset the kernel fully enforces, tried in a thread of
+            // its own: it restricts the thread that applies it.
+            std::thread::spawn(|| {
+                Ruleset::default()
+                    .set_compatibility(CompatLevel::HardRequirement)
+                    .handle_access(AccessFs::from_all(ABI_USED))
+                    .and_then(|r| r.create())
+                    .and_then(|r| r.restrict_self())
+                    .is_ok_and(|s| s.ruleset == RulesetStatus::FullyEnforced)
+            })
+            .join()
+            .unwrap_or(false)
         })
     }
 
@@ -69,6 +83,7 @@ mod imp {
         let to_io = |e: landlock::RulesetError| std::io::Error::other(e.to_string());
         // Built before the fork: the child only applies it.
         let ruleset = Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
             .handle_access(AccessFs::from_all(ABI_USED))
             .map_err(to_io)?
             .create()
