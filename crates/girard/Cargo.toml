@@ -54,6 +54,7 @@ model_gateway.workspace = true
 claude_harness.workspace = true
 codex_harness.workspace = true
 copilot_harness.workspace = true
+girard_harness.workspace = true
 providers.workspace = true
 # The AWS profiles the Bedrock form offers.
 bedrock.workspace = true

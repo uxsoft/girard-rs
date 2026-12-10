@@ -1251,3 +1251,78 @@ async fn ollama_models_are_mapped_and_a_model_without_tools_is_explained() {
     assert!(text.contains("can't call tools"), "{text}");
     assert_eq!(requests.lock().unwrap().len(), 3, "not retried");
 }
+
+/// An in-process harness hands the gateway an IR request and gets the
+/// answer's IR events, translated from the upstream's wire, with the
+/// initiator worked out from the request.
+#[tokio::test]
+async fn the_client_streams_ir_from_any_wire() {
+    use crate::ir;
+    let events = vec![
+        json!({"type": "response.created", "response": {"id": "resp_1", "model": "gpt-5-codex"}}),
+        json!({"type": "response.output_item.added", "output_index": 0,
+               "item": {"type": "message", "role": "assistant", "content": []}}),
+        json!({"type": "response.output_text.delta", "output_index": 0, "delta": "on it"}),
+        json!({"type": "response.output_item.done", "output_index": 0,
+               "item": {"type": "message", "content": [{"type": "output_text", "text": "on it"}]}}),
+        json!({"type": "response.output_item.done", "output_index": 1,
+               "item": {"type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"}}),
+        json!({"type": "response.completed", "response": {"status": "completed",
+               "usage": {"input_tokens": 9, "output_tokens": 4}}}),
+    ];
+    let upstream = WireFake::start(RESPONSES_PATH, "gpt-5-codex", None, json!({}), events).await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("copilot", upstream.clone());
+    let client = gateway.client();
+    assert!(client.has_provider("copilot"));
+    let req = ir::Request {
+        model: "gpt-5-codex".into(),
+        system: vec![ir::Part::text("be brief")],
+        messages: vec![ir::Message::new(ir::Role::User, vec![ir::Part::text("hi")])],
+        tools: vec![ir::Tool {
+            name: "bash".into(),
+            description: "run".into(),
+            schema: json!({"type": "object"}),
+            kind: ir::ToolKind::Function,
+        }],
+        ..Default::default()
+    };
+    let stream = client
+        .stream("copilot", req, crate::CallOpts::default())
+        .await
+        .unwrap();
+    let resp = crate::collect(stream).await.unwrap();
+    assert_eq!(resp.stop, ir::Stop::ToolUse);
+    assert_eq!(resp.parts[0].as_text(), Some("on it"));
+    assert!(matches!(&resp.parts[1], ir::Part::ToolCall(c) if c.name == "bash"));
+    assert_eq!(resp.usage.input, 9);
+    let sent = upstream.requests.lock().unwrap()[0].clone();
+    assert_eq!(sent["instructions"], "be brief");
+    assert_eq!(sent["stream"], true);
+
+    let missing = client
+        .stream("nope", ir::Request::default(), crate::CallOpts::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(missing.status, 404);
+}
+
+#[test]
+fn the_client_tells_the_agents_requests_from_the_users() {
+    use crate::ir::{Message, Part, Request, Role};
+    let mut req = Request {
+        messages: vec![Message::new(Role::User, vec![Part::text("hi")])],
+        ..Default::default()
+    };
+    assert_eq!(crate::initiator_of(&req), "user");
+    req.messages.push(Message::new(
+        Role::User,
+        vec![Part::ToolResult {
+            call_id: "c".into(),
+            content: vec![Part::text("ok")],
+            is_error: false,
+        }],
+    ));
+    assert_eq!(crate::initiator_of(&req), "agent");
+}

@@ -39,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
         read_dirs: Vec::new(),
         container: None,
         auto_by_girard: false,
+        state_dir: std::env::temp_dir(),
         cwd: cwd.clone(),
         model: Some(model.clone()),
         mode: "auto".into(),

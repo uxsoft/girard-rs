@@ -10,8 +10,8 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BedrockConfig, BedrockProvider, ChatGptProvider, ClaudeProvider, CopilotProvider, DevProvider,
-    OllamaProvider, OpenAiCompatibleProvider, Provider,
+    AnthropicProvider, BedrockConfig, BedrockProvider, ChatGptProvider, ClaudeProvider,
+    CopilotProvider, DevProvider, OllamaProvider, OpenAiCompatibleProvider, Provider,
     openai::{clear_key, save_key},
 };
 
@@ -44,6 +44,13 @@ pub const PRESETS: &[Preset] = &[
         name: "OpenAI API",
         base_url: "https://api.openai.com/v1",
         supports_responses: true,
+    },
+    // Anthropic's own API, which speaks Messages: Claude models per token,
+    // for every harness through the gateway and for Girard's harness.
+    Preset {
+        name: "Anthropic API",
+        base_url: crate::ANTHROPIC_API_BASE,
+        supports_responses: false,
     },
 ];
 
@@ -155,12 +162,13 @@ impl Registry {
             Arc::new(ChatGptProvider),
             Arc::new(OllamaProvider::new(&self.ollama_host())),
         ];
-        providers.extend(
-            self.config
-                .endpoints
-                .iter()
-                .map(|c| Arc::new(OpenAiCompatibleProvider::new(c.clone())) as Arc<dyn Provider>),
-        );
+        providers.extend(self.config.endpoints.iter().map(|c| -> Arc<dyn Provider> {
+            if crate::is_anthropic(&c.base_url) {
+                Arc::new(AnthropicProvider::new(c.clone()))
+            } else {
+                Arc::new(OpenAiCompatibleProvider::new(c.clone()))
+            }
+        }));
         providers.extend(
             self.config
                 .bedrock

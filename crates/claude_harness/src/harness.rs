@@ -61,6 +61,7 @@ impl Harness for ClaudeHarness {
                 }
                 None
             }
+            Binding::InProcess { .. } => bail!("Claude Code can't run in process"),
             Binding::Endpoint {
                 base_url,
                 api_key,

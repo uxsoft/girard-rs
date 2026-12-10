@@ -333,7 +333,10 @@ fn start(podman: &Path, spec: &ContainerSpec) -> Result<(ContainerExec, Vec<Stri
     let harness = spec
         .mounts
         .enabled(super::MountKind::Harness)
-        .then(|| super::harness_config_dir(spec.harness, &home, |name| std::env::var(name).ok()));
+        // Girard's own harness runs in the app; only its commands run here.
+        .then_some(())
+        .filter(|()| !spec.harness.spec().in_process)
+        .map(|()| super::harness_config_dir(spec.harness, &home, |name| std::env::var(name).ok()));
     let mut dirs = vec![
         crate::store::runtime_dir(),
         crate::store::images_dir(),

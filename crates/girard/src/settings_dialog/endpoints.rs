@@ -130,9 +130,9 @@ impl SettingsDialog {
         let base_url = form.base_url.read(cx).value().to_string();
         form_card(
             if editing {
-                "Edit OpenAI-compatible endpoint"
+                "Edit API endpoint"
             } else {
-                "Add OpenAI-compatible endpoint"
+                "Add API endpoint (OpenAI-compatible or Anthropic)"
             },
             theme,
         )

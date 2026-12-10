@@ -75,6 +75,8 @@ pub enum ProviderKind {
     OpenAiCompatible,
     /// Local models served by an Ollama server the user installed.
     Ollama,
+    /// Claude models on Anthropic's API, with an API key.
+    AnthropicApi,
 }
 
 impl ProviderKind {
@@ -86,6 +88,7 @@ impl ProviderKind {
             Self::Bedrock => "AWS Bedrock",
             Self::OpenAiCompatible => "OpenAI-compatible",
             Self::Ollama => "Ollama",
+            Self::AnthropicApi => "Anthropic API",
         }
     }
 }
@@ -97,16 +100,24 @@ pub enum HarnessKind {
     ClaudeCode,
     Codex,
     CopilotCli,
+    /// Girard's own harness, which runs inside the app.
+    Girard,
 }
 
 impl HarnessKind {
-    pub const ALL: [HarnessKind; 3] = [Self::ClaudeCode, Self::Codex, Self::CopilotCli];
+    pub const ALL: [HarnessKind; 4] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::CopilotCli,
+        Self::Girard,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
             Self::CopilotCli => "copilot-cli",
+            Self::Girard => "girard",
         }
     }
 
@@ -119,6 +130,7 @@ impl HarnessKind {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
             Self::CopilotCli => "Copilot CLI",
+            Self::Girard => "Girard",
         }
     }
 }
@@ -132,6 +144,9 @@ pub enum Route {
     Gateway(WireApi),
     /// Straight to the provider's endpoint with its API key.
     Direct(WireApi),
+    /// The harness runs inside Girard and calls the provider through the
+    /// gateway's in-process client.
+    InProcess,
 }
 
 /// The compatibility matrix: which harness can use which provider, and how
@@ -224,6 +239,14 @@ pub enum Binding {
         /// otherwise it is the provider's own.
         gateway: bool,
     },
+    /// Call the provider registered with the gateway as `provider_id`, in
+    /// process (an in-process harness).
+    InProcess {
+        provider_id: String,
+        provider_name: String,
+        /// Model for background tasks (titles, summaries, compaction).
+        small_model: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -259,6 +282,9 @@ pub struct SpawnRequest {
     /// Code on a local model), so it runs in a mode that asks, and Girard's
     /// reviewer answers.
     pub auto_by_girard: bool,
+    /// Where an in-process harness keeps its conversations (Girard's data
+    /// folder); CLI harnesses keep their own.
+    pub state_dir: PathBuf,
 }
 
 /// Writes `body` to a new file in `dir` only the user can read.
@@ -425,6 +451,22 @@ mod tests {
             (ClaudeCode, Ollama, Some(Route::Gateway(Messages))),
             (Codex, Ollama, Some(Route::Gateway(Responses))),
             (CopilotCli, Ollama, Some(Route::Gateway(ChatCompletions))),
+            // Girard's own harness reaches every provider the gateway
+            // serves, in process; never the subscriptions.
+            (Girard, ClaudeSubscription, None),
+            (Girard, ChatGpt, None),
+            (Girard, Copilot, Some(Route::InProcess)),
+            (Girard, Bedrock, Some(Route::InProcess)),
+            (Girard, OpenAiCompatible, Some(Route::InProcess)),
+            (Girard, Ollama, Some(Route::InProcess)),
+            (Girard, AnthropicApi, Some(Route::InProcess)),
+            (ClaudeCode, AnthropicApi, Some(Route::Gateway(Messages))),
+            (Codex, AnthropicApi, Some(Route::Gateway(Responses))),
+            (
+                CopilotCli,
+                AnthropicApi,
+                Some(Route::Gateway(ChatCompletions)),
+            ),
         ];
         for (harness, provider, route_) in expected {
             assert_eq!(route(harness, provider), route_, "{harness:?} {provider:?}");

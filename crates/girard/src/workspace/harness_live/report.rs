@@ -130,6 +130,7 @@ fn harness_name(h: HarnessKind) -> &'static str {
         HarnessKind::ClaudeCode => "Claude",
         HarnessKind::Codex => "Codex",
         HarnessKind::CopilotCli => "Copilot",
+        HarnessKind::Girard => "Girard",
     }
 }
 

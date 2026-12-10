@@ -25,6 +25,7 @@ fn column_label(kind: ProviderKind) -> &'static str {
         ProviderKind::Bedrock => "Bedrock",
         ProviderKind::OpenAiCompatible => "Endpoints",
         ProviderKind::Ollama => "Ollama",
+        ProviderKind::AnthropicApi => "Anthropic",
     }
 }
 
@@ -34,6 +35,7 @@ fn route_mark(route: Option<Route>) -> (Lucide, &'static str) {
         Some(Route::Native) => (Lucide::CircleDot, "Signs in itself"),
         Some(Route::Direct(_)) => (Lucide::ArrowUpRight, "Calls it directly"),
         Some(Route::Gateway(_)) => (Lucide::ArrowLeftRight, "Through Girard's gateway"),
+        Some(Route::InProcess) => (Lucide::ArrowLeftRight, "Inside Girard"),
         None => (Lucide::Minus, "Can't use it"),
     }
 }
@@ -88,10 +90,15 @@ impl SettingsDialog {
                 let binary = harnesses::binary(kind);
                 let spec = kind.spec();
                 let status = match &binary {
+                    Some(_) if spec.in_process => div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Runs inside Girard")
+                        .into_any_element(),
                     Some(path) => {
                         let path = crate::workspace::display_path(path);
                         div()
-                            .id(SharedString::from(format!("harness-path-{}", spec.binary)))
+                            .id(SharedString::from(format!("harness-path-{}", kind.id())))
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child("Installed")
@@ -111,7 +118,7 @@ impl SettingsDialog {
                             .child(
                                 crate::design::compact_button(SharedString::from(format!(
                                     "copy-install-{}",
-                                    spec.binary
+                                    kind.id()
                                 )))
                                 .icon(IconName::Copy)
                                 .xsmall()

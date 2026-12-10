@@ -82,6 +82,10 @@ pub fn command(
 ) -> String {
     match harness {
         HarnessKind::ClaudeCode => claude_command(base, untracked),
+        HarnessKind::Girard => format!(
+            "/code-review {}",
+            instructions(ticket, base, untracked, plan)
+        ),
         HarnessKind::Codex => format!("/review {}", instructions(ticket, base, untracked, plan)),
         HarnessKind::CopilotCli => format!(
             "/review {}\nReport each issue as `## Issue: <title>` followed by `**File:** <path>:<line>`, `**Severity:** Critical, High, Medium or Low` and `**Problem:** <why it is wrong and how it fails>`. When there are none, say \"{COPILOT_CLEAN} in the reviewed changes.\"",

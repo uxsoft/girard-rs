@@ -6,7 +6,12 @@
 use agent_core::HarnessKind;
 
 pub fn default_dockerfile() -> String {
-    let specs = HarnessKind::ALL.map(|h| h.spec());
+    // Girard's own harness runs in the app and needs only a shell there.
+    let specs: Vec<_> = HarnessKind::ALL
+        .iter()
+        .map(|h| h.spec())
+        .filter(|s| !s.in_process)
+        .collect();
     let binaries = specs
         .iter()
         .map(|s| format!("`{}`", s.binary))

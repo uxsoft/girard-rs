@@ -12,8 +12,11 @@ pub struct HarnessSpec {
     pub env_override: &'static str,
     /// The npm package the CLI is installed from.
     pub npm_package: &'static str,
-    /// The provider the CLI signs in to itself.
-    pub native: ProviderKind,
+    /// The provider the CLI signs in to itself, if any.
+    pub native: Option<ProviderKind>,
+    /// The harness runs inside Girard: there's no CLI to find, and it
+    /// reaches every provider the gateway serves in process.
+    pub in_process: bool,
     /// The wire format it speaks to Girard's gateway; `None` when it can't
     /// use the gateway. This is all a harness needs to reach every provider
     /// the gateway serves: the gateway translates between formats, so a new
@@ -51,7 +54,8 @@ const CLAUDE_CODE: HarnessSpec = HarnessSpec {
     binary: "claude",
     env_override: "GIRARD_CLAUDE_PATH",
     npm_package: "@anthropic-ai/claude-code",
-    native: ProviderKind::ClaudeSubscription,
+    native: Some(ProviderKind::ClaudeSubscription),
+    in_process: false,
     gateway_wire: Some(WireApi::Messages),
     direct_wire: None,
     effort_levels: &["low", "medium", "high", "xhigh", "max"],
@@ -68,7 +72,8 @@ const CODEX: HarnessSpec = HarnessSpec {
     binary: "codex",
     env_override: "GIRARD_CODEX_PATH",
     npm_package: "@openai/codex",
-    native: ProviderKind::ChatGpt,
+    native: Some(ProviderKind::ChatGpt),
+    in_process: false,
     gateway_wire: Some(WireApi::Responses),
     direct_wire: None,
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
@@ -84,7 +89,8 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     binary: "copilot",
     env_override: "GIRARD_COPILOT_PATH",
     npm_package: "@github/copilot",
-    native: ProviderKind::Copilot,
+    native: Some(ProviderKind::Copilot),
+    in_process: false,
     // Copilot CLI takes one OpenAI-compatible endpoint; the gateway is one,
     // and is the only way it reaches a provider it can't call directly.
     gateway_wire: Some(WireApi::ChatCompletions),
@@ -96,6 +102,23 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     config_default: ".copilot",
     // Not even in its log (CLI 1.0.105).
     reports_missing_mcp_commands: false,
+};
+
+const GIRARD: HarnessSpec = HarnessSpec {
+    binary: "",
+    env_override: "",
+    npm_package: "",
+    native: None,
+    in_process: true,
+    gateway_wire: None,
+    direct_wire: None,
+    effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    effort_needs_default: false,
+    preferred_family: Some(ClaudeFamily::Opus),
+    config_env: "GIRARD_DATA_DIR",
+    config_default: ".girard",
+    // In `Init.mcp_problems`.
+    reports_missing_mcp_commands: true,
 };
 
 impl HarnessKind {
@@ -111,6 +134,7 @@ impl HarnessKind {
             Self::ClaudeCode => &CLAUDE_CODE,
             Self::Codex => &CODEX,
             Self::CopilotCli => &COPILOT_CLI,
+            Self::Girard => &GIRARD,
         }
     }
 }
@@ -118,6 +142,10 @@ impl HarnessKind {
 impl HarnessSpec {
     /// Where the CLI is installed, if it is.
     pub fn find(&self) -> Option<PathBuf> {
+        if self.in_process {
+            // Always there: it is part of the app.
+            return std::env::current_exe().ok();
+        }
         crate::tools::find_package_tool(self.binary, self.env_override, Some(self.npm_package))
     }
 
@@ -142,6 +170,9 @@ impl HarnessSpec {
 
     /// How to install the CLI.
     pub fn install_hint(&self) -> String {
+        if self.in_process {
+            return "It runs inside Girard.".into();
+        }
         format!(
             "Install with `npm i -g {}` (or `mise install` in the Girard repo), or set {}.",
             self.npm_package, self.env_override
@@ -150,8 +181,11 @@ impl HarnessSpec {
 
     /// How the CLI reaches `provider`'s models, if it can.
     pub fn route(&self, provider: ProviderKind) -> Option<Route> {
-        if provider == self.native {
+        if Some(provider) == self.native {
             return Some(Route::Native);
+        }
+        if self.in_process {
+            return provider.serves_gateway().then_some(Route::InProcess);
         }
         if provider.serves_directly()
             && let Some(wire) = self.direct_wire
@@ -172,7 +206,11 @@ impl ProviderKind {
     pub fn serves_gateway(self) -> bool {
         matches!(
             self,
-            Self::Copilot | Self::OpenAiCompatible | Self::Bedrock | Self::Ollama
+            Self::Copilot
+                | Self::OpenAiCompatible
+                | Self::Bedrock
+                | Self::Ollama
+                | Self::AnthropicApi
         )
     }
 

@@ -6,6 +6,7 @@
 //! the [`agent_core::route`] matrix into the [`Binding`] a harness is spawned
 //! with.
 
+mod anthropic;
 pub mod api_cost;
 mod bedrock;
 mod chatgpt;
@@ -29,6 +30,7 @@ use model_gateway::{
     CHAT_PATH, GatewayHandle, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamModel,
 };
 
+pub use anthropic::{ANTHROPIC_API_BASE, AnthropicProvider, is_anthropic};
 pub use bedrock::{BedrockConfig, BedrockProvider};
 pub use chatgpt::ChatGptProvider;
 pub use claude::ClaudeProvider;
@@ -132,7 +134,9 @@ pub trait Provider: Send + Sync {
 /// permission requests on `kind`'s models: Claude Code refuses its own auto
 /// mode for models it doesn't know, which local models are.
 pub fn auto_by_girard(harness: HarnessKind, kind: ProviderKind) -> bool {
-    harness == HarnessKind::ClaudeCode && kind == ProviderKind::Ollama
+    // Girard's own harness has no reviewer of its own: Girard's answers.
+    harness == HarnessKind::Girard
+        || (harness == HarnessKind::ClaudeCode && kind == ProviderKind::Ollama)
 }
 
 /// How long a usage request may take.
@@ -216,7 +220,7 @@ pub(crate) fn catalog_effort(
 pub fn usable(route: Route, model: &ModelInfo) -> bool {
     match route {
         // The gateway translates between every wire format it serves.
-        Route::Native | Route::Gateway(_) => true,
+        Route::Native | Route::Gateway(_) | Route::InProcess => true,
         Route::Direct(wire) => model.wires.is_empty() || model.wires.contains(&wire),
     }
 }
@@ -304,6 +308,17 @@ pub fn launch(
                 Vec::new()
             };
             (endpoint(base, gateway.secret.clone(), wire), env)
+        }
+        Route::InProcess => {
+            if !gateway.is_some_and(|g| g.has_upstream(provider.id())) {
+                bail!("{} is not connected to the gateway", provider.name());
+            }
+            let binding = Binding::InProcess {
+                provider_id: provider.id().to_string(),
+                provider_name: provider.name(),
+                small_model: small_model(&conn.models, model),
+            };
+            (binding, Vec::new())
         }
         Route::Direct(wire) => {
             let Some((base, key)) = conn.direct.clone() else {

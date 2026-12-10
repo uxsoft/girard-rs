@@ -79,7 +79,9 @@ fn add_marketplace_args(kind: HarnessKind, source: &str) -> Vec<String> {
 
 fn install_args(kind: HarnessKind, selector: &str) -> Vec<String> {
     match kind {
-        HarnessKind::ClaudeCode => args(&["plugin", "install", selector, "--json"]),
+        HarnessKind::ClaudeCode | HarnessKind::Girard => {
+            args(&["plugin", "install", selector, "--json"])
+        }
         HarnessKind::Codex => args(&["plugin", "add", selector, "--json"]),
         HarnessKind::CopilotCli => args(&["plugin", "install", selector]),
     }
@@ -89,7 +91,7 @@ fn install_args(kind: HarnessKind, selector: &str) -> Vec<String> {
 /// Codex keeps a copy of the plugin, which adding it again refreshes.
 fn update_steps(kind: HarnessKind, marketplace: &str, selector: &str) -> [Vec<String>; 2] {
     match kind {
-        HarnessKind::ClaudeCode => [
+        HarnessKind::ClaudeCode | HarnessKind::Girard => [
             args(&["plugin", "marketplace", "update", marketplace, "--json"]),
             args(&["plugin", "update", selector, "--json"]),
         ],
@@ -106,7 +108,9 @@ fn update_steps(kind: HarnessKind, marketplace: &str, selector: &str) -> [Vec<St
 
 fn uninstall_args(kind: HarnessKind, selector: &str) -> Vec<String> {
     match kind {
-        HarnessKind::ClaudeCode => args(&["plugin", "uninstall", selector, "--json"]),
+        HarnessKind::ClaudeCode | HarnessKind::Girard => {
+            args(&["plugin", "uninstall", selector, "--json"])
+        }
         HarnessKind::Codex => args(&["plugin", "remove", selector, "--json"]),
         HarnessKind::CopilotCli => args(&["plugin", "uninstall", selector]),
     }
@@ -201,7 +205,7 @@ fn installed_plugins(kind: HarnessKind, list: &Value) -> Vec<(String, Installed)
         .flatten()
         .filter_map(|item| {
             let id = match kind {
-                HarnessKind::ClaudeCode => item["id"].as_str()?.to_string(),
+                HarnessKind::ClaudeCode | HarnessKind::Girard => item["id"].as_str()?.to_string(),
                 HarnessKind::Codex => {
                     if item["installed"].as_bool() == Some(false) {
                         return None;
@@ -244,7 +248,7 @@ fn listed_marketplaces(kind: HarnessKind, list: &Value) -> Vec<Marketplace> {
             let source = match kind {
                 // `{"source":"github","repo":…}`, `{"source":"git","url":…}`
                 // or `{"source":"directory","path":…}`.
-                HarnessKind::ClaudeCode => ["repo", "url", "path"]
+                HarnessKind::ClaudeCode | HarnessKind::Girard => ["repo", "url", "path"]
                     .iter()
                     .find_map(|key| m[*key].as_str())
                     .map(str::to_string),

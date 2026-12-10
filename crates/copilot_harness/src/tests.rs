@@ -13,6 +13,7 @@ fn launch_effort_is_explicit_and_default_overrides_resumed_effort() {
         read_dirs: Vec::new(),
         container: None,
         auto_by_girard: false,
+        state_dir: std::env::temp_dir(),
         effort: Some("high".into()),
         default_effort: Some("low".into()),
     };
@@ -64,6 +65,7 @@ fn gateway_routes_mark_a_chosen_effort_explicit() {
             read_dirs: Vec::new(),
             container: None,
             auto_by_girard: false,
+            state_dir: std::env::temp_dir(),
             effort: effort.map(str::to_string),
             default_effort: Some("low".into()),
             tags: vec![],
@@ -108,6 +110,7 @@ fn endpoints_get_the_model_from_the_environment_only() {
         read_dirs: Vec::new(),
         container: None,
         auto_by_girard: false,
+        state_dir: std::env::temp_dir(),
         effort: Some("high".into()),
         default_effort: None,
     };
@@ -242,6 +245,7 @@ fn passes_mcp_servers_in_a_private_file_and_trusts_girards() {
         read_dirs: Vec::new(),
         container: None,
         auto_by_girard: false,
+        state_dir: std::env::temp_dir(),
         effort: None,
         default_effort: None,
     };
@@ -690,6 +694,7 @@ async fn a_refused_effort_is_reported_as_such() {
         read_dirs: Vec::new(),
         container: None,
         auto_by_girard: false,
+        state_dir: std::env::temp_dir(),
         effort: Some("high".into()),
         default_effort: None,
     };

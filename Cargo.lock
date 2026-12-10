@@ -3884,6 +3884,7 @@ dependencies = [
  "filetime",
  "futures",
  "getrandom 0.3.4",
+ "girard_harness",
  "globset",
  "gpui-component",
  "gpui-fast-wgpu",
@@ -3931,6 +3932,21 @@ dependencies = [
  "winresource",
  "x11rb",
  "xcap",
+]
+
+[[package]]
+name = "girard_harness"
+version = "0.1.41"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "futures",
+ "model_gateway",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

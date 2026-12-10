@@ -88,6 +88,7 @@ async fn main() -> Result<()> {
         tags: Vec::new(),
         container: None,
         auto_by_girard: false,
+        state_dir: std::env::temp_dir(),
     })?;
     proc.send_user_message(&prompt, &[]);
 
