@@ -343,6 +343,9 @@ fn start(podman: &Path, spec: &ContainerSpec) -> Result<(ContainerExec, Vec<Stri
         crate::kanban::attachments::files_dir(),
     ];
     dirs.extend(harness.as_ref().map(|(dir, _)| dir.clone()));
+    if spec.harness.spec().in_process {
+        dirs.push(super::harness_sessions_dir());
+    }
     for dir in dirs {
         std::fs::create_dir_all(&dir).with_context(|| format!("Creating {}", dir.display()))?;
     }

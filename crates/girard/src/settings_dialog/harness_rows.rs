@@ -7,13 +7,14 @@ use gpui_kit::component::tooltip::Tooltip;
 use super::*;
 use crate::assets::harness_icon;
 
-const PROVIDERS: [ProviderKind; 6] = [
+const PROVIDERS: [ProviderKind; 7] = [
     ProviderKind::ClaudeSubscription,
     ProviderKind::ChatGpt,
     ProviderKind::Copilot,
     ProviderKind::Bedrock,
     ProviderKind::OpenAiCompatible,
     ProviderKind::Ollama,
+    ProviderKind::AnthropicApi,
 ];
 
 /// A column's heading: short enough for six columns side by side.
@@ -27,6 +28,42 @@ fn column_label(kind: ProviderKind) -> &'static str {
         ProviderKind::Ollama => "Ollama",
         ProviderKind::AnthropicApi => "Anthropic",
     }
+}
+
+/// How much Girard's own harness decides for the model: Auto picks by the
+/// model's tier, as the benchmark found best (docs/benchmarks.md).
+fn profile_picker(cx: &mut Context<SettingsDialog>) -> impl IntoElement {
+    let dir = crate::store::data_dir().join("harness");
+    let current = girard_harness::saved_profile_choice(&dir);
+    h_flex()
+        .pt_1()
+        .gap_1()
+        .children(girard_harness::PROFILE_CHOICES.into_iter().map(|choice| {
+            let selected = choice == current;
+            let dir = dir.clone();
+            crate::design::compact_button(SharedString::from(format!("harness-profile-{choice}")))
+                .label(match choice {
+                    "freehand" => "Freehand",
+                    "guided" => "Guided",
+                    _ => "Auto",
+                })
+                .xsmall()
+                .when(selected, |b| b.secondary().toggled(true))
+                .when(!selected, |b| b.ghost())
+                .tooltip(match choice {
+                    "freehand" => {
+                        "A shell, its own context and a meter; the model decides the rest"
+                    }
+                    "guided" => "File tools, a step-by-step prompt and automatic compaction",
+                    _ => "Freehand for frontier models, Guided for smaller ones",
+                })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Err(e) = girard_harness::save_profile_choice(&dir, choice) {
+                        tracing::warn!("saving the harness profile: {e:#}");
+                    }
+                    cx.notify();
+                }))
+        }))
 }
 
 /// How a harness reaches a provider: its mark, and what the mark means.
@@ -155,7 +192,7 @@ impl SettingsDialog {
                     div()
                         .id(SharedString::from(format!(
                             "route-{}-{}",
-                            spec.binary,
+                            kind.id(),
                             column_label(p)
                         )))
                         .w(px(COLUMN))
@@ -181,7 +218,8 @@ impl SettingsDialog {
                                 v_flex()
                                     .min_w_0()
                                     .child(div().text_sm().font_medium().child(kind.label()))
-                                    .child(status),
+                                    .child(status)
+                                    .when(spec.in_process, |d| d.child(profile_picker(cx))),
                             ),
                     )
                     .children(cells)

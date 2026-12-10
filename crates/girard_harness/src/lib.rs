@@ -31,7 +31,10 @@ use anyhow::{Context as _, Result, bail};
 use futures::FutureExt as _;
 use model_gateway::Client;
 
-pub use profile::{OVERRIDES_VAR, Overrides, PROFILE_VAR, Profile, Settings};
+pub use profile::{
+    CHOICES as PROFILE_CHOICES, OVERRIDES_VAR, Overrides, PROFILE_VAR, Profile, Settings,
+    save_choice as save_profile_choice, saved_choice as saved_profile_choice,
+};
 
 pub const MANUAL: &str = "manual";
 pub const AUTO: &str = "auto";
@@ -250,7 +253,8 @@ async fn start(
             .map(|(_, v)| v.clone())
             .or_else(|| std::env::var(name).ok())
     };
-    let profile = Profile::resolve(env_var(PROFILE_VAR).as_deref(), &model);
+    let choice = env_var(PROFILE_VAR).unwrap_or_else(|| profile::saved_choice(&req.state_dir));
+    let profile = Profile::resolve(Some(&choice), &model);
     let settings = Settings::new(
         profile,
         &Overrides::parse(env_var(OVERRIDES_VAR).as_deref()),

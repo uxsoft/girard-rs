@@ -632,3 +632,182 @@ async fn mcp_tools_ask_unless_trusted_and_report_failures() {
     let first = rig.requests()[0].clone();
     assert!(first["system"].to_string().contains("ECHO-INSTRUCTIONS"));
 }
+
+#[tokio::test]
+async fn subagents_nest_under_their_call() {
+    let rig = rig(vec![
+        calls(
+            "Task",
+            json!({"description": "look", "prompt": "List the files."}),
+        ),
+        calls("bash", json!({"command": "echo from-sub"})),
+        says("The sub-agent found: from-sub"),
+        says("All done."),
+    ])
+    .await;
+    let (process, mut events) = rig.spawn("full-access", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("delegate", &[]);
+    let turn = until(&mut events, is_result).await;
+    let task_id = turn
+        .iter()
+        .find_map(|e| match e {
+            Event::Assistant {
+                content,
+                parent_tool_use_id: None,
+                ..
+            } => content.iter().find_map(|b| match b {
+                ContentBlock::ToolUse { id, name, .. } if name == "Task" => Some(id.clone()),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .unwrap();
+    // The sub-agent's command shows nested under the Task call.
+    assert!(turn.iter().any(
+        |e| matches!(e, Event::ToolResults { parent_tool_use_id: Some(p), results }
+        if *p == task_id && results[0].content.contains("from-sub"))
+    ));
+    // Its last reply is the Task's result.
+    assert!(turn.iter().any(
+        |e| matches!(e, Event::ToolResults { parent_tool_use_id: None, results }
+        if results[0].content == "The sub-agent found: from-sub")
+    ));
+    // The sub-agent's own request had no Task tool, and its own prompt.
+    let sub = &rig.requests()[1];
+    assert!(!sub["tools"].to_string().contains("\"Task\""));
+    assert!(sub["system"].to_string().contains("sub-agent"));
+}
+
+#[tokio::test]
+async fn background_commands_start_a_turn_when_they_end() {
+    let rig = rig(vec![
+        calls(
+            "bash",
+            json!({"command": "sleep 1; echo bg-done", "run_in_background": true}),
+        ),
+        says("Started it."),
+        says("It finished."),
+    ])
+    .await;
+    let (process, mut events) = rig.spawn("full-access", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("run it in the background", &[]);
+    let first = until(&mut events, is_result).await;
+    assert!(first.iter().any(
+        |e| matches!(e, Event::BackgroundTasks(t) if t.len() == 1 && t[0].kind == "local_bash")
+    ));
+    let later = until(&mut events, is_result).await;
+    assert!(
+        later
+            .iter()
+            .any(|e| matches!(e, Event::System { subtype, .. } if subtype == "task_notification"))
+    );
+    assert!(later.iter().any(|e| matches!(e, Event::TurnStarted)));
+    assert!(
+        later
+            .iter()
+            .any(|e| matches!(e, Event::BackgroundTasks(t) if t.is_empty()))
+    );
+    let last = rig.requests().pop().unwrap();
+    assert!(last["messages"].to_string().contains("bg-done"), "{last}");
+}
+
+#[tokio::test]
+async fn compact_replaces_the_conversation_with_a_summary() {
+    let rig = rig(vec![
+        says("First answer."),
+        says("SUMMARY-OF-IT"),
+        says("Continuing."),
+    ])
+    .await;
+    let (process, mut events) = rig.spawn("full-access", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("hello", &[]);
+    until(&mut events, is_result).await;
+    process.send_user_message("/compact", &[]);
+    let compacted = until(&mut events, is_result).await;
+    assert!(
+        compacted
+            .iter()
+            .any(|e| matches!(e, Event::System { subtype, .. } if subtype == "compact_boundary"))
+    );
+    // The summary isn't shown as a reply.
+    assert!(
+        !compacted
+            .iter()
+            .any(|e| matches!(e, Event::TextDelta { .. }))
+    );
+    process.send_user_message("go on", &[]);
+    until(&mut events, is_result).await;
+    let last = rig.requests().pop().unwrap();
+    let messages = last["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(messages[0].to_string().contains("SUMMARY-OF-IT"));
+}
+
+#[tokio::test]
+async fn reviews_report_findings() {
+    let rig = rig(vec![
+        calls(
+            "ReportFindings",
+            json!({"findings": [{"file": "a.rs", "line": 3, "summary": "Off by one",
+            "failure_scenario": "len 0 panics"}]}),
+        ),
+        says("One finding."),
+    ])
+    .await;
+    let (process, mut events) = rig.spawn("plan", None);
+    until(
+        &mut events,
+        |e| matches!(e, Event::Commands(c) if c.iter().any(|c| c.name == "code-review")),
+    )
+    .await;
+    process.send_user_message("/code-review the last commit", &[]);
+    let turn = until(&mut events, is_result).await;
+    assert!(
+        turn.iter()
+            .any(|e| matches!(e, Event::Assistant { content, .. }
+        if content.iter().any(|b| matches!(b, ContentBlock::ToolUse { name, input, .. }
+            if name == "ReportFindings" && input["findings"][0]["summary"] == "Off by one"))))
+    );
+    let first = &rig.requests()[0];
+    assert!(first["tools"].to_string().contains("ReportFindings"));
+    assert!(first["messages"].to_string().contains("the last commit"));
+}
+
+#[tokio::test]
+async fn the_guided_profile_offers_file_tools_that_ask_to_edit() {
+    let rig = rig(vec![
+        calls(
+            "Write",
+            json!({"file_path": "notes.txt", "content": "one\n"}),
+        ),
+        calls("Read", json!({"file_path": "notes.txt"})),
+        says("Wrote and read it."),
+    ])
+    .await;
+    let mut req = rig.request("manual", None);
+    req.env = vec![("GIRARD_HARNESS_PROFILE".into(), "guided".into())];
+    let (process, mut events) = girard_harness::GirardHarness.spawn(req).unwrap();
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("write notes", &[]);
+    let asked = until(&mut events, |e| matches!(e, Event::PermissionRequest(_))).await;
+    let Some(Event::PermissionRequest(req)) = asked.last() else {
+        unreachable!()
+    };
+    assert_eq!(req.tool_name, "Write");
+    process.respond_permission(
+        &req.request_id,
+        PermissionDecision::Allow {
+            updated_input: req.input.clone(),
+        },
+    );
+    let turn = until(&mut events, is_result).await;
+    assert!(tool_results(&turn).iter().any(|r| r.contains("1\tone")));
+    let first = &rig.requests()[0];
+    let tools = first["tools"].to_string();
+    assert!(tools.contains("\"Edit\"") && tools.contains("\"Grep\""));
+    // No meter or transcript in the guided profile.
+    assert!(!first["system"].to_string().contains("transcript.json"));
+}

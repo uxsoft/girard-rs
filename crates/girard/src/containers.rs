@@ -564,7 +564,18 @@ pub fn mounts(
     {
         mounts.push(Mount::rw(dir.to_path_buf()));
     }
+    // Girard's own harness runs in the app and keeps each conversation's
+    // transcript and saved outputs there; its commands, run here, read and
+    // edit them.
+    if spec.harness.spec().in_process {
+        mounts.push(Mount::rw(harness_sessions_dir()));
+    }
     mounts
+}
+
+/// Where Girard's own harness keeps its conversations.
+pub fn harness_sessions_dir() -> PathBuf {
+    crate::store::data_dir().join("harness").join("sessions")
 }
 
 /// The global skills among `mounts`, by name.

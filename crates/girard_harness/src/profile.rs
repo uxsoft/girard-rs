@@ -16,6 +16,26 @@ pub const PROFILE_VAR: &str = "GIRARD_HARNESS_PROFILE";
 /// The environment variable holding [`Overrides`] as JSON.
 pub const OVERRIDES_VAR: &str = "GIRARD_HARNESS_OVERRIDES";
 
+/// The profile choices the setting offers.
+pub const CHOICES: [&str; 3] = ["auto", "freehand", "guided"];
+
+/// The profile the user picked in Settings (`auto`, `freehand` or
+/// `guided`), kept in `settings.json` in the harness's folder.
+pub fn saved_choice(state_dir: &std::path::Path) -> String {
+    std::fs::read(state_dir.join("settings.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["profile"].as_str().map(str::to_string))
+        .filter(|c| CHOICES.contains(&c.as_str()))
+        .unwrap_or_else(|| "auto".into())
+}
+
+/// Saves the profile the user picked.
+pub fn save_choice(state_dir: &std::path::Path, choice: &str) -> anyhow::Result<()> {
+    let body = serde_json::to_vec_pretty(&serde_json::json!({ "profile": choice }))?;
+    crate::transcript::write_atomic(&state_dir.join("settings.json"), &body)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Profile {
