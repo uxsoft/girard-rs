@@ -58,6 +58,10 @@ fn version(harness: HarnessKind) -> String {
     thread_local! {
         static CACHE: RefCell<HashMap<HarnessKind, String>> = RefCell::default();
     }
+    // Girard's own harness is part of the app.
+    if harness.spec().in_process {
+        return format!("built in ({})", env!("CARGO_PKG_VERSION"));
+    }
     CACHE.with_borrow_mut(|cache| {
         cache
             .entry(harness)
@@ -209,9 +213,16 @@ pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
     for (_, (area, rows)) in areas {
         out.push_str(&format!("### {area}\n\n"));
         out.push_str(
-            "| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |\n",
+            format!(
+                "| Feature | Scenario | Mechanism | {} | Notes |\n",
+                HarnessKind::ALL.map(|h| h.label()).join(" | ")
+            )
+            .as_str(),
         );
-        out.push_str("|---|---|---|:-:|:-:|:-:|---|\n");
+        out.push_str(&format!(
+            "|---|---|---|{}---|\n",
+            ":-:|".repeat(HarnessKind::ALL.len())
+        ));
         for s in rows {
             let mut cells = Vec::new();
             let mut notes = Vec::new();
@@ -260,13 +271,11 @@ pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
                 }
             }
             out.push_str(&format!(
-                "| {} | `{}` | {} | {} | {} | {} | {} |\n",
+                "| {} | `{}` | {} | {} | {} |\n",
                 cell(s.feature),
                 s.id,
                 cell(s.mechanism),
-                cells[0],
-                cells[1],
-                cells[2],
+                cells.join(" | "),
                 cell(&notes.join("<br>")),
             ));
         }
