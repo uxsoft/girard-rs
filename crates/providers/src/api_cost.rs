@@ -797,7 +797,7 @@ pub fn girard_sessions_tally(ids: &[&str]) -> Option<Tally> {
     girard_sessions_tally_in(&HarnessKind::Girard.spec().config_dir()?, ids)
 }
 
-fn girard_sessions_tally_in(data_dir: &Path, ids: &[&str]) -> Option<Tally> {
+pub fn girard_sessions_tally_in(data_dir: &Path, ids: &[&str]) -> Option<Tally> {
     let mut tally = Tally::default();
     for id in ids {
         if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {

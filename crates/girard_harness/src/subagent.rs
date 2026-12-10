@@ -138,11 +138,11 @@ pub async fn run(ctx: &Arc<Ctx>, call_id: &str, args: &Value, token: &CancelToke
 /// reads.
 pub fn review_prompt(target: &str) -> String {
     let scope = if target.is_empty() {
-        "the working tree's uncommitted changes (`git diff HEAD` and untracked files)".to_string()
+        "Review the working tree's uncommitted changes (`git diff HEAD` and untracked files)."
     } else {
-        target.to_string()
+        target
     };
     format!(
-        "Review {scope} for bugs: logic errors, crashes, wrong edge cases, security problems and broken behaviour, not style. Read the changed code and what it calls, and check each suspected bug by reasoning through a concrete failing input; drop what you can't confirm. When you're done, call ReportFindings once with the confirmed findings, most severe first (an empty list if there are none), then reply with a one-line summary."
+        "{scope}\n\nThis is a code review. Look for bugs: logic errors, crashes, wrong edge cases, security problems and broken behaviour, not style. Read the changed code and what it calls, and check each suspected bug by reasoning through a concrete failing input; drop what you can't confirm. When you're done, call ReportFindings once with the confirmed findings, most severe first (an empty list if there are none), then reply with a one-line summary."
     )
 }

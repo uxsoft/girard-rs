@@ -506,6 +506,11 @@ fn effort_switch_gateway(h: HarnessKind) -> Outcome {
                     .map(|p| p.kind())
             });
             let route = kind.and_then(|k| agent_core::route(h, k));
+            // Girard's harness calls the gateway in process: no header to
+            // carry, the explicit effort goes with each call.
+            if route == Some(agent_core::Route::InProcess) {
+                return switch_effort(rig);
+            }
             if !matches!(route, Some(agent_core::Route::Gateway(_))) {
                 return Ok(Outcome::Skipped(format!(
                     "{provider} isn't reached through the gateway ({route:?})"
@@ -668,7 +673,7 @@ fn token_tally(h: HarnessKind) -> Outcome {
 /// A command left running in the background past the turn: the session
 /// keeps working until the agent has acted on its result.
 fn background_shell(h: HarnessKind) -> Outcome {
-    if h != HarnessKind::ClaudeCode {
+    if !matches!(h, HarnessKind::ClaudeCode | HarnessKind::Girard) {
         return Outcome::NotApplicable("no background shell commands".into());
     }
     live(

@@ -204,6 +204,7 @@ KINDS = {
     "plan": ["ExitPlanMode"],
     "sql": ["sql"],
     "complete": ["task_complete"],
+    "report": ["ReportFindings"],
 }
 
 # Tools that load deferred tools.
@@ -844,6 +845,33 @@ def background_command(ctx):
     if step:
         return step
     return Text(" ".join((ctx.results()[-1] or "").split()) if ctx.steps else "It finished.")
+
+
+@rule(r"\[girard\] Background command")
+def girard_background_command(ctx):
+    # Girard's harness ends its notice with the output's last lines.
+    tail = ctx.task.split("It ends with:", 1)
+    return Text(" ".join(tail[1].split()) if len(tail) == 2 else "It finished.")
+
+
+@rule(r"This is a code review\. Look for bugs")
+def girard_review(ctx):
+    report = ctx.tool("report")
+    if not ctx.steps:
+        return ctx.read("calc.py")
+    if report and len(ctx.steps) == 1:
+        code = ctx.results()[-1] or ""
+        findings = []
+        if re.search(r"return\s+a\s*-\s*b", code):
+            findings.append({
+                "file": "calc.py",
+                "line": 1,
+                "summary": "add subtracts its arguments instead of adding them",
+                "failure_scenario": "`add` returns `a - b`, so add(2, 3) is -1 rather than 5.",
+                "category": "correctness",
+            })
+        return ctx.call(report, {"findings": findings})
+    return Text("One bug." if report else "No findings tool.")
 
 
 @rule(r"<task-notification>")

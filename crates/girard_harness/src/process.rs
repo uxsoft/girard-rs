@@ -122,11 +122,23 @@ impl Shared {
         lock(&self.gate)
     }
 
-    /// A fresh token for the turn about to start.
+    /// A fresh token for the turn about to start, made as the turn is
+    /// asked for, so a Stop that comes before it begins still stops it.
     pub fn new_turn_token(&self) -> CancelToken {
         let token = CancelToken::default();
         *lock(&self.cancel) = token.clone();
         token
+    }
+
+    /// The token of the turn asked for last.
+    pub fn turn_token(&self) -> CancelToken {
+        lock(&self.cancel).clone()
+    }
+
+    /// Asks the agent for a turn.
+    pub fn dispatch(&self, command: Command) {
+        self.new_turn_token();
+        let _ = self.commands.send(command);
     }
 
     pub fn cancel_turn(&self) {
@@ -192,7 +204,7 @@ impl Shared {
         if !gate.running {
             gate.running = true;
             drop(gate);
-            let _ = self.commands.send(Command::BackgroundDone);
+            self.dispatch(Command::BackgroundDone);
         }
     }
 }
@@ -221,7 +233,7 @@ impl AgentProcess for GirardProcess {
         }
         gate.running = true;
         drop(gate);
-        let _ = self.shared.commands.send(Command::Send(input));
+        self.shared.dispatch(Command::Send(input));
     }
 
     fn steer(&self, text: &str, attachments: &[Attachment]) -> bool {
@@ -236,7 +248,7 @@ impl AgentProcess for GirardProcess {
         } else {
             gate.running = true;
             drop(gate);
-            let _ = self.shared.commands.send(Command::Send(input));
+            self.shared.dispatch(Command::Send(input));
         }
         true
     }

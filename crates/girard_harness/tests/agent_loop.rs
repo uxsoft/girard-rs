@@ -275,7 +275,7 @@ async fn runs_commands_meters_them_and_resumes() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert_eq!(tools[0], "bash");
-    assert!(!tools.contains(&"ExitPlanMode"));
+    assert!(tools.contains(&"ExitPlanMode"));
 
     // The session's usage log and transcript are on disk.
     let dir = rig.dir.path().join("harness/sessions").join(&id);
@@ -889,4 +889,18 @@ async fn plugins_add_commands_agents_and_hooks() {
             .to_string()
             .contains("checker: Checks things")
     );
+}
+
+#[tokio::test]
+async fn stop_right_after_sending_stops_the_turn() {
+    let rig = rig(vec![calls("bash", json!({"command": "sleep 5"}))]).await;
+    let (process, mut events) = rig.spawn("full-access", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("wait", &[]);
+    process.interrupt();
+    let turn = until(&mut events, is_result).await;
+    let Some(Event::Result(info)) = turn.last() else {
+        unreachable!()
+    };
+    assert_eq!(info.subtype, "interrupted");
 }

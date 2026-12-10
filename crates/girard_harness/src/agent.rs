@@ -390,9 +390,10 @@ pub fn tool_specs(ctx: &Ctx, mode: &str, sub: bool) -> Vec<ir::Tool> {
     if !sub {
         specs.push(tools::todo_spec());
         specs.push(tools::ask_spec());
-        if mode == PLAN {
-            specs.push(tools::exit_plan_spec());
-        }
+        // Offered in every mode, as Claude Code does: a plan approved
+        // mid-turn leaves the tool list (and its prompt cache) unchanged.
+        let _ = mode;
+        specs.push(tools::exit_plan_spec());
         let agents: Vec<(String, String)> = ctx
             .agents
             .iter()
@@ -711,7 +712,7 @@ impl Agent {
         if let Some(rest) = text.strip_prefix("/compact")
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
-            let token = self.ctx.shared.new_turn_token();
+            let token = self.ctx.shared.turn_token();
             let started = Instant::now();
             let result = self.compact(rest.trim(), &token).await;
             self.finish_gate();
@@ -831,14 +832,12 @@ impl Agent {
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let attachments = steered.into_iter().flat_map(|s| s.attachments).collect();
-            let _ = self
-                .ctx
+            self.ctx
                 .shared
-                .commands
-                .send(Command::Send(UserInput { text, attachments }));
+                .dispatch(Command::Send(UserInput { text, attachments }));
         } else if !gate.notices.is_empty() {
             drop(gate);
-            let _ = self.ctx.shared.commands.send(Command::BackgroundDone);
+            self.ctx.shared.dispatch(Command::BackgroundDone);
         } else {
             gate.running = false;
         }
@@ -868,7 +867,7 @@ impl Agent {
 
     /// One turn: from the user's message to the model's last answer.
     async fn turn(&mut self, input: Option<UserInput>) {
-        let token = self.ctx.shared.new_turn_token();
+        let token = self.ctx.shared.turn_token();
         let started = Instant::now();
         let mut parts = input.as_ref().map(user_parts).unwrap_or_default();
         parts.extend(self.notices());

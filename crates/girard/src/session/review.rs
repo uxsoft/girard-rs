@@ -147,7 +147,7 @@ impl Session {
             .rev()
             .take_while(|item| !matches!(item, ChatItem::User { .. }));
         match self.record.setup.harness {
-            HarnessKind::ClaudeCode => items
+            HarnessKind::ClaudeCode | HarnessKind::Girard => items
                 .find_map(|item| match item {
                     ChatItem::Tool { name, input, .. } if name == review::REPORT_FINDINGS_TOOL => {
                         Some(input)
