@@ -811,3 +811,82 @@ async fn the_guided_profile_offers_file_tools_that_ask_to_edit() {
     // No meter or transcript in the guided profile.
     assert!(!first["system"].to_string().contains("transcript.json"));
 }
+
+#[tokio::test]
+async fn plugins_add_commands_agents_and_hooks() {
+    let rig = rig(vec![
+        calls("bash", json!({"command": "echo rm -rf / (pretend)"})),
+        says("Blocked, as it should be."),
+    ])
+    .await;
+    // A local marketplace with one plugin: a command, an agent and a hook
+    // that refuses commands mentioning rm -rf.
+    let market = rig.dir.path().join("market");
+    let plugin = market.join("kit");
+    for d in [
+        market.join(".claude-plugin"),
+        plugin.join(".claude-plugin"),
+        plugin.join("commands"),
+        plugin.join("agents"),
+        plugin.join("hooks"),
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        market.join(".claude-plugin/marketplace.json"),
+        r#"{"name": "shop", "plugins": [{"name": "kit", "source": "./kit"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join(".claude-plugin/plugin.json"),
+        r#"{"name": "kit"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("commands/ship.md"),
+        "---\ndescription: Ships\n---\nShip $ARGUMENTS now.",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("agents/checker.md"),
+        "---\nname: checker\ndescription: Checks things\n---\nYou check.",
+    )
+    .unwrap();
+    std::fs::write(plugin.join("hooks/hooks.json"),
+        r#"{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "grep -q 'rm -rf' && { echo 'no rm -rf here' >&2; exit 2; } || exit 0"}]}]}}"#).unwrap();
+    let state = rig.dir.path().join("harness");
+    let cli = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let state = state.clone();
+        async move { girard_harness::plugins::cli(&state, &args).await.unwrap() }
+    };
+    cli(&["plugin", "marketplace", "add", &market.to_string_lossy()]).await;
+    cli(&["plugin", "install", "kit@shop"]).await;
+    girard_harness::plugins::trust(&state, "kit@shop").unwrap();
+
+    let (process, mut events) = rig.spawn("full-access", None);
+    let start = until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    let Some(Event::Commands(commands)) = start.last() else {
+        unreachable!()
+    };
+    assert!(commands.iter().any(|c| c.name == "kit:ship"));
+    process.send_user_message("/ship the release", &[]);
+    let turn = until(&mut events, is_result).await;
+    assert!(
+        tool_results(&turn)[0].contains("no rm -rf here"),
+        "{:?}",
+        tool_results(&turn)
+    );
+    let first = &rig.requests()[0];
+    assert!(
+        first["messages"]
+            .to_string()
+            .contains("Ship the release now.")
+    );
+    // The plugin's agent is a sub-agent type.
+    assert!(
+        first["tools"]
+            .to_string()
+            .contains("checker: Checks things")
+    );
+}

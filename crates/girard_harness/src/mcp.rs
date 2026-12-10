@@ -98,9 +98,13 @@ fn elicitation_handler(shared: Arc<Shared>, server: String) -> Handler {
 
 impl Hub {
     /// Connects to every server of the session at once.
-    pub async fn connect(req: &SpawnRequest, env: &Arc<Env>) -> Self {
-        let keys = agent_core::unique_keys(&req.mcp_servers);
-        let connections = req.mcp_servers.iter().zip(keys).map(|(server, key)| {
+    pub async fn connect(
+        servers: &[agent_core::McpServer],
+        req: &SpawnRequest,
+        env: &Arc<Env>,
+    ) -> Self {
+        let keys = agent_core::unique_keys(servers);
+        let connections = servers.iter().zip(keys).map(|(server, key)| {
             let shared = env.shared.clone();
             let tags = req.tags.clone();
             let container = req.container.clone();

@@ -50,9 +50,46 @@ pub struct Ctx {
     pub meter: std::sync::Mutex<Meter>,
     /// Where each request's usage is logged.
     pub log: std::sync::Mutex<PathBuf>,
+    /// Plugins' slash commands: (name, description, hint, prompt).
+    pub plugin_commands: Vec<(String, String, String, String)>,
+    /// Plugins' hooks the user trusts.
+    pub hooks: Vec<crate::plugins::Hook>,
+    /// What SessionStart hooks added, for the first turn.
+    pub session_context: std::sync::Mutex<Vec<String>>,
 }
 
 impl Ctx {
+    /// Runs the plugins' `event` hooks.
+    pub async fn hooks(
+        &self,
+        event: &str,
+        tool: Option<&str>,
+        mut input: Value,
+    ) -> crate::plugins::HookOutcome {
+        if self.hooks.is_empty() {
+            return Default::default();
+        }
+        let session = self
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        input["hook_event_name"] = json!(event);
+        input["cwd"] = json!(self.env.cwd);
+        input["session_id"] = json!(session);
+        crate::plugins::run_hooks(
+            &self.hooks,
+            event,
+            tool,
+            input,
+            &self.env.cwd,
+            &self.env.env,
+        )
+        .await
+    }
+
     pub fn record(&self, model: &str, usage: &ir::Usage) {
         let log = self
             .log
@@ -377,7 +414,32 @@ pub fn run_tool<'a>(
     parent: Option<&'a str>,
     token: &'a CancelToken,
 ) -> futures::future::BoxFuture<'a, ToolOutput> {
-    Box::pin(run_tool_inner(ctx, call, parent, token))
+    Box::pin(async move {
+        let tool = tools::display_name(&call.name).to_string();
+        let input = tools::parse_args(call).unwrap_or(Value::Null);
+        let before = ctx
+            .hooks(
+                "PreToolUse",
+                Some(&tool),
+                json!({"tool_name": tool, "tool_input": input}),
+            )
+            .await;
+        if let Some(why) = before.blocked {
+            return ToolOutput::error(format!("A hook blocked this: {why}"));
+        }
+        let mut out = run_tool_inner(ctx, call, parent, token).await;
+        let after = ctx
+            .hooks(
+                "PostToolUse",
+                Some(&tool),
+                json!({"tool_name": tool, "tool_input": input, "tool_response": out.text}),
+            )
+            .await;
+        for extra in after.blocked.into_iter().chain(after.context) {
+            out.text.push_str(&format!("\n\n[hook] {extra}"));
+        }
+        out
+    })
 }
 
 async fn run_tool_inner(
@@ -569,7 +631,35 @@ impl Agent {
         })
     }
 
-    pub fn commands() -> Vec<SlashCommand> {
+    pub fn commands(&self) -> Vec<SlashCommand> {
+        let mut commands = Self::builtin_commands();
+        commands.extend(
+            self.ctx
+                .plugin_commands
+                .iter()
+                .map(|(name, description, hint, _)| SlashCommand {
+                    name: name.clone(),
+                    description: description.clone(),
+                    argument_hint: hint.clone(),
+                }),
+        );
+        commands
+    }
+
+    /// Runs the SessionStart hooks; what they say joins the first turn.
+    pub async fn session_start(&self) {
+        let outcome = self
+            .ctx
+            .hooks("SessionStart", None, json!({"source": "startup"}))
+            .await;
+        self.ctx
+            .session_context
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(outcome.context);
+    }
+
+    fn builtin_commands() -> Vec<SlashCommand> {
         let command = |name: &str, description: &str, hint: &str| SlashCommand {
             name: name.into(),
             description: description.into(),
@@ -629,6 +719,42 @@ impl Agent {
             return self.emit_result(started, 0, Totals::default(), result.err());
         }
         let mut input = input;
+        if let Some(input) = input.as_mut() {
+            if let Some(rest) = text.strip_prefix('/') {
+                let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let found = self.ctx.plugin_commands.iter().find(|(n, ..)| {
+                    n == name || n.split_once(':').is_some_and(|(_, short)| short == name)
+                });
+                if let Some((_, _, _, prompt)) = found {
+                    input.text = if prompt.contains("$ARGUMENTS") {
+                        prompt.replace("$ARGUMENTS", args.trim())
+                    } else if args.trim().is_empty() {
+                        prompt.clone()
+                    } else {
+                        format!("{prompt}\n\n{}", args.trim())
+                    };
+                }
+            }
+            let submitted = self
+                .ctx
+                .hooks("UserPromptSubmit", None, json!({ "prompt": input.text }))
+                .await;
+            if let Some(why) = submitted.blocked {
+                self.finish_gate();
+                let why = format!("A hook blocked the prompt: {why}");
+                return self.emit_result(Instant::now(), 0, Totals::default(), Some(why));
+            }
+            let started = std::mem::take(
+                &mut *self
+                    .ctx
+                    .session_context
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            for extra in submitted.context.into_iter().chain(started) {
+                input.text.push_str(&format!("\n\n{extra}"));
+            }
+        }
         let review = text.strip_prefix("/code-review");
         if let (Some(rest), Some(input)) = (review, input.as_mut()) {
             self.ctx

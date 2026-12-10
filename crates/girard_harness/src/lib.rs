@@ -10,6 +10,7 @@ mod context;
 mod fs;
 mod mcp;
 mod meter;
+pub mod plugins;
 mod process;
 mod profile;
 mod prompt;
@@ -18,9 +19,12 @@ mod subagent;
 mod tools;
 mod transcript;
 
-use std::sync::{
-    Arc, Mutex, PoisonError, RwLock,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use agent_core::{
@@ -261,13 +265,16 @@ async fn start(
     );
     let mut command_env = req.env.clone();
     command_env.extend(req.tags.iter().cloned());
+    let plugins = plugins::load(&req.state_dir);
+    let mut read_dirs = req.read_dirs.clone();
+    read_dirs.extend(plugins.dirs.iter().cloned());
     let env = Arc::new(tools::Env::new(
         shared.clone(),
         req.cwd.clone(),
         command_env,
         req.container.clone(),
         session_dir.clone(),
-        &req.read_dirs,
+        &read_dirs,
         settings,
     ));
     let mut meter = meter::Meter::default();
@@ -282,15 +289,30 @@ async fn start(
         meter = saved.meter.clone();
     }
     meter.start();
-    let hub = mcp::Hub::connect(&req, &env).await;
+    let mut servers = req.mcp_servers.clone();
+    servers.extend(plugins.mcp_servers.iter().cloned());
+    let hub = mcp::Hub::connect(&servers, &req, &env).await;
+    let mut project_instructions = prompt::project_instructions(&req.cwd, req.state_dir.parent());
+    if !plugins.skills.is_empty() {
+        let mut index = String::from(
+            "Skills from plugins: when one fits the task, read its SKILL.md first and follow it.",
+        );
+        for (name, description, path) in &plugins.skills {
+            index.push_str(&format!("\n- {name}: {description} ({})", path.display()));
+        }
+        project_instructions.push((PathBuf::from("plugin skills"), index));
+    }
     let ctx = Arc::new(agent::Ctx {
         shared: shared.clone(),
         env,
         client,
         provider,
         mcp: hub,
-        agents: Vec::new(),
-        project_instructions: prompt::project_instructions(&req.cwd, req.state_dir.parent()),
+        agents: plugins.agents.clone(),
+        project_instructions,
+        plugin_commands: plugins.commands.clone(),
+        hooks: plugins.hooks.clone(),
+        session_context: Mutex::new(Vec::new()),
         meter: Mutex::new(meter),
         log: Mutex::new(session_dir.join("usage.jsonl")),
     });
@@ -302,7 +324,8 @@ async fn start(
         history,
     };
     agent.emit_init();
-    shared.emit(Event::Commands(agent::Agent::commands()));
+    agent.session_start().await;
+    shared.emit(Event::Commands(agent.commands()));
     agent.run(commands).await;
     Ok(())
 }

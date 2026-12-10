@@ -126,6 +126,12 @@ fn remove_marketplace_args(kind: HarnessKind, marketplace: &str) -> Vec<String> 
 /// Runs `kind`'s CLI with `args` in the home folder, with no input; its
 /// output, or why it failed.
 async fn run(kind: HarnessKind, args: &[String]) -> Result<String> {
+    // Girard's own harness keeps its plugins itself, answering as Claude
+    // Code's CLI does.
+    if kind == HarnessKind::Girard {
+        tracing::info!("plugins: Girard {}", args.join(" "));
+        return girard_harness::plugins::cli(&girard_state_dir(), args).await;
+    }
     let binary = crate::harnesses::binary(kind)
         .with_context(|| format!("{} isn't installed", kind.label()))?;
     let mut cmd = tokio::process::Command::new(&binary);
@@ -149,6 +155,11 @@ async fn run(kind: HarnessKind, args: &[String]) -> Result<String> {
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
     bail!("{}: {}", kind.label(), failure(&stdout, &stderr))
+}
+
+/// Where Girard's own harness keeps its plugins.
+fn girard_state_dir() -> PathBuf {
+    store::data_dir().join("harness")
 }
 
 /// The line that says why a CLI command failed: the `message` of a `--json`
@@ -398,11 +409,14 @@ pub struct Overview {
 
 /// Asks each CLI what it has installed, all at once.
 pub async fn overview(entries: Vec<PluginEntry>) -> Overview {
-    let (claude, codex, copilot) = tokio::join!(
+    let (claude, codex, copilot, girard) = tokio::join!(
         statuses(HarnessKind::ClaudeCode, &entries),
         statuses(HarnessKind::Codex, &entries),
         statuses(HarnessKind::CopilotCli, &entries),
+        statuses(HarnessKind::Girard, &entries),
     );
+    // Girard's harness runs a plugin's hooks once they are trusted.
+    let girard_untrusted = girard_harness::plugins::untrusted(&girard_state_dir());
     let mut overview = Overview::default();
     let mut in_codex = Vec::new();
     for (ix, entry) in entries.iter().enumerate() {
@@ -410,6 +424,7 @@ pub async fn overview(entries: Vec<PluginEntry>) -> Overview {
             (HarnessKind::ClaudeCode, &claude[ix]),
             (HarnessKind::Codex, &codex[ix]),
             (HarnessKind::CopilotCli, &copilot[ix]),
+            (HarnessKind::Girard, &girard[ix]),
         ];
         let status: Vec<_> = all
             .into_iter()
@@ -421,6 +436,23 @@ pub async fn overview(entries: Vec<PluginEntry>) -> Overview {
             .any(|(kind, s)| *kind == HarnessKind::Codex && s.is_installed())
         {
             in_codex.push(entry);
+        }
+        if let Some(hooks) = girard_untrusted.get(&entry.selector())
+            && status
+                .iter()
+                .any(|(kind, s)| *kind == HarnessKind::Girard && s.is_installed())
+        {
+            overview
+                .untrusted
+                .entry(entry.id.clone())
+                .or_default()
+                .extend(hooks.iter().map(|h| PluginHook {
+                    key: format!("{GIRARD_HOOK}{}", entry.selector()),
+                    event: h.event.clone(),
+                    command: h.command.clone(),
+                    hash: String::new(),
+                    trusted: false,
+                }));
         }
         overview.status.insert(entry.id.clone(), status);
         let missing = missing_requirements(entry);
@@ -577,10 +609,28 @@ async fn codex_plugin_hooks() -> Result<HashMap<String, Vec<PluginHook>>> {
     server.plugin_hooks(&cwd).await
 }
 
-/// Trusts `hooks` in Codex, as they are now.
+/// The key prefix of a Girard harness plugin's hooks, before its id.
+const GIRARD_HOOK: &str = "girard:";
+
+/// Trusts `hooks` as they are now: Girard's harness's by plugin, the rest
+/// in Codex.
 pub async fn trust_codex_hooks(hooks: Vec<PluginHook>) -> Result<()> {
+    let (girard, codex): (Vec<_>, Vec<_>) = hooks
+        .into_iter()
+        .partition(|h| h.key.starts_with(GIRARD_HOOK));
+    let mut plugins: Vec<&str> = girard
+        .iter()
+        .filter_map(|h| h.key.strip_prefix(GIRARD_HOOK))
+        .collect();
+    plugins.dedup();
+    for plugin in plugins {
+        girard_harness::plugins::trust(&girard_state_dir(), plugin)?;
+    }
+    if codex.is_empty() {
+        return Ok(());
+    }
     let server = codex_harness::AppServer::start().await?;
-    server.trust_hooks(&hooks).await
+    server.trust_hooks(&codex).await
 }
 
 /// The commands `entry` needs that aren't on `PATH`. Looks at the file
