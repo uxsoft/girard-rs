@@ -22,6 +22,9 @@ struct BoardsView: View {
     @Environment(AppModel.self) private var app
     @State private var path: [SessionRef] = []
     @State private var model: BoardModel?
+    /// The board picked for the user until they pick one, kept while it's
+    /// listed so it doesn't follow whichever computer connects first.
+    @State private var fallback: BoardRef?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -39,7 +42,18 @@ struct BoardsView: View {
                 SessionDestination(ref: ref)
             }
         }
+        .onChange(of: current, initial: true) { _, current in
+            if app.settings.boardProject == nil {
+                fallback = current
+            }
+        }
         .task(id: current) {
+            // Back on the tab, the same board reopens with its column.
+            if let model, model.host.id == current?.hostId, model.projectId == current?.projectId {
+                await model.open()
+                return
+            }
+            model?.close()
             guard let current, let host = app.hub.host(current.hostId) else {
                 model = nil
                 return
@@ -47,12 +61,8 @@ struct BoardsView: View {
             let board = BoardModel(host: host, projectId: current.projectId)
             model = board
             await board.open()
-            // Keeps listening until another board is picked or the tab goes.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3600))
-            }
-            board.close()
         }
+        .onDisappear { model?.close() }
     }
 
     /// Every project on every computer, as the switcher lists them.
@@ -66,11 +76,15 @@ struct BoardsView: View {
         }
     }
 
-    /// The one last picked, else the first on a connected computer.
+    /// The one last picked, else the one picked for the user, else the
+    /// first on a connected computer.
     private var current: BoardRef? {
         let all = boards.map(\.ref)
         if let saved = app.settings.boardProject, let ref = all.first(where: { $0.key == saved }) {
             return ref
+        }
+        if let fallback, all.contains(fallback) {
+            return fallback
         }
         let connected = Set(app.hub.hosts.filter(\.status.isConnected).map(\.id))
         return all.first { connected.contains($0.hostId) } ?? all.first
@@ -123,7 +137,10 @@ struct BoardsView: View {
     @ViewBuilder private var empty: some View {
         VStack(spacing: 10) {
             OfflineBanners()
-            if app.hub.hosts.contains(where: \.loaded) || current != nil {
+            if current != nil {
+                // The board for it is on its way.
+                ProgressView().frame(maxHeight: .infinity)
+            } else if app.hub.hosts.contains(where: \.loaded) {
                 ContentUnavailableView(
                     "No projects", systemImage: "rectangle.split.3x1",
                     description: Text("Add a project in Girard on your computer to see its board here."))
@@ -143,7 +160,6 @@ struct BoardColumns: View {
     @Bindable var model: BoardModel
     let open: (SessionRef) -> Void
     @State private var moving: TicketSummary?
-    @State private var confirming: (ticket: TicketSummary, option: MoveOption)?
     @State private var failure: String?
 
     var body: some View {
@@ -160,7 +176,7 @@ struct BoardColumns: View {
                 .frame(maxHeight: .infinity)
             } else {
                 TabView(selection: $model.selected) {
-                    ForEach(model.stages, id: \.self) { stage in
+                    ForEach(BoardModel.stages, id: \.self) { stage in
                         column(stage).tag(stage)
                     }
                 }
@@ -173,23 +189,15 @@ struct BoardColumns: View {
         ) { ticket in
             ForEach(model.moves(for: ticket)) { option in
                 Button(option.label, role: option.destructive ? .destructive : nil) {
-                    if option.destructive {
-                        confirming = (ticket, option)
-                    } else {
-                        move(ticket, to: option.stage)
-                    }
+                    move(ticket, to: option.stage)
                 }
             }
-        }
-        .alert(
-            "Skip code review?", isPresented: present($confirming), presenting: confirming
-        ) { pending in
-            Button("Move to \(BoardModel.label(pending.option.stage))", role: .destructive) {
-                move(pending.ticket, to: pending.option.stage)
+        } message: { ticket in
+            // The sheet is the confirmation: a second alert presented while
+            // it dismisses can be dropped, so the warning goes here.
+            if model.moves(for: ticket).contains(where: \.destructive) {
+                Text("Red moves skip code review.")
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { pending in
-            Text("“\(pending.ticket.title)” moves to \(BoardModel.label(pending.option.stage)) without a code review.")
         }
         .alert("Couldn't move", isPresented: present($failure), presenting: failure) { _ in
             Button("OK", role: .cancel) {}
@@ -228,8 +236,8 @@ struct BoardColumns: View {
 
     /// Opens the ticket's session, if it has one.
     private func opener(_ ticket: TicketSummary) -> (() -> Void)? {
-        guard let sessionId = ticket.sessionId else { return nil }
-        let ref = SessionRef(hostId: model.host.id, sessionId: sessionId)
+        guard let session = model.session(for: ticket) else { return nil }
+        let ref = SessionRef(hostId: model.host.id, sessionId: session.id)
         return { open(ref) }
     }
 
@@ -254,7 +262,7 @@ struct StageChips: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(model.stages, id: \.self) { stage in
+                    ForEach(BoardModel.stages, id: \.self) { stage in
                         chip(stage).id(stage)
                     }
                 }

@@ -44,13 +44,14 @@ struct MoveOption: Equatable, Identifiable, Sendable {
 
     private var observer: UUID?
     private var pendingRefresh: Task<Void, Never>?
+    /// Bumped by every read and every change, so a read that a later one
+    /// or a change overtook is dropped.
+    private var version = 0
 
     init(host: HostModel, projectId: String) {
         self.host = host
         self.projectId = projectId
     }
-
-    var stages: [Stage] { Self.stages }
 
     func open() async {
         if observer == nil {
@@ -66,13 +67,17 @@ struct MoveOption: Equatable, Identifiable, Sendable {
         observer = nil
         pendingRefresh?.cancel()
         pendingRefresh = nil
+        // Reads still on their way land nowhere.
+        version += 1
     }
 
     /// Reads the board again.
     func refresh() async {
+        version += 1
+        let read = version
         do {
-            guard case .tickets(let list) = try await host.request(.ticketsList(projectId: projectId, stages: nil))
-            else { return }
+            let reply = try await host.request(.ticketsList(projectId: projectId, stages: nil))
+            guard read == version, case .tickets(let list) = reply else { return }
             tickets = list.filter { $0.stage != .unknown }
             if !loaded {
                 selected = Self.opening(tickets)
@@ -80,6 +85,7 @@ struct MoveOption: Equatable, Identifiable, Sendable {
             loaded = true
             loadError = nil
         } catch {
+            guard read == version else { return }
             loadError = TranscriptModel.message(error, host: host.name)
         }
     }
@@ -97,13 +103,15 @@ struct MoveOption: Equatable, Identifiable, Sendable {
             // The event's `can_move_to` may lag: read it fresh shortly.
             scheduleRefresh()
         case .state(.connected):
-            Task { await refresh() }
+            scheduleRefresh(after: .zero)
         default:
             break
         }
     }
 
     private func upsert(_ ticket: TicketSummary) {
+        // A read sent before this change would undo it.
+        version += 1
         if let index = tickets.firstIndex(where: { $0.id == ticket.id }) {
             if ticket.stage == .unknown {
                 tickets.remove(at: index)
@@ -119,10 +127,10 @@ struct MoveOption: Equatable, Identifiable, Sendable {
         }
     }
 
-    private func scheduleRefresh() {
+    private func scheduleRefresh(after delay: Duration = .milliseconds(300)) {
         pendingRefresh?.cancel()
         pendingRefresh = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             await self?.refresh()
         }

@@ -14,87 +14,106 @@ struct TicketCard: View {
     let move: () -> Void
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    if let badge {
-                        TicketBadgeView(badge: badge)
-                    }
-                    Spacer(minLength: 4)
-                    if let issue = ticket.issue {
-                        Text("#\(issue)")
-                            .font(.caption)
-                            .foregroundStyle(Theme.muted)
-                            .accessibilityLabel("Issue \(issue)")
-                    }
-                    if isMoving {
-                        ProgressView().frame(width: 32, height: 32)
-                    } else if canMove {
-                        Button(action: move) {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(Theme.muted)
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Move ticket")
-                    }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if let badge {
+                    TicketBadgeView(badge: badge)
                 }
-                .frame(minHeight: 32)
-                Text(ticket.title)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Theme.foreground)
-                    .multilineTextAlignment(.leading)
-                if let meta = meta(now: context.date) {
-                    Text(meta)
+                Spacer(minLength: 4)
+                if let issue = ticket.issue {
+                    Text("#\(issue)")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .accessibilityLabel("Issue \(issue)")
+                }
+                if isMoving {
+                    ProgressView().frame(width: 32, height: 32)
+                } else if canMove {
+                    Button(action: move) {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Move ticket")
+                }
+            }
+            .frame(minHeight: 32)
+            Text(ticket.title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Theme.foreground)
+                .multilineTextAlignment(.leading)
+            if let session {
+                // Only the age moves with the clock.
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(Self.meta(session, now: context.date))
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
                 }
-                if ticket.branch != nil || ticket.pullRequest != nil {
-                    HStack(spacing: 8) {
-                        if let branch = ticket.branch {
-                            Label(branch, systemImage: "arrow.triangle.branch")
-                                .font(.monoSmall)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        if let pr = ticket.pullRequest {
-                            Text("PR #\(pr)").font(.caption.weight(.medium))
-                                .accessibilityLabel("Pull request \(pr)")
-                        }
-                    }
-                    .foregroundStyle(Theme.muted)
-                }
-                if let error = ticket.error {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.danger)
-                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardSurface(waiting: ticket.flagged)
-            .contentShape(RoundedRectangle(cornerRadius: 14))
-            .onTapGesture { open?() }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(open == nil ? [] : [.isButton])
-            .accessibilityHint(open == nil ? Text(verbatim: "") : Text("Opens the session"))
-            .accessibilityAction(named: "Move ticket") { if canMove { move() } }
+            if ticket.branch != nil || ticket.pullRequest != nil {
+                HStack(spacing: 8) {
+                    if let branch = ticket.branch {
+                        Label(branch, systemImage: "arrow.triangle.branch")
+                            .font(.monoSmall)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if let pr = ticket.pullRequest {
+                        Text("PR #\(pr)").font(.caption.weight(.medium))
+                            .accessibilityLabel("Pull request \(pr)")
+                    }
+                }
+                .foregroundStyle(Theme.muted)
+            }
+            if let error = ticket.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.danger)
+            }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(waiting: ticket.flagged)
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+        .onTapGesture { open?() }
+        .accessibilityElement(children: .combine)
+        .accessibilityActions {
+            if canMove && !isMoving {
+                Button("Move ticket", action: move)
+            }
+        }
+        .modifier(OpensSession(open: open))
     }
 
     /// "Claude Code · Opus · 14m".
-    private func meta(now: Date) -> String? {
-        guard let session else { return nil }
+    static func meta(_ session: SessionSummary, now: Date) -> String {
         var parts = [Format.harness(session.harness)]
         if let model = session.model, !model.isEmpty {
             parts.append(model.capitalized)
         }
         parts.append(Format.age(sinceMs: session.updatedAt, now: now))
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Makes opening the session the card's VoiceOver activation, when it has one.
+private struct OpensSession: ViewModifier {
+    let open: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let open {
+            content
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Opens the session")
+                .accessibilityAction(.default, open)
+        } else {
+            content
+        }
     }
 }
 

@@ -3,6 +3,7 @@ import GirardKit
 #if canImport(GirardKitTesting)
     import GirardKitTesting
 #endif
+import Synchronization
 import Testing
 
 @testable import Girard
@@ -35,9 +36,9 @@ import Testing
     @Test func groupsTicketsByColumnInBoardOrder() async throws {
         let (board, _) = try await board()
         #expect(board.loaded)
-        #expect(board.stages == [.backlog, .todo, .planning, .inProgress, .codeReview, .merge, .done])
+        #expect(BoardModel.stages == [.backlog, .todo, .planning, .inProgress, .codeReview, .merge, .done])
         #expect(board.tickets(in: .inProgress).map(\.id) == [Fixtures.loginTicket, "t-export", Fixtures.blockedTicket])
-        #expect(board.stages.map { board.count(in: $0) } == [1, 1, 1, 3, 1, 0, 1])
+        #expect(BoardModel.stages.map { board.count(in: $0) } == [1, 1, 1, 3, 1, 0, 1])
         // Another project's tickets stay off this board.
         #expect(!board.tickets.contains { $0.id == "t-runners" })
         // It opens where work needs you.
@@ -113,6 +114,34 @@ import Testing
         await eventually { board.tickets.first { $0.id == Fixtures.loginTicket }?.canMoveTo == [.codeReview, .merge] }
     }
 
+    @Test func aReadOvertakenByAChangeIsDropped() async throws {
+        let (board, fake) = try await board()
+        var moved = try ticket(Fixtures.loginTicket, in: board)
+        moved.stage = .codeReview
+        moved.canMoveTo = [.merge]
+        var after = Fixtures()
+        after.tickets.removeAll { $0.id == moved.id }
+        after.tickets.append(moved)
+        // The first read is slow and sees the board from before the move.
+        let reads = Counter()
+        let now = after
+        await fake.setHandler { call in
+            guard case .ticketsList = call else { return try LoopbackHost.answer(call, from: Fixtures()) }
+            if reads.next() == 1 {
+                try await Task.sleep(for: .milliseconds(200))
+                return try LoopbackHost.answer(call, from: Fixtures())
+            }
+            return try LoopbackHost.answer(call, from: now)
+        }
+        let slow = Task { await board.refresh() }
+        try await Task.sleep(for: .milliseconds(20))
+        await fake.emit(.ticketChanged(ticket: moved))
+        await eventually { board.tickets(in: .codeReview).contains { $0.id == moved.id } }
+        await slow.value
+        #expect(board.tickets(in: .codeReview).contains { $0.id == moved.id })
+        #expect(!board.tickets(in: .inProgress).contains { $0.id == moved.id })
+    }
+
     @Test func readsTheBoardAgainOnReconnecting() async throws {
         let (board, fake) = try await board()
         let before = await lists(fake)
@@ -173,5 +202,17 @@ import Testing
         await fake.emit(.ticketChanged(ticket: new))
         try await Task.sleep(for: .milliseconds(50))
         #expect(!board.tickets.contains { $0.id == "t-new" })
+    }
+}
+
+/// Counts calls across tasks.
+final class Counter: Sendable {
+    private let count = Mutex(0)
+
+    func next() -> Int {
+        count.withLock {
+            $0 += 1
+            return $0
+        }
     }
 }
