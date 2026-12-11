@@ -558,6 +558,29 @@ impl RemoteHub {
             self.respond(channel, Response::ok(id, Reply::Done));
             return;
         }
+        if let Call::DeviceRename { name } = &request.call {
+            let Some(name) = devices::checked_name(name) else {
+                self.respond(
+                    channel,
+                    Response::error(
+                        id,
+                        ErrorCode::Invalid,
+                        format!(
+                            "A device name has 1 to {} characters, without line breaks or direction marks.",
+                            devices::MAX_DEVICE_NAME
+                        ),
+                    ),
+                );
+                return;
+            };
+            if self.devices.rename(&device.id, name) {
+                self.log_action(&device, "Renamed", name, None, None);
+                self.save_devices(cx);
+                cx.notify();
+            }
+            self.respond(channel, Response::ok(id, Reply::Done));
+            return;
+        }
         let Some(bridge) = &self.bridge else {
             self.respond(
                 channel,

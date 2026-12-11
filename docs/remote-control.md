@@ -171,7 +171,7 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
   `{"type":"response","id":7,"ok":{…}}` or `…"error":{"code","message"}`.
 - **Events.** `{"type":"event","event":"items",…}` arrive for whatever the controller subscribed
   to. Since 1.1, `items` carries the transcript's `total`. Since 1.2, `device.set_push` takes
-  `finished`. Items from that index on are gone,
+  `finished`. Since 1.3, a device can rename itself with `device.rename`. Items from that index on are gone,
   for example after the conversation was rewound, and the controller drops them.
 
 | Method | Role | Does |
@@ -182,6 +182,7 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `session.subscribe{session_id, from_ix?, limit?}` / `session.unsubscribe` | view | a `Snapshot` of the transcript (paged), then `items` upserts (a streaming reply re-sends its index) and `session_changed` |
 | `tickets.list{project_id, stages?}` | view | the board, with the columns each ticket may move to |
 | `device.set_push{apns_token?, finished?}` | view | registers or clears this device's push token, and whether a finished turn pushes too (off when absent); allowed to *view* devices because it only changes how the host reaches that device |
+| `device.rename{name}` | view | renames this device as the desktop's settings and activity show it (1–64 characters, trimmed); the phone uses it when the name is edited while the desktop approves the pairing, and from its settings |
 | `session.send{session_id, text}` | full | sends as the user: steers a running turn or starts one |
 | `session.stop{session_id}` | full | the Stop button |
 | `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id |
@@ -347,7 +348,7 @@ Requests reach the GPUI app the way agent tools do:
   that comes before `Hello`. It also refuses every call a *view* device's role doesn't allow
   (`Call::is_read_only`), so such a call never reaches the app.
 - **The bridge.** Other requests reach `RemoteHub` as `Event::Request`. It keeps a device's push
-  token itself (`device.set_push`) and hands the rest to the workspace as a `RemoteRequest
+  token and name itself (`device.set_push`, `device.rename`) and hands the rest to the workspace as a `RemoteRequest
   { device, call, reply }`. They go over a channel drained by `workspace/remote_peer.rs`, as
   `Workspace::start_peers` does for agent tools. Answers and events go back as `Command::Send`
   and `Command::Broadcast`.

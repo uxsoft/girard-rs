@@ -284,6 +284,29 @@ import Testing
         await connection.close()
     }
 
+    @Test func anEarlierPageKeepsTheRenewalPoint() async throws {
+        let switchboard = Switchboard()
+        var hosts = switchboard.hostEnds.makeAsyncIterator()
+        let connection = connection(switchboard)
+        let states = await connection.states()
+        var stateIterator = states.makeAsyncIterator()
+        let host = try await connectAndSubscribe(connection, &hosts)
+        await connected(&stateIterator)
+
+        // Paging back to items 0 and 1 doesn't move the renewal back.
+        async let earlier = connection.subscribe(sessionId: "s1", fromIx: 0, limit: 2)
+        let page = try await host.receiveRequest()
+        #expect(page.call == .sessionSubscribe(sessionId: "s1", fromIx: 0, limit: 2))
+        let items: [RemoteItem] = [.assistant(text: "a"), .assistant(text: "b")]
+        try await host.reply(page.id, .snapshot(Snapshot(session: session(), firstIx: 0, total: 3, items: items)))
+        _ = try await earlier
+
+        host.transport.drop()
+        let second = try await accept(&hosts)
+        #expect(try await second.receiveRequest().call == renewal(fromIx: 2))
+        await connection.close()
+    }
+
     @Test func anUnreadableReplyFailsItsRequest() async throws {
         let switchboard = Switchboard()
         var hosts = switchboard.hostEnds.makeAsyncIterator()

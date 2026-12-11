@@ -43,8 +43,8 @@ pub enum Role {
     /// Every v1 method.
     Full,
     /// Listing and subscribing, and managing its own push token
-    /// (`device.set_push`), which changes nothing on the host but how it
-    /// reaches this device.
+    /// (`device.set_push`) and name (`device.rename`), which change nothing
+    /// on the host but how it reaches and shows this device.
     View,
     /// A role from a newer version: treat it as [`Role::View`].
     #[serde(other)]
@@ -218,6 +218,9 @@ pub enum Call {
         #[serde(default)]
         finished: bool,
     },
+    /// Renames this device on the host, as its settings show it. Since 1.3.
+    #[serde(rename = "device.rename")]
+    DeviceRename { name: String },
 }
 
 impl Call {
@@ -235,10 +238,12 @@ impl Call {
         "tickets.list",
         "ticket.move",
         "device.set_push",
+        "device.rename",
     ];
 
     /// Whether a [`Role::View`] device may make this call: reads, and
-    /// `device.set_push`, which only concerns the device itself.
+    /// `device.set_push` and `device.rename`, which only concern the device
+    /// itself.
     pub fn is_read_only(&self) -> bool {
         matches!(
             self,
@@ -250,6 +255,7 @@ impl Call {
                 | Self::SessionUnsubscribe { .. }
                 | Self::TicketsList { .. }
                 | Self::DeviceSetPush { .. }
+                | Self::DeviceRename { .. }
         )
     }
 }
@@ -822,6 +828,12 @@ mod tests {
             Call::DeviceSetPush {
                 apns_token: None,
                 finished: false
+            }
+            .is_read_only()
+        );
+        assert!(
+            Call::DeviceRename {
+                name: "Phone".into()
             }
             .is_read_only()
         );

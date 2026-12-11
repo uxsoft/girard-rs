@@ -37,6 +37,11 @@ public struct PairedHost: Codable, Sendable, Equatable {
 public struct PairingResult: Sendable, Equatable {
     public var host: PairedHost
     public var pushKey: Data
+
+    public init(host: PairedHost, pushKey: Data) {
+        self.host = host
+        self.pushKey = pushKey
+    }
 }
 
 public enum HostConnectionError: Error, Equatable, Sendable {
@@ -515,10 +520,23 @@ public actor HostConnection {
         return snapshot
     }
 
+    /// Remembers where a subscription is. An earlier page doesn't move it
+    /// back: the renewal after a reconnect starts from the latest item seen.
     private func note(snapshot: Snapshot, limit: UInt32?) {
         let count = UInt32(snapshot.items.count)
-        subscriptions[snapshot.session.id] = Subscription(
-            lastIx: count > 0 ? snapshot.firstIx + count - 1 : nil, limit: limit)
+        var lastIx = count > 0 ? snapshot.firstIx + count - 1 : nil
+        var limit = limit
+        if let existing = subscriptions[snapshot.session.id] {
+            if let seen = existing.lastIx {
+                lastIx = max(lastIx ?? seen, seen)
+            }
+            limit = existing.limit ?? limit
+        }
+        // Items from `total` on are gone.
+        if let last = lastIx, last >= snapshot.total {
+            lastIx = snapshot.total > 0 ? snapshot.total - 1 : nil
+        }
+        subscriptions[snapshot.session.id] = Subscription(lastIx: lastIx, limit: limit)
     }
 
     public func unsubscribe(sessionId: String) async throws {

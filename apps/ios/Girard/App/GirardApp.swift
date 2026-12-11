@@ -1,0 +1,31 @@
+import GirardKit
+import SwiftUI
+import UIKit
+
+@main
+struct GirardApp: App {
+    @State private var app = AppModel.launch()
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        let badge = UITabBarItem.appearance()
+        badge.badgeColor = UIColor(hex: 0xFFA500)
+        badge.setBadgeTextAttributes([.foregroundColor: UIColor(hex: 0x1A1100)], for: .normal)
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(app)
+                .tint(Theme.accentText)
+                .onOpenURL { app.open($0) }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    switch phase {
+                    case .active: Task { await app.setForeground(true) }
+                    case .background: Task { await app.setForeground(false) }
+                    default: break
+                    }
+                }
+        }
+    }
+}

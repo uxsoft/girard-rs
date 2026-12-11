@@ -151,6 +151,7 @@ import Testing
     @Test func viewDevicesMayOnlyRead() {
         #expect(Call.attentionList.isReadOnly)
         #expect(Call.deviceSetPush(apnsToken: nil).isReadOnly)
+        #expect(Call.deviceRename(name: "Phone").isReadOnly)
         #expect(!Call.sessionStop(sessionId: "s").isReadOnly)
         #expect(!Call.ticketMove(ticketId: "t", stage: .done).isReadOnly)
     }

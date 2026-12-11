@@ -1,6 +1,8 @@
 # Runs GirardKit's tests on macOS: the Swift side of crates/remote_protocol,
-# checked against the vectors in crates/remote_protocol/testdata. It runs on
-# pull requests that touch either, and by hand from the Actions tab. The
+# checked against the vectors in crates/remote_protocol/testdata. Then
+# builds Girard for iOS and runs its unit, screenshot and UI tests on a
+# simulator, uploading the light and dark screenshots. It runs on pull
+# requests that touch either, and by hand from the Actions tab. The
 # "iOS: CI and TestFlight" ticket folds this into check.yml.
 name: GirardKit
 
@@ -26,3 +28,54 @@ jobs:
       - uses: actions/checkout@v7
       - run: swift --version
       - run: swift test --package-path apps/ios/GirardKit
+
+  app:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install xcodegen
+      - name: Generate the project
+        working-directory: apps/ios
+        run: xcodegen
+      - name: Pick a simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available -j \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone") and "Pro" not in x["name"] and "Plus" not in x["name"] and "Max" not in x["name"]))')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl list devices | grep "$udid"
+      - name: Test
+        working-directory: apps/ios
+        env:
+          TEST_RUNNER_SNAPSHOT_DIR: ${{ runner.temp }}/screenshots
+        run: |
+          status=0
+          xcodebuild test -project Girard.xcodeproj -scheme Girard \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -resultBundlePath "$RUNNER_TEMP/Girard.xcresult" \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || status=$?
+          grep -E '(error:|warning: |Test Case .*(passed|failed)|Test case|✔|✘|\*\* )' "$RUNNER_TEMP/xcodebuild.log" | grep -v '^ld: warning' || true
+          exit $status
+      - name: Build for release
+        working-directory: apps/ios
+        # Release leaves out the in-memory test hosts; this checks it still builds.
+        run: |
+          xcodebuild build -project Girard.xcodeproj -scheme Girard -configuration Release \
+            -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO \
+            > "$RUNNER_TEMP/release.log" 2>&1 || { grep -E 'error:' "$RUNNER_TEMP/release.log"; tail -30 "$RUNNER_TEMP/release.log"; exit 1; }
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: warn
+      - name: Upload results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: results
+          path: |
+            ${{ runner.temp }}/Girard.xcresult
+            ${{ runner.temp }}/xcodebuild.log

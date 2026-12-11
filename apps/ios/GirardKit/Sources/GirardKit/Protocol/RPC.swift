@@ -6,7 +6,7 @@ import Foundation
 // decode as `.unknown`; and methods.
 
 /// The protocol version this package speaks.
-public let protocolVersion = Version(major: 1, minor: 2)
+public let protocolVersion = Version(major: 1, minor: 3)
 
 public struct Version: Codable, Sendable, Equatable {
     public var major: UInt16
@@ -198,6 +198,8 @@ public enum Call: Codable, Sendable, Equatable {
     /// Sets or clears (`nil`) this device's APNs token. Since 1.2,
     /// `finished` also asks for a push when a turn finishes.
     case deviceSetPush(apnsToken: String?, finished: Bool = false)
+    /// Renames this device on the host. Since 1.3.
+    case deviceRename(name: String)
     /// A method this version doesn't know. Only decoding makes it.
     case unknown(method: String)
 
@@ -205,7 +207,7 @@ public enum Call: Codable, Sendable, Equatable {
     public static let methods = [
         "ping", "projects.list", "sessions.list", "attention.list", "session.subscribe",
         "session.unsubscribe", "session.send", "session.stop", "card.respond", "tickets.list",
-        "ticket.move", "device.set_push",
+        "ticket.move", "device.set_push", "device.rename",
     ]
 
     public var method: String {
@@ -222,6 +224,7 @@ public enum Call: Codable, Sendable, Equatable {
         case .ticketsList: "tickets.list"
         case .ticketMove: "ticket.move"
         case .deviceSetPush: "device.set_push"
+        case .deviceRename: "device.rename"
         case .unknown(let method): method
         }
     }
@@ -230,7 +233,7 @@ public enum Call: Codable, Sendable, Equatable {
     public var isReadOnly: Bool {
         switch self {
         case .ping, .projectsList, .sessionsList, .attentionList, .sessionSubscribe, .sessionUnsubscribe,
-            .ticketsList, .deviceSetPush:
+            .ticketsList, .deviceSetPush, .deviceRename:
             true
         case .sessionSend, .sessionStop, .cardRespond, .ticketMove, .unknown:
             false
@@ -251,7 +254,7 @@ public enum Call: Codable, Sendable, Equatable {
         case ticketId = "ticket_id"
         case stage
         case apnsToken = "apns_token"
-        case finished
+        case finished, name
     }
 
     public init(from decoder: Decoder) throws {
@@ -296,6 +299,8 @@ public enum Call: Codable, Sendable, Equatable {
             self = .ticketMove(
                 ticketId: try p.decode(String.self, forKey: .ticketId),
                 stage: try p.decode(Stage.self, forKey: .stage))
+        case "device.rename":
+            self = .deviceRename(name: try p.decode(String.self, forKey: .name))
         default:
             self = .deviceSetPush(
                 apnsToken: try p.decodeIfPresent(String.self, forKey: .apnsToken),
@@ -343,6 +348,8 @@ public enum Call: Codable, Sendable, Equatable {
                 try p.encodeNil(forKey: .apnsToken)
             }
             try p.encode(finished, forKey: .finished)
+        case .deviceRename(let name):
+            try p.encode(name, forKey: .name)
         case .ping, .projectsList, .attentionList, .unknown:
             break
         }

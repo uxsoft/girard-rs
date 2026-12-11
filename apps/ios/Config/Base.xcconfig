@@ -1,0 +1,13 @@
+// Build settings every configuration shares. To build under your own
+// Apple developer account, put overrides in Config/Local.xcconfig (not
+// committed), for example:
+//
+//   GIRARD_BUNDLE_ID = com.example.girard
+//   DEVELOPMENT_TEAM = ABCDE12345
+
+GIRARD_BUNDLE_ID = cz.uxsoft.girard
+DEVELOPMENT_TEAM =
+MARKETING_VERSION = 0.1.40
+CURRENT_PROJECT_VERSION = 1
+
+#include? "Local.xcconfig"
