@@ -82,6 +82,7 @@ fn selected() -> Vec<HarnessKind> {
             "claude" => HarnessKind::ClaudeCode,
             "codex" => HarnessKind::Codex,
             "copilot" => HarnessKind::CopilotCli,
+            "girard" => HarnessKind::Girard,
             other => panic!("unknown harness {other:?} in GIRARD_LIVE_HARNESSES"),
         })
         .collect()

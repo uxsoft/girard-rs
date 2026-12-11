@@ -144,6 +144,7 @@ pub(super) fn command(
     let mut cmd_env = Vec::new();
     let model_provider = match &req.binding {
         Binding::Native => "openai".to_string(),
+        Binding::InProcess { .. } => bail!("Codex can't run in process"),
         Binding::Endpoint {
             base_url,
             api_key,
@@ -208,6 +209,7 @@ mod launch_tests {
             read_dirs: Vec::new(),
             container: None,
             auto_by_girard: false,
+            state_dir: std::env::temp_dir(),
         }
     }
 

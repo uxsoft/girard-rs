@@ -423,6 +423,9 @@ pub fn measure(input: &DiskInput) -> DiskReport {
                     }
                 }
             }
+            // Its conversations live in Girard's data folder and go with
+            // their sessions.
+            HarnessKind::Girard => {}
             HarnessKind::CopilotCli => {
                 let states = std::fs::read_dir(dir.join("session-state"));
                 for entry in states.into_iter().flatten().flatten() {

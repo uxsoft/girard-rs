@@ -1,0 +1,5 @@
+id = "py-config-defaults"
+category = "feature"
+timeout_s = 900
+tags = []
+prompt = "load_config in config.py should fill defaults for missing keys: `retries` 3, `timeout_s` 30, and nested `log.level` \"info\". Unknown keys must raise ValueError naming the key. Keep explicit values."

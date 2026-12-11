@@ -1,0 +1,5 @@
+id = "py-sales-report"
+category = "data"
+timeout_s = 900
+tags = ["long-output"]
+prompt = "sales.csv has one row per sale (region, product, units, unit_price). Write report.json: an object mapping each region to its total revenue (units \u00d7 unit_price), rounded to 2 decimals, and a key \"_top\" naming the region with the highest revenue."

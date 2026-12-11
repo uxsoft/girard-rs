@@ -1,0 +1,37 @@
+diff --git a/semver.js b/semver.js
+index 4b29866..21bce2b 100644
+--- a/semver.js
++++ b/semver.js
+@@ -1,11 +1,29 @@
+ function parse(v) {
+-  const [core, pre] = v.split("+")[0].split("-");
++  const main = v.split("+")[0];
++  const dash = main.indexOf("-");
++  const core = dash < 0 ? main : main.slice(0, dash);
++  const pre = dash < 0 ? null : main.slice(dash + 1).split(".");
+   return { nums: core.split(".").map(Number), pre };
+ }
++function compareIds(a, b) {
++  const na = /^\d+$/.test(a), nb = /^\d+$/.test(b);
++  if (na && nb) return Math.sign(Number(a) - Number(b));
++  if (na) return -1;
++  if (nb) return 1;
++  return a < b ? -1 : a > b ? 1 : 0;
++}
+ function compare(a, b) {
+   const x = parse(a), y = parse(b);
+   for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] < y.nums[i] ? -1 : 1;
+-  if (x.pre === y.pre) return 0;
+-  return (x.pre || "") < (y.pre || "") ? -1 : 1;
++  if (!x.pre && !y.pre) return 0;
++  if (!x.pre) return 1;
++  if (!y.pre) return -1;
++  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
++    if (x.pre[i] === undefined) return -1;
++    if (y.pre[i] === undefined) return 1;
++    const c = compareIds(x.pre[i], y.pre[i]);
++    if (c) return c;
++  }
++  return 0;
+ }
+ module.exports = { compare };

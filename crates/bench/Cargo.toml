@@ -1,0 +1,31 @@
+[package]
+name = "bench"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "girard-bench"
+path = "src/main.rs"
+
+[dependencies]
+agent_core.workspace = true
+anyhow.workspace = true
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+claude_harness.workspace = true
+clap = { version = "4", features = ["derive"] }
+codex_harness.workspace = true
+copilot_harness.workspace = true
+futures.workspace = true
+girard_harness.workspace = true
+model_gateway.workspace = true
+providers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio.workspace = true
+toml = "1"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

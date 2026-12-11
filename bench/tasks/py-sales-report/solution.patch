@@ -1,0 +1,14 @@
+diff --git a/report.json b/report.json
+new file mode 100644
+index 0000000..704ce28
+--- /dev/null
++++ b/report.json
+@@ -0,0 +1,8 @@
++{
++  "east": 2066030.42,
++  "north": 2144450.3,
++  "west": 2098854.43,
++  "central": 2081298.24,
++  "south": 2109567.29,
++  "_top": "north"
++}

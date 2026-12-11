@@ -1,0 +1,31 @@
+diff --git a/retry.py b/retry.py
+index d41c17e..b3360ca 100644
+--- a/retry.py
++++ b/retry.py
+@@ -1,3 +1,7 @@
++import functools
++import time
++
++
+ def retry(attempts, exceptions=(Exception,), base_delay=0.01, sleep=None):
+     """Retries the wrapped function on `exceptions`, up to `attempts` calls in all.
+ 
+@@ -5,4 +9,17 @@ def retry(attempts, exceptions=(Exception,), base_delay=0.01, sleep=None):
+     `sleep` (default time.sleep). Other exceptions propagate at once. After the
+     last attempt, the last exception is raised. Keeps the function's __name__.
+     """
+-    raise NotImplementedError
++    pause = sleep or time.sleep
++
++    def wrap(fn):
++        @functools.wraps(fn)
++        def inner(*args, **kwargs):
++            for n in range(attempts):
++                try:
++                    return fn(*args, **kwargs)
++                except exceptions:
++                    if n == attempts - 1:
++                        raise
++                    pause(base_delay * 2 ** n)
++        return inner
++    return wrap

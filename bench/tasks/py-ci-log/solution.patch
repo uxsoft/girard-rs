@@ -1,0 +1,14 @@
+diff --git a/billing/periods.py b/billing/periods.py
+index e4c0f80..6901914 100644
+--- a/billing/periods.py
++++ b/billing/periods.py
+@@ -3,5 +3,8 @@ from datetime import date, timedelta
+ 
+ def month_end(d):
+     """The last day of d's month."""
+-    nxt = date(d.year, d.month + 1, 1)
++    if d.month == 12:
++        nxt = date(d.year + 1, 1, 1)
++    else:
++        nxt = date(d.year, d.month + 1, 1)
+     return nxt - timedelta(days=1)

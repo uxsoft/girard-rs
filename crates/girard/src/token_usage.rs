@@ -221,6 +221,7 @@ pub fn tally(input: &UsageInput) -> UsageTotal {
         HarnessKind::ClaudeCode => api_cost::claude_code_conversations_tally(ids),
         HarnessKind::Codex => api_cost::codex_threads_tally(ids),
         HarnessKind::CopilotCli => api_cost::copilot_sessions_tally(ids),
+        HarnessKind::Girard => api_cost::girard_sessions_tally_in(&crate::store::data_dir(), ids),
     })
 }
 

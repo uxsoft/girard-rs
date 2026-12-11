@@ -208,7 +208,7 @@ impl TokenCount {
         self.cache_write_1h += other.cache_write_1h;
     }
 
-    fn cost(&self, p: ModelPrice) -> f64 {
+    pub fn cost(&self, p: ModelPrice) -> f64 {
         self.input as f64 * p.input
             + self.output as f64 * p.output
             + self.cache_read as f64 * p.cache_read
@@ -613,6 +613,12 @@ fn conversation_logs_in(kind: HarnessKind, config_dir: &Path, id: &str) -> Vec<P
                 out.push(dir);
             }
         }
+        HarnessKind::Girard => {
+            let dir = config_dir.join("harness").join("sessions").join(id);
+            if dir.is_dir() {
+                out.push(dir);
+            }
+        }
     }
     out
 }
@@ -781,6 +787,45 @@ fn codex_scanned(path: &Path, tally: &mut Tally) {
             None => tally.merge(&state.tally),
         }
     })
+}
+
+/// Girard's own harness's token use in sessions `ids`, from each session's
+/// `usage.jsonl` (one line per model request: `model`, uncached `input`,
+/// `output`, `cache_read`, `cache_write`); `None` unless every session's log
+/// is on this computer.
+pub fn girard_sessions_tally(ids: &[&str]) -> Option<Tally> {
+    girard_sessions_tally_in(&HarnessKind::Girard.spec().config_dir()?, ids)
+}
+
+pub fn girard_sessions_tally_in(data_dir: &Path, ids: &[&str]) -> Option<Tally> {
+    let mut tally = Tally::default();
+    for id in ids {
+        if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
+            return None;
+        }
+        let log = data_dir
+            .join("harness")
+            .join("sessions")
+            .join(id)
+            .join("usage.jsonl");
+        if !log.is_file() {
+            return None;
+        }
+        for line in lines(&log) {
+            let n = |key: &str| line[key].as_u64().unwrap_or(0);
+            tally.add(
+                line["model"].as_str().unwrap_or("unknown"),
+                TokenCount {
+                    input: n("input"),
+                    output: n("output"),
+                    cache_read: n("cache_read"),
+                    cache_write: n("cache_write"),
+                    cache_write_1h: 0,
+                },
+            );
+        }
+    }
+    Some(tally)
 }
 
 /// Copilot CLI's token use in sessions `ids`; `None` unless every session's

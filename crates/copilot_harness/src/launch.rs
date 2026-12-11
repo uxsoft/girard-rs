@@ -23,6 +23,7 @@ pub(super) fn launch_command(
                 cmd.args(["--model", model]);
             }
         }
+        Binding::InProcess { .. } => bail!("Copilot CLI can't run in process"),
         Binding::Endpoint {
             base_url,
             api_key,

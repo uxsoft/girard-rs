@@ -1,0 +1,5 @@
+id = "js-pool"
+category = "feature"
+timeout_s = 900
+tags = []
+prompt = "Implement `runPool(tasks, limit)` in pool.js: run async task functions with at most `limit` running at once, resolving to their results in input order. If any task rejects, the returned promise rejects with that error (other running tasks may finish)."

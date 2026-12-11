@@ -1,0 +1,5 @@
+id = "rs-ring"
+category = "bugfix"
+timeout_s = 900
+tags = []
+prompt = "The RingBuffer in src/lib.rs loses or repeats items once it wraps around. Fix `push` and `pop` so it behaves as a FIFO of fixed capacity where pushing into a full buffer overwrites the oldest item."

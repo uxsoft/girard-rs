@@ -1,0 +1,20 @@
+diff --git a/durations.py b/durations.py
+index 5219029..72f8743 100644
+--- a/durations.py
++++ b/durations.py
+@@ -1,11 +1,11 @@
+ import re
+ 
+-_PATTERN = re.compile(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)S)?")
++_PATTERN = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?")
+ 
+ 
+ def parse_duration(text):
+     m = _PATTERN.fullmatch(text)
+-    if not m:
++    if not m or text in ("P", "PT"):
+         raise ValueError(text)
+-    days, hours, seconds = (float(g) if g else 0 for g in m.groups())
+-    return days * 86400 + hours * 3600 + seconds
++    days, hours, minutes, seconds = (float(g) if g else 0 for g in m.groups())
++    return days * 86400 + hours * 3600 + minutes * 60 + seconds

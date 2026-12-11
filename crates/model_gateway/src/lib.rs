@@ -18,7 +18,7 @@
 //! Requests are authenticated with a per-launch secret; upstream credentials
 //! (refreshed Copilot tokens, API keys) never leave the app.
 
-mod ir;
+pub mod ir;
 mod server;
 mod wire;
 
@@ -28,7 +28,10 @@ use bytes::Bytes;
 use futures::{future::BoxFuture, stream::BoxStream};
 use serde_json::Value;
 
-pub use server::{GatewayHandle, resolve_claude_model, start};
+pub use server::{
+    CallOpts, Client, GatewayHandle, SendError, initiator_of, resolve_claude_model, start,
+};
+pub use wire::{ClientContext, Codec, EventStream, codec, collect, events_of};
 
 /// Endpoint paths, relative to [`UpstreamCredentials::api_base`].
 pub const MESSAGES_PATH: &str = "/v1/messages";

@@ -290,9 +290,15 @@ fn load_plugin(json: &[u8], id: &str, icon: Option<PathBuf>) -> Result<PluginEnt
     ensure!(!raw.name.trim().is_empty(), "it has no name");
     ensure!(!raw.source.trim().is_empty(), "it has no source");
     // Girard's order, whatever the entry's; ones it doesn't know are skipped.
+    // Girard's own harness loads Claude Code's plugin format.
+    let supports = |h: HarnessKind| {
+        raw.harnesses.iter().any(|name| {
+            name == h.id() || (h == HarnessKind::Girard && name == HarnessKind::ClaudeCode.id())
+        })
+    };
     let harnesses: Vec<HarnessKind> = HarnessKind::ALL
         .into_iter()
-        .filter(|h| raw.harnesses.iter().any(|name| name == h.id()))
+        .filter(|h| supports(*h))
         .collect();
     ensure!(
         !harnesses.is_empty(),
@@ -524,7 +530,12 @@ mod tests {
         assert_eq!(saver.selector(), "saver@saver", "names default to the id");
         assert_eq!(
             saver.harnesses,
-            [HarnessKind::ClaudeCode, HarnessKind::CopilotCli]
+            // Girard's harness takes Claude Code's plugins.
+            [
+                HarnessKind::ClaudeCode,
+                HarnessKind::CopilotCli,
+                HarnessKind::Girard
+            ]
         );
         assert_eq!(saver.requires, ["python3"]);
         assert_eq!(

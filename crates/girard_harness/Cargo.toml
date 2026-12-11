@@ -1,0 +1,36 @@
+[package]
+name = "girard_harness"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+# Its doc comments hold no examples to test; `cargo test` skips the
+# empty doctest pass (see docs/testing.md).
+doctest = false
+
+[dependencies]
+agent_core.workspace = true
+anyhow.workspace = true
+base64 = "0.22"
+futures.workspace = true
+mcp_client.workspace = true
+regex = "1"
+model_gateway.workspace = true
+providers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shlex = "1.3"
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"

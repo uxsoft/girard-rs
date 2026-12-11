@@ -95,7 +95,10 @@ impl AgentSettings {
             note(format!(
                 "Each session runs in a container of its own from the sandbox's image, which \
                  must install “{}”.{sees}",
-                form.harness.spec().binary,
+                match form.harness.spec() {
+                    spec if spec.in_process => "bash",
+                    spec => spec.binary,
+                },
             ))
         } else if self.sandboxes.read(cx).sandboxes().is_empty() {
             note(

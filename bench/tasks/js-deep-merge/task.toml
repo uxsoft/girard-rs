@@ -1,0 +1,5 @@
+id = "js-deep-merge"
+category = "feature"
+timeout_s = 900
+tags = []
+prompt = "Implement `deepMerge(a, b)` in merge.js as README.md specifies."

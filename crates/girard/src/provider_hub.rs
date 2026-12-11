@@ -122,6 +122,7 @@ impl ProviderHub {
                                 gateway.set_upstream(id, upstream.clone());
                             }
                         }
+                        girard_harness::set_model_client(gateway.client());
                         this.gateway = Some(gateway);
                     }
                     Err(err) => {
@@ -905,7 +906,7 @@ impl ProviderHub {
         if self.gateway.is_none()
             && matches!(
                 agent_core::route(harness, p.kind()),
-                Some(agent_core::Route::Gateway(_))
+                Some(agent_core::Route::Gateway(_) | agent_core::Route::InProcess)
             )
         {
             return Err(match &self.gateway_error {

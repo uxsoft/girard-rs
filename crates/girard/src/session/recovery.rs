@@ -53,6 +53,7 @@ pub(super) fn auth_failure(harness: HarnessKind, message: &str) -> bool {
             "Your access token could not be refreshed",
             "Your authentication session could not be refreshed",
         ],
+        HarnessKind::Girard => &[girard_harness::AUTH_FAILED],
         HarnessKind::CopilotCli => &[
             "Could not obtain an authentication token",
             "Authentication failed due to invalid credentials",
@@ -160,7 +161,7 @@ impl Session {
     /// The provider whose sign-in the running harness uses itself: its own,
     /// not one reached through Girard's gateway.
     fn own_sign_in(&self) -> Option<&'static str> {
-        let own = crate::harnesses::own_provider(self.process_harness);
+        let own = crate::harnesses::own_provider(self.process_harness)?;
         (self.process_provider == own).then_some(own)
     }
 

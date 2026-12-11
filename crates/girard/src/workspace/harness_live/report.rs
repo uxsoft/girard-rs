@@ -58,6 +58,10 @@ fn version(harness: HarnessKind) -> String {
     thread_local! {
         static CACHE: RefCell<HashMap<HarnessKind, String>> = RefCell::default();
     }
+    // Girard's own harness is part of the app.
+    if harness.spec().in_process {
+        return format!("built in ({})", env!("CARGO_PKG_VERSION"));
+    }
     CACHE.with_borrow_mut(|cache| {
         cache
             .entry(harness)
@@ -130,6 +134,7 @@ fn harness_name(h: HarnessKind) -> &'static str {
         HarnessKind::ClaudeCode => "Claude",
         HarnessKind::Codex => "Codex",
         HarnessKind::CopilotCli => "Copilot",
+        HarnessKind::Girard => "Girard",
     }
 }
 
@@ -208,9 +213,16 @@ pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
     for (_, (area, rows)) in areas {
         out.push_str(&format!("### {area}\n\n"));
         out.push_str(
-            "| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |\n",
+            format!(
+                "| Feature | Scenario | Mechanism | {} | Notes |\n",
+                HarnessKind::ALL.map(|h| h.label()).join(" | ")
+            )
+            .as_str(),
         );
-        out.push_str("|---|---|---|:-:|:-:|:-:|---|\n");
+        out.push_str(&format!(
+            "|---|---|---|{}---|\n",
+            ":-:|".repeat(HarnessKind::ALL.len())
+        ));
         for s in rows {
             let mut cells = Vec::new();
             let mut notes = Vec::new();
@@ -259,13 +271,11 @@ pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
                 }
             }
             out.push_str(&format!(
-                "| {} | `{}` | {} | {} | {} | {} | {} |\n",
+                "| {} | `{}` | {} | {} | {} |\n",
                 cell(s.feature),
                 s.id,
                 cell(s.mechanism),
-                cells[0],
-                cells[1],
-                cells[2],
+                cells.join(" | "),
                 cell(&notes.join("<br>")),
             ));
         }
@@ -351,7 +361,7 @@ mod tests {
             ],
         );
         // The newer pass wins; Codex was skipped, so it shows as not run.
-        assert!(out.contains("| Streaming | `a` | events | ✅ | ⏸ ✅ | ⏸ ❌ | **Copilot (expected):** never emits it |"), "{out}");
+        assert!(out.contains("| Streaming | `a` | events | ✅ | ⏸ ✅ | ⏸ ❌ | ⏸ ✅ | **Copilot (expected):** never emits it |"), "{out}");
         // Areas keep their first-seen order, and pipes are escaped.
         assert!(out.find("### Core").unwrap() < out.find("### Cards").unwrap());
         assert!(out.contains("Questions \\| cards"));

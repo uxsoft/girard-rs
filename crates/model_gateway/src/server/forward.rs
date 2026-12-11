@@ -231,7 +231,7 @@ pub(super) async fn passthrough(
     }
 }
 
-const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub(super) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// Translates a `client`-format request to `wire`, sends it, and translates
 /// the answer back.
@@ -310,7 +310,7 @@ pub(super) async fn translated(
 }
 
 /// The upstream answered with one JSON body rather than a stream.
-fn is_json(resp: &reqwest::Response) -> bool {
+pub(super) fn is_json(resp: &reqwest::Response) -> bool {
     resp.headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
