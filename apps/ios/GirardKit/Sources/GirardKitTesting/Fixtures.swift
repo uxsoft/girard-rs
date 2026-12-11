@@ -8,6 +8,8 @@ public struct Fixtures: Sendable {
     public var projects: [ProjectSummary]
     public var sessions: [SessionSummary]
     public var attention: [Attention]
+    /// The boards, in board order.
+    public var tickets: [TicketSummary]
     /// Each session's transcript, by session id.
     public var transcripts: [String: [RemoteItem]]
 
@@ -25,6 +27,12 @@ public struct Fixtures: Sendable {
     public static let windowsSession = "s-windows"
     public static let orchestratorSession = "s-orchestrator"
     public static let commentsSession = "s-comments"
+
+    public static let loginTicket = "t-login"
+    public static let commentsTicket = "t-comments"
+    /// A ticket whose moves the desktop refuses.
+    public static let blockedTicket = "t-attempts"
+    public static let blockedMessage = "The ticket can't move to Code review yet"
 
     /// Everything as of `now`.
     public init(now: Date = Date()) {
@@ -73,6 +81,38 @@ public struct Fixtures: Sendable {
             Attention(
                 sessionId: Self.searchSession, projectId: "p-girard", kind: .plan, requestId: Self.planRequest,
                 title: "Search across sessions", text: "Index transcripts with SQLite FTS5 · 6 steps", since: ms(21)),
+        ]
+        tickets = [
+            TicketSummary(
+                id: "t-themes", projectId: "p-girard", title: "Custom colour themes", stage: .backlog, flagged: false,
+                issue: 12, canMoveTo: [.todo, .planning]),
+            TicketSummary(
+                id: Self.commentsTicket, projectId: "p-girard", title: "Comment on diff lines", stage: .todo,
+                sessionId: Self.commentsSession, flagged: false, issue: 64, canMoveTo: [.backlog, .planning]),
+            TicketSummary(
+                id: "t-search", projectId: "p-girard", title: "Search across sessions", stage: .planning,
+                sessionId: Self.searchSession, flagged: true, issue: 88, canMoveTo: [.inProgress]),
+            TicketSummary(
+                id: Self.loginTicket, projectId: "p-girard", title: "Fix the login redirect", stage: .inProgress,
+                sessionId: Self.loginSession, branch: "girard/fix-login-redirect", flagged: true, issue: 271,
+                canMoveTo: [.codeReview, .merge]),
+            TicketSummary(
+                id: "t-export", projectId: "p-girard", title: "Export a transcript as Markdown",
+                stage: .inProgress, sessionId: Self.exportSession, branch: "girard/export-markdown", flagged: false,
+                issue: 30, canMoveTo: [.codeReview, .merge]),
+            TicketSummary(
+                id: Self.blockedTicket, projectId: "p-girard", title: "Several attempts per ticket", stage: .inProgress,
+                flagged: false, issue: 20, canMoveTo: [.codeReview, .merge]),
+            TicketSummary(
+                id: "t-windows", projectId: "p-girard", title: "Windows build and release", stage: .codeReview,
+                sessionId: Self.windowsSession, branch: "girard/windows-release", flagged: false, issue: 118,
+                pullRequest: 301, error: "The review couldn't start: the harness exited.", canMoveTo: [.merge]),
+            TicketSummary(
+                id: "t-throughput", projectId: "p-girard", title: "Token throughput metrics", stage: .done,
+                flagged: false, issue: 240, pullRequest: 297, canMoveTo: []),
+            TicketSummary(
+                id: "t-runners", projectId: "p-infra", title: "Move CI to self-hosted runners", stage: .inProgress,
+                sessionId: Self.runnersSession, flagged: true, canMoveTo: [.codeReview, .merge]),
         ]
         transcripts = [
             Self.loginSession: [

@@ -167,8 +167,17 @@ public final class LoopbackHost: Sendable {
                 page(session: session, items: fixtures.transcripts[sessionId] ?? [], fromIx: fromIx, limit: limit))
         case .cardRespond(_, let requestId, _) where requestId == Fixtures.answeredRequest:
             throw HostConnectionError.rpc(RPCError(code: .conflict, message: "The card was already answered."))
-        case .ticketsList:
-            return .tickets([])
+        case .ticketsList(let projectId, let stages):
+            guard fixtures.projects.contains(where: { $0.id == projectId }) else {
+                throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such project."))
+            }
+            let stages = stages ?? []
+            return .tickets(
+                fixtures.tickets.filter {
+                    $0.projectId == projectId && (stages.isEmpty || stages.contains($0.stage))
+                })
+        case .ticketMove(let ticketId, _) where ticketId == Fixtures.blockedTicket:
+            throw HostConnectionError.rpc(RPCError(code: .conflict, message: Fixtures.blockedMessage))
         case .unknown(let method):
             throw HostConnectionError.unsupported("Unknown method \(method)")
         case .sessionUnsubscribe, .sessionSend, .sessionStop, .cardRespond, .ticketMove, .deviceSetPush,

@@ -79,25 +79,11 @@ struct MainTabs: View {
                 ProjectsView()
             }
             Tab("Boards", systemImage: "rectangle.split.3x1", value: AppTab.boards) {
-                BoardsPlaceholderView()
+                BoardsView()
             }
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
                 SettingsView()
             }
-        }
-    }
-}
-
-/// The Boards tab, until the board arrives.
-struct BoardsPlaceholderView: View {
-    var body: some View {
-        NavigationStack {
-            ContentUnavailableView(
-                "Boards are on their way", systemImage: "rectangle.split.3x1",
-                description: Text("The Kanban board of each project will show here."))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.background)
-                .navigationTitle("Boards")
         }
     }
 }

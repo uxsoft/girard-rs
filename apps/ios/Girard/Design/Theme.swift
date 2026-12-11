@@ -54,6 +54,9 @@ enum Theme {
     static let success = Color(light: 0x1A7F37, dark: 0x5BD38B)
     static let danger = Color(light: 0xB42318, dark: 0xFF6B5A)
     static let warning = Color(light: 0xC26A00, dark: 0xFFB733)
+    /// Work in progress: blue, so the orange of what needs you stands out.
+    static let progressText = Color(light: 0x1F5FAD, dark: 0x7DB3FF)
+    static let progressSoft = Color(light: 0xE6EFFB, dark: 0x142A45)
     static let heading = Color(light: 0xFE640B, dark: 0xFAB387)
 
     /// The pairing screen is dark in both appearances.

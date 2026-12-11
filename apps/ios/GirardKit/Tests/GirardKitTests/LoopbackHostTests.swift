@@ -120,4 +120,30 @@ import Testing
         }
         #expect(await fake.calls.count == 2)
     }
+
+    @Test func listsAndMovesTicketsLikeTheDesktop() throws {
+        let fixtures = Fixtures()
+        guard case .tickets(let board) = try LoopbackHost.answer(.ticketsList(projectId: "p-girard", stages: nil), from: fixtures)
+        else {
+            Issue.record("expected tickets")
+            return
+        }
+        #expect(board.allSatisfy { $0.projectId == "p-girard" })
+        #expect(board.contains { $0.id == Fixtures.loginTicket })
+        guard
+            case .tickets(let working) = try LoopbackHost.answer(
+                .ticketsList(projectId: "p-girard", stages: [.inProgress]), from: fixtures)
+        else {
+            Issue.record("expected tickets")
+            return
+        }
+        #expect(!working.isEmpty && working.allSatisfy { $0.stage == .inProgress })
+        #expect(throws: HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such project."))) {
+            try LoopbackHost.answer(.ticketsList(projectId: "nope", stages: nil), from: fixtures)
+        }
+        #expect(try LoopbackHost.answer(.ticketMove(ticketId: Fixtures.loginTicket, stage: .codeReview), from: fixtures) == .done)
+        #expect(throws: HostConnectionError.rpc(RPCError(code: .conflict, message: Fixtures.blockedMessage))) {
+            try LoopbackHost.answer(.ticketMove(ticketId: Fixtures.blockedTicket, stage: .codeReview), from: fixtures)
+        }
+    }
 }
