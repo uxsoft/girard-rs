@@ -638,6 +638,7 @@
     {
       "kind": "permission",
       "project": "girard",
+      "request_id": "toolu_01",
       "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
       "text": "Bash: cargo nextest run",
       "title": "Fix the login redirect"

@@ -34,8 +34,24 @@ public enum Push {
 
     /// Opens the `g` field of an APNs payload.
     public static func open(keys: [Data], g: String) throws -> PushBody {
+        try open(keys: keys, sealed: sealed(g))
+    }
+
+    /// Opens the `g` field of an APNs payload with whichever host's key it
+    /// was sealed for, and says which host that is.
+    public static func open(hosts: [(HostId, Data)], g: String) throws -> (HostId, PushBody) {
+        let sealed = try sealed(g)
+        for (host, key) in hosts {
+            if let body = try? open(key: key, sealed: sealed) {
+                return (host, body)
+            }
+        }
+        throw ProtocolError.decrypt
+    }
+
+    static func sealed(_ g: String) throws -> Data {
         guard let sealed = Data(base64URL: g) else { throw ProtocolError.malformed("push") }
-        return try open(keys: keys, sealed: sealed)
+        return sealed
     }
 
     static func openJSON(key: Data, sealed: Data) throws -> Data {
@@ -68,19 +84,27 @@ public struct PushBody: Codable, Sendable, Equatable {
     public var project: String
     public var title: String
     public var kind: AttentionKind
+    /// The card's request id, to answer or open it by; absent for errors,
+    /// finished turns, review findings and older hosts.
+    public var requestId: String?
     /// A short line such as the tool asking for permission.
     public var text: String
 
-    public init(sessionId: String, project: String, title: String, kind: AttentionKind, text: String) {
+    public init(
+        sessionId: String, project: String, title: String, kind: AttentionKind, requestId: String? = nil,
+        text: String
+    ) {
         self.sessionId = sessionId
         self.project = project
         self.title = title
         self.kind = kind
+        self.requestId = requestId
         self.text = text
     }
 
     enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
+        case requestId = "request_id"
         case project, title, kind, text
     }
 }

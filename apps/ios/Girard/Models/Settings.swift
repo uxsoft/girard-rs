@@ -16,6 +16,10 @@ import Observation
     var notifyFinished: Bool {
         didSet { defaults.set(notifyFinished, forKey: Keys.finished) }
     }
+    /// How long Girard may stay in the background before the lock asks again.
+    var lockAfter: LockAfter {
+        didSet { defaults.set(lockAfter.rawValue, forKey: Keys.lockAfter) }
+    }
 
     /// The board last shown, as "<host id>/<project id>".
     var boardProject: String? {
@@ -41,14 +45,46 @@ import Observation
         static let faceID = "requireFaceID"
         static let needsMe = "notifyNeedsMe"
         static let finished = "notifyFinished"
+        static let lockAfter = "lockAfter"
     }
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         requireFaceID = defaults.bool(forKey: Keys.faceID)
-        notifyNeedsMe = defaults.object(forKey: Keys.needsMe) as? Bool ?? true
+        // Off until turned on: turning it on is what asks iOS for permission.
+        notifyNeedsMe = defaults.bool(forKey: Keys.needsMe)
         notifyFinished = defaults.bool(forKey: Keys.finished)
+        if let stored = (defaults.object(forKey: Keys.lockAfter) as? Int).flatMap(LockAfter.init) {
+            lockAfter = stored
+        } else if defaults.bool(forKey: Keys.faceID) {
+            // The lock was on before it had a delay: it locked on leaving,
+            // and keeps doing so until changed.
+            lockAfter = .immediately
+            defaults.set(LockAfter.immediately.rawValue, forKey: Keys.lockAfter)
+        } else {
+            lockAfter = .fiveMinutes
+        }
         boardProject = defaults.string(forKey: Keys.boardProject)
         deviceNames = defaults.dictionary(forKey: Keys.deviceNames) as? [String: String] ?? [:]
+    }
+}
+
+/// How long the app may be away before it locks again, in seconds.
+enum LockAfter: Int, CaseIterable, Identifiable, Sendable {
+    case immediately = 0
+    case oneMinute = 60
+    case fiveMinutes = 300
+    case fifteenMinutes = 900
+
+    var id: Int { rawValue }
+    var interval: TimeInterval { TimeInterval(rawValue) }
+
+    var label: String {
+        switch self {
+        case .immediately: "Immediately"
+        case .oneMinute: "After 1 minute"
+        case .fiveMinutes: "After 5 minutes"
+        case .fifteenMinutes: "After 15 minutes"
+        }
     }
 }

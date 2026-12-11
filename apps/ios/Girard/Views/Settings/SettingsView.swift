@@ -33,18 +33,43 @@ struct SettingsView: View {
                         title: "Require Face ID", hint: "When opening Girard and before answering cards",
                         isOn: Binding(
                             get: { app.lock.isEnabled },
-                            set: { on in Task { await app.lock.setEnabled(on) } }))
+                            set: { on in Task { await app.setLockEnabled(on) } }))
                     .disabled(!app.lock.isAvailable && !app.lock.isEnabled)
+                    if app.lock.isEnabled {
+                        Picker("Lock", selection: $settings.lockAfter) {
+                            ForEach(LockAfter.allCases) { Text($0.label).tag($0) }
+                        }
+                        .tint(Theme.muted)
+                        .frame(minHeight: 44)
+                    }
                     SwitchRow(
                         title: "Notify when something needs me", hint: "Permissions, questions, plans",
-                        isOn: $settings.notifyNeedsMe)
-                    SwitchRow(title: "Notify when a turn finishes", hint: "Off by default", isOn: $settings.notifyFinished)
+                        isOn: Binding(
+                            get: { settings.notifyNeedsMe },
+                            set: { on in Task { await app.push.setNeedsMe(on) } }))
+                    SwitchRow(
+                        title: "Notify when a turn finishes", hint: "Off by default",
+                        isOn: Binding(
+                            get: { settings.notifyFinished },
+                            set: { on in Task { await app.push.setFinished(on) } }))
+                    .disabled(!settings.notifyNeedsMe)
                 } header: {
                     SectionHeader(title: "This iPhone")
                 } footer: {
-                    Text("Notifications are end-to-end encrypted: the relay and Apple only see that something needs you.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.muted)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if app.push.denied {
+                            Button("Notifications are off for Girard in iOS Settings. Open Settings") {
+                                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(Theme.accentText)
+                        }
+                        Text("Notifications are end-to-end encrypted: the relay and Apple only see that something needs you.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    }
                 }
                 .listRowBackground(Theme.card)
 

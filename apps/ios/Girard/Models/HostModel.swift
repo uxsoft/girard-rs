@@ -40,7 +40,9 @@ enum HostSignal: Sendable {
 /// are read on connect and kept current from events.
 @MainActor @Observable final class HostModel: Identifiable {
     private(set) var host: PairedHost
-    private(set) var status: HostStatus = .disconnected
+    private(set) var status: HostStatus = .disconnected {
+        didSet { settleWaiters() }
+    }
     /// The role this device has there, as of the last `welcome`.
     private(set) var role: Role
     private(set) var platform: String?
@@ -57,6 +59,9 @@ enum HostSignal: Sendable {
     private(set) var loaded = false
     /// Bumped for every new connection object.
     private(set) var generation = 0
+
+    /// Runs each time it connects, after the lists are read.
+    var onConnected: (@MainActor (HostModel) async -> Void)?
 
     private let deps: Dependencies
     private let keys: DeviceKeys
@@ -183,6 +188,7 @@ enum HostSignal: Sendable {
                 platform = await connection.hostInfo?.platform
                 await refresh()
                 await sendPendingRename()
+                await onConnected?(self)
             }
         case .reconnecting(let attempt):
             status = .reconnecting(attempt: attempt)
@@ -258,6 +264,39 @@ enum HostSignal: Sendable {
         } else {
             workingSince[session.id] = nil
         }
+    }
+
+    // MARK: Waiting
+
+    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+
+    /// Whether it's connected, or connects within `timeout`; false as soon
+    /// as it turns out offline, or if it already is.
+    func connected(within timeout: Duration) async -> Bool {
+        switch status {
+        case .connected: return true
+        case .offline: return false
+        default: break
+        }
+        let id = UUID()
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            settle(id, false)
+        }
+        defer { timer.cancel() }
+        return await withCheckedContinuation { waiters[id] = $0 }
+    }
+
+    private func settleWaiters() {
+        switch status {
+        case .connected: for id in waiters.keys { settle(id, true) }
+        case .offline: for id in waiters.keys { settle(id, false) }
+        default: break
+        }
+    }
+
+    private func settle(_ id: UUID, _ connected: Bool) {
+        waiters.removeValue(forKey: id)?.resume(returning: connected)
     }
 
     // MARK: Requests

@@ -224,6 +224,7 @@ fn push_body() -> PushBody {
         project: "girard".into(),
         title: "Fix the login redirect".into(),
         kind: AttentionKind::Permission,
+        request_id: Some("toolu_01".into()),
         text: "Bash: cargo nextest run".into(),
     }
 }

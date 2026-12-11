@@ -22,6 +22,9 @@ pub const AAD: &[u8] = b"girard-push/1";
 /// APNs payloads are at most 4 KiB; titles and text are cut well below that.
 pub const MAX_TITLE: usize = 120;
 pub const MAX_TEXT: usize = 180;
+/// A longer request id is left out rather than cut, since a cut id names
+/// nothing.
+pub const MAX_REQUEST_ID: usize = 128;
 /// APNs's limit on an alert's JSON payload.
 pub const MAX_APNS_PAYLOAD: usize = 4096;
 /// The most `seal` output a relay passes on. Base64 grows it by 4/3 in
@@ -44,14 +47,27 @@ pub struct PushBody {
     pub project: String,
     pub title: String,
     pub kind: crate::rpc::AttentionKind,
+    /// The card's request id, so the phone can answer it from the
+    /// notification (`card.respond`) or open it; absent for errors,
+    /// finished turns and review findings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     /// A short line such as the tool asking for permission; at most
     /// [`MAX_TEXT`] characters.
     pub text: String,
 }
 
 impl PushBody {
-    /// Cuts the title and text to [`MAX_TITLE`] and [`MAX_TEXT`] characters.
+    /// Cuts the title and text to [`MAX_TITLE`] and [`MAX_TEXT`] characters,
+    /// and drops a request id over [`MAX_REQUEST_ID`] bytes.
     pub fn trimmed(mut self) -> Self {
+        if self
+            .request_id
+            .as_ref()
+            .is_some_and(|id| id.len() > MAX_REQUEST_ID)
+        {
+            self.request_id = None;
+        }
         cut(&mut self.title, MAX_TITLE);
         cut(&mut self.project, MAX_TITLE);
         cut(&mut self.text, MAX_TEXT);
@@ -155,6 +171,7 @@ mod tests {
             project: "girard".into(),
             title: "Fix login".into(),
             kind: AttentionKind::Permission,
+            request_id: Some("toolu_1".into()),
             text: "Bash: cargo test".into(),
         }
     }
@@ -180,14 +197,34 @@ mod tests {
     }
 
     #[test]
+    fn an_overlong_request_id_is_dropped_not_cut() {
+        let long = PushBody {
+            request_id: Some("r".repeat(MAX_REQUEST_ID + 1)),
+            ..body()
+        }
+        .trimmed();
+        assert_eq!(long.request_id, None);
+    }
+
+    #[test]
+    fn a_body_without_a_request_id_still_opens() {
+        let json = br#"{"session_id":"s1","project":"girard","title":"Fix login","kind":"error","text":"Failed"}"#;
+        let body: PushBody = serde_json::from_slice(json).unwrap();
+        assert_eq!(body.request_id, None);
+        assert_eq!(serde_json::to_vec(&body).unwrap(), json);
+    }
+
+    #[test]
     fn a_full_push_fits_in_apns() {
         let big = PushBody {
             title: "é".repeat(500),
             project: "é".repeat(500),
             text: "é".repeat(500),
+            request_id: Some("r".repeat(MAX_REQUEST_ID)),
             ..body()
         }
         .trimmed();
+        assert!(big.request_id.is_some());
         let sealed = seal(&[5; 32], &big).unwrap();
         assert!(sealed.len() <= MAX_SEALED);
         let payload = apns_payload(&sealed);

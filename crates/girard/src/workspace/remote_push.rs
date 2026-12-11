@@ -107,14 +107,18 @@ impl Workspace {
     fn push_body(&self, s: &Session, trigger: Trigger) -> Option<PushBody> {
         let record = &s.record;
         let items = record.items.peek();
-        let (kind, text) = match trigger {
-            Trigger::Card(Pending { kind, ix, .. }) => {
-                let text = match items.get(ix)? {
-                    ChatItem::ReviewFindings { .. } => "Review findings are ready.".to_string(),
-                    item => notifications::pending_request(std::iter::once(item)),
-                };
-                (kind, text)
-            }
+        let (kind, request_id, text) = match trigger {
+            Trigger::Card(Pending { kind, ix, key }) => match items.get(ix)? {
+                // Review findings have no request id to answer by.
+                ChatItem::ReviewFindings { .. } => {
+                    (kind, None, "Review findings are ready.".to_string())
+                }
+                item => (
+                    kind,
+                    Some(key),
+                    notifications::pending_request(std::iter::once(item)),
+                ),
+            },
             Trigger::Error => {
                 let (_, text) = notifications::message(Alert::Failed, "", &*items, s.error());
                 let text = if text.is_empty() {
@@ -122,11 +126,11 @@ impl Workspace {
                 } else {
                     text
                 };
-                (AttentionKind::Error, text)
+                (AttentionKind::Error, None, text)
             }
             Trigger::Finished => {
                 let (_, text) = notifications::message(Alert::Finished, "", &*items, None);
-                (AttentionKind::Finished, text)
+                (AttentionKind::Finished, None, text)
             }
         };
         let project = record
@@ -140,6 +144,7 @@ impl Workspace {
             project,
             title: record.title.clone(),
             kind,
+            request_id,
             text,
         })
     }

@@ -20,10 +20,13 @@ struct Dependencies: Sendable {
     var defaultDeviceName: String
     /// How long to wait before retrying a computer that couldn't be reached.
     var retry: ReconnectPolicy = ReconnectPolicy(maximum: .seconds(60))
+    /// iOS's notifications.
+    var push: any PushPlatform = NoPush()
 
     /// Through the relay each pairing offer and host names.
     static func live(
-        keychain: GirardKeychain, client: PeerInfo, authenticator: any Authenticator, defaultDeviceName: String
+        keychain: GirardKeychain, client: PeerInfo, authenticator: any Authenticator, defaultDeviceName: String,
+        push: any PushPlatform
     ) -> Dependencies {
         Dependencies(
             keychain: keychain, client: client,
@@ -32,6 +35,6 @@ struct Dependencies: Sendable {
                 try await HostConnection.pair(
                     offer: offer, keys: keys, deviceName: name, client: client, onCode: onCode)
             },
-            authenticator: authenticator, now: { Date() }, defaultDeviceName: defaultDeviceName)
+            authenticator: authenticator, now: { Date() }, defaultDeviceName: defaultDeviceName, push: push)
     }
 }
