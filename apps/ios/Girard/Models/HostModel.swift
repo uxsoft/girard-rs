@@ -211,6 +211,7 @@ enum HostSignal: Sendable {
         case .attentionChanged(let items):
             attention = items
         case .items, .ticketChanged, .unknown:
+            // Only open transcripts and boards care; they hear it below.
             break
         }
         notify(.event(event))

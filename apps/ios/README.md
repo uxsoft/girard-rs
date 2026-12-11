@@ -8,8 +8,17 @@ the design canvases linked from [`DESIGN.md`](../../DESIGN.md).
 
 `GirardKit` holds everything that isn't UI. The app covers "monitor and
 respond": pairing, Needs you, projects and sessions, live transcripts,
-replies and Stop, and the permission, question and plan cards. The Boards
-tab and the Notification Service Extension come with their own tickets.
+replies and Stop, the permission, question and plan cards, and each
+project's Kanban board. The Notification Service Extension comes with its
+own ticket.
+
+The Boards tab shows one project's board at a time (a switcher lists every
+project on every computer), a column at a time: swipe or pick a stage chip,
+pull to refresh. It reads `tickets.list` and follows `ticket_changed`,
+reading the board again shortly after each change since an event's
+`can_move_to` may lag. A card's ⋯ offers exactly `can_move_to`; moves that
+skip code review are red and confirmed, and a refused move shows the
+computer's reason. Devices that can only watch get no ⋯.
 
 ## Layout
 
@@ -39,7 +48,7 @@ apps/ios/
     App/                   # entry point, root view and tabs, live dependencies
     Models/                # no SwiftUI: computers, transcripts, cards, pairing, lock, settings
     Design/                # the canvas's colour tokens and shared components
-    Views/                 # Needs you, Projects, Session, Cards, Pairing, Settings
+    Views/                 # Needs you, Projects, Session, Cards, Boards, Pairing, Settings
   GirardTests/             # model tests (Swift Testing) and the screenshot renderer
   GirardUITests/           # pairs with LoopbackHost and answers a card
   GirardNotify/            # Notification Service Extension: opens the sealed push (next)

@@ -17,6 +17,11 @@ import Observation
         didSet { defaults.set(notifyFinished, forKey: Keys.finished) }
     }
 
+    /// The board last shown, as "<host id>/<project id>".
+    var boardProject: String? {
+        didSet { defaults.set(boardProject, forKey: Keys.boardProject) }
+    }
+
     /// What this phone is called on each computer, by host id.
     private(set) var deviceNames: [String: String] {
         didSet { defaults.set(deviceNames, forKey: Keys.deviceNames) }
@@ -32,6 +37,7 @@ import Observation
 
     enum Keys {
         static let deviceNames = "deviceNames"
+        static let boardProject = "boardProject"
         static let faceID = "requireFaceID"
         static let needsMe = "notifyNeedsMe"
         static let finished = "notifyFinished"
@@ -42,6 +48,7 @@ import Observation
         requireFaceID = defaults.bool(forKey: Keys.faceID)
         notifyNeedsMe = defaults.object(forKey: Keys.needsMe) as? Bool ?? true
         notifyFinished = defaults.bool(forKey: Keys.finished)
+        boardProject = defaults.string(forKey: Keys.boardProject)
         deviceNames = defaults.dictionary(forKey: Keys.deviceNames) as? [String: String] ?? [:]
     }
 }

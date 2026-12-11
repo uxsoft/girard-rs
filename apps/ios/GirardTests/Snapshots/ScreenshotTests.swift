@@ -39,6 +39,12 @@ final class ScreenshotTests: XCTestCase {
         try await shoot(app, "needs-you", MainTabs())
     }
 
+    @MainActor func testBoard() async throws {
+        let app = try await makeApp()
+        app.tab = .boards
+        try await shoot(app, "board", MainTabs())
+    }
+
     @MainActor func testProjectSessions() async throws {
         let app = try await makeApp()
         try await shoot(app, "project-sessions", NavigationStack { SessionsView(host: app.hub.hosts[0], projectId: "p-girard") })

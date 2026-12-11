@@ -1,0 +1,129 @@
+import GirardKit
+import SwiftUI
+
+/// One ticket on the board: what its session is doing, its title, who
+/// works on it, its branch and pull request, and what went wrong.
+struct TicketCard: View {
+    let ticket: TicketSummary
+    let badge: TicketBadge?
+    let session: SessionSummary?
+    let canMove: Bool
+    let isMoving: Bool
+    /// Opens the ticket's session; nil without one.
+    let open: (() -> Void)?
+    let move: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    if let badge {
+                        TicketBadgeView(badge: badge)
+                    }
+                    Spacer(minLength: 4)
+                    if let issue = ticket.issue {
+                        Text("#\(issue)")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                            .accessibilityLabel("Issue \(issue)")
+                    }
+                    if isMoving {
+                        ProgressView().frame(width: 32, height: 32)
+                    } else if canMove {
+                        Button(action: move) {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Move ticket")
+                    }
+                }
+                .frame(minHeight: 32)
+                Text(ticket.title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.foreground)
+                    .multilineTextAlignment(.leading)
+                if let meta = meta(now: context.date) {
+                    Text(meta)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                if ticket.branch != nil || ticket.pullRequest != nil {
+                    HStack(spacing: 8) {
+                        if let branch = ticket.branch {
+                            Label(branch, systemImage: "arrow.triangle.branch")
+                                .font(.monoSmall)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        if let pr = ticket.pullRequest {
+                            Text("PR #\(pr)").font(.caption.weight(.medium))
+                                .accessibilityLabel("Pull request \(pr)")
+                        }
+                    }
+                    .foregroundStyle(Theme.muted)
+                }
+                if let error = ticket.error {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.danger)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardSurface(waiting: ticket.flagged)
+            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .onTapGesture { open?() }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(open == nil ? [] : [.isButton])
+            .accessibilityHint(open == nil ? Text(verbatim: "") : Text("Opens the session"))
+            .accessibilityAction(named: "Move ticket") { if canMove { move() } }
+        }
+    }
+
+    /// "Claude Code · Opus · 14m".
+    private func meta(now: Date) -> String? {
+        guard let session else { return nil }
+        var parts = [Format.harness(session.harness)]
+        if let model = session.model, !model.isEmpty {
+            parts.append(model.capitalized)
+        }
+        parts.append(Format.age(sinceMs: session.updatedAt, now: now))
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// "Needs you" in orange, "Working" in blue, "Error" in red.
+struct TicketBadgeView: View {
+    let badge: TicketBadge
+
+    var body: some View {
+        Text(badge.label)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(background, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private var foreground: Color {
+        switch badge {
+        case .needsYou: Theme.accentText
+        case .working: Theme.progressText
+        case .error: Theme.danger
+        }
+    }
+
+    private var background: Color {
+        switch badge {
+        case .needsYou: Theme.accentSoft
+        case .working: Theme.progressSoft
+        case .error: Theme.danger.opacity(0.12)
+        }
+    }
+}

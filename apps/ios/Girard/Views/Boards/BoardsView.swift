@@ -1,0 +1,292 @@
+import GirardKit
+import SwiftUI
+
+/// A project's board on a computer.
+struct BoardRef: Hashable {
+    var hostId: HostId
+    var projectId: String
+
+    /// How Settings remembers it.
+    var key: String { "\(hostId.rawValue)/\(projectId)" }
+}
+
+/// A board the switcher offers.
+struct BoardChoice: Hashable {
+    var ref: BoardRef
+    var name: String
+}
+
+/// The Kanban board of one project: a column at a time, swiped or picked
+/// from the chips.
+struct BoardsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var path: [SessionRef] = []
+    @State private var model: BoardModel?
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                if let model, model.host.id == current?.hostId, model.projectId == current?.projectId {
+                    BoardColumns(model: model) { path.append($0) }
+                } else {
+                    empty
+                }
+            }
+            .background(Theme.background)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: SessionRef.self) { ref in
+                SessionDestination(ref: ref)
+            }
+        }
+        .task(id: current) {
+            guard let current, let host = app.hub.host(current.hostId) else {
+                model = nil
+                return
+            }
+            let board = BoardModel(host: host, projectId: current.projectId)
+            model = board
+            await board.open()
+            // Keeps listening until another board is picked or the tab goes.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+            board.close()
+        }
+    }
+
+    /// Every project on every computer, as the switcher lists them.
+    private var boards: [BoardChoice] {
+        app.hub.hosts.flatMap { host in
+            host.projects.map { project in
+                BoardChoice(
+                    ref: BoardRef(hostId: host.id, projectId: project.id),
+                    name: app.hub.showsHostNames ? "\(project.name) · \(host.name)" : project.name)
+            }
+        }
+    }
+
+    /// The one last picked, else the first on a connected computer.
+    private var current: BoardRef? {
+        let all = boards.map(\.ref)
+        if let saved = app.settings.boardProject, let ref = all.first(where: { $0.key == saved }) {
+            return ref
+        }
+        let connected = Set(app.hub.hosts.filter(\.status.isConnected).map(\.id))
+        return all.first { connected.contains($0.hostId) } ?? all.first
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Board")
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(Theme.foreground)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            let boards = self.boards
+            if let current, let name = boards.first(where: { $0.ref == current })?.name {
+                if boards.count > 1 {
+                    Menu {
+                        Picker("Project", selection: pick) {
+                            ForEach(boards, id: \.ref) { board in
+                                Text(board.name).tag(board.ref)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(name).lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                    }
+                    .accessibilityLabel("Project: \(name)")
+                } else {
+                    Text(name)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 6)
+    }
+
+    private var pick: Binding<BoardRef> {
+        Binding(
+            get: { current ?? BoardRef(hostId: HostId(""), projectId: "") },
+            set: { app.settings.boardProject = $0.key })
+    }
+
+    @ViewBuilder private var empty: some View {
+        VStack(spacing: 10) {
+            OfflineBanners()
+            if app.hub.hosts.contains(where: \.loaded) || current != nil {
+                ContentUnavailableView(
+                    "No projects", systemImage: "rectangle.split.3x1",
+                    description: Text("Add a project in Girard on your computer to see its board here."))
+            } else {
+                ContentUnavailableView(
+                    "Not connected", systemImage: "wifi.slash",
+                    description: Text("The board shows once a computer is reachable."))
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The chips and the columns under them, with the move sheet.
+struct BoardColumns: View {
+    @Bindable var model: BoardModel
+    let open: (SessionRef) -> Void
+    @State private var moving: TicketSummary?
+    @State private var confirming: (ticket: TicketSummary, option: MoveOption)?
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            StageChips(model: model)
+            if let error = model.loadError, !model.loaded {
+                VStack(spacing: 10) {
+                    OfflineBanners()
+                    ContentUnavailableView(
+                        "Couldn't load the board", systemImage: "exclamationmark.triangle",
+                        description: Text(error))
+                }
+                .padding(.horizontal, 16)
+                .frame(maxHeight: .infinity)
+            } else {
+                TabView(selection: $model.selected) {
+                    ForEach(model.stages, id: \.self) { stage in
+                        column(stage).tag(stage)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+            }
+        }
+        .confirmationDialog(
+            Text("Move “\(moving?.title ?? "")” to"), isPresented: present($moving), titleVisibility: .visible,
+            presenting: moving
+        ) { ticket in
+            ForEach(model.moves(for: ticket)) { option in
+                Button(option.label, role: option.destructive ? .destructive : nil) {
+                    if option.destructive {
+                        confirming = (ticket, option)
+                    } else {
+                        move(ticket, to: option.stage)
+                    }
+                }
+            }
+        }
+        .alert(
+            "Skip code review?", isPresented: present($confirming), presenting: confirming
+        ) { pending in
+            Button("Move to \(BoardModel.label(pending.option.stage))", role: .destructive) {
+                move(pending.ticket, to: pending.option.stage)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { pending in
+            Text("“\(pending.ticket.title)” moves to \(BoardModel.label(pending.option.stage)) without a code review.")
+        }
+        .alert("Couldn't move", isPresented: present($failure), presenting: failure) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
+    }
+
+    private func column(_ stage: Stage) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                if stage == model.selected {
+                    OfflineBanners()
+                }
+                let tickets = model.tickets(in: stage)
+                if tickets.isEmpty && model.loaded {
+                    Text("No tickets in \(BoardModel.label(stage))")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                        .padding(.top, 40)
+                }
+                ForEach(tickets, id: \.id) { ticket in
+                    TicketCard(
+                        ticket: ticket, badge: model.badge(for: ticket), session: model.session(for: ticket),
+                        canMove: !model.moves(for: ticket).isEmpty, isMoving: model.moving.contains(ticket.id),
+                        open: opener(ticket),
+                        move: { moving = ticket })
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .refreshable { await model.refresh() }
+    }
+
+    /// Opens the ticket's session, if it has one.
+    private func opener(_ ticket: TicketSummary) -> (() -> Void)? {
+        guard let sessionId = ticket.sessionId else { return nil }
+        let ref = SessionRef(hostId: model.host.id, sessionId: sessionId)
+        return { open(ref) }
+    }
+
+    private func move(_ ticket: TicketSummary, to stage: Stage) {
+        Task {
+            if let message = await model.move(ticket, to: stage) {
+                failure = message
+            }
+        }
+    }
+
+    private func present<T>(_ value: Binding<T?>) -> Binding<Bool> {
+        Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+    }
+}
+
+/// The column chips, each with its count.
+struct StageChips: View {
+    @Bindable var model: BoardModel
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(model.stages, id: \.self) { stage in
+                        chip(stage).id(stage)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 4)
+            }
+            .onChange(of: model.selected, initial: true) { _, stage in
+                withAnimation { proxy.scrollTo(stage, anchor: .center) }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Columns")
+    }
+
+    private func chip(_ stage: Stage) -> some View {
+        let selected = stage == model.selected
+        let count = model.count(in: stage)
+        return Button {
+            withAnimation { model.selected = stage }
+        } label: {
+            HStack(spacing: 6) {
+                Text(BoardModel.label(stage))
+                Text("\(count)").fontWeight(.medium).opacity(0.7)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(selected ? Theme.background : Theme.foreground)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(selected ? Theme.foreground : Theme.card, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(BoardModel.label(stage)), \(count) \(count == 1 ? "ticket" : "tickets")")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}

@@ -11,7 +11,8 @@ pushes (APNs `direct`, or `forward` to another relay); the desktop host
 device list, answers every v1 method and sends sealed pushes; the iOS app's protocol, crypto,
 relay client and keychain package (`apps/ios/GirardKit`) is built and tested against every
 vector, and the app itself
-([`apps/ios`](../apps/ios/README.md)) is planned. Girard also controls other Girards
+([`apps/ios`](../apps/ios/README.md)) pairs, shows what needs you, sessions, transcripts, cards
+and each project's board; its notification extension is planned. Girard also controls other Girards
 ([`crates/girard/src/remote/client`](../crates/girard/src/remote/client), "Girard as a
 controller" below). The Backlog tickets "Relay: …", "Desktop: …" and "iOS: …" build the rest.
 
