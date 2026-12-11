@@ -361,7 +361,7 @@ mod tests {
             ],
         );
         // The newer pass wins; Codex was skipped, so it shows as not run.
-        assert!(out.contains("| Streaming | `a` | events | ✅ | ⏸ ✅ | ⏸ ❌ | **Copilot (expected):** never emits it |"), "{out}");
+        assert!(out.contains("| Streaming | `a` | events | ✅ | ⏸ ✅ | ⏸ ❌ | ⏸ ✅ | **Copilot (expected):** never emits it |"), "{out}");
         // Areas keep their first-seen order, and pipes are escaped.
         assert!(out.find("### Core").unwrap() < out.find("### Cards").unwrap());
         assert!(out.contains("Questions \\| cards"));

@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "bench"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -3963,7 +3963,7 @@ dependencies = [
 
 [[package]]
 name = "girard_harness"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -6611,7 +6611,7 @@ dependencies = [
 
 [[package]]
 name = "mcp_client"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "agent_core",
  "anyhow",
