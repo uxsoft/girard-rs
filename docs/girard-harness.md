@@ -47,7 +47,7 @@ Results the paper reports:
 |---|---|---|---|
 | Prompt | Long, prescriptive, with runtime `<system-reminder>`s | Long, prescriptive | ~200 words, descriptive / a short workflow |
 | Tools | 30+ built-in | PTY `exec_command` + `write_stdin`, `apply_patch`, `update_plan`, subagents | `bash` + Girard's tools (below) + MCP / adds Read, Edit, Write, Grep, Glob |
-| Timeouts | 120 s default, 10 min max | early-returning PTY, polled | the model's `timeout_s`, `run_in_background` |
+| Timeouts | 120 s default, 10 min max | early-returning PTY, polled | the model's `timeout_s` (default 600 s), `run_in_background` |
 | Context | threshold auto-compaction, old tool results cleared | 90% auto-compaction | the model edits its transcript; a summary only when the next request wouldn't fit / compaction at 85% |
 | Permissions | modes, rules, hooks | sandbox modes (Seatbelt, Landlock), approvals | read-only classifier, Girard's reviewer in Auto, Landlock / Seatbelt in Plan |
 | Extensions | plugins, skills, hooks, MCP | plugins, skills, hooks, MCP | Claude-format plugins, skills, hooks, MCP |
@@ -68,7 +68,8 @@ write through after one click.
   how to add a picture), the meter, and Girard's tools, and ends: "Nothing
   else is decided for you."
 - `bash`: `bash -lc` in the session's folder (in its container for a
-  sandboxed session). Output is combined and capped at 30,000 characters,
+  sandboxed session). The model sets each command's timeout; the default is
+  10 minutes rather than Freehand's 2, from E5. Output is combined and capped at 30,000 characters,
   head and tail; the whole output is saved to a file whose path the result
   names. `run_in_background` reports the end of the command as a message
   of its own, which starts a turn when none is running.

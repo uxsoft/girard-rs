@@ -129,7 +129,10 @@ impl Settings {
             Profile::Freehand => Self {
                 profile,
                 footer: true,
-                bash_timeout_s: 120,
+                // Ten minutes, not Freehand's two: on our benchmark (E5) the
+                // same score on 44% fewer tokens, without long commands cut
+                // off and run again.
+                bash_timeout_s: 600,
                 max_timeout_s: 86_400,
                 max_output_chars: 30_000,
                 spill: true,
