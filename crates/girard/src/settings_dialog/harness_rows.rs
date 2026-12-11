@@ -30,8 +30,8 @@ fn column_label(kind: ProviderKind) -> &'static str {
     }
 }
 
-/// How much Girard's own harness decides for the model: Auto picks by the
-/// model's tier, as the benchmark found best (docs/benchmarks.md).
+/// How much Girard's own harness decides for the model: Auto is what the
+/// benchmark found best (docs/benchmarks.md).
 fn profile_picker(cx: &mut Context<SettingsDialog>) -> impl IntoElement {
     let dir = crate::store::data_dir().join("harness");
     let current = girard_harness::saved_profile_choice(&dir);
@@ -55,7 +55,7 @@ fn profile_picker(cx: &mut Context<SettingsDialog>) -> impl IntoElement {
                         "A shell, its own context and a meter; the model decides the rest"
                     }
                     "guided" => "File tools, a step-by-step prompt and automatic compaction",
-                    _ => "Freehand for frontier models, Guided for smaller ones",
+                    _ => "Freehand, which did as well as Guided on every model benchmarked, on fewer tokens",
                 })
                 .on_click(cx.listener(move |_, _, _, cx| {
                     if let Err(e) = girard_harness::save_profile_choice(&dir, choice) {

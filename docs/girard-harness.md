@@ -90,10 +90,11 @@ with a short workflow (understand, plan with a to-do list, change, verify,
 summarize), and compaction at 85% of the window. It has no transcript
 editing and no meter.
 
-**Auto** (the default, in Settings → Harnesses) picks freehand for frontier
-models and guided for smaller ones (Haiku, mini, flash, local models), as
-the paper's crossover suggests. [`benchmarks.md`](benchmarks.md) is where
-our own runs confirm or move that line. Experiments set the knobs with
+**Auto** (the default, in Settings → Harnesses) picks freehand. The paper's
+crossover, where guided wins on weaker models, didn't show on our benchmark: even a
+7.5B local model (gemma4) did as well with freehand as with guided, on half the input
+tokens and two thirds of the time ([`benchmarks.md`](benchmarks.md), E1). Guided stays
+a choice for models that turn out to need it. Experiments set the knobs with
 `GIRARD_HARNESS_PROFILE` and `GIRARD_HARNESS_OVERRIDES`; see
 `girard_harness::Overrides`.
 

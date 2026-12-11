@@ -60,21 +60,14 @@ impl Profile {
         }
     }
 
-    /// The profile that served `model`'s tier best in the benchmark:
-    /// frontier models do better deciding for themselves, smaller ones with
-    /// presets (the paper's "crutch to cage" finding, which our runs agree
-    /// with; see `docs/benchmarks.md`).
+    /// The profile Auto picks. The paper found presets help weaker models
+    /// (Sonnet- and Sol-tier on Terminal-Bench); on our benchmark even a
+    /// 7.5B local model (gemma4) did as well with Freehand as with Guided,
+    /// on half the input tokens and two thirds the time (docs/benchmarks.md,
+    /// E1). So Auto picks Freehand for every model; Guided stays a choice.
     pub fn for_model(model: &str) -> Self {
-        let m = model.to_ascii_lowercase();
-        const SMALL: &[&str] = &[
-            "haiku", "mini", "nano", "flash", "lite", "small", "tiny", "gemma", "llama", "qwen",
-            "phi", "mistral", "-7b", "-8b", "-14b", "-32b",
-        ];
-        if SMALL.iter().any(|s| m.contains(s)) {
-            Self::Guided
-        } else {
-            Self::Freehand
-        }
+        let _ = model;
+        Self::Freehand
     }
 }
 
@@ -183,10 +176,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_picks_by_tier_and_overrides_apply() {
+    fn auto_picks_freehand_and_overrides_apply() {
         assert_eq!(Profile::resolve(None, "claude-opus-5-5"), Profile::Freehand);
         assert_eq!(
-            Profile::resolve(Some("auto"), "claude-haiku-4.5"),
+            Profile::resolve(Some("auto"), "gemma4:latest"),
+            Profile::Freehand
+        );
+        assert_eq!(
+            Profile::resolve(Some("guided"), "claude-opus-5-5"),
             Profile::Guided
         );
         assert_eq!(

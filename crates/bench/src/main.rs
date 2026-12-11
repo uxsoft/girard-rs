@@ -387,7 +387,13 @@ async fn real_main() -> Result<()> {
         }
         Cmd::Report { out, doc } => {
             let rows = read_rows(&out)?;
-            std::fs::write(&doc, report::render(&rows))?;
+            let generated = report::render(&rows);
+            // Keep what was written around the generated tables.
+            let text = match std::fs::read_to_string(&doc) {
+                Ok(old) => report::splice(&old, &generated),
+                Err(_) => report::splice("", &generated),
+            };
+            std::fs::write(&doc, text)?;
             eprintln!("wrote {} from {} runs", doc.display(), rows.len());
         }
     }
