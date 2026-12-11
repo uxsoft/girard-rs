@@ -28,10 +28,11 @@ pub struct UserInput {
 /// What the agent's actor is asked to do.
 #[derive(Debug)]
 pub enum Command {
-    /// Start a turn with this message.
-    Send(UserInput),
+    /// Start a turn with this message; the token is the one Stop cancels
+    /// while it runs.
+    Send(UserInput, CancelToken),
     /// A background task ended while no turn ran: act on it.
-    BackgroundDone,
+    BackgroundDone(CancelToken),
     /// End the session.
     Kill,
 }
@@ -40,6 +41,12 @@ pub enum Command {
 /// alongside every long one.
 #[derive(Clone, Default)]
 pub struct CancelToken(Arc<(AtomicBool, Notify)>);
+
+impl std::fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CancelToken(cancelled: {})", self.is_cancelled())
+    }
+}
 
 impl CancelToken {
     pub fn cancel(&self) {
@@ -122,23 +129,27 @@ impl Shared {
         lock(&self.gate)
     }
 
-    /// A fresh token for the turn about to start, made as the turn is
-    /// asked for, so a Stop that comes before it begins still stops it.
-    pub fn new_turn_token(&self) -> CancelToken {
-        let token = CancelToken::default();
-        *lock(&self.cancel) = token.clone();
-        token
-    }
-
-    /// The token of the turn asked for last.
+    /// The token Stop cancels: the running turn's, or, before it begins,
+    /// that of the turn just asked for.
     pub fn turn_token(&self) -> CancelToken {
         lock(&self.cancel).clone()
     }
 
-    /// Asks the agent for a turn.
-    pub fn dispatch(&self, command: Command) {
-        self.new_turn_token();
-        let _ = self.commands.send(command);
+    /// Makes `token`, of the command the agent starts, the one Stop cancels.
+    pub fn install(&self, token: &CancelToken) {
+        *lock(&self.cancel) = token.clone();
+    }
+
+    /// Asks the agent for a turn, with a token of its own. `now`, when no
+    /// turn runs, makes it the one Stop cancels at once, so a Stop pressed
+    /// before the turn begins still stops it; otherwise the running turn
+    /// keeps its own, and the agent installs this one when it starts.
+    pub fn dispatch(&self, now: bool, make: impl FnOnce(CancelToken) -> Command) {
+        let token = CancelToken::default();
+        if now {
+            self.install(&token);
+        }
+        let _ = self.commands.send(make(token));
     }
 
     pub fn cancel_turn(&self) {
@@ -204,7 +215,7 @@ impl Shared {
         if !gate.running {
             gate.running = true;
             drop(gate);
-            self.dispatch(Command::BackgroundDone);
+            self.dispatch(true, Command::BackgroundDone);
         }
     }
 }
@@ -227,13 +238,17 @@ impl AgentProcess for GirardProcess {
     fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
         let input = Self::input(text, attachments);
         let mut gate = self.shared.gate();
-        if gate.running && !text.trim_start().starts_with('/') {
+        let running = gate.running;
+        if running && !text.trim_start().starts_with('/') {
             gate.steered.push_back(input);
             return;
         }
         gate.running = true;
         drop(gate);
-        self.shared.dispatch(Command::Send(input));
+        // A slash command sent while a turn runs waits for it, leaving Stop
+        // to that turn.
+        self.shared
+            .dispatch(!running, |token| Command::Send(input, token));
     }
 
     fn steer(&self, text: &str, attachments: &[Attachment]) -> bool {
@@ -248,7 +263,8 @@ impl AgentProcess for GirardProcess {
         } else {
             gate.running = true;
             drop(gate);
-            self.shared.dispatch(Command::Send(input));
+            self.shared
+                .dispatch(true, |token| Command::Send(input, token));
         }
         true
     }

@@ -56,24 +56,35 @@ mod imp {
         RulesetStatus, path_beneath_rules,
     };
 
-    const ABI_USED: ABI = ABI::V2;
+    /// The Landlock ABIs tried, newest first. V3 (Linux 6.2) is the oldest
+    /// that can refuse truncating a file; with an older one a sandboxed
+    /// command could still empty the project's files, so there is no
+    /// sandbox at all and Plan mode runs only commands that read.
+    const ABIS: [ABI; 3] = [ABI::V6, ABI::V5, ABI::V3];
+
+    /// The newest ABI the kernel fully enforces, tried in a thread of its
+    /// own: a ruleset restricts the thread that applies it.
+    fn abi() -> Option<ABI> {
+        static ABI_FOUND: std::sync::OnceLock<Option<ABI>> = std::sync::OnceLock::new();
+        *ABI_FOUND.get_or_init(|| {
+            ABIS.into_iter().find(|abi| {
+                let abi = *abi;
+                std::thread::spawn(move || {
+                    Ruleset::default()
+                        .set_compatibility(CompatLevel::HardRequirement)
+                        .handle_access(AccessFs::from_all(abi))
+                        .and_then(|r| r.create())
+                        .and_then(|r| r.restrict_self())
+                        .is_ok_and(|s| s.ruleset == RulesetStatus::FullyEnforced)
+                })
+                .join()
+                .unwrap_or(false)
+            })
+        })
+    }
 
     pub fn available() -> bool {
-        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *AVAILABLE.get_or_init(|| {
-            // A ruleset the kernel fully enforces, tried in a thread of
-            // its own: it restricts the thread that applies it.
-            std::thread::spawn(|| {
-                Ruleset::default()
-                    .set_compatibility(CompatLevel::HardRequirement)
-                    .handle_access(AccessFs::from_all(ABI_USED))
-                    .and_then(|r| r.create())
-                    .and_then(|r| r.restrict_self())
-                    .is_ok_and(|s| s.ruleset == RulesetStatus::FullyEnforced)
-            })
-            .join()
-            .unwrap_or(false)
-        })
+        abi().is_some()
     }
 
     pub fn restrict(
@@ -81,16 +92,22 @@ mod imp {
         writable: &[PathBuf],
     ) -> std::io::Result<()> {
         let to_io = |e: landlock::RulesetError| std::io::Error::other(e.to_string());
+        let Some(abi) = abi() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this kernel's Landlock can't refuse truncating files",
+            ));
+        };
         // Built before the fork: the child only applies it.
         let ruleset = Ruleset::default()
             .set_compatibility(CompatLevel::HardRequirement)
-            .handle_access(AccessFs::from_all(ABI_USED))
+            .handle_access(AccessFs::from_all(abi))
             .map_err(to_io)?
             .create()
             .map_err(to_io)?
-            .add_rules(path_beneath_rules(["/"], AccessFs::from_read(ABI_USED)))
+            .add_rules(path_beneath_rules(["/"], AccessFs::from_read(abi)))
             .map_err(to_io)?
-            .add_rules(path_beneath_rules(writable, AccessFs::from_all(ABI_USED)))
+            .add_rules(path_beneath_rules(writable, AccessFs::from_all(abi)))
             .map_err(to_io)?;
         let mut ruleset = Some(ruleset);
         // SAFETY: the closure makes only the prctl and landlock syscalls

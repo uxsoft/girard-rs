@@ -686,8 +686,14 @@ impl Agent {
         while let Some(command) = commands.recv().await {
             match command {
                 Command::Kill => break,
-                Command::Send(input) => self.handle(Some(input), false).await,
-                Command::BackgroundDone => self.handle(None, true).await,
+                Command::Send(input, token) => {
+                    self.ctx.shared.install(&token);
+                    self.handle(Some(input), false).await;
+                }
+                Command::BackgroundDone(token) => {
+                    self.ctx.shared.install(&token);
+                    self.handle(None, true).await;
+                }
             }
             if self
                 .ctx
@@ -720,8 +726,19 @@ impl Agent {
             return self.emit_result(started, 0, Totals::default(), result.err());
         }
         let mut input = input;
+        // `/code-review [target]`, as a word of its own: `/code-reviewer`
+        // may be a plugin's command.
+        let review = text
+            .strip_prefix("/code-review")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
         if let Some(input) = input.as_mut() {
-            if let Some(rest) = text.strip_prefix('/') {
+            if let Some(rest) = review {
+                self.ctx
+                    .env
+                    .review
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                input.text = crate::subagent::review_prompt(rest.trim());
+            } else if let Some(rest) = text.strip_prefix('/') {
                 let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                 let found = self.ctx.plugin_commands.iter().find(|(n, ..)| {
                     n == name || n.split_once(':').is_some_and(|(_, short)| short == name)
@@ -736,11 +753,16 @@ impl Agent {
                     };
                 }
             }
+            // What hooks add goes after the prompt the turn really sends.
             let submitted = self
                 .ctx
                 .hooks("UserPromptSubmit", None, json!({ "prompt": input.text }))
                 .await;
             if let Some(why) = submitted.blocked {
+                self.ctx
+                    .env
+                    .review
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
                 self.finish_gate();
                 let why = format!("A hook blocked the prompt: {why}");
                 return self.emit_result(Instant::now(), 0, Totals::default(), Some(why));
@@ -755,14 +777,6 @@ impl Agent {
             for extra in submitted.context.into_iter().chain(started) {
                 input.text.push_str(&format!("\n\n{extra}"));
             }
-        }
-        let review = text.strip_prefix("/code-review");
-        if let (Some(rest), Some(input)) = (review, input.as_mut()) {
-            self.ctx
-                .env
-                .review
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            input.text = crate::subagent::review_prompt(rest.trim());
         }
         if by_harness {
             self.ctx.shared.emit(Event::TurnStarted);
@@ -832,12 +846,12 @@ impl Agent {
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let attachments = steered.into_iter().flat_map(|s| s.attachments).collect();
-            self.ctx
-                .shared
-                .dispatch(Command::Send(UserInput { text, attachments }));
+            self.ctx.shared.dispatch(false, |token| {
+                Command::Send(UserInput { text, attachments }, token)
+            });
         } else if !gate.notices.is_empty() {
             drop(gate);
-            self.ctx.shared.dispatch(Command::BackgroundDone);
+            self.ctx.shared.dispatch(false, Command::BackgroundDone);
         } else {
             gate.running = false;
         }
@@ -1141,32 +1155,39 @@ impl Agent {
             return Ok(());
         }
         let live = self.ctx.shared.live();
-        let mut messages = self.history.clone();
         let ask = format!(
-            "Summarize the conversation so far for yourself, to continue from it with nothing else: the task and the user's requests, decisions made, what is done and what is left, and the file paths, commands and facts you will need.{} Reply with the summary only.",
+            "Summarize the conversation above for yourself, to continue from it with nothing else: the task and the user's requests, decisions made, what is done and what is left, and the file paths, commands and facts you will need.{} Reply with the summary only.",
             if focus.is_empty() {
                 String::new()
             } else {
                 format!(" Keep especially: {focus}.")
             }
         );
-        match messages.last_mut() {
-            Some(last) if last.role == ir::Role::User => last.parts.push(ir::Part::text(ask)),
-            _ => messages.push(ir::Message::new(ir::Role::User, vec![ir::Part::text(ask)])),
-        }
-        let req = ir::Request {
-            model: live.model.clone(),
-            system: vec![ir::Part::text(
-                "You summarize a coding agent's conversation.",
-            )],
-            messages,
-            stream: true,
-            ..Default::default()
-        };
-        let reply = match stream_reply_shown(&self.ctx, &req, None, false, token, false).await {
-            Ok(reply) => reply,
-            Err(Failure::Interrupted) => return Err("Stopped while compacting".into()),
-            Err(Failure::Error(e)) => return Err(failure_text(&e)),
+        // The conversation as text within a budget, not resent as it is: a
+        // conversation too long for the window would fail again.
+        let mut budget = (context::window(&live.model) as usize * 4) / 2;
+        let reply = loop {
+            let req = ir::Request {
+                model: live.model.clone(),
+                system: vec![ir::Part::text(
+                    "You summarize a coding agent's conversation.",
+                )],
+                messages: vec![ir::Message::new(
+                    ir::Role::User,
+                    vec![ir::Part::text(format!(
+                        "<conversation>\n{}\n</conversation>\n\n{ask}",
+                        conversation_text(&self.history, budget)
+                    ))],
+                )],
+                stream: true,
+                ..Default::default()
+            };
+            match stream_reply_shown(&self.ctx, &req, None, false, token, false).await {
+                Ok(reply) => break reply,
+                Err(Failure::Interrupted) => return Err("Stopped while compacting".into()),
+                Err(Failure::Error(e)) if too_long(&e) && budget > 8_000 => budget /= 2,
+                Err(Failure::Error(e)) => return Err(failure_text(&e)),
+            }
         };
         self.ctx.record(&live.model, &reply.usage);
         let summary = reply.text();
@@ -1188,11 +1209,108 @@ impl Agent {
     }
 }
 
+/// Each tool result keeps at most this many characters in a compaction's
+/// rendering of the conversation.
+const COMPACT_RESULT_CHARS: usize = 2_000;
+
+/// `messages` as plain text of at most about `budget` characters, for a
+/// summary request: tool results cut to [`COMPACT_RESULT_CHARS`], pictures
+/// named, and when it is still too long the start (the task) and the most
+/// recent part kept.
+pub fn conversation_text(messages: &[ir::Message], budget: usize) -> String {
+    let cut = |text: &str, max: usize| -> String {
+        let count = text.chars().count();
+        if count <= max {
+            return text.to_string();
+        }
+        let half = max / 2;
+        let head: String = text.chars().take(half).collect();
+        let tail: String = text.chars().skip(count - half).collect();
+        format!("{head}\n… [{} characters left out] …\n{tail}", count - max)
+    };
+    let mut out = String::new();
+    for m in messages {
+        let who = match m.role {
+            ir::Role::User => "User",
+            ir::Role::Assistant => "Assistant",
+        };
+        for part in &m.parts {
+            match part {
+                ir::Part::Text { text, .. } => out.push_str(&format!("{who}: {text}\n\n")),
+                ir::Part::Reasoning { .. } => {}
+                ir::Part::Image(_) => out.push_str(&format!("{who}: [a picture]\n\n")),
+                ir::Part::ToolCall(call) => {
+                    let input = tools::parse_args(call).unwrap_or(Value::Null);
+                    let input = cut(&input.to_string(), COMPACT_RESULT_CHARS);
+                    out.push_str(&format!("Assistant called {}: {input}\n\n", call.name));
+                }
+                ir::Part::ToolResult { content, .. } => {
+                    let text: Vec<&str> = content.iter().filter_map(ir::Part::as_text).collect();
+                    let text = cut(&text.join("\n"), COMPACT_RESULT_CHARS);
+                    out.push_str(&format!("Tool result: {text}\n\n"));
+                }
+            }
+        }
+    }
+    // The task at the start, then as much of the end as fits.
+    let count = out.chars().count();
+    if count <= budget {
+        return out;
+    }
+    let head_len = budget / 5;
+    let head: String = out.chars().take(head_len).collect();
+    let tail: String = out.chars().skip(count - (budget - head_len)).collect();
+    format!(
+        "{head}\n… [{} characters of the middle left out] …\n{tail}",
+        count - budget
+    )
+}
+
 /// What a failed request tells the user.
 fn failure_text(e: &SendError) -> String {
     if matches!(e.status, 401 | 403) {
         format!("{AUTH_FAILED}: {}", e.message)
     } else {
         format!("API error ({}): {}", e.status, e.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compaction_request_fits_its_budget() {
+        let call = ir::ToolCall {
+            id: "c".into(),
+            name: "bash".into(),
+            kind: ir::CallKind::Function {
+                arguments: r#"{"command":"cat big.log"}"#.into(),
+            },
+        };
+        let mut messages = vec![ir::Message::new(
+            ir::Role::User,
+            vec![ir::Part::text("THE TASK: fix the parser")],
+        )];
+        for i in 0..200 {
+            messages.push(ir::Message::new(
+                ir::Role::Assistant,
+                vec![ir::Part::ToolCall(call.clone())],
+            ));
+            messages.push(ir::Message::new(
+                ir::Role::User,
+                vec![ir::Part::ToolResult {
+                    call_id: "c".into(),
+                    content: vec![ir::Part::text(format!("{i} {}", "x".repeat(500_000)))],
+                    is_error: false,
+                }],
+            ));
+        }
+        let text = conversation_text(&messages, 100_000);
+        assert!(text.chars().count() < 101_000, "{}", text.chars().count());
+        assert!(text.starts_with("User: THE TASK"));
+        // The most recent output is kept, cut.
+        assert!(text.contains("199 x"));
+        assert!(text.contains("characters left out"));
     }
 }

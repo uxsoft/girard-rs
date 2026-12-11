@@ -247,6 +247,11 @@ fn edit(path: &std::path::Path, args: &Value) -> ToolOutput {
     let (Some(old), Some(new)) = (args["old_string"].as_str(), args["new_string"].as_str()) else {
         return ToolOutput::error("`old_string` and `new_string` are needed.");
     };
+    if old.is_empty() {
+        return ToolOutput::error(
+            "`old_string` is empty: name the text to replace, or use Write for a whole file.",
+        );
+    }
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) => return ToolOutput::error(format!("{} can't be read: {e}", path.display())),
@@ -288,6 +293,12 @@ mod tests {
         );
         let out = edit(&file, &json!({"old_string": "two", "new_string": "2"}));
         assert!(out.is_error);
+        let out = edit(
+            &file,
+            &json!({"old_string": "", "new_string": "x", "replace_all": true}),
+        );
+        assert!(out.is_error);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\ntwo\n");
         let out = edit(&file, &json!({"old_string": "one", "new_string": "1"}));
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\ntwo\ntwo\n");

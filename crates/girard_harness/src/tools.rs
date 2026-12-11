@@ -407,6 +407,22 @@ struct Collected {
 const COLLECT_CAP: usize = 32 << 20;
 
 impl Collected {
+    /// The output as text, noting where bytes were dropped. The note goes
+    /// between the raw buffer's two halves, each decoded on its own, so it
+    /// can't fall inside a character.
+    fn text(&self) -> String {
+        if self.dropped == 0 {
+            return String::from_utf8_lossy(&self.bytes).into_owned();
+        }
+        let keep = (COLLECT_CAP / 4).min(self.bytes.len());
+        format!(
+            "{}\n… [{} bytes not kept] …\n{}",
+            String::from_utf8_lossy(&self.bytes[..keep]),
+            self.dropped,
+            String::from_utf8_lossy(&self.bytes[keep..])
+        )
+    }
+
     fn push(&mut self, chunk: &[u8]) {
         self.bytes.extend_from_slice(chunk);
         if self.bytes.len() > COLLECT_CAP {
@@ -489,6 +505,11 @@ pub async fn run_command(
     let mut ran = Ran::default();
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
+    // Armed once the command ends, and not pushed back by more output: a
+    // process it left in the background may write to the pipe for ever.
+    let drain = tokio::time::sleep(Duration::from_secs(365 * 86_400));
+    tokio::pin!(drain);
+    let mut deadline_passed = false;
     let mut status = None;
     let mut eof = false;
     let kill = |pid: Option<u32>| {
@@ -507,16 +528,26 @@ pub async fn run_command(
             },
             s = child.wait(), if status.is_none() => {
                 status = Some(s?);
+                drain.as_mut().reset(tokio::time::Instant::now() + DRAIN_GRACE);
             },
-            () = &mut deadline, if status.is_none() => {
+            () = &mut deadline, if !deadline_passed => {
+                deadline_passed = true;
+                if status.is_some() {
+                    break;
+                }
                 ran.timed_out = true;
                 kill(pid);
             },
-            () = token.cancelled(), if status.is_none() && !ran.stopped => {
+            // Stop ends the command, or, once it has ended, the wait for
+            // what it left behind.
+            () = token.cancelled(), if !ran.stopped => {
+                if status.is_some() {
+                    break;
+                }
                 ran.stopped = true;
                 kill(pid);
             },
-            () = tokio::time::sleep(DRAIN_GRACE), if status.is_some() => break,
+            () = &mut drain, if status.is_some() => break,
         }
     }
     // Whatever arrived meanwhile.
@@ -524,14 +555,7 @@ pub async fn run_command(
         out.push(&chunk);
     }
     ran.code = status.and_then(|s| s.code());
-    let mut text = String::from_utf8_lossy(&out.bytes).into_owned();
-    if out.dropped > 0 {
-        text.insert_str(
-            COLLECT_CAP / 4,
-            &format!("\n… [{} bytes not kept] …\n", out.dropped),
-        );
-    }
-    ran.output = text;
+    ran.output = out.text();
     Ok(ran)
 }
 
@@ -679,16 +703,8 @@ fn start_background(env: &Env, command: &str, read_only: bool) -> ToolOutput {
             }
             None => format!("Background command \"{description}\" {state}"),
         };
-        shared.end_background(&id);
-        shared.emit(Event::System {
-            subtype: "task_notification".into(),
-            raw: json!({
-                "task_id": id,
-                "status": state,
-                "summary": summary,
-                "output_file": log_path,
-            }),
-        });
+        // The turn that acts on it is asked for before the task leaves the
+        // list, so nothing watching the list sees the session idle between.
         if !stopped {
             let tail = tail_of(&log_path, 2_000);
             shared.notify(format!(
@@ -701,6 +717,16 @@ fn start_background(env: &Env, command: &str, read_only: bool) -> ToolOutput {
                 }
             ));
         }
+        shared.end_background(&id);
+        shared.emit(Event::System {
+            subtype: "task_notification".into(),
+            raw: json!({
+                "task_id": id,
+                "status": state,
+                "summary": summary,
+                "output_file": log_path,
+            }),
+        });
     });
     ToolOutput::ok(format!(
         "Started in the background as {started_id}; you'll be told when it ends. Its output goes to {}.",
@@ -776,6 +802,25 @@ pub async fn exit_plan(env: &Env, call_id: &str, args: Value, token: &CancelToke
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capped_output_notes_the_gap_whatever_its_bytes() {
+        let mut out = Collected::default();
+        // Multi-byte characters and invalid bytes across the cap.
+        let chunk: Vec<u8> = "é€😀"
+            .bytes()
+            .chain([0xff, 0xfe])
+            .cycle()
+            .take(1 << 20)
+            .collect();
+        for _ in 0..40 {
+            out.push(&chunk);
+        }
+        assert!(out.dropped > 0);
+        let text = out.text();
+        assert!(text.contains("bytes not kept"));
+        assert!(text.starts_with('é'));
+    }
 
     #[test]
     fn long_output_keeps_head_and_tail_and_spills() {

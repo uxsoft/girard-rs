@@ -15,6 +15,7 @@ anyhow.workspace = true
 base64 = "0.22"
 futures.workspace = true
 mcp_client.workspace = true
+regex = "1"
 model_gateway.workspace = true
 providers.workspace = true
 serde.workspace = true

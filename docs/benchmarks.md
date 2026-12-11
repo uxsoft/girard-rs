@@ -71,6 +71,15 @@ paired 95% intervals in the tables below, not just the means.
     file changed nothing measurable. Saved outputs stay, as the safer default for
     huge outputs.
 
+### A runner bug in these numbers
+
+Until the code review fixed it, the runner ended a run as soon as a background
+command finished, before Girard's harness began the turn that acts on it. Runs
+that start a long build or test suite in the background (`long-build`,
+`long-tests`) could be scored as failures they weren't, so Girard's long-running
+scores here may be understated. Claude Code reports its background tasks
+differently and wasn't affected.
+
 ### Not run
 
 - **Frontier models and the subscription comparison** (Copilot's Claude and GPT

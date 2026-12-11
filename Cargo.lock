@@ -3975,6 +3975,7 @@ dependencies = [
  "mcp_client",
  "model_gateway",
  "providers",
+ "regex",
  "serde",
  "serde_json",
  "shlex 1.3.0",

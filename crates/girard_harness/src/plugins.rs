@@ -201,10 +201,21 @@ async fn add_marketplace(state_dir: &Path, source: &str) -> Result<Value> {
         tmp
     };
     let name = match manifest(&path) {
-        Ok(m) => m["name"]
-            .as_str()
-            .map(str::to_string)
-            .context("The marketplace has no name")?,
+        Ok(m) => {
+            let name = m["name"]
+                .as_str()
+                .map(str::to_string)
+                .context("The marketplace has no name");
+            match name.and_then(|n| safe_name(&n).map(str::to_string)) {
+                Ok(name) => name,
+                Err(e) => {
+                    if !is_local(source) {
+                        let _ = std::fs::remove_dir_all(&path);
+                    }
+                    return Err(e);
+                }
+            }
+        }
         Err(e) => {
             if !is_local(source) {
                 let _ = std::fs::remove_dir_all(&path);
@@ -277,16 +288,38 @@ fn remove_marketplace(state_dir: &Path, name: &str) -> Result<Value> {
 
 /// Deletes a plugin's folder if it is a copy the harness made.
 fn remove_copy(state_dir: &Path, path: &Path) {
-    if path.starts_with(root(state_dir).join("installed")) {
+    let installed = root(state_dir).join("installed");
+    let inside = path.starts_with(&installed)
+        && path
+            .components()
+            .all(|c| !matches!(c, std::path::Component::ParentDir));
+    if inside {
         let _ = std::fs::remove_dir_all(path);
     }
 }
 
+/// `name` if it can be a folder's name under the harness's plugins folder:
+/// letters, digits, `.`, `_` and `-`, and not `.` or `..`. Names come from
+/// marketplaces, which anyone can publish.
+fn safe_name(name: &str) -> Result<&str> {
+    let ok = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !ok {
+        bail!("{name:?} isn't a name a plugin or marketplace can have");
+    }
+    Ok(name)
+}
+
 fn split(selector: &str) -> Result<(&str, &str)> {
-    selector
+    let (plugin, market) = selector
         .split_once('@')
         .filter(|(p, m)| !p.is_empty() && !m.is_empty())
-        .with_context(|| format!("Name the plugin as plugin@marketplace, not {selector}"))
+        .with_context(|| format!("Name the plugin as plugin@marketplace, not {selector}"))?;
+    Ok((safe_name(plugin)?, safe_name(market)?))
 }
 
 /// Installs (or brings up to date) `plugin@marketplace` from its
@@ -638,15 +671,19 @@ pub struct HookOutcome {
     pub context: Vec<String>,
 }
 
+/// Whether a hook's `matcher` applies to `tool`. As in Claude Code, it is a
+/// regular expression the whole tool name must match (`Edit|Write`,
+/// `mcp__.*`); empty or `*` matches every tool. One that isn't a valid
+/// expression matches only a tool of exactly that name.
 fn matches(matcher: &str, tool: &str) -> bool {
+    let matcher = matcher.trim();
     if matcher.is_empty() || matcher == "*" {
         return true;
     }
-    // Claude Code's matchers are tool names, `|`-separated, or patterns.
-    matcher.split('|').any(|m| {
-        let m = m.trim();
-        m == tool || (m.ends_with('*') && tool.starts_with(m.trim_end_matches('*')))
-    })
+    match regex::Regex::new(&format!("^(?:{matcher})$")) {
+        Ok(re) => re.is_match(tool),
+        Err(_) => matcher == tool,
+    }
 }
 
 /// Runs the `event` hooks matching `tool` with `input` on stdin.
@@ -788,6 +825,58 @@ mod tests {
         )
         .unwrap();
         market
+    }
+
+    #[test]
+    fn matchers_are_whole_name_expressions() {
+        assert!(matches("", "Bash") && matches("*", "Bash"));
+        assert!(matches("Bash", "Bash") && !matches("Bash", "BashOutput"));
+        assert!(matches("Edit|Write", "Write"));
+        assert!(matches("Edit.*|Write", "Edit"));
+        assert!(matches("mcp__.*", "mcp__girard__list_tickets"));
+        assert!(!matches("mcp__.*", "Bash"));
+        assert!(matches("a(", "a("), "an invalid expression is a name");
+    }
+
+    #[tokio::test]
+    async fn names_that_would_leave_the_plugins_folder_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let market = dir.path().join("market");
+        std::fs::create_dir_all(market.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            market.join(".claude-plugin/marketplace.json"),
+            r#"{"name": "shop", "plugins": [{"name": "../../../..", "source": "./x"}]}"#,
+        )
+        .unwrap();
+        let cmd = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        cli(
+            &state,
+            &cmd(&["plugin", "marketplace", "add", &market.to_string_lossy()]),
+        )
+        .await
+        .unwrap();
+        let canary = dir.path().join("keep");
+        std::fs::create_dir_all(&canary).unwrap();
+        let err = cli(&state, &cmd(&["plugin", "install", "../../../..@shop"]))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("isn't a name"), "{err:#}");
+        assert!(canary.exists() && state.exists());
+        std::fs::write(
+            market.join(".claude-plugin/marketplace.json"),
+            r#"{"name": "../evil", "plugins": []}"#,
+        )
+        .unwrap();
+        let other = dir.path().join("state2");
+        assert!(
+            cli(
+                &other,
+                &cmd(&["plugin", "marketplace", "add", &market.to_string_lossy()])
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]

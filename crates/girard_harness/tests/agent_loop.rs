@@ -904,3 +904,94 @@ async fn stop_right_after_sending_stops_the_turn() {
     };
     assert_eq!(info.subtype, "interrupted");
 }
+
+#[tokio::test]
+async fn output_from_a_command_left_in_the_background_doesnt_hold_the_turn() {
+    // The writer it leaves behind outlives it and keeps writing to its pipe.
+    let rig = rig(vec![
+        calls(
+            "bash",
+            json!({"command": "(for i in $(seq 1 100); do echo tick; sleep 0.1; done) & echo started"}),
+        ),
+        says("Done."),
+    ])
+    .await;
+    let (process, mut events) = rig.spawn("full-access", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    let started = std::time::Instant::now();
+    process.send_user_message("start a writer", &[]);
+    let turn = until(&mut events, is_result).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(tool_results(&turn)[0].contains("started"));
+}
+
+#[tokio::test]
+async fn plan_mode_cant_empty_a_file() {
+    let rig = rig(vec![
+        calls(
+            "bash",
+            json!({"command": "truncate -s 0 keep.txt; : > keep.txt"}),
+        ),
+        says("Tried."),
+    ])
+    .await;
+    std::fs::write(rig.cwd().join("keep.txt"), "precious\n").unwrap();
+    let (process, mut events) = rig.spawn("plan", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("empty it", &[]);
+    until(&mut events, is_result).await;
+    assert_eq!(
+        std::fs::read_to_string(rig.cwd().join("keep.txt")).unwrap(),
+        "precious\n"
+    );
+}
+
+#[tokio::test]
+async fn stop_reaches_the_running_turn_with_a_slash_command_waiting() {
+    let rig = rig(vec![
+        calls("bash", json!({"command": "sleep 30", "timeout_s": 60})),
+        says("SUMMARY"),
+    ])
+    .await;
+    let (process, mut events) = rig.spawn("full-access", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("wait", &[]);
+    until(&mut events, |e| matches!(e, Event::Assistant { .. })).await;
+    process.send_user_message("/compact", &[]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stopped_at = std::time::Instant::now();
+    process.interrupt();
+    let turn = until(&mut events, is_result).await;
+    assert!(stopped_at.elapsed() < Duration::from_secs(5));
+    let Some(Event::Result(info)) = turn.last() else {
+        unreachable!()
+    };
+    assert_eq!(info.subtype, "interrupted");
+    // The waiting /compact then runs, not stopped by the Stop meant for the turn.
+    let compacted = until(&mut events, is_result).await;
+    let Some(Event::Result(info)) = compacted.last() else {
+        unreachable!()
+    };
+    assert!(!info.is_error, "{info:?}");
+    assert!(
+        compacted
+            .iter()
+            .any(|e| matches!(e, Event::System { subtype, .. } if subtype == "compact_boundary"))
+    );
+}
+
+#[tokio::test]
+async fn only_code_review_as_a_word_starts_a_review() {
+    let rig = rig(vec![says("ok")]).await;
+    let (process, mut events) = rig.spawn("full-access", None);
+    until(&mut events, |e| matches!(e, Event::Commands(_))).await;
+    process.send_user_message("/code-reviewer x", &[]);
+    until(&mut events, is_result).await;
+    let first = &rig.requests()[0];
+    assert!(!first["tools"].to_string().contains("ReportFindings"));
+    assert!(first["messages"].to_string().contains("/code-reviewer x"));
+}

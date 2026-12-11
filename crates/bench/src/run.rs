@@ -259,6 +259,10 @@ async fn drive(arm: &Arm, task: &Task, work: &Path, scratch: &Path, row: &mut Ro
     }
 }
 
+/// How long a run waits, once a background task has ended, for the turn
+/// the harness starts on it.
+const AFTER_TASK: Duration = Duration::from_secs(30);
+
 /// Sends the prompt and answers everything until the work is done: a turn's
 /// result with no background work left.
 async fn follow(
@@ -274,13 +278,20 @@ async fn follow(
     }
     let mut background = 0usize;
     let mut finished = false;
+    // A background task ended since the last turn: the harness starts a
+    // turn of its own on it, a moment after the task leaves the list.
+    let mut task_ended = false;
     loop {
         // After the last turn, background work may start another.
         let next = if finished {
-            if background == 0 {
+            let wait = if background > 0 {
+                Duration::from_secs(600)
+            } else if task_ended {
+                AFTER_TASK
+            } else {
                 return Ok(());
-            }
-            match tokio::time::timeout(Duration::from_secs(600), events.next()).await {
+            };
+            match tokio::time::timeout(wait, events.next()).await {
                 Ok(e) => e,
                 Err(_) => return Ok(()),
             }
@@ -311,8 +322,15 @@ async fn follow(
                 row.transcript_edits += 1
             }
             Event::System { subtype, .. } if subtype == "compact_boundary" => row.compactions += 1,
-            Event::BackgroundTasks(tasks) => background = tasks.len(),
-            Event::TurnStarted => finished = false,
+            Event::BackgroundTasks(tasks) => {
+                task_ended |= tasks.len() < background;
+                background = tasks.len();
+            }
+            Event::System { subtype, .. } if subtype == "task_notification" => task_ended = true,
+            Event::TurnStarted => {
+                finished = false;
+                task_ended = false;
+            }
             Event::Result(info) => {
                 row.input += info.usage.input_tokens;
                 row.out += info.usage.output_tokens;

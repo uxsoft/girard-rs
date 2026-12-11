@@ -129,8 +129,8 @@ a choice for models that turn out to need it. Experiments set the knobs with
     show only reads inside the project or Girard's skills. "Always allow"
     covers that exact command for the session.
   - **Auto:** asks the same way, and Girard's auto reviewer answers.
-  - **Plan:** runs commands under Landlock (Linux, required to be fully
-    enforced) or Seatbelt (macOS). The filesystem is read-only except the
+  - **Plan:** runs commands under Landlock (Linux 6.2 or later, whose ABI
+    can refuse truncating files, required to be fully enforced) or Seatbelt (macOS). The filesystem is read-only except the
     session's folder and the temporary folders (not when the project is
     inside one). Where neither sandbox works, only read-only commands run.
   - **Full access:** asks nothing.
