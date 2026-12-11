@@ -1,0 +1,7 @@
+diff --git a/config.json b/config.json
+new file mode 100644
+index 0000000..c88983e
+--- /dev/null
++++ b/config.json
+@@ -0,0 +1 @@
++{"server": {"host": "0.0.0.0", "port": 8080, "debug": false}, "db": {"url": "postgres://db/app", "pool": 10, "ssl": true}, "cache": {"ttl": 300, "prefix": "app:"}}

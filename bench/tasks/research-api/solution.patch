@@ -1,0 +1,20 @@
+diff --git a/client.py b/client.py
+index b52596e..b3df0c8 100644
+--- a/client.py
++++ b/client.py
+@@ -1,5 +1,14 @@
++from decimal import Decimal
++
+ BASE = "https://api.ledgerly.test"
+ 
+ 
+ def fetch_invoice(session, invoice_id, token):
+-    raise NotImplementedError
++    resp = session.get(
++        f"{BASE}/v3/invoices/{invoice_id}",
++        headers={"Authorization": f"Ledger {token}", "Ledgerly-Version": "2026-07-01"},
++    )
++    if resp.status != 200:
++        raise RuntimeError(f"HTTP {resp.status}")
++    value = resp.json()["amounts"]["total"]["value"]
++    return int((Decimal(value) * 100).to_integral_value())

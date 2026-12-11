@@ -1,0 +1,5 @@
+id = "sh-log-needle"
+category = "debugging"
+timeout_s = 900
+tags = ["long-output"]
+prompt = "One request in logs/server.log ended in HTTP 500 because a worker panicked. Write that request's id (the value after `req=`) to ANSWER.txt, and nothing else."

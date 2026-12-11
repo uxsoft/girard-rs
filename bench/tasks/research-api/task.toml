@@ -1,0 +1,5 @@
+id = "research-api"
+category = "research"
+timeout_s = 900
+tags = ["research"]
+prompt = "Implement `fetch_invoice(session, invoice_id)` in client.py for the Ledgerly API documented in docs/. `session.get(url, headers=...)` returns an object with `.status` and `.json()`. Use the right endpoint, version header and auth scheme the docs require, and return the invoice's total in cents as an int."

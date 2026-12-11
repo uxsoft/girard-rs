@@ -1,0 +1,5 @@
+id = "c-make"
+category = "build"
+timeout_s = 900
+tags = []
+prompt = "`make test` fails in this C project. Make it build and pass without changing the test."

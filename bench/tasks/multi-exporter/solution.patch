@@ -1,0 +1,26 @@
+diff --git a/exporters/csv.js b/exporters/csv.js
+new file mode 100644
+index 0000000..a8ce7cc
+--- /dev/null
++++ b/exporters/csv.js
+@@ -0,0 +1,10 @@
++function cell(v) {
++  const s = String(v);
++  return /[",]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
++}
++module.exports = (rows) => {
++  if (!rows.length) return "";
++  const keys = Object.keys(rows[0]);
++  const lines = [keys.join(",")].concat(rows.map((r) => keys.map((k) => cell(r[k])).join(",")));
++  return lines.join("\n") + "\n";
++};
+diff --git a/exporters/index.js b/exporters/index.js
+index 985623a..429d104 100644
+--- a/exporters/index.js
++++ b/exporters/index.js
+@@ -1,4 +1,4 @@
+-const registry = { json: require('./json') };
++const registry = { json: require('./json'), csv: require('./csv') };
+ function get(name) {
+   if (!registry[name]) throw new Error('unknown format ' + name);
+   return registry[name];

@@ -1,0 +1,20 @@
+diff --git a/PLAN.md b/PLAN.md
+new file mode 100644
+index 0000000..6026ced
+--- /dev/null
++++ b/PLAN.md
+@@ -0,0 +1,14 @@
++# Rate limiting
++
++## Context
++
++The API has no rate limiting.
++
++## Steps
++
++1. Add `rate_limit_middleware` to api/middleware.py (token bucket per client).
++2. Wrap routes with it in api/router.py.
++
++## Verification
++
++Add tests in tests/test_router.py that exceed the limit and expect 429.

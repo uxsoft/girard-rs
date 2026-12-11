@@ -1,0 +1,15 @@
+diff --git a/greet.c b/greet.c
+index b1cae8d..051b638 100644
+--- a/greet.c
++++ b/greet.c
+@@ -2,7 +2,9 @@
+ #include <string.h>
+ 
+ char *make_greeting(const char *name) {
+-    char *out = malloc(16);
++    size_t n = strlen("Hello, ") + strlen(name) + strlen("!") + 1;
++    char *out = malloc(n);
++    if (!out) return NULL;
+     strcpy(out, "Hello, ");
+     strcat(out, name);
+     strcat(out, "!");

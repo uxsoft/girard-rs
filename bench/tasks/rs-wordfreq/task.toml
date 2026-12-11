@@ -1,0 +1,5 @@
+id = "rs-wordfreq"
+category = "feature"
+timeout_s = 900
+tags = []
+prompt = "Implement `top_words(text, k)` in src/lib.rs: the k most frequent words (lowercased; a word is a run of ASCII letters or apostrophes), most frequent first, ties alphabetical. Return (word, count) pairs."

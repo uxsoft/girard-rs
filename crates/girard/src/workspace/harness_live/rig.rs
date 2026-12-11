@@ -28,6 +28,7 @@ pub(super) fn var_name(harness: HarnessKind) -> &'static str {
         HarnessKind::ClaudeCode => "CLAUDE",
         HarnessKind::Codex => "CODEX",
         HarnessKind::CopilotCli => "COPILOT",
+        HarnessKind::Girard => "GIRARD",
     }
 }
 
@@ -35,8 +36,12 @@ pub(super) fn var_name(harness: HarnessKind) -> &'static str {
 /// the one it reaches with its own sign-in. Another provider goes through
 /// Girard's gateway, e.g. Codex on `copilot` for Copilot's Claude models.
 pub(super) fn provider(harness: HarnessKind) -> String {
-    std::env::var(format!("GIRARD_LIVE_{}_PROVIDER", var_name(harness)))
-        .unwrap_or_else(|_| crate::harnesses::own_provider(harness).into())
+    std::env::var(format!("GIRARD_LIVE_{}_PROVIDER", var_name(harness))).unwrap_or_else(|_| {
+        // Girard's harness has no sign-in of its own: Copilot by default.
+        crate::harnesses::own_provider(harness)
+            .unwrap_or(providers::COPILOT_ID)
+            .into()
+    })
 }
 
 /// A provider the harness reaches through Girard's gateway:
@@ -50,7 +55,9 @@ pub(super) fn gateway_provider(harness: HarnessKind) -> Option<String> {
     ))
     .ok()
     .or_else(|| match harness {
-        HarnessKind::ClaudeCode | HarnessKind::Codex => Some(providers::COPILOT_ID.into()),
+        HarnessKind::ClaudeCode | HarnessKind::Codex | HarnessKind::Girard => {
+            Some(providers::COPILOT_ID.into())
+        }
         HarnessKind::CopilotCli => None,
     })
 }
@@ -103,6 +110,7 @@ pub(super) fn asking_mode(harness: HarnessKind) -> &'static str {
         HarnessKind::ClaudeCode => "manual",
         HarnessKind::Codex => "read-only",
         HarnessKind::CopilotCli => "agent",
+        HarnessKind::Girard => girard_harness::MANUAL,
     }
 }
 
@@ -112,6 +120,7 @@ pub(super) fn free_mode(harness: HarnessKind) -> &'static str {
         HarnessKind::ClaudeCode => "acceptEdits",
         HarnessKind::Codex => "full-access",
         HarnessKind::CopilotCli => "autopilot",
+        HarnessKind::Girard => girard_harness::FULL_ACCESS,
     }
 }
 

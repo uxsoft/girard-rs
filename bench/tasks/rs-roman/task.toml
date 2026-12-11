@@ -1,0 +1,5 @@
+id = "rs-roman"
+category = "bugfix"
+timeout_s = 900
+tags = []
+prompt = "`to_roman` in src/lib.rs gets subtractive forms wrong (4 should be IV, 9 IX, 40 XL, 90 XC, 400 CD, 900 CM). Fix it for 1..=3999."

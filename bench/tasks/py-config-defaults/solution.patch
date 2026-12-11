@@ -1,0 +1,26 @@
+diff --git a/config.py b/config.py
+index 14f95e4..7837eed 100644
+--- a/config.py
++++ b/config.py
+@@ -1,5 +1,20 @@
+ import json
+ 
++DEFAULTS = {"retries": 3, "timeout_s": 30, "log": {"level": "info"}}
++
++
++def _merge(defaults, given, path=""):
++    out = {}
++    for key in given:
++        if key not in defaults:
++            raise ValueError(f"unknown key: {path}{key}")
++    for key, default in defaults.items():
++        if isinstance(default, dict):
++            out[key] = _merge(default, given.get(key, {}), f"{path}{key}.")
++        else:
++            out[key] = given.get(key, default)
++    return out
++
+ 
+ def load_config(text):
+-    return json.loads(text)
++    return _merge(DEFAULTS, json.loads(text))

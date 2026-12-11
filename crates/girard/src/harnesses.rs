@@ -15,6 +15,7 @@ fn all() -> &'static [Arc<dyn Harness>] {
             Arc::new(claude_harness::ClaudeHarness),
             Arc::new(codex_harness::CodexHarness),
             Arc::new(copilot_harness::CopilotHarness),
+            Arc::new(girard_harness::GirardHarness),
         ]
     })
 }
@@ -170,11 +171,12 @@ pub fn mode_label(kind: HarnessKind, mode: &str) -> String {
 }
 
 /// The provider the harness reaches with its own sign-in.
-pub fn own_provider(kind: HarnessKind) -> &'static str {
+pub fn own_provider(kind: HarnessKind) -> Option<&'static str> {
     match kind {
-        HarnessKind::ClaudeCode => providers::CLAUDE_ID,
-        HarnessKind::Codex => providers::CHATGPT_ID,
-        HarnessKind::CopilotCli => providers::COPILOT_ID,
+        HarnessKind::ClaudeCode => Some(providers::CLAUDE_ID),
+        HarnessKind::Codex => Some(providers::CHATGPT_ID),
+        HarnessKind::CopilotCli => Some(providers::COPILOT_ID),
+        HarnessKind::Girard => None,
     }
 }
 

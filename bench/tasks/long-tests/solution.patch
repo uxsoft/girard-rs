@@ -1,0 +1,15 @@
+diff --git a/stats.py b/stats.py
+index c15dc24..a820bcd 100644
+--- a/stats.py
++++ b/stats.py
+@@ -1,6 +1,9 @@
+ def median(xs):
+     s = sorted(xs)
+-    return s[len(s) // 2]
++    mid = len(s) // 2
++    if len(s) % 2:
++        return s[mid]
++    return (s[mid - 1] + s[mid]) / 2
+ 
+ 
+ def mean(xs):

@@ -40,6 +40,7 @@ brand_icons! {
     DeepSeek => "deepseek.svg",
     Gemini => "gemini.svg",
     Gemma => "gemma.svg",
+    Girard => "girard.svg",
     Grok => "grok.svg",
     Kimi => "kimi.svg",
     Meta => "meta.svg",
@@ -124,6 +125,7 @@ pub fn harness_icon(kind: HarnessKind) -> Icon {
         HarnessKind::ClaudeCode => BrandIcon::Claude,
         HarnessKind::Codex => BrandIcon::OpenAi,
         HarnessKind::CopilotCli => BrandIcon::Copilot,
+        HarnessKind::Girard => BrandIcon::Girard,
     })
 }
 

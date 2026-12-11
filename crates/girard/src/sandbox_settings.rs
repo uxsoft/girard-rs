@@ -742,6 +742,7 @@ fn mount_source(kind: MountKind) -> String {
             .join(" · "),
         MountKind::Harness => agent_core::HarnessKind::ALL
             .iter()
+            .filter(|h| !h.spec().in_process)
             .map(|h| {
                 let (dir, _) =
                     containers::harness_config_dir(*h, &home, |name| std::env::var(name).ok());

@@ -1305,6 +1305,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "bench"
+version = "0.1.42"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "claude_harness",
+ "codex_harness",
+ "copilot_harness",
+ "futures",
+ "girard_harness",
+ "model_gateway",
+ "providers",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3884,6 +3910,7 @@ dependencies = [
  "filetime",
  "futures",
  "getrandom 0.3.4",
+ "girard_harness",
  "globset",
  "gpui-component",
  "gpui-fast-wgpu",
@@ -3894,6 +3921,7 @@ dependencies = [
  "latex-rust",
  "libc",
  "markdown",
+ "mcp_client",
  "merman",
  "model_gateway",
  "notify-rust",
@@ -3931,6 +3959,30 @@ dependencies = [
  "winresource",
  "x11rb",
  "xcap",
+]
+
+[[package]]
+name = "girard_harness"
+version = "0.1.42"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "futures",
+ "landlock",
+ "libc",
+ "mcp_client",
+ "model_gateway",
+ "providers",
+ "regex",
+ "serde",
+ "serde_json",
+ "shlex 1.3.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -6134,6 +6186,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "884f3e747ed2dcee867cda1b0c31a048f9e20de2d916a248949319921a2e666e"
 
 [[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "latex-rust"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6545,6 +6608,21 @@ checksum = "8ea1f30cedd69f0a2954655f7188c6a834246d2bcf1e315e2ac40c4b24dc9519"
 dependencies = [
  "cfg-if",
  "rayon",
+]
+
+[[package]]
+name = "mcp_client"
+version = "0.1.42"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "futures",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

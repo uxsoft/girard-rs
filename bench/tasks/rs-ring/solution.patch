@@ -1,0 +1,30 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 5e41584..bea775c 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,10 +10,13 @@ impl<T> RingBuffer<T> {
+     }
+ 
+     pub fn push(&mut self, item: T) {
+-        let tail = self.head + self.len;
+-        self.data[tail % self.data.len()] = Some(item);
+-        if self.len < self.data.len() {
++        let cap = self.data.len();
++        let tail = (self.head + self.len) % cap;
++        self.data[tail] = Some(item);
++        if self.len < cap {
+             self.len += 1;
++        } else {
++            self.head = (self.head + 1) % cap;
+         }
+     }
+ 
+@@ -22,7 +25,7 @@ impl<T> RingBuffer<T> {
+             return None;
+         }
+         let item = self.data[self.head].take();
+-        self.head += 1;
++        self.head = (self.head + 1) % self.data.len();
+         self.len -= 1;
+         item
+     }

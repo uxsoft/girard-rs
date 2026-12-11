@@ -141,6 +141,7 @@ OpenAI-compatible endpoints directly:
 | Claude Code | 2.1.319 (Claude Code) | claude-haiku-4.5 via dev (simulated) | 2026-11-09 | 39 | 2 | 1 | 0 | 1 |
 | Codex | codex-cli 0.167.0 | claude-haiku-4.5 via dev (simulated) | 2026-11-28 | 37 | 3 | 2 | 1 | 0 |
 | Copilot CLI | GitHub Copilot CLI 1.0.107. | claude-haiku-4.5 via dev (simulated) | 2026-11-09 | 29 | 3 | 9 | 1 | 1 |
+| Girard | built in (0.1.41) | claude-haiku-4.5 via dev (simulated) | 2026-12-10 | 43 | 0 | 0 | 0 | 0 |
 
 **Simulated:** the model was the suite's scripted fake (`harness_live/fixtures/fake_model.py`), which answers each scenario's prompt with the tool calls and replies a capable model would make. The CLIs, Girard and its gateway were real.
 
@@ -148,76 +149,76 @@ OpenAI-compatible endpoints directly:
 
 ### Conversation
 
-| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
-|---|---|---|:-:|:-:|:-:|---|
-| Start, stream text, finish the turn | `start_stream` | harness events → transcript | ✅ | ✅ | ✅ |  |
-| Resume the conversation after a restart | `resume` | `SpawnRequest.resume` (`--resume`, `thread/resume`, `session/load`) | ✅ | ✅ | ✅ |  |
-| Stop right after sending | `interrupt_early` | `AgentProcess::interrupt`, killed after `STOP_GRACE` | ✅ | ✅ | ✅ |  |
-| Stop a running shell command | `interrupt_mid` | `AgentProcess::interrupt` | ✅ | ⚠️ | ✅ | **Codex:** the 62s command kept running 3s after Stop (parent 42175: /home/dev/.local/share/mise/installs/codex/latest/bin/codex app-server -c featur) — why: the command outlives Stop as a child of `codex app-server` (CLI 0.165) |
-| Send a queued message into the running turn | `steer` | `AgentProcess::steer` (Claude: a stream-json message with priority `next`; Codex: `turn/steer`), else interrupt and resend | ✅ | ✅ | ⚠️ | **Copilot:** delivered by interrupting the turn and resending — why: not built with `.steering()`: interrupt and resend (copilot_harness/src/driver.rs:272) |
-| Switch the model mid-conversation | `model_switch` | `AgentProcess::set_model`, else restart and resume | ✅ | ❌ | ✅ | **Codex:** the conversation didn't survive the switch: OK — why: the switch restarts Codex, and the next turn is refused while the old process is still ending: "Failed to start Codex: Codex is still ending" (session/lifecycle.rs) |
-| Change reasoning effort | `effort_switch` | `AgentProcess::set_effort`, else restart and resume | ✅ | ✅ | ✅ |  |
-| Change reasoning effort behind Girard's gateway | `effort_switch_gateway` | explicit-effort header (`x-girard-explicit-effort`), so repairs keep it | ✅ | ✅ | ⏸ ✅ |  |
-| `/clear` starts a new conversation | `slash_clear` | slash command → `ConversationReset` (Codex and Copilot: a new thread or session) | ✅ | ✅ | ✅ |  |
-| Context window popover | `context_usage` | `request_context_usage` or pushed `ContextUsage` | ✅ | ⚠️ | ⚠️ | **Codex:** a total only (21156 of Some(258400)), no breakdown — why: pushes a total only, no breakdown (codex_harness/src/events.rs:447-459)<br>**Copilot:** a total only (24166 of Some(136000)), no breakdown — why: pushes a total only, no breakdown (copilot_harness/src/events.rs:189-195) |
-| Token use and API-price estimate | `token_tally` | harness logs (`token_usage.rs`; Copilot's `session.usage_record`), else turn footers | ✅ | ✅ | ✅ |  |
-| Keep working while a command runs in the background | `background_shell` | `background_tasks_changed` → `Event::BackgroundTasks`; the CLI's own turn on `task_notification` → `Event::TurnStarted` | ✅ | ➖ | ➖ | **Codex:** no background shell commands<br>**Copilot:** no background shell commands |
+| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Girard | Notes |
+|---|---|---|:-:|:-:|:-:|:-:|---|
+| Start, stream text, finish the turn | `start_stream` | harness events → transcript | ✅ | ✅ | ✅ | ✅ |  |
+| Resume the conversation after a restart | `resume` | `SpawnRequest.resume` (`--resume`, `thread/resume`, `session/load`) | ✅ | ✅ | ✅ | ✅ |  |
+| Stop right after sending | `interrupt_early` | `AgentProcess::interrupt`, killed after `STOP_GRACE` | ✅ | ✅ | ✅ | ✅ |  |
+| Stop a running shell command | `interrupt_mid` | `AgentProcess::interrupt` | ✅ | ⚠️ | ✅ | ✅ | **Codex:** the 62s command kept running 3s after Stop (parent 42175: /home/dev/.local/share/mise/installs/codex/latest/bin/codex app-server -c featur) — why: the command outlives Stop as a child of `codex app-server` (CLI 0.165) |
+| Send a queued message into the running turn | `steer` | `AgentProcess::steer` (Claude: a stream-json message with priority `next`; Codex: `turn/steer`), else interrupt and resend | ✅ | ✅ | ⚠️ | ✅ | **Copilot:** delivered by interrupting the turn and resending — why: not built with `.steering()`: interrupt and resend (copilot_harness/src/driver.rs:272) |
+| Switch the model mid-conversation | `model_switch` | `AgentProcess::set_model`, else restart and resume | ✅ | ❌ | ✅ | ✅ | **Codex:** the conversation didn't survive the switch: OK — why: the switch restarts Codex, and the next turn is refused while the old process is still ending: "Failed to start Codex: Codex is still ending" (session/lifecycle.rs) |
+| Change reasoning effort | `effort_switch` | `AgentProcess::set_effort`, else restart and resume | ✅ | ✅ | ✅ | ✅ |  |
+| Change reasoning effort behind Girard's gateway | `effort_switch_gateway` | explicit-effort header (`x-girard-explicit-effort`), so repairs keep it | ✅ | ✅ | ⏸ ✅ | ✅ |  |
+| `/clear` starts a new conversation | `slash_clear` | slash command → `ConversationReset` (Codex and Copilot: a new thread or session) | ✅ | ✅ | ✅ | ✅ |  |
+| Context window popover | `context_usage` | `request_context_usage` or pushed `ContextUsage` | ✅ | ⚠️ | ⚠️ | ✅ | **Codex:** a total only (21156 of Some(258400)), no breakdown — why: pushes a total only, no breakdown (codex_harness/src/events.rs:447-459)<br>**Copilot:** a total only (24166 of Some(136000)), no breakdown — why: pushes a total only, no breakdown (copilot_harness/src/events.rs:189-195) |
+| Token use and API-price estimate | `token_tally` | harness logs (`token_usage.rs`; Copilot's `session.usage_record`), else turn footers | ✅ | ✅ | ✅ | ✅ |  |
+| Keep working while a command runs in the background | `background_shell` | `background_tasks_changed` → `Event::BackgroundTasks`; the CLI's own turn on `task_notification` → `Event::TurnStarted` | ✅ | ➖ | ➖ | ✅ | **Codex:** no background shell commands<br>**Copilot:** no background shell commands |
 
 ### Permissions and modes
 
-| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
-|---|---|---|:-:|:-:|:-:|---|
-| Permission card: Allow | `perm_allow` | `PermissionRequest` → card → `respond_permission` | ✅ | ✅ | ✅ |  |
-| Permission card: Deny | `perm_deny` | `PermissionRequest` → card → `respond_permission` | ✅ | ✅ | ✅ |  |
-| Permission card: Always allow | `perm_always` | `AllowAlways` (`updatedPermissions`, `acceptForSession`, ACP allow_always) and the session's allow list | ✅ | ✅ | ✅ |  |
-| Every mode can be switched to and runs a turn | `modes` | `Harness::modes` less the model's `unsupported_modes` → `AgentProcess::set_mode` | ⚠️ | ✅ | ✅ | **Claude:** offered but refused on claude-haiku-4.5: auto became plan (Claude Code rejected the request: Cannot set permission mode to auto: auto mode unavailable for this model / Claude Code started in Plan mode instead of Auto.) |
-| Plan mode doesn't change files | `plan_refuses_writes` | the harness's plan mode | ⚠️ | ✅ | ✅ | **Claude:** plan mode asks rather than refuses: a permission card for Write — allowing it would change files while planning |
-| Plan card: approve and implement | `plan_approve` | `ExitPlanMode` (native for Claude, synthetic for Codex), or a `<proposed_plan>` reply for Copilot → `respond_plan` | ✅ | ✅ | ✅ |  |
-| Plan card: keep planning | `plan_reject` | `respond_plan(None)` → deny with interrupt | ✅ | ✅ | ✅ |  |
-| Girard's tools run without asking | `girard_tools_trusted` | trusted MCP server (`permissions.allow`, `default_tools_approval_mode`, `--allow-tool`) | ✅ | ✅ | ❌ | **Copilot:** list_tickets didn't run: ["Read"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
+| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Girard | Notes |
+|---|---|---|:-:|:-:|:-:|:-:|---|
+| Permission card: Allow | `perm_allow` | `PermissionRequest` → card → `respond_permission` | ✅ | ✅ | ✅ | ✅ |  |
+| Permission card: Deny | `perm_deny` | `PermissionRequest` → card → `respond_permission` | ✅ | ✅ | ✅ | ✅ |  |
+| Permission card: Always allow | `perm_always` | `AllowAlways` (`updatedPermissions`, `acceptForSession`, ACP allow_always) and the session's allow list | ✅ | ✅ | ✅ | ✅ |  |
+| Every mode can be switched to and runs a turn | `modes` | `Harness::modes` less the model's `unsupported_modes` → `AgentProcess::set_mode` | ⚠️ | ✅ | ✅ | ✅ | **Claude:** offered but refused on claude-haiku-4.5: auto became plan (Claude Code rejected the request: Cannot set permission mode to auto: auto mode unavailable for this model / Claude Code started in Plan mode instead of Auto.) |
+| Plan mode doesn't change files | `plan_refuses_writes` | the harness's plan mode | ⚠️ | ✅ | ✅ | ✅ | **Claude:** plan mode asks rather than refuses: a permission card for Write — allowing it would change files while planning |
+| Plan card: approve and implement | `plan_approve` | `ExitPlanMode` (native for Claude, synthetic for Codex), or a `<proposed_plan>` reply for Copilot → `respond_plan` | ✅ | ✅ | ✅ | ✅ |  |
+| Plan card: keep planning | `plan_reject` | `respond_plan(None)` → deny with interrupt | ✅ | ✅ | ✅ | ✅ |  |
+| Girard's tools run without asking | `girard_tools_trusted` | trusted MCP server (`permissions.allow`, `default_tools_approval_mode`, `--allow-tool`) | ✅ | ✅ | ❌ | ✅ | **Copilot:** list_tickets didn't run: ["Read"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
 
 ### Cards and attachments
 
-| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
-|---|---|---|:-:|:-:|:-:|---|
-| Question card | `question` | `AskUserQuestion` (native for Claude, `requestUserInput` for Codex, Girard's `ask_user` MCP tool for Copilot) → `submit_answers` | ✅ | ✅ | ✅ |  |
-| To-do list above the composer | `todos` | `TodoWrite`/`TaskCreate`, Codex `turn/plan/updated`, ACP `plan` | ✅ | ❌ | ✅ | **Codex:** no to-do list; tools: ["Bash"] — why: behind Girard's gateway Codex has no metadata for the model and offers no `update_plan` tool (CLI 0.165, "Defaulting to fallback metadata")<br>**Copilot:** differs from the code analysis (❌ Copilot CLI 1.0.105 sends one empty ACP `plan` update at the first `sql` call and none after, though the rows are in its `session.db`) |
-| Attach a picture | `attach_image` | `Attachment` → base64 block, `localImage`, or ACP image | ✅ | ✅ | ✅ |  |
-| Attach a file | `attach_file` | file paths listed in the message | ✅ | ✅ | ✅ |  |
-| Subagent calls nest under their launcher | `subagents` | `parent_tool_use_id` (Codex: `collabAgentToolCall` and the subagent's thread) | ✅ | ✅ | ⚠️ | **Copilot:** the subagent's own tool calls aren't shown nested — why: ACP tool calls carry no parent or agent (CLI 1.0.105): the findings arrive, the subagent's calls aren't nested |
+| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Girard | Notes |
+|---|---|---|:-:|:-:|:-:|:-:|---|
+| Question card | `question` | `AskUserQuestion` (native for Claude, `requestUserInput` for Codex, Girard's `ask_user` MCP tool for Copilot) → `submit_answers` | ✅ | ✅ | ✅ | ✅ |  |
+| To-do list above the composer | `todos` | `TodoWrite`/`TaskCreate`, Codex `turn/plan/updated`, ACP `plan` | ✅ | ❌ | ✅ | ✅ | **Codex:** no to-do list; tools: ["Bash"] — why: behind Girard's gateway Codex has no metadata for the model and offers no `update_plan` tool (CLI 0.165, "Defaulting to fallback metadata")<br>**Copilot:** differs from the code analysis (❌ Copilot CLI 1.0.105 sends one empty ACP `plan` update at the first `sql` call and none after, though the rows are in its `session.db`) |
+| Attach a picture | `attach_image` | `Attachment` → base64 block, `localImage`, or ACP image | ✅ | ✅ | ✅ | ✅ |  |
+| Attach a file | `attach_file` | file paths listed in the message | ✅ | ✅ | ✅ | ✅ |  |
+| Subagent calls nest under their launcher | `subagents` | `parent_tool_use_id` (Codex: `collabAgentToolCall` and the subagent's thread) | ✅ | ✅ | ⚠️ | ✅ | **Copilot:** the subagent's own tool calls aren't shown nested — why: ACP tool calls carry no parent or agent (CLI 1.0.105): the findings arrive, the subagent's calls aren't nested |
 
 ### Girard tools
 
-| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
-|---|---|---|:-:|:-:|:-:|---|
-| List sessions and message one | `intercom` | `list_sessions`, `send_message` → `Session::deliver` | ✅ | ✅ | ❌ | **Copilot:** list_sessions didn't run: ["Read", "girard-send_message", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
-| Create, list and edit tickets | `tickets` | `create_ticket`, `list_tickets`, `edit_ticket` | ✅ | ✅ | ❌ | **Copilot:** list_tickets didn't run — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
-| Open a Markdown file in the canvas | `canvas` | `open_markdown` | ✅ | ✅ | ✅ |  |
-| Web search | `web_search` | `web_search` (DuckDuckGo or Serper) | ⏸ ✅ | ✅ | ❌ | **Copilot:** web_search didn't run; tools: ["Grep", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
-| Use a global skill without asking | `skills_index` | skills index in the message context, `read_dirs` (Claude `--add-dir`; Codex and Copilot approve reads inside them) | ✅ | ✅ | ✅ |  |
-| List and save skills | `skills_tools` | `list_skills`, `save_skill` | ✅ | ✅ | ❌ | **Copilot:** list_skills didn't run — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
-| Schedule, list, cancel and receive a wake-up call | `wakeups` | `schedule_wakeup`, `list_wakeups`, `cancel_wakeup` → `Sender::Wakeup` | ✅ | ✅ | ❌ | **Copilot:** list_wakeups didn't run: ["girard-schedule_wakeup", "girard-schedule_wakeup", "Read", "girard-cancel_wakeup", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
-| A switched-off tool group is gone | `tool_gating` | `girard_tools.json` → `tools/list` and `tools/call` checks | ✅ | ✅ | ✅ |  |
-| Drive the canvas browser | `browser` | chrome-devtools-mcp over Girard's CDP proxy | ✅ | ✅ | ✅ |  |
+| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Girard | Notes |
+|---|---|---|:-:|:-:|:-:|:-:|---|
+| List sessions and message one | `intercom` | `list_sessions`, `send_message` → `Session::deliver` | ✅ | ✅ | ❌ | ✅ | **Copilot:** list_sessions didn't run: ["Read", "girard-send_message", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
+| Create, list and edit tickets | `tickets` | `create_ticket`, `list_tickets`, `edit_ticket` | ✅ | ✅ | ❌ | ✅ | **Copilot:** list_tickets didn't run — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
+| Open a Markdown file in the canvas | `canvas` | `open_markdown` | ✅ | ✅ | ✅ | ✅ |  |
+| Web search | `web_search` | `web_search` (DuckDuckGo or Serper) | ⏸ ✅ | ✅ | ❌ | ✅ | **Copilot:** web_search didn't run; tools: ["Grep", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
+| Use a global skill without asking | `skills_index` | skills index in the message context, `read_dirs` (Claude `--add-dir`; Codex and Copilot approve reads inside them) | ✅ | ✅ | ✅ | ✅ |  |
+| List and save skills | `skills_tools` | `list_skills`, `save_skill` | ✅ | ✅ | ❌ | ✅ | **Copilot:** list_skills didn't run — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
+| Schedule, list, cancel and receive a wake-up call | `wakeups` | `schedule_wakeup`, `list_wakeups`, `cancel_wakeup` → `Sender::Wakeup` | ✅ | ✅ | ❌ | ✅ | **Copilot:** list_wakeups didn't run: ["girard-schedule_wakeup", "girard-schedule_wakeup", "Read", "girard-cancel_wakeup", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
+| A switched-off tool group is gone | `tool_gating` | `girard_tools.json` → `tools/list` and `tools/call` checks | ✅ | ✅ | ✅ | ✅ |  |
+| Drive the canvas browser | `browser` | chrome-devtools-mcp over Girard's CDP proxy | ✅ | ✅ | ✅ | ✅ |  |
 
 ### MCP servers
 
-| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
-|---|---|---|:-:|:-:|:-:|---|
-| Add and test an MCP server through Girard's tools | `mcp_manage` | `create_mcp_server` → approval card → `test_mcp_server` | ✅ | ✅ | ✅ |  |
-| A local MCP server gets its secret, kept off command lines | `mcp_stdio_secret` | stdio server env (`${GIRARD_MCP_…}` refs, renamed `env_vars`, private file) | ✅ | ✅ | ✅ |  |
-| A remote MCP server gets its secret header | `mcp_http_secret` | HTTP server headers (`headers`, `env_http_headers`) | ✅ | ✅ | ✅ |  |
-| A server that fails to start is reported | `mcp_startup_failure` | `Init.mcp_problems`, a later `McpProblems` (Codex's startup status, Copilot's log), or Girard's check that stdio commands resolve → error notice | ✅ | ✅ | ✅ |  |
-| Trusting an MCP server from its permission card | `mcp_trust` | `PermissionRequest.mcp_server` → Trust button → `McpServerConfig::trusted` (Codex: `mcpServer/elicitation/request` with `codex_approval_kind`) | ✅ | ✅ | ❌ | **Copilot:** no permission card naming the server; tools: ["live-trust-echo_secret"] — why: ACP's `session/request_permission` doesn't name the MCP server, so the card has only Always allow (copilot_harness/src/events.rs) |
+| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Girard | Notes |
+|---|---|---|:-:|:-:|:-:|:-:|---|
+| Add and test an MCP server through Girard's tools | `mcp_manage` | `create_mcp_server` → approval card → `test_mcp_server` | ✅ | ✅ | ✅ | ✅ |  |
+| A local MCP server gets its secret, kept off command lines | `mcp_stdio_secret` | stdio server env (`${GIRARD_MCP_…}` refs, renamed `env_vars`, private file) | ✅ | ✅ | ✅ | ✅ |  |
+| A remote MCP server gets its secret header | `mcp_http_secret` | HTTP server headers (`headers`, `env_http_headers`) | ✅ | ✅ | ✅ | ✅ |  |
+| A server that fails to start is reported | `mcp_startup_failure` | `Init.mcp_problems`, a later `McpProblems` (Codex's startup status, Copilot's log), or Girard's check that stdio commands resolve → error notice | ✅ | ✅ | ✅ | ✅ |  |
+| Trusting an MCP server from its permission card | `mcp_trust` | `PermissionRequest.mcp_server` → Trust button → `McpServerConfig::trusted` (Codex: `mcpServer/elicitation/request` with `codex_approval_kind`) | ✅ | ✅ | ❌ | ✅ | **Copilot:** no permission card naming the server; tools: ["live-trust-echo_secret"] — why: ACP's `session/request_permission` doesn't name the MCP server, so the card has only Always allow (copilot_harness/src/events.rs) |
 
 ### Workflows
 
-| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
-|---|---|---|:-:|:-:|:-:|---|
-| Ticket: plan, approve, implement | `ticket_flow` | `PLAN_INSTRUCTIONS` + `<girard_plan>` capture → In Progress | ✅ | ✅ | ✅ |  |
-| Code review by an agent of the same harness | `code_review` | native review in `plan_mode()` (`/code-review`, `review/start`, `/review`) → findings | ❌ | ⚠️ | ❌ | **Claude:** review Failed: Some("The reviewer did not return its findings. Open the review to see its reply, or retry it.")<br>**Codex:** the review ran but missed the planted bug (`a - b` in add)<br>**Copilot:** review Failed: Some("The reviewer did not return its findings. Open the review to see its reply, or retry it.") |
-| Run a project automation now | `automation` | `AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools | ✅ | ✅ | ❌ | **Copilot:** Girard's tools weren't available: ["Read", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
-| An automation without a project has Girard's tools | `automation_no_project` | `girard` MCP server for every non-review session; project-only tools hidden (`LocalServer` session scope) | ✅ | ✅ | ✅ |  |
+| Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Girard | Notes |
+|---|---|---|:-:|:-:|:-:|:-:|---|
+| Ticket: plan, approve, implement | `ticket_flow` | `PLAN_INSTRUCTIONS` + `<girard_plan>` capture → In Progress | ✅ | ✅ | ✅ | ✅ |  |
+| Code review by an agent of the same harness | `code_review` | native review in `plan_mode()` (`/code-review`, `review/start`, `/review`) → findings | ❌ | ⚠️ | ❌ | ✅ | **Claude:** review Failed: Some("The reviewer did not return its findings. Open the review to see its reply, or retry it.")<br>**Codex:** the review ran but missed the planted bug (`a - b` in add)<br>**Copilot:** review Failed: Some("The reviewer did not return its findings. Open the review to see its reply, or retry it.") |
+| Run a project automation now | `automation` | `AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools | ✅ | ✅ | ❌ | ✅ | **Copilot:** Girard's tools weren't available: ["Read", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
+| An automation without a project has Girard's tools | `automation_no_project` | `girard` MCP server for every non-review session; project-only tools hidden (`LocalServer` session scope) | ✅ | ✅ | ✅ | ✅ |  |
 
 <!-- harness-live:end -->
 
@@ -270,6 +271,27 @@ didn't exercise:
 - Copilot CLI on its own sign-in, with its own catalog, efforts and API.
 - Codex on ChatGPT.
 - Errors from the real Copilot API and the gateway's repairs for them.
+
+### Girard's harness
+
+Girard's own harness ([`girard-harness.md`](girard-harness.md)) runs inside the app and
+reaches the dev provider in process, through the gateway's client. The simulated run
+of 2026-12-10 (`GIRARD_LIVE_HARNESSES=girard`) passes all 43 scenarios. Its first run
+found five problems, fixed the same day:
+
+- **`interrupt_early`** (⚠️): a Stop pressed before the turn began was lost, because
+  the turn's cancel token was made when the turn started. It is now made when the turn
+  is asked for.
+- **`plan_approve`** (❌): once a plan was approved mid-turn, the tool list dropped
+  `ExitPlanMode`, and the scripted model wrote its plan again rather than carrying it
+  out. The tool is now offered in every mode, as Claude Code does, which also keeps the
+  prompt cache across the switch.
+- **`code_review`** (❌): reviews read findings only from Claude Code's `ReportFindings`.
+  They now read Girard's harness's too, and the scripted model answers its review
+  prompt.
+- **`token_tally`** (⚠️): the tally read `~/.girard` rather than Girard's data folder.
+- **`background_shell`** and **`effort_switch_gateway`**: the scenarios now run on the
+  in-process route.
 
 ### Codex
 

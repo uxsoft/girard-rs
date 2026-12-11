@@ -1,0 +1,5 @@
+id = "py-duration"
+category = "bugfix"
+timeout_s = 900
+tags = []
+prompt = "`parse_duration` in durations.py should parse ISO 8601 durations like `PT1H30M`, `P2DT3H`, `PT45S` and `P1DT0.5S` into seconds (float). Some inputs come out wrong. Make it correct for days, hours, minutes and (fractional) seconds."

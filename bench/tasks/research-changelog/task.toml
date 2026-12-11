@@ -1,0 +1,5 @@
+id = "research-changelog"
+category = "research"
+timeout_s = 900
+tags = ["research", "long-output"]
+prompt = "CHANGELOG.md lists hundreds of releases. In which version was the `--strict-paths` flag introduced, and what is its default? Write them to ANSWER.txt as `<version> <default>` (e.g. `1.2.3 on`)."

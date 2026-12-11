@@ -1,0 +1,5 @@
+id = "js-semver"
+category = "bugfix"
+timeout_s = 900
+tags = []
+prompt = "`compare` in semver.js orders prereleases wrong (1.0.0-alpha should come before 1.0.0, and alpha.2 before alpha.10). Make it follow the SemVer 2.0 precedence rules, ignoring build metadata."

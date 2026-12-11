@@ -1,0 +1,7 @@
+diff --git a/ANSWER.txt b/ANSWER.txt
+new file mode 100644
+index 0000000..50dc2ce
+--- /dev/null
++++ b/ANSWER.txt
+@@ -0,0 +1 @@
++Normalize whitespace in tokens

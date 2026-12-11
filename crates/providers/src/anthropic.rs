@@ -1,0 +1,196 @@
+//! Anthropic's API with an API key: Claude models billed per token, for
+//! harnesses that reach them through the gateway and for Girard's own
+//! harness. Not the Claude subscription, whose sign-in belongs to Claude
+//! Code (see `agent_core::ProviderKind::serves_gateway`).
+
+use std::sync::Arc;
+
+use agent_core::{EffortCapabilities, ProviderKind, models::claude_family};
+use anyhow::{Context as _, Result};
+use futures::future::BoxFuture;
+use model_gateway::{MESSAGES_PATH, Upstream, UpstreamCredentials, UpstreamModel};
+use serde_json::Value;
+
+use crate::{
+    Connection, ListedModel, Provider,
+    openai::{clear_key, load_key},
+    registry::EndpointConfig,
+};
+
+/// Anthropic's API, where the `/v1/...` paths hang off.
+pub const ANTHROPIC_API_BASE: &str = "https://api.anthropic.com";
+
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// Whether `base_url` is Anthropic's own API, which speaks Messages rather
+/// than OpenAI's formats.
+pub fn is_anthropic(base_url: &str) -> bool {
+    let rest = base_url.split_once("://").map_or(base_url, |(_, r)| r);
+    rest.split('/')
+        .next()
+        .is_some_and(|host| host == "api.anthropic.com")
+}
+
+/// An Anthropic API key, configured as an endpoint whose key lives in the
+/// OS keychain.
+pub struct AnthropicProvider {
+    config: EndpointConfig,
+}
+
+impl AnthropicProvider {
+    pub fn new(config: EndpointConfig) -> Self {
+        Self { config }
+    }
+
+    /// The API base without a trailing `/v1`: the gateway appends
+    /// [`MESSAGES_PATH`].
+    fn base(&self) -> String {
+        let base = self.config.base_url.trim_end_matches('/');
+        base.strip_suffix("/v1").unwrap_or(base).to_string()
+    }
+}
+
+impl Provider for AnthropicProvider {
+    fn id(&self) -> &str {
+        &self.config.id
+    }
+
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::AnthropicApi
+    }
+
+    fn name(&self) -> String {
+        self.config.name.clone()
+    }
+
+    fn connect(&self) -> BoxFuture<'_, Result<Option<Connection>>> {
+        Box::pin(async move {
+            let id = self.config.id.clone();
+            let key = crate::blocking(move || load_key(&id))
+                .await?
+                .filter(|k| !k.is_empty());
+            let Some(key) = key else {
+                return Ok(None);
+            };
+            let base = self.base();
+            let listed = fetch_models(&base, &key)
+                .await
+                .with_context(|| format!("Could not reach {base}"))?;
+            let upstream = Arc::new(AnthropicUpstream {
+                base: base.clone(),
+                key,
+                models: listed.iter().map(ListedModel::upstream_model).collect(),
+            });
+            Ok(Some(Connection {
+                account: "API key".into(),
+                detail: None,
+                models: listed.iter().map(ListedModel::model_info).collect(),
+                upstream: Some(upstream),
+                direct: None,
+                env: Vec::new(),
+            }))
+        })
+    }
+
+    fn logout(&self) -> BoxFuture<'_, Result<()>> {
+        let id = self.config.id.clone();
+        Box::pin(crate::blocking(move || clear_key(&id)))
+    }
+
+    fn removable(&self) -> bool {
+        true
+    }
+}
+
+/// The models `GET /v1/models` lists, newest first as Anthropic lists them.
+async fn fetch_models(base: &str, key: &str) -> Result<Vec<ListedModel>> {
+    let resp = agent_core::http::streaming_client()
+        .get(format!("{base}/v1/models?limit=100"))
+        .header("x-api-key", key)
+        .header("anthropic-version", ANTHROPIC_VERSION)
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("listing models failed ({status}): {body}");
+    }
+    Ok(parse_models(&resp.json().await?))
+}
+
+fn parse_models(body: &Value) -> Vec<ListedModel> {
+    body["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m["id"].as_str()?.to_string();
+            // Every current Claude model takes an effort; older ones are
+            // left to the gateway's repairs.
+            let effort = claude_family(&id)
+                .map(|_| EffortCapabilities::new(&["low", "medium", "high", "xhigh", "max"], None));
+            Some(ListedModel {
+                name: m["display_name"].as_str().unwrap_or(&id).to_string(),
+                vendor: "anthropic".into(),
+                endpoints: vec![MESSAGES_PATH.to_string()],
+                enabled: true,
+                listed: true,
+                multiplier: None,
+                effort,
+                id,
+            })
+        })
+        .collect()
+}
+
+/// Anthropic's Messages API, authenticated with the key.
+struct AnthropicUpstream {
+    base: String,
+    key: String,
+    models: Vec<UpstreamModel>,
+}
+
+impl Upstream for AnthropicUpstream {
+    fn credentials(&self) -> BoxFuture<'_, Result<UpstreamCredentials>> {
+        Box::pin(async move {
+            Ok(UpstreamCredentials {
+                api_base: self.base.clone(),
+                headers: vec![("x-api-key".into(), self.key.clone())],
+            })
+        })
+    }
+
+    fn models(&self) -> BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        Box::pin(async move { Ok(self.models.clone()) })
+    }
+
+    fn serves_unlisted(&self, path: &str) -> bool {
+        path == MESSAGES_PATH
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_anthropics_model_listing() {
+        let body = serde_json::json!({"data": [
+            {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "type": "model"},
+            {"id": "claude-haiku-5-5", "type": "model"}
+        ]});
+        let models = parse_models(&body);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name, "Claude Opus 5.5");
+        assert_eq!(models[1].name, "claude-haiku-5-5");
+        assert_eq!(models[0].endpoints, [MESSAGES_PATH]);
+        assert!(models[0].effort.is_some());
+    }
+
+    #[test]
+    fn recognises_anthropics_api() {
+        assert!(is_anthropic("https://api.anthropic.com"));
+        assert!(is_anthropic("https://api.anthropic.com/v1"));
+        assert!(!is_anthropic("https://openrouter.ai/api/v1"));
+    }
+}

@@ -349,6 +349,8 @@ use prepare::prepare;
 pub use prepare::resolve_claude_model;
 use prepare::responses_initiator;
 use prepare::upstream_wire;
+mod client;
+pub use client::{CallOpts, Client, SendError, initiator_of};
 mod forward;
 use forward::Target;
 use forward::passthrough;

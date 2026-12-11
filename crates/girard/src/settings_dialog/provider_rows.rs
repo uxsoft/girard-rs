@@ -144,6 +144,7 @@ impl SettingsDialog {
             ProviderKind::Bedrock => Icon::new(gpui_kit::assets::IconName::Cloud),
             ProviderKind::ClaudeSubscription | ProviderKind::ChatGpt => Icon::new(IconName::Bot),
             ProviderKind::Ollama => Icon::new(gpui_kit::assets::IconName::Cpu),
+            ProviderKind::AnthropicApi => Icon::new(crate::assets::BrandIcon::Claude),
         };
         let dot = |color: Hsla| {
             div()

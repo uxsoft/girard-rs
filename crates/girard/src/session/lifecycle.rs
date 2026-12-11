@@ -258,6 +258,7 @@ impl Session {
             read_dirs: spawn.read_dirs.clone(),
             container,
             auto_by_girard: spawn.auto_review.is_some(),
+            state_dir: store::data_dir().join("harness"),
         };
         for skip in &spawn.mcp_skipped {
             match &skip.sign_in {

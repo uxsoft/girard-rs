@@ -1,0 +1,5 @@
+id = "plan-doc"
+category = "planning"
+timeout_s = 900
+tags = ["planning"]
+prompt = "We want rate limiting on the HTTP API in this repository. Don't implement it: write PLAN.md with the sections `## Context`, `## Steps` and `## Verification`, naming the exact files that would change (at least the router and the middleware module) and how you'd test it."

@@ -1,0 +1,5 @@
+id = "multi-exporter"
+category = "multi-file"
+timeout_s = 900
+tags = []
+prompt = "Add a CSV exporter to the report tool: create exporters/csv.js (header row from the first record's keys, values quoted only when they contain a comma or quote, quotes doubled) and register it in exporters/index.js under the name `csv`, the way `json` is registered. `node cli.js csv data.json` must print the CSV."

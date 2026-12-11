@@ -1,0 +1,20 @@
+diff --git a/pool.js b/pool.js
+index 76ba7a1..1c665c4 100644
+--- a/pool.js
++++ b/pool.js
+@@ -1,4 +1,14 @@
+ async function runPool(tasks, limit) {
+-  throw new Error('todo');
++  const results = new Array(tasks.length);
++  let next = 0;
++  async function worker() {
++    while (next < tasks.length) {
++      const i = next++;
++      results[i] = await tasks[i]();
++    }
++  }
++  const workers = Array.from({ length: Math.min(limit, tasks.length) }, worker);
++  await Promise.all(workers);
++  return results;
+ }
+ module.exports = { runPool };
