@@ -4,11 +4,11 @@ import Testing
 
 @testable import Girard
 
-/// A clock the test moves.
+/// A monotonic clock the test moves.
 final class TestClock: Sendable {
-    private let time = Mutex(fixedNow)
-    var now: Date { time.withLock { $0 } }
-    func advance(_ seconds: TimeInterval) { time.withLock { $0 += seconds } }
+    private let time = Mutex(ContinuousClock.now)
+    var now: ContinuousClock.Instant { time.withLock { $0 } }
+    func advance(_ seconds: Int) { time.withLock { $0 = $0.advanced(by: .seconds(seconds)) } }
 }
 
 @MainActor @Suite struct AppLockTests {
@@ -17,7 +17,7 @@ final class TestClock: Sendable {
         settings.requireFaceID = enabled
         settings.lockAfter = after
         let clock = TestClock()
-        return (AppLock(settings: settings, authenticator: FakeAuthenticator(), now: { clock.now }), settings, clock)
+        return (AppLock(settings: settings, authenticator: FakeAuthenticator(), clock: { clock.now }), settings, clock)
     }
 
     @Test func opensLockedAndFiveMinutesIsTheDefault() async {
@@ -65,5 +65,30 @@ final class TestClock: Sendable {
         let defaults = testDefaults()
         SettingsStore(defaults: defaults).lockAfter = .fifteenMinutes
         #expect(SettingsStore(defaults: defaults).lockAfter == .fifteenMinutes)
+    }
+
+    @Test func aLockTurnedOnBeforeItHadADelayStillLocksOnLeaving() {
+        let defaults = testDefaults()
+        defaults.set(true, forKey: SettingsStore.Keys.faceID)
+        #expect(SettingsStore(defaults: defaults).lockAfter == .immediately)
+        // Kept, so turning it off and on again doesn't change it.
+        defaults.set(false, forKey: SettingsStore.Keys.faceID)
+        #expect(SettingsStore(defaults: defaults).lockAfter == .immediately)
+    }
+
+    @Test func aSecondUnlockWaitsForTheFirst() async {
+        let settings = SettingsStore(defaults: testDefaults())
+        settings.requireFaceID = true
+        let authenticator = FakeAuthenticator(delay: .milliseconds(50))
+        let lock = AppLock(settings: settings, authenticator: authenticator)
+        // The lock screen asks as it appears; an answer from a notification
+        // asks too. One Face ID, and both see the app unlocked.
+        let first = Task { await lock.unlock() }
+        await eventually("the first ask") { lock.isAuthenticating }
+        await lock.unlock()
+        #expect(!lock.isLocked)
+        await first.value
+        #expect(authenticator.asks == 1)
+        #expect(!lock.isAuthenticating)
     }
 }

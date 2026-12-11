@@ -104,9 +104,21 @@ private struct PrivacyCovered: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
 
+    /// While leaving for the background or the app switcher (inactive,
+    /// then background), not while Girard's own Face ID or permission
+    /// alert makes it inactive.
+    private var covered: Bool {
+        guard app.lock.isEnabled && !app.lock.isLocked else { return false }
+        switch scenePhase {
+        case .background: return true
+        case .inactive: return !app.lock.isAuthenticating && !app.push.isAsking
+        default: return false
+        }
+    }
+
     func body(content: Content) -> some View {
         content.overlay {
-            if app.lock.isEnabled && !app.lock.isLocked && scenePhase != .active {
+            if covered {
                 PrivacyCover()
             }
         }

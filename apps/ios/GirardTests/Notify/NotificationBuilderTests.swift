@@ -72,12 +72,17 @@ import UserNotifications
     @Test func permissionsAloneHaveActions() {
         for lockOn in [false, true] {
             let categories = SystemNotifications.categories(lockOn: lockOn)
-            #expect(categories.count == NotificationCategory.kinds.count)
+            #expect(categories.count == NotificationCategory.kinds.count + 1)
             let permission = categories.first { $0.identifier == "girard.permission" }
-            #expect(permission?.actions.map(\.identifier) == [NotificationCategory.allow, NotificationCategory.deny])
+            #expect(
+                permission?.actions.map(\.identifier)
+                    == (lockOn
+                        ? [NotificationCategory.allowInApp, NotificationCategory.denyInApp]
+                        : [NotificationCategory.allow, NotificationCategory.deny]))
             #expect(permission?.actions.allSatisfy { $0.options.contains(.authenticationRequired) } == true)
             #expect(permission?.actions.allSatisfy { $0.options.contains(.foreground) } == lockOn)
             #expect(categories.filter { !$0.actions.isEmpty }.count == 1)
+            #expect(categories.first { $0.identifier == NotificationCategory.openOnly }?.actions.isEmpty == true)
         }
     }
 }

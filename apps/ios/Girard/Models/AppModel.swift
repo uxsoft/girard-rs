@@ -28,7 +28,7 @@ enum AppTab: Hashable, Sendable {
         self.deps = deps
         hub = HostHub(deps: deps)
         settings = SettingsStore(defaults: defaults)
-        lock = AppLock(settings: settings, authenticator: deps.authenticator, now: deps.now)
+        lock = AppLock(settings: settings, authenticator: deps.authenticator)
         push = PushRegistration(settings: settings, hub: hub, platform: deps.push, defaults: defaults)
     }
 
@@ -41,6 +41,7 @@ enum AppTab: Hashable, Sendable {
     func setForeground(_ foreground: Bool) async {
         if foreground {
             lock.willEnterForeground()
+            await push.refreshAuthorization()
             await hub.setActive(true)
         } else {
             lock.didEnterBackground()
@@ -121,32 +122,60 @@ enum AppTab: Hashable, Sendable {
     /// sheet over it when the phone answers that kind with one. While
     /// locked both wait under the lock.
     func openPush(_ route: PushRoute) {
-        guard let host = hub.host(route.hostId) else { return }
-        tab = .needsYou
-        needsYouPath = [route.ref]
-        card = nil
+        guard let host = showSession(route) else { return }
         if let requestId = route.requestId, AttentionItem.answersWithSheet(route.kind) {
             openCard(host: host, sessionId: route.sessionId, requestId: requestId)
         }
     }
 
-    /// Allow or Deny on a notification while the lock is on: Girard opened
-    /// for it, shows the session, and answers once the owner is checked.
-    func answerFromPush(_ route: PushRoute, choice: PermissionChoice) async {
-        guard let host = hub.host(route.hostId), let requestId = route.requestId else { return }
+    /// Shows a notification's session in Needs you, with nothing over it.
+    private func showSession(_ route: PushRoute) -> HostModel? {
+        guard let host = hub.host(route.hostId) else { return nil }
         tab = .needsYou
         needsYouPath = [route.ref]
         card = nil
+        return host
+    }
+
+    /// A notification's action or tap. The action's identifier says how it
+    /// was registered: Allow and Deny that opened Girard ask for Face ID
+    /// here; ones that didn't answer in the background, unless the lock was
+    /// turned on since, which needs Girard opened. Says why an answer
+    /// didn't go through, if it didn't.
+    func act(on route: PushRoute, action: String) async -> String? {
+        guard let action = NotificationCategory.choice(action), route.requestId != nil else {
+            openPush(route)
+            return nil
+        }
+        if action.inApp {
+            await answerFromPush(route, choice: action.choice)
+            return nil
+        }
+        if lock.isEnabled {
+            return "Face ID is on for Girard: open it to answer."
+        }
+        return await respondFromNotification(route, choice: action.choice)
+    }
+
+    /// How long an answer from a notification waits for its computer.
+    static let answerTimeout: Duration = .seconds(15)
+
+    /// Allow or Deny on a notification while the lock is on: Girard opened
+    /// for it, shows the session, and answers once the owner is checked.
+    func answerFromPush(_ route: PushRoute, choice: PermissionChoice) async {
+        guard let requestId = route.requestId, let host = showSession(route) else { return }
         if lock.isLocked {
-            // Unlocking is the owner check; don't ask twice.
+            // Unlocking is the owner check; don't ask twice. The lock screen
+            // may have started asking already: this waits for that.
             await lock.unlock()
             guard !lock.isLocked else { return }
         } else {
             guard await lock.authorize("Answer on \(host.name)") else { return }
         }
         // Girard may only now be connecting.
-        for _ in 0..<150 where !host.status.isConnected {
-            try? await Task.sleep(for: .milliseconds(100))
+        guard await host.connected(within: Self.answerTimeout) else {
+            cardError = "\(host.name) can’t be reached, so the answer wasn’t sent."
+            return
         }
         do {
             _ = try await host.request(

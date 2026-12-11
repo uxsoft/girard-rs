@@ -87,13 +87,42 @@ import Testing
         let first = AppModel(deps: deps, defaults: defaults)
         await first.push.setNeedsMe(true)
         await first.push.received(token: token)
-        let push = FakePush()
+        let push = FakePush(authorization: .allowed)
         let second = AppModel(deps: try testDeps(push: push), defaults: defaults)
         #expect(second.push.token == "abcd01")
         await second.push.launch()
         // A fresh token is asked for at every launch while it's on.
         #expect(push.registrations == 1)
         #expect(push.categories == [false])
+    }
+
+    @Test func aSwitchOnWithoutIOSPermissionGoesOff() async throws {
+        // On from a version that didn't ask iOS: nothing would show.
+        let defaults = testDefaults()
+        defaults.set(true, forKey: SettingsStore.Keys.needsMe)
+        let push = FakePush(authorization: .notAsked)
+        let connections = FakeConnections()
+        let app = AppModel(deps: try testDeps(connections: connections, push: push), defaults: defaults)
+        #expect(app.settings.notifyNeedsMe)
+        await app.push.launch()
+        #expect(!app.settings.notifyNeedsMe)
+        #expect(!app.push.denied)
+        #expect(push.registrations == 0)
+
+        // Turned on again, and later turned off in iOS Settings.
+        await app.push.setNeedsMe(true)
+        await app.push.received(token: token)
+        await app.setForeground(true)
+        let host = try #require(app.hub.hosts.first)
+        let fake = try #require(connections.latest(host.id))
+        await eventually("the token") { await setPushes(fake).last == .deviceSetPush(apnsToken: "abcd01", finished: false) }
+        push.set(.denied)
+        await app.setForeground(false)
+        await app.setForeground(true)
+        #expect(!app.settings.notifyNeedsMe)
+        #expect(app.push.denied)
+        let again = try #require(connections.latest(host.id))
+        await eventually("no token") { await setPushes(again).last == .deviceSetPush(apnsToken: nil, finished: false) }
     }
 
     @Test func refusedPermissionSendsNothing() async throws {
@@ -152,6 +181,67 @@ import Testing
         #expect(PushRoute(userInfo: content.userInfo) == route)
         // The generic alert, unopened, leads nowhere in particular.
         #expect(PushRoute(userInfo: ["g": "AQAB"]) == nil)
+    }
+
+    @Test func aPermissionWithoutARequestIdOnlyOpens() async throws {
+        let connections = FakeConnections()
+        let app = AppModel(deps: try testDeps(connections: connections), defaults: testDefaults())
+        var older = route
+        older.requestId = nil
+        #expect(await app.act(on: older, action: NotificationCategory.allow) == nil)
+        #expect(app.needsYouPath == [route.ref])
+        #expect(connections.latest(route.hostId) == nil)
+    }
+
+    @Test func aBackgroundActionAfterTheLockWentOnDoesNotAnswer() async throws {
+        let connections = FakeConnections()
+        let authenticator = FakeAuthenticator()
+        let app = AppModel(
+            deps: try testDeps(connections: connections, authenticator: authenticator), defaults: testDefaults())
+        // Registered as a background action, but the lock is on by now.
+        app.settings.requireFaceID = true
+        let failure = await app.act(on: route, action: NotificationCategory.allow)
+        #expect(failure == "Face ID is on for Girard: open it to answer.")
+        #expect(connections.latest(route.hostId) == nil)
+        #expect(authenticator.asks == 0)
+        #expect(PushRoute(userInfo: route.userInfo) == route)
+    }
+
+    @Test func anAnswerThatOpenedGirardJoinsTheLockScreensFaceID() async throws {
+        let connections = FakeConnections()
+        let authenticator = FakeAuthenticator(delay: .milliseconds(50))
+        let defaults = testDefaults()
+        defaults.set(true, forKey: SettingsStore.Keys.faceID)
+        let app = AppModel(
+            deps: try testDeps(connections: connections, authenticator: authenticator), defaults: defaults)
+        #expect(app.lock.isLocked)
+        // The lock screen starts asking as Girard opens for the action.
+        let lockScreen = Task { await app.lock.unlock() }
+        await eventually("the lock screen asks") { app.lock.isAuthenticating }
+        await app.setForeground(true)
+        let failure = await app.act(on: route, action: NotificationCategory.allowInApp)
+        #expect(failure == nil)
+        await lockScreen.value
+        #expect(authenticator.asks == 1)
+        let fake = try #require(connections.latest(route.hostId))
+        #expect(
+            await cardResponds(fake) == [
+                .cardRespond(
+                    sessionId: Fixtures.loginSession, requestId: Fixtures.permissionRequest,
+                    answer: .permission(choice: .allow, message: nil))
+            ])
+        #expect(app.cardError == nil)
+    }
+
+    @Test func anUnreachableComputerFailsAtOnce() async throws {
+        let connections = FakeConnections { .serving(Fixtures(), host: $0, startError: HostConnectionError.timeout) }
+        let app = AppModel(deps: try testDeps(connections: connections), defaults: testDefaults())
+        app.settings.requireFaceID = true
+        await app.hub.setActive(true)
+        let started = ContinuousClock.now
+        await app.answerFromPush(route, choice: .allow)
+        #expect(started.duration(to: .now) < AppModel.answerTimeout)
+        #expect(app.cardError == "Jan’s workstation can’t be reached, so the answer wasn’t sent.")
     }
 
     @Test func aTapOpensTheSessionAndItsCard() async throws {

@@ -86,5 +86,23 @@ import Testing
             body: PushBody(sessionId: "s", project: "", title: "t", kind: .error, text: "Failed"), host: HostId("h"))
         #expect(error.subtitle == "Error")
         #expect(error.userInfo[PushContent.Key.request] == nil)
+        #expect(!ids.contains(NotificationCategory.openOnly))
+    }
+
+    @Test func aPermissionWithoutARequestIdHasNoActions() {
+        // An older computer, or an id too long to send.
+        let content = PushContent(
+            body: PushBody(sessionId: "s", project: "girard", title: "t", kind: .permission, text: "Bash"),
+            host: HostId("h"))
+        #expect(content.categoryId == NotificationCategory.openOnly)
+        #expect(content.subtitle == "girard · Permission")
+    }
+
+    @Test func actionsSayWhatTheyAnswerAndHow() {
+        let allow = NotificationCategory.choice(NotificationCategory.allow)
+        #expect(allow?.choice == .allow && allow?.inApp == false)
+        let deny = NotificationCategory.choice(NotificationCategory.denyInApp)
+        #expect(deny?.choice == .deny && deny?.inApp == true)
+        #expect(NotificationCategory.choice("com.apple.UNNotificationDefaultActionIdentifier") == nil)
     }
 }

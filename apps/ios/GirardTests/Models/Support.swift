@@ -29,12 +29,15 @@ final class FakeConnections: Sendable {
     }
 }
 
-/// An owner check that answers as told and counts the asks.
+/// An owner check that answers as told, optionally after a while, and
+/// counts the asks.
 final class FakeAuthenticator: Authenticator {
     private let state: Mutex<(answer: Bool, asks: Int)>
+    private let delay: Duration
 
-    init(answer: Bool = true) {
+    init(answer: Bool = true, delay: Duration = .zero) {
         state = Mutex((answer, 0))
+        self.delay = delay
     }
 
     var isAvailable: Bool { true }
@@ -45,10 +48,11 @@ final class FakeAuthenticator: Authenticator {
     }
 
     func authenticate(reason: String) async -> Bool {
-        state.withLock {
-            $0.asks += 1
-            return $0.answer
+        state.withLock { $0.asks += 1 }
+        if delay > .zero {
+            try? await Task.sleep(for: delay)
         }
+        return state.withLock { $0.answer }
     }
 }
 
@@ -75,10 +79,15 @@ func testDeps(
 /// iOS's notifications, scripted: whether the user allows them, and what
 /// the app asked for.
 final class FakePush: PushPlatform {
-    private let state = Mutex<(allow: Bool, asks: Int, registrations: Int, categories: [Bool])>((true, 0, 0, []))
+    private let state = Mutex<
+        (allow: Bool, authorization: PushAuthorization, asks: Int, registrations: Int, categories: [Bool])
+    >((true, .notAsked, 0, 0, []))
 
-    init(allow: Bool = true) {
-        state.withLock { $0.allow = allow }
+    init(allow: Bool = true, authorization: PushAuthorization = .notAsked) {
+        state.withLock {
+            $0.allow = allow
+            $0.authorization = authorization
+        }
     }
 
     var asks: Int { state.withLock { $0.asks } }
@@ -86,9 +95,19 @@ final class FakePush: PushPlatform {
     /// `lockOn` for each time the categories were set.
     var categories: [Bool] { state.withLock { $0.categories } }
 
+    /// As if changed in iOS Settings.
+    func set(_ authorization: PushAuthorization) {
+        state.withLock { $0.authorization = authorization }
+    }
+
+    func authorization() async -> PushAuthorization {
+        state.withLock { $0.authorization }
+    }
+
     func requestAuthorization() async -> Bool {
         state.withLock {
             $0.asks += 1
+            $0.authorization = $0.allow ? .allowed : .denied
             return $0.allow
         }
     }

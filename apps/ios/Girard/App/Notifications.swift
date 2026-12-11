@@ -5,6 +5,14 @@ import UserNotifications
 /// iOS's notifications for the app: permission, the APNs token and the
 /// categories the Notification Service Extension files pushes under.
 struct SystemNotifications: PushPlatform {
+    func authorization() async -> PushAuthorization {
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .authorized, .provisional, .ephemeral: .allowed
+        case .denied: .denied
+        default: .notAsked
+        }
+    }
+
     func requestAuthorization() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]))
             ?? false
@@ -18,19 +26,23 @@ struct SystemNotifications: PushPlatform {
         UNUserNotificationCenter.current().setNotificationCategories(Self.categories(lockOn: lockOn))
     }
 
-    /// One category per kind; only a permission has actions. Both need the
+    /// One category per kind, and one for a push that can't be answered
+    /// from the notification; only a permission has actions. Both need the
     /// phone unlocked. With Girard's own lock on they open the app, which
-    /// asks for Face ID before answering.
+    /// asks for Face ID before answering, under their own identifiers.
     static func categories(lockOn: Bool) -> Set<UNNotificationCategory> {
         let options: UNNotificationActionOptions = lockOn ? [.foreground, .authenticationRequired] : [.authenticationRequired]
-        let allow = UNNotificationAction(identifier: NotificationCategory.allow, title: "Allow", options: options)
+        let allow = UNNotificationAction(
+            identifier: lockOn ? NotificationCategory.allowInApp : NotificationCategory.allow, title: "Allow",
+            options: options)
         let deny = UNNotificationAction(
-            identifier: NotificationCategory.deny, title: "Deny", options: options.union(.destructive))
+            identifier: lockOn ? NotificationCategory.denyInApp : NotificationCategory.deny, title: "Deny",
+            options: options.union(.destructive))
+        let ids = NotificationCategory.kinds.map { (NotificationCategory.id($0), $0 == .permission) }
+            + [(NotificationCategory.openOnly, false)]
         return Set(
-            NotificationCategory.kinds.map { kind in
-                UNNotificationCategory(
-                    identifier: NotificationCategory.id(kind), actions: kind == .permission ? [allow, deny] : [],
-                    intentIdentifiers: [])
+            ids.map { id, answers in
+                UNNotificationCategory(identifier: id, actions: answers ? [allow, deny] : [], intentIdentifiers: [])
             })
     }
 }
@@ -77,30 +89,22 @@ struct SystemNotifications: PushPlatform {
     }
 
     private func handle(_ route: PushRoute, action: String) async {
-        let choice: PermissionChoice? =
-            switch action {
-            case NotificationCategory.allow: .allow
-            case NotificationCategory.deny: .deny
-            default: nil
-            }
-        guard let choice else {
-            app.openPush(route)
-            return
-        }
-        if app.lock.isEnabled {
-            // A foreground action: Girard is opening, and asks first.
-            Task { await app.answerFromPush(route, choice: choice) }
-        } else if let failure = await app.respondFromNotification(route, choice: choice) {
-            await Self.tell("Couldn’t answer", failure, thread: route.sessionId)
+        if NotificationCategory.choice(action)?.inApp == true {
+            // Girard is opening for it: don't hold the response while Face ID asks.
+            Task { _ = await app.act(on: route, action: action) }
+        } else if let failure = await app.act(on: route, action: action) {
+            await Self.tell("Couldn’t answer", failure, route: route)
         }
     }
 
-    /// A local notification, for an answer from a notification that failed.
-    private static func tell(_ title: String, _ body: String, thread: String) async {
+    /// A local notification, for an answer from a notification that didn't
+    /// go through; a tap opens the session.
+    private static func tell(_ title: String, _ body: String, route: PushRoute) async {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.threadIdentifier = thread
+        content.threadIdentifier = route.sessionId
+        content.userInfo = route.userInfo
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }

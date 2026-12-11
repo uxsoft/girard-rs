@@ -87,9 +87,12 @@ apps/ios/
   `device.rename` once connected, and Settings can rename it later.
 - **Face ID.** When on, the app locks at launch and when it comes back
   after Settings › Lock (immediately, or after 1, 5 or 15 minutes; 5 by
-  default) in the background, and every card answer asks again. While it's
-  on, the app and its sheets are covered whenever the app isn't in front,
-  so the app switcher's snapshot shows nothing.
+  default, immediately for a lock turned on before the delay existed) in
+  the background, timed on a clock that changing the date can't move, and
+  every card answer asks again. While it's on, the app and its sheets are
+  covered as it leaves the front (inactive or background), except while
+  Girard's own Face ID or permission prompt is up, so the app switcher's
+  snapshot shows nothing.
 - **Notifications.** Turning on "Notify when something needs me" asks iOS,
   registers with APNs, and sends the hex token to every computer with
   `device.set_push` (with `finished` for "Notify when a turn finishes"),
@@ -97,11 +100,15 @@ apps/ios/
   `apns_token: null`. `GirardNotify` tries each paired computer's push key
   on `g` (`Push.open(hosts:g:)`) and shows the session's title, "project ·
   kind" and the text, threaded by session; a push no key opens stays
-  "Something needs you". Each kind has its own category. A permission has
-  Allow and Deny, which need the phone unlocked: with Girard's lock off
+  "Something needs you". Each kind has its own category; a permission
+  without a request id (an older computer) gets one with no actions. A
+  permission has Allow and Deny, which need the phone unlocked: with Girard's lock off
   they answer in the background over a short connection (`card.respond`,
   by the push's `request_id`); with it on they open Girard, which asks for
-  Face ID first. A tap opens the session in Needs you with its card. Set
+  Face ID first (joining the lock screen's ask). The two kinds have their
+  own identifiers, so a background action tapped after the lock went on
+  asks the user to open Girard instead of answering. A switch that's on
+  while iOS doesn't allow alerts goes off at launch and on each return. A tap opens the session in Needs you with its card. Set
   `GIRARD_APS_ENVIRONMENT` (`development` by default) to match the relay's
   APNs host.
 - **Test host.** A debug build launched with `-girard-test-host

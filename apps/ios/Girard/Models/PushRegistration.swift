@@ -5,6 +5,8 @@ import Observation
 /// What the app asks of iOS's notifications: UserNotifications and UIKit
 /// in the app, scripted in tests.
 protocol PushPlatform: Sendable {
+    /// Whether alerts are allowed now, as iOS Settings has it.
+    func authorization() async -> PushAuthorization
     /// Asks the user to allow alerts; whether they did.
     func requestAuthorization() async -> Bool
     /// Asks APNs for a token, which arrives at ``PushRegistration/received(token:)``.
@@ -14,8 +16,13 @@ protocol PushPlatform: Sendable {
     func setCategories(lockOn: Bool) async
 }
 
+enum PushAuthorization: Sendable {
+    case allowed, denied, notAsked
+}
+
 /// No notifications: the UI-test mode and previews.
 struct NoPush: PushPlatform {
+    func authorization() async -> PushAuthorization { .notAsked }
     func requestAuthorization() async -> Bool { false }
     func registerForRemoteNotifications() async {}
     func setCategories(lockOn: Bool) async {}
@@ -31,8 +38,12 @@ struct NoPush: PushPlatform {
     private let defaults: UserDefaults
     /// The APNs token, hex, once iOS gave one.
     private(set) var token: String?
-    /// iOS said no when asked to allow notifications.
+    /// iOS doesn't allow Girard's notifications: refused when asked, or
+    /// turned off in iOS Settings since.
     private(set) var denied = false
+
+    /// iOS's "allow notifications?" alert is up.
+    private(set) var isAsking = false
 
     static let tokenKey = "apnsToken"
 
@@ -56,16 +67,32 @@ struct NoPush: PushPlatform {
     /// since APNs may have changed it.
     func launch() async {
         await platform.setCategories(lockOn: settings.requireFaceID)
+        await refreshAuthorization()
         if settings.notifyNeedsMe {
             await platform.registerForRemoteNotifications()
         }
+    }
+
+    /// Matches the switch to iOS: one that's on while iOS doesn't allow
+    /// alerts (turned off in iOS Settings, or turned on before turning it
+    /// on asked iOS) goes off, and the computers stop pushing. At launch
+    /// and each time Girard comes to the front.
+    func refreshAuthorization() async {
+        let authorization = await platform.authorization()
+        denied = authorization == .denied
+        guard settings.notifyNeedsMe, authorization != .allowed else { return }
+        settings.notifyNeedsMe = false
+        await sync()
     }
 
     /// The "Notify when something needs me" switch. Turning it on asks iOS
     /// first and stays off if refused.
     func setNeedsMe(_ on: Bool) async {
         if on {
-            guard await platform.requestAuthorization() else {
+            isAsking = true
+            let allowed = await platform.requestAuthorization()
+            isAsking = false
+            guard allowed else {
                 denied = true
                 settings.notifyNeedsMe = false
                 return
@@ -118,6 +145,17 @@ struct PushRoute: Hashable, Sendable {
     var kind: AttentionKind
 
     var ref: SessionRef { SessionRef(hostId: hostId, sessionId: sessionId) }
+
+    /// As ``PushContent`` writes it, for a notification of Girard's own
+    /// that leads to the same place.
+    var userInfo: [String: String] {
+        var info = [
+            PushContent.Key.host: hostId.rawValue, PushContent.Key.session: sessionId,
+            PushContent.Key.kind: kind.rawValue,
+        ]
+        info[PushContent.Key.request] = requestId
+        return info
+    }
 
     init(hostId: HostId, sessionId: String, requestId: String?, kind: AttentionKind) {
         self.hostId = hostId

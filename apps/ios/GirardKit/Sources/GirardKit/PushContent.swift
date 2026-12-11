@@ -21,7 +21,7 @@ public struct PushContent: Sendable, Equatable {
         subtitle = push.project.isEmpty ? kind : "\(push.project) · \(kind)"
         body = push.text
         threadId = push.sessionId
-        categoryId = NotificationCategory.id(push.kind)
+        categoryId = NotificationCategory.id(push.kind, answerable: push.requestId != nil)
         var info = [
             Key.host: host.rawValue,
             Key.session: push.sessionId,
@@ -43,8 +43,34 @@ public struct PushContent: Sendable, Equatable {
 /// The notification categories, one per kind, and their actions. Only a
 /// permission is answered from the notification; the rest open the app.
 public enum NotificationCategory {
+    /// Allow and Deny answered in the background (Girard's lock off)…
     public static let allow = "girard.allow"
     public static let deny = "girard.deny"
+    /// …or by opening Girard, which asks for Face ID first (lock on). The
+    /// identifier, not the lock's state when it's tapped, says which: it's
+    /// what the action was registered as.
+    public static let allowInApp = "girard.allow.app"
+    public static let denyInApp = "girard.deny.app"
+    /// A push that can't be answered from the notification, such as a
+    /// permission from a computer that doesn't send its request id.
+    public static let openOnly = "girard.open"
+
+    /// What an action identifier answers, and whether it opened Girard.
+    public static func choice(_ action: String) -> (choice: PermissionChoice, inApp: Bool)? {
+        switch action {
+        case allow: (.allow, false)
+        case deny: (.deny, false)
+        case allowInApp: (.allow, true)
+        case denyInApp: (.deny, true)
+        default: nil
+        }
+    }
+
+    /// The category for a push of `kind`: its own, unless it has actions
+    /// but no request id to answer by.
+    public static func id(_ kind: AttentionKind, answerable: Bool) -> String {
+        kind == .permission && !answerable ? openOnly : id(kind)
+    }
 
     public static let kinds: [AttentionKind] = [
         .permission, .question, .plan, .elicitation, .mcpRequest, .computerAccess, .review, .error, .finished,

@@ -54,7 +54,16 @@ import Observation
         // Off until turned on: turning it on is what asks iOS for permission.
         notifyNeedsMe = defaults.bool(forKey: Keys.needsMe)
         notifyFinished = defaults.bool(forKey: Keys.finished)
-        lockAfter = (defaults.object(forKey: Keys.lockAfter) as? Int).flatMap(LockAfter.init) ?? .fiveMinutes
+        if let stored = (defaults.object(forKey: Keys.lockAfter) as? Int).flatMap(LockAfter.init) {
+            lockAfter = stored
+        } else if defaults.bool(forKey: Keys.faceID) {
+            // The lock was on before it had a delay: it locked on leaving,
+            // and keeps doing so until changed.
+            lockAfter = .immediately
+            defaults.set(LockAfter.immediately.rawValue, forKey: Keys.lockAfter)
+        } else {
+            lockAfter = .fiveMinutes
+        }
         boardProject = defaults.string(forKey: Keys.boardProject)
         deviceNames = defaults.dictionary(forKey: Keys.deviceNames) as? [String: String] ?? [:]
     }
