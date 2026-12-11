@@ -80,6 +80,7 @@ import Testing
     @MainActor @Test func theLockAsksBeforeTurningOff() async {
         let authenticator = FakeAuthenticator(answer: true)
         let settings = SettingsStore(defaults: testDefaults())
+        settings.lockAfter = .immediately
         let lock = AppLock(settings: settings, authenticator: authenticator)
         #expect(!lock.isLocked && !lock.isEnabled)
         #expect(await lock.authorize("x"))

@@ -13,7 +13,10 @@ enum AppTab: Hashable, Sendable {
     let hub: HostHub
     let settings: SettingsStore
     let lock: AppLock
+    let push: PushRegistration
     var tab: AppTab = .needsYou
+    /// The Needs you tab's stack, so a notification can open a session there.
+    var needsYouPath: [SessionRef] = []
     /// Pairing in progress, shown full screen or as a sheet.
     private(set) var pairing: PairingModel?
     /// The card sheet on screen.
@@ -25,21 +28,31 @@ enum AppTab: Hashable, Sendable {
         self.deps = deps
         hub = HostHub(deps: deps)
         settings = SettingsStore(defaults: defaults)
-        lock = AppLock(settings: settings, authenticator: deps.authenticator)
+        lock = AppLock(settings: settings, authenticator: deps.authenticator, now: deps.now)
+        push = PushRegistration(settings: settings, hub: hub, platform: deps.push, defaults: defaults)
     }
 
     /// No computer yet: the app is the pairing screen.
     var needsPairing: Bool { hub.hosts.isEmpty }
 
     /// Follows the scene: connected in the foreground, disconnected (and
-    /// locked, when the lock is on) in the background.
+    /// locked, when the lock is on and it was away long enough) in the
+    /// background.
     func setForeground(_ foreground: Bool) async {
         if foreground {
+            lock.willEnterForeground()
             await hub.setActive(true)
         } else {
             lock.didEnterBackground()
             await hub.setActive(false)
         }
+    }
+
+    /// Turns the Face ID lock on or off, and with it whether a permission
+    /// is answered from its notification without opening Girard.
+    func setLockEnabled(_ on: Bool) async {
+        await lock.setEnabled(on)
+        await deps.push.setCategories(lockOn: lock.isEnabled)
     }
 
     // MARK: Pairing
@@ -100,5 +113,82 @@ enum AppTab: Hashable, Sendable {
         card = CardModel(
             transcript: transcript ?? TranscriptModel(host: host, sessionId: sessionId), requestId: requestId,
             lock: lock, shared: transcript != nil)
+    }
+
+    // MARK: Notifications
+
+    /// A tap on a notification: the session in Needs you, with its card's
+    /// sheet over it when the phone answers that kind with one. While
+    /// locked both wait under the lock.
+    func openPush(_ route: PushRoute) {
+        guard let host = hub.host(route.hostId) else { return }
+        tab = .needsYou
+        needsYouPath = [route.ref]
+        card = nil
+        if let requestId = route.requestId, AttentionItem.answersWithSheet(route.kind) {
+            openCard(host: host, sessionId: route.sessionId, requestId: requestId)
+        }
+    }
+
+    /// Allow or Deny on a notification while the lock is on: Girard opened
+    /// for it, shows the session, and answers once the owner is checked.
+    func answerFromPush(_ route: PushRoute, choice: PermissionChoice) async {
+        guard let host = hub.host(route.hostId), let requestId = route.requestId else { return }
+        tab = .needsYou
+        needsYouPath = [route.ref]
+        card = nil
+        if lock.isLocked {
+            // Unlocking is the owner check; don't ask twice.
+            await lock.unlock()
+            guard !lock.isLocked else { return }
+        } else {
+            guard await lock.authorize("Answer on \(host.name)") else { return }
+        }
+        // Girard may only now be connecting.
+        for _ in 0..<150 where !host.status.isConnected {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        do {
+            _ = try await host.request(
+                .cardRespond(sessionId: route.sessionId, requestId: requestId, answer: .permission(choice: choice, message: nil)))
+        } catch {
+            cardError = Self.answerError(error, host: host.name)
+        }
+    }
+
+    /// Allow or Deny on a notification while the lock is off, run in the
+    /// background: through the open connection if there is one, else a
+    /// short one of its own. Says why it didn't go through, if it didn't.
+    func respondFromNotification(_ route: PushRoute, choice: PermissionChoice) async -> String? {
+        guard let requestId = route.requestId, let keys = hub.keys,
+            let paired = try? deps.keychain.host(route.hostId)
+        else { return "This iPhone is no longer paired with that computer." }
+        let call = Call.cardRespond(
+            sessionId: route.sessionId, requestId: requestId, answer: .permission(choice: choice, message: nil))
+        do {
+            if let host = hub.host(route.hostId), host.status.isConnected {
+                _ = try await host.request(call)
+            } else {
+                let connection = deps.makeConnection(paired, keys, deps.client)
+                do {
+                    try await connection.start()
+                    _ = try await connection.request(call)
+                    await connection.close()
+                } catch {
+                    await connection.close()
+                    throw error
+                }
+            }
+            return nil
+        } catch {
+            return Self.answerError(error, host: paired.name)
+        }
+    }
+
+    static func answerError(_ error: any Error, host: String) -> String {
+        if case HostConnectionError.rpc(let rpc) = error, rpc.code == .conflict {
+            return "Already answered on \(host)."
+        }
+        return TranscriptModel.message(error, host: host)
     }
 }

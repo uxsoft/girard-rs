@@ -57,6 +57,7 @@ let fixedNow = Date(timeIntervalSince1970: 1_796_000_000)
 func testDeps(
     hosts: [PairedHost] = [.fixture()], connections: FakeConnections = FakeConnections(),
     authenticator: FakeAuthenticator = FakeAuthenticator(), store: any SecretStore = InMemorySecretStore(),
+    push: any PushPlatform = NoPush(),
     pair: @escaping Dependencies.Pair = { _, _, _, _, _ in throw HostConnectionError.closed }
 ) throws -> Dependencies {
     let keychain = GirardKeychain(store: store)
@@ -67,7 +68,38 @@ func testDeps(
         keychain: keychain, client: PeerInfo(name: "Girard for iOS", version: "1", platform: "ios"),
         makeConnection: { host, _, _ in connections.make(host) }, pair: pair, authenticator: authenticator,
         now: { fixedNow }, defaultDeviceName: "iPhone",
-        retry: ReconnectPolicy(initial: .milliseconds(10), multiplier: 1, maximum: .milliseconds(10), jitter: 0))
+        retry: ReconnectPolicy(initial: .milliseconds(10), multiplier: 1, maximum: .milliseconds(10), jitter: 0),
+        push: push)
+}
+
+/// iOS's notifications, scripted: whether the user allows them, and what
+/// the app asked for.
+final class FakePush: PushPlatform {
+    private let state = Mutex<(allow: Bool, asks: Int, registrations: Int, categories: [Bool])>((true, 0, 0, []))
+
+    init(allow: Bool = true) {
+        state.withLock { $0.allow = allow }
+    }
+
+    var asks: Int { state.withLock { $0.asks } }
+    var registrations: Int { state.withLock { $0.registrations } }
+    /// `lockOn` for each time the categories were set.
+    var categories: [Bool] { state.withLock { $0.categories } }
+
+    func requestAuthorization() async -> Bool {
+        state.withLock {
+            $0.asks += 1
+            return $0.allow
+        }
+    }
+
+    func registerForRemoteNotifications() async {
+        state.withLock { $0.registrations += 1 }
+    }
+
+    func setCategories(lockOn: Bool) async {
+        state.withLock { $0.categories.append(lockOn) }
+    }
 }
 
 func testDefaults() -> UserDefaults {

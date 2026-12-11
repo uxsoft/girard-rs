@@ -3,7 +3,7 @@
 How a phone, or later another Girard, controls Girard on a desktop: through a relay you host,
 with every session encrypted end to end so the relay is never trusted with what it carries.
 
-Status (2026-12-02): the protocol contract is implemented and tested
+Status (2026-12-11): the protocol contract is implemented and tested
 ([`crates/remote_protocol`](../crates/remote_protocol)); the relay
 ([`crates/relay`](../crates/relay)) authenticates, splices, enforces its limits and delivers
 pushes (APNs `direct`, or `forward` to another relay); the desktop host
@@ -12,8 +12,8 @@ device list, answers every v1 method and sends sealed pushes; the iOS app's prot
 relay client and keychain package (`apps/ios/GirardKit`) is built and tested against every
 vector, and the app itself
 ([`apps/ios`](../apps/ios/README.md)) pairs, shows what needs you, sessions, transcripts, cards
-and each project's board; its notification extension is planned. Girard also controls other Girards
-([`crates/girard/src/remote/client`](../crates/girard/src/remote/client), "Girard as a
+and each project's board, and its notification extension opens sealed pushes. Girard also
+controls other Girards ([`crates/girard/src/remote/client`](../crates/girard/src/remote/client), "Girard as a
 controller" below). The Backlog tickets "Relay: …", "Desktop: …" and "iOS: …" build the rest.
 
 Designs:
@@ -197,7 +197,7 @@ stay on the desktop, so a stolen phone can't widen its own reach.
 
 When a session starts waiting for the user, the host does the following for each device that
 has a push token:
-1. It seals a `PushBody { session_id, project, title, kind, text }` under that device's
+1. It seals a `PushBody { session_id, project, title, kind, request_id?, text }` under that device's
    `push_key` with ChaCha20-Poly1305 (AAD `"girard-push/1"`, `0x01 || nonce || ciphertext`;
    `remote_protocol::push`).
 2. It sends the sealed body to the relay as `Push`, with the session id as its collapse id, so
@@ -219,6 +219,12 @@ away (pushes aren't queued).
 The relay sends APNs a generic alert ("Something needs you") with `mutable-content: 1` and the
 blob in `g`. The app's Notification Service Extension opens it and shows the real text. Neither
 the relay nor Apple sees the text.
+
+The blob doesn't say which host sent it: the extension tries each paired host's push key, and
+the one that opens it names the host. `request_id` is the card's request id, absent for errors,
+finished turns and review findings (and from hosts before it); a phone uses it to open the card
+and to answer a permission from the notification with `card.respond`. A request id over 128
+bytes is left out rather than cut.
 
 Self-hosted relays don't hold the App Store app's APNs key. `RELAY_APNS_MODE=forward` passes the
 sealed push to a push service run by whoever ships the app, and the blob stays sealed.

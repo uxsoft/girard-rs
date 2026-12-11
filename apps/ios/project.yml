@@ -37,6 +37,8 @@ targets:
     dependencies:
       - package: GirardKit
         product: GirardKit
+      # Embedded: opens sealed pushes.
+      - target: GirardNotify
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(GIRARD_BUNDLE_ID)
@@ -73,6 +75,41 @@ targets:
     entitlements:
       path: Girard/Girard.entitlements
       properties:
+        aps-environment: $(GIRARD_APS_ENVIRONMENT)
+        # Shared with GirardNotify, which reads the push keys from it.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(GIRARD_BUNDLE_ID)
+        com.apple.security.application-groups:
+          - group.$(GIRARD_BUNDLE_ID)
+  # Notification Service Extension: opens a sealed push with the push key
+  # of whichever paired computer sent it, and shows what it says.
+  GirardNotify:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: GirardNotify
+    dependencies:
+      - package: GirardKit
+        product: GirardKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(GIRARD_BUNDLE_ID).notify
+        PRODUCT_NAME: GirardNotify
+    info:
+      path: GirardNotify/Info.plist
+      properties:
+        CFBundleDisplayName: Girard
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        GirardAppGroup: group.$(GIRARD_BUNDLE_ID)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    entitlements:
+      path: GirardNotify/GirardNotify.entitlements
+      properties:
+        # The app's default group first, so the keychain items it saved
+        # are the ones read here.
         keychain-access-groups:
           - $(AppIdentifierPrefix)$(GIRARD_BUNDLE_ID)
         com.apple.security.application-groups:
@@ -82,6 +119,9 @@ targets:
     platform: iOS
     sources:
       - path: GirardTests
+      # The extension's content builder, tested against the push vector.
+      - path: GirardNotify/NotificationBuilder.swift
+        group: GirardNotify
     dependencies:
       - target: Girard
     settings:

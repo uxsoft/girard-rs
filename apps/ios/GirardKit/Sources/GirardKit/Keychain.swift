@@ -194,4 +194,12 @@ public struct GirardKeychain: Sendable {
             .filter { $0.hasPrefix(Self.pushPrefix) }
             .compactMap { try store.read($0) }
     }
+
+    /// Every paired host's push key, by host, so the Notification Service
+    /// Extension can tell whose push it opened.
+    public func pushKeysByHost() throws -> [(HostId, Data)] {
+        try hosts().compactMap { host in
+            try pushKey(for: host.hostId).map { (host.hostId, $0) }
+        }
+    }
 }

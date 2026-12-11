@@ -4,10 +4,10 @@ import SwiftUI
 /// Home: every card waiting on every computer, then what's working.
 struct NeedsYouView: View {
     @Environment(AppModel.self) private var app
-    @State private var path: [SessionRef] = []
 
     var body: some View {
-        NavigationStack(path: $path) {
+        @Bindable var app = app
+        NavigationStack(path: $app.needsYouPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     header
@@ -26,7 +26,7 @@ struct NeedsYouView: View {
                     }
                     if !app.hub.working.isEmpty {
                         SectionHeader(title: "Working").padding(.top, 14)
-                        WorkingList(items: app.hub.working, showsHost: app.hub.showsHostNames) { path.append($0) }
+                        WorkingList(items: app.hub.working, showsHost: app.hub.showsHostNames) { app.needsYouPath.append($0) }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -68,7 +68,7 @@ struct NeedsYouView: View {
         if item.isAnswerable, let requestId = item.item.requestId {
             app.openCard(host: item.host, sessionId: item.item.sessionId, requestId: requestId)
         } else {
-            path.append(item.ref)
+            app.needsYouPath.append(item.ref)
         }
     }
 }

@@ -40,7 +40,8 @@ extension AppModel {
         let group = Bundle.main.object(forInfoDictionaryKey: "GirardAppGroup") as? String
         let deps = Dependencies.live(
             keychain: GirardKeychain(store: KeychainStore(accessGroup: nil)), client: client,
-            authenticator: DeviceOwnerAuthenticator(), defaultDeviceName: UIDevice.current.name)
+            authenticator: DeviceOwnerAuthenticator(), defaultDeviceName: UIDevice.current.name,
+            push: SystemNotifications())
         return AppModel(deps: deps, defaults: group.flatMap { UserDefaults(suiteName: $0) } ?? .standard)
     }
 

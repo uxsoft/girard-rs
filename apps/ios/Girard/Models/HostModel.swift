@@ -58,6 +58,9 @@ enum HostSignal: Sendable {
     /// Bumped for every new connection object.
     private(set) var generation = 0
 
+    /// Runs each time it connects, after the lists are read.
+    var onConnected: (@MainActor (HostModel) async -> Void)?
+
     private let deps: Dependencies
     private let keys: DeviceKeys
     private var connection: (any HostConnecting)?
@@ -183,6 +186,7 @@ enum HostSignal: Sendable {
                 platform = await connection.hostInfo?.platform
                 await refresh()
                 await sendPendingRename()
+                await onConnected?(self)
             }
         case .reconnecting(let attempt):
             status = .reconnecting(attempt: attempt)

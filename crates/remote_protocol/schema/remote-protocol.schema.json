@@ -877,6 +877,13 @@
         "project": {
           "type": "string"
         },
+        "request_id": {
+          "description": "The card's request id, so the phone can answer it from the\nnotification (`card.respond`) or open it; absent for errors,\nfinished turns and review findings.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_id": {
           "type": "string"
         },

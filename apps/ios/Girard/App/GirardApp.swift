@@ -4,8 +4,10 @@ import UIKit
 
 @main
 struct GirardApp: App {
-    @State private var app = AppModel.launch()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
+
+    private var app: AppModel { delegate.app }
 
     init() {
         let badge = UITabBarItem.appearance()

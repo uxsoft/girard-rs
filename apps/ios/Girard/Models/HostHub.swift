@@ -18,7 +18,12 @@ struct AttentionItem: Identifiable {
     @MainActor var project: ProjectSummary? { host.project(item.projectId) }
     /// Whether the phone answers this one with a sheet.
     var isAnswerable: Bool {
-        item.requestId != nil && [.permission, .question, .plan].contains(item.kind)
+        item.requestId != nil && Self.answersWithSheet(item.kind)
+    }
+
+    /// The kinds the phone answers with a sheet; the rest open the session.
+    static func answersWithSheet(_ kind: AttentionKind) -> Bool {
+        [.permission, .question, .plan].contains(kind)
     }
 }
 
@@ -38,6 +43,14 @@ struct WorkingItem: Identifiable {
     private(set) var keysError: String?
     let deps: Dependencies
     private(set) var keys: DeviceKeys?
+    /// Runs on every computer each time it connects (push registration).
+    var onConnected: (@MainActor (HostModel) async -> Void)? {
+        didSet {
+            for host in hosts {
+                host.onConnected = onConnected
+            }
+        }
+    }
 
     init(deps: Dependencies) {
         self.deps = deps
@@ -79,6 +92,7 @@ struct WorkingItem: Identifiable {
             hosts.removeAll { $0 === old }
         }
         let model = HostModel(host: result.host, keys: keys, deps: deps)
+        model.onConnected = onConnected
         hosts.append(model)
         if isActive {
             model.start()
@@ -86,9 +100,13 @@ struct WorkingItem: Identifiable {
         return model
     }
 
-    /// Forgets a computer on this phone. Revoking it is done on the computer.
+    /// Forgets a computer on this phone, first telling it to stop pushing
+    /// here if it's connected. Revoking it is done on the computer.
     func forget(_ id: HostId) async throws {
         guard let model = host(id) else { return }
+        if model.status.isConnected {
+            _ = try? await model.request(.deviceSetPush(apnsToken: nil, finished: false))
+        }
         await model.stop()
         try deps.keychain.remove(id)
         hosts.removeAll { $0 === model }

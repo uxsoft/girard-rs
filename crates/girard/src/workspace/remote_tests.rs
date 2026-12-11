@@ -1234,6 +1234,7 @@ fn a_new_card_pushes_each_device_once_sealed_with_its_key() {
                 project: "Girard".into(),
                 title: "Fix the login redirect".into(),
                 kind: rpc::AttentionKind::Permission,
+                request_id: Some("p1".into()),
                 text: "Asks to use Bash.".into(),
             }
         );

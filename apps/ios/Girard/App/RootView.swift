@@ -19,9 +19,11 @@ struct RootView: View {
                 MainTabs()
                     .fullScreenCover(isPresented: pairingShown) {
                         PairingFlowView(model: app.pairing, closable: true)
+                            .privacyCovered()
                     }
                     .sheet(item: cardShown) { card in
                         CardSheet(model: card)
+                            .privacyCovered()
                     }
             }
             if app.lock.isLocked {
@@ -29,6 +31,7 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
+        .privacyCovered()
         .animation(.easeOut(duration: 0.18), value: app.lock.isLocked)
         .alert(
             "Couldn’t answer",
@@ -85,6 +88,45 @@ struct MainTabs: View {
                 SettingsView()
             }
         }
+    }
+}
+
+extension View {
+    /// Hides this view while the lock is on and the app isn't in front, so
+    /// the app switcher's snapshot shows nothing even before it locks.
+    /// Sheets sit above the root, so each carries its own.
+    func privacyCovered() -> some View {
+        modifier(PrivacyCovered())
+    }
+}
+
+private struct PrivacyCovered: ViewModifier {
+    @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if app.lock.isEnabled && !app.lock.isLocked && scenePhase != .active {
+                PrivacyCover()
+            }
+        }
+    }
+}
+
+/// What the app switcher shows of Girard while the lock is on.
+struct PrivacyCover: View {
+    var body: some View {
+        VStack(spacing: 20) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(Theme.muted)
+                .accessibilityHidden(true)
+            Text("Girard")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(Theme.foreground)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background)
     }
 }
 

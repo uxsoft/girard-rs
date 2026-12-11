@@ -9,26 +9,42 @@ protocol Authenticator: Sendable {
     func authenticate(reason: String) async -> Bool
 }
 
-/// The optional lock: when on, Girard opens locked and locks again when it
-/// goes to the background, and every card answer needs the owner again.
+/// The optional lock: when on, Girard opens locked, locks again when it
+/// comes back after ``SettingsStore/lockAfter`` in the background, and
+/// every card answer needs the owner again.
 @MainActor @Observable final class AppLock {
     private let settings: SettingsStore
     private let authenticator: any Authenticator
+    private let now: @Sendable () -> Date
     private(set) var isLocked: Bool
     private(set) var isAuthenticating = false
+    /// When the app last left the foreground, until it comes back.
+    private var backgroundedAt: Date?
 
-    init(settings: SettingsStore, authenticator: any Authenticator) {
+    init(settings: SettingsStore, authenticator: any Authenticator, now: @escaping @Sendable () -> Date = { Date() }) {
         self.settings = settings
         self.authenticator = authenticator
+        self.now = now
         isLocked = settings.requireFaceID
     }
 
     var isEnabled: Bool { settings.requireFaceID }
     var isAvailable: Bool { authenticator.isAvailable }
 
-    /// Locks when the app leaves the foreground.
+    /// Notes when the app left the foreground; locks at once when it should
+    /// lock immediately, so the app switcher's snapshot is the lock.
     func didEnterBackground() {
-        if isEnabled {
+        backgroundedAt = backgroundedAt ?? now()
+        if isEnabled && settings.lockAfter == .immediately {
+            isLocked = true
+        }
+    }
+
+    /// Locks when the app was away at least ``SettingsStore/lockAfter``.
+    func willEnterForeground() {
+        defer { backgroundedAt = nil }
+        guard isEnabled, let backgroundedAt else { return }
+        if now().timeIntervalSince(backgroundedAt) >= settings.lockAfter.interval {
             isLocked = true
         }
     }

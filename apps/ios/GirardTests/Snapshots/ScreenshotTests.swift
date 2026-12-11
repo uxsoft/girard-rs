@@ -92,6 +92,9 @@ final class ScreenshotTests: XCTestCase {
 
     @MainActor func testSettings() async throws {
         let app = try await makeApp()
+        // As the design has it: the lock and "needs me" on, with the lock's delay.
+        app.settings.requireFaceID = true
+        app.settings.notifyNeedsMe = true
         app.tab = .settings
         try await shoot(app, "settings", MainTabs())
     }
