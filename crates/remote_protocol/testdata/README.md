@@ -17,6 +17,6 @@ Two readers check them:
 
 - **Rust.** `tests/golden.rs` fails when a file no longer matches the code.
 - **Swift.** GirardKit's tests (`apps/ios/GirardKit/Tests`) read the files from here, not
-  copies, and run in CI (`.github/workflows/check.yml`) on every pull request that touches
-  this crate. `tests/swift_coverage.rs` fails when a vector file has no Swift reader, so a
-  new file needs a GirardKit test in the same change.
+  copies, and run in CI (`.github/workflows/ios.yml`) on every pull request that touches
+  this crate. `tests/swift_coverage.rs` fails when no GirardKit test loads a vector file, so
+  a new file needs a GirardKit test in the same change.

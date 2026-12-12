@@ -1,0 +1,100 @@
+# GirardKit, the Swift side of crates/remote_protocol, and Girard for iOS.
+# Runs on pull requests that touch either, and by hand from the Actions tab:
+#
+# - `protocol`: the crate's tests. The golden tests keep the vectors in
+#   crates/remote_protocol/testdata in step with the code, and
+#   tests/swift_coverage.rs fails when a vector has no Swift test loading it,
+#   or when this workflow stops running GirardKit's tests on protocol changes.
+# - `ios-kit`: GirardKit's tests, which replay those vectors, so a protocol
+#   change that breaks Swift fails here.
+# - `ios-app`: builds Girard for iOS, runs its unit, screenshot and UI tests on
+#   a simulator, uploads the light and dark screenshots, and checks the
+#   Release build.
+#
+# The Rust-wide checks are in check.yml, run by hand.
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - apps/ios/**
+      - crates/remote_protocol/**
+      - .github/workflows/ios.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p remote_protocol
+
+  ios-kit:
+    # The same image, so the same Xcode, as testflight.yml.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift --version
+      - run: swift test --package-path apps/ios/GirardKit
+
+  ios-app:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install xcodegen
+      - name: Generate the project
+        working-directory: apps/ios
+        run: xcodegen
+      - name: Pick a simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available -j \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if x["name"].startswith("iPhone") and "Pro" not in x["name"] and "Plus" not in x["name"] and "Max" not in x["name"]))')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl list devices | grep "$udid"
+      - name: Test
+        working-directory: apps/ios
+        env:
+          TEST_RUNNER_SNAPSHOT_DIR: ${{ runner.temp }}/screenshots
+        run: |
+          status=0
+          xcodebuild test -project Girard.xcodeproj -scheme Girard \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -resultBundlePath "$RUNNER_TEMP/Girard.xcresult" \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || status=$?
+          grep -E '(error:|warning: |Test Case .*(passed|failed)|Test case|✔|✘|\*\* )' "$RUNNER_TEMP/xcodebuild.log" | grep -v '^ld: warning' || true
+          exit $status
+      - name: Build for release
+        working-directory: apps/ios
+        # Release leaves out the in-memory test hosts; this checks it still builds.
+        run: |
+          xcodebuild build -project Girard.xcodeproj -scheme Girard -configuration Release \
+            -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO \
+            > "$RUNNER_TEMP/release.log" 2>&1 || { grep -E 'error:' "$RUNNER_TEMP/release.log"; tail -30 "$RUNNER_TEMP/release.log"; exit 1; }
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: warn
+      - name: Upload results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: results
+          path: |
+            ${{ runner.temp }}/Girard.xcresult
+            ${{ runner.temp }}/xcodebuild.log

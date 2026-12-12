@@ -42,8 +42,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(GIRARD_BUNDLE_ID)
         PRODUCT_NAME: Girard
-        # iPhone only. Set per target: XcodeGen's iOS preset sets "1,2"
-        # on each target, over the project's value, and App Store
+        # iPhone only, on every target: XcodeGen's iOS preset sets "1,2"
+        # on each target, over a project-level value, and App Store
         # Connect refuses a portrait-only iPad app.
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -132,6 +132,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(GIRARD_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
   GirardUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -143,6 +144,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(GIRARD_BUNDLE_ID).uitests
         GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
         TEST_TARGET_NAME: Girard
 schemes:
   Girard:

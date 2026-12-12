@@ -1,8 +1,16 @@
 # Archives Girard for iOS, signs it and uploads it to TestFlight. The
-# version is the workspace's (Cargo.toml) and the build number is this
-# workflow's run number. bump.yml starts it on each release's tag; run it
-# by hand from the Actions tab (or `gh workflow run testflight.yml --ref
-# <ref>`) to upload any other ref.
+# version is the workspace's (scripts/version.sh). The build number is the
+# Unix time of the run, so it always grows: re-running a run, or renaming
+# this file (which restarts run numbers), never repeats one App Store Connect
+# has already seen.
+#
+# Every release reaches it: a v* tag pushed by hand (`mise run release`)
+# starts it, and bump.yml, whose tags don't trigger workflows, dispatches it
+# on each patch release. Run it by hand from the Actions tab (or `gh workflow
+# run testflight.yml --ref <ref>`) to upload any other ref.
+#
+# Without the signing secrets, a release skips the upload with a notice
+# instead of failing; a run started by hand fails.
 #
 # Signing is automatic and cloud-managed, with the App Store Connect API
 # key the macOS release notarizes with: it needs the Admin role so Xcode
@@ -12,6 +20,8 @@
 name: TestFlight
 
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +31,36 @@ concurrency:
   group: testflight-${{ github.ref }}
 
 jobs:
+  # On Linux, so a release without the secrets costs no macOS minutes.
+  secrets:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=()
+          for name in APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_TEAM_ID; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} == 0 )); then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "::error::Set these repository secrets to upload to TestFlight: ${missing[*]}"
+            exit 1
+          else
+            echo "::notice::Not uploading to TestFlight: set ${missing[*]} (see apps/ios/README.md)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
   upload:
+    needs: secrets
+    if: needs.secrets.outputs.ready == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -29,23 +68,12 @@ jobs:
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v7
-      - name: Require the signing secrets
-        run: |
-          missing=()
-          for name in APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_TEAM_ID; do
-            [[ -n "${!name}" ]] || missing+=("$name")
-          done
-          if (( ${#missing[@]} )); then
-            echo "::error::Set these repository secrets to upload to TestFlight: ${missing[*]}"
-            exit 1
-          fi
       - id: version
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version=$(scripts/version.sh)" >> "$GITHUB_OUTPUT"
+          echo "build=$(date -u +%s)" >> "$GITHUB_OUTPUT"
           xcodebuild -version
       - name: Write the API key
         run: |
@@ -67,7 +95,7 @@ jobs:
             -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             MARKETING_VERSION="${{ steps.version.outputs.version }}" \
-            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build }}" \
             GIRARD_APS_ENVIRONMENT=production \
             > "$RUNNER_TEMP/archive.log" 2>&1 \
             || { grep -E 'error:' "$RUNNER_TEMP/archive.log"; tail -40 "$RUNNER_TEMP/archive.log"; exit 1; }
@@ -98,7 +126,7 @@ jobs:
             > "$RUNNER_TEMP/export.log" 2>&1 \
             || { grep -E 'error' "$RUNNER_TEMP/export.log"; tail -40 "$RUNNER_TEMP/export.log"; exit 1; }
           tail -5 "$RUNNER_TEMP/export.log"
-          echo "Uploaded Girard ${{ steps.version.outputs.version }} ($BUILD_NUMBER) to TestFlight from \`$GITHUB_REF_NAME\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Uploaded Girard ${{ steps.version.outputs.version }} (${{ steps.version.outputs.build }}) to TestFlight from \`$GITHUB_REF_NAME\`." >> "$GITHUB_STEP_SUMMARY"
       - name: Remove the API key
         if: always()
         run: rm -f "$RUNNER_TEMP/AuthKey.p8"

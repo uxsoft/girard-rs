@@ -139,33 +139,40 @@ results); nothing is compared against them.
 
 ## CI
 
-`.github/workflows/check.yml` runs on every pull request that touches `apps/ios` or
+`.github/workflows/ios.yml` runs on every pull request that touches `apps/ios` or
 `crates/remote_protocol`, and by hand from the Actions tab:
 
 - **`ios-kit`**: `swift test` on GirardKit. Its tests replay `crates/remote_protocol/testdata`
   from the repository, so a protocol change that breaks Swift fails here.
 - **`protocol`**: `cargo test -p remote_protocol`. The golden tests check that the vectors
-  match the Rust code. `tests/swift_coverage.rs` is the guard on the Swift side. It fails when
-  a vector file isn't read by any GirardKit test, when the tests stop reading from
-  `testdata`, or when `check.yml` stops running `swift test` on protocol changes. This guard
-  also runs in `mise run test` on Linux.
+  match the Rust code. `tests/swift_coverage.rs` is the guard on the Swift side. It fails in
+  these cases, and also runs in `mise run test` on Linux:
+  - No GirardKit test loads a vector file, with `Vectors.load("name.json")` or as a
+    parameterized test's argument. Comments don't count.
+  - The tests stop reading from `testdata`.
+  - `ios.yml` stops running `swift test` on protocol pull requests, including when that
+    job gets an `if:` or `needs:` that could skip it.
 - **`ios-app`**: `xcodegen`, then `xcodebuild test` on an iPhone simulator, and a Release
-  build. The screenshots are uploaded as the `screenshots` artifact, and the result bundle
+  build. It uses the same `macos-26` image, and so the same Xcode, as TestFlight uploads. The screenshots are uploaded as the `screenshots` artifact, and the result bundle
   as well when the job fails.
 
-The Rust jobs in `check.yml` (every platform, clippy, the relay image) still run only by
-hand.
+The Rust-wide checks are in `check.yml` (every platform, clippy, the relay image), which
+still runs only by hand.
 
 ## TestFlight
 
 `.github/workflows/testflight.yml` archives the app, signs it, and uploads it to
 TestFlight:
 
-- **When it runs.** `bump.yml` starts it on every release's tag. To upload any other ref,
+- **When it runs.** Every release reaches it. A `v*` tag pushed by hand (after
+  `mise run release x.y.z`) starts it, and `bump.yml` dispatches it on each patch release,
+  since tags pushed with the workflow token don't trigger workflows. To upload any other ref,
   run it by hand with `gh workflow run testflight.yml --ref <ref>`.
-- **Version and build.** The version is the workspace's (`Cargo.toml`, which
+- **Version and build.** The version is the workspace's (`scripts/version.sh`, which
   `scripts/release.sh` also writes into `Config/Base.xcconfig`). The build number is the
-  workflow's run number.
+  run's Unix time, so it keeps growing across re-runs and if the workflow is renamed.
+- **Missing secrets.** A release without the secrets below skips the upload with a notice,
+  checked on Linux so it costs no macOS minutes. A run started by hand fails instead.
 - **Push environment.** The archive is built with `GIRARD_APS_ENVIRONMENT=production`.
 - **Signing.** Signing is automatic and cloud-managed (`-allowProvisioningUpdates` with
   an App Store Connect API key). No certificates or profiles are kept in the repository.

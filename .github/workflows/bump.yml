@@ -41,7 +41,7 @@ jobs:
             git fetch origin master --tags
             git reset --hard origin/master
             scripts/release.sh
-            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            version=$(scripts/version.sh)
             if git push --atomic origin master "v$version"; then
               echo "version=$version" >> "$GITHUB_OUTPUT"
               exit 0
