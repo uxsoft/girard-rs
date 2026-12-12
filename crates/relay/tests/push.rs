@@ -486,6 +486,36 @@ async fn v1_push_accepts_any_case_bearer_and_limits_guesses() {
     assert_eq!(send("Bearer shared").await.unwrap().status(), 429);
 }
 
+/// Relays forwarding through one Cloudflare edge don't share a limit, and
+/// one that skips Cloudflare can't pick whose it uses.
+#[tokio::test]
+async fn forwarders_behind_cloudflare_have_their_own_limits() {
+    let mut config = with_limits(
+        relay_config(ApnsMode::Off, Some("shared")),
+        relay::config::Limits {
+            forwarded_pushes_per_ip_minute: 1,
+            ..limits()
+        },
+    );
+    config.trust_proxy = relay::config::TrustProxy::Cloudflare;
+    let url = format!("http://{}/v1/push", start_with(config).await);
+    let client = reqwest::Client::new();
+    let send = async |hop: &str, connecting_ip: &str| {
+        let request = client
+            .post(&url)
+            .header("x-forwarded-for", hop)
+            .header("cf-connecting-ip", connecting_ip);
+        request.send().await.unwrap().status()
+    };
+    let edge = "104.23.162.24";
+    assert_eq!(send(edge, "198.51.100.1").await, 401);
+    assert_eq!(send(edge, "198.51.100.1").await, 429);
+    assert_eq!(send(edge, "198.51.100.2").await, 401);
+    let direct = "203.0.113.9";
+    assert_eq!(send(direct, "198.51.100.3").await, 401);
+    assert_eq!(send(direct, "198.51.100.4").await, 429);
+}
+
 #[tokio::test]
 async fn a_forward_loop_is_refused() {
     // A relay set to forward to its own `/v1/push`.

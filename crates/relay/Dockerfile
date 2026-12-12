@@ -1,4 +1,5 @@
 # Girard relay, published as ghcr.io/uxsoft/girard-relay on each release.
+# Dokploy also builds it for girard.uxsoft.app (compose.yaml).
 # Build from the repository root:
 #   docker build -f crates/relay/Dockerfile -t girard-relay .
 # It serves plain HTTP on 8080; put a TLS-terminating proxy (Traefik on

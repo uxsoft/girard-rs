@@ -30,7 +30,7 @@ fn start_relay() -> String {
             pushes_per_host_minute: 10_000,
             ..Default::default()
         },
-        trust_proxy: false,
+        trust_proxy: relay::config::TrustProxy::Off,
         push_secret: None,
     };
     let app = relay::router(&config)

@@ -1,5 +1,6 @@
 # An allow-list matching crates/relay/Dockerfile's COPYs: the workspace
-# manifests and the relay's two crates, without build output.
+# manifests and the relay's two crates, without build output. Dokploy's Watch Paths for the
+# deployed relay list the same files; see docs/remote-control.md.
 *
 !Cargo.toml
 !Cargo.lock
