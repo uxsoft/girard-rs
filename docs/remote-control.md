@@ -524,6 +524,7 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
    services:
      relay:
        image: ghcr.io/uxsoft/girard-relay:latest
+       pull_policy: always
        restart: unless-stopped
        read_only: true
        environment:
@@ -537,15 +538,19 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
    ```
 
    It has no `ports:`. Traefik reaches the container over Dokploy's network, so nothing is published
-   on the host. Pin a version (`:<version>`) instead of `:latest` if you want upgrades to be deliberate.
+   on the host. `pull_policy: always` makes a redeploy fetch the newest `:latest`; without it the
+   server keeps the one it has. Pin a version (`:<version>`) instead of `:latest` if you want
+   upgrades to be deliberate.
 2. **Environment.** For settings beyond the defaults, add them to `environment:` as
    `RELAY_MAX_HOSTS: ${RELAY_MAX_HOSTS}` and set the values in the *Environment* tab. The table
    below lists every setting. An empty value for a required setting is an error, as is an unset
    one.
 3. **Push.** To forward pushes to a service that holds the app's key, set
    `RELAY_APNS_MODE=forward`, `RELAY_APNS_FORWARD_URL` (its `…/v1/push`) and
-   `RELAY_APNS_FORWARD_SECRET`. To push with your own key, `direct` mode reads the App Store
-   Connect key (`AuthKey_XXXXXXXXXX.p8`) from a file. To provide it, go to
+   `RELAY_APNS_FORWARD_SECRET`. To push with your own key, `direct` mode reads an APNs
+   auth key (`AuthKey_XXXXXXXXXX.p8`) from a file. Create it in the Apple Developer portal under
+   *Keys* with *Apple Push Notifications service* enabled; an App Store Connect API key has the
+   same file name but APNs refuses it. To provide it, go to
    *Advanced → Mounts → Add Mount → File Mount* with path `apns.p8`, and add these lines to the
    service:
 
@@ -571,10 +576,24 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
    `/v1/connect/{host_id}`. Traefik forwards WebSocket upgrades on a plain HTTP router without
    extra configuration, so leave the router alone. Don't add buffering or compression
    middlewares to it. `RELAY_TRUST_PROXY=1` makes the relay count connections by the address
-   Traefik appends to `X-Forwarded-For`.
+   Traefik appends to `X-Forwarded-For`. Behind Cloudflare's proxy that is Cloudflare's address, so
+   everyone on one Cloudflare edge shares a limit: raise `RELAY_MAX_CONNECTS_PER_IP_MINUTE` (the
+   deployed relay uses 600), or make the DNS record DNS-only.
 6. **Deploy**, then check it from outside: `curl https://relay.example.com/healthz`. The
    compose `healthcheck` shows the container as healthy in Dokploy's view and on
    `docker ps`. Point an uptime monitor at the same URL to be told when it goes down.
+
+### The deployed relay
+
+`wss://relay.uxsoft.app` is this setup: the Compose service `relay` in the Dokploy project
+`Girard`, behind Cloudflare's proxy, running `:latest` and pushing `direct` to production APNs.
+Development builds of the iOS app register with sandbox APNs, so they get no pushes from it.
+
+Each release redeploys it. Once `release.yml` has moved `:latest`, its `relay-deploy` job calls the
+service's deploy webhook (repository secret `DOKPLOY_RELAY_WEBHOOK`; without it the job does
+nothing) and waits until `/healthz` answers with the new version. The restart drops every socket,
+and hosts and devices reconnect by themselves. To roll back, pin the image to an older version in
+Dokploy and deploy.
 
 ### Settings
 
