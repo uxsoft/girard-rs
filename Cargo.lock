@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "agent_core"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1288,7 +1288,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bedrock"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "bench"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -1942,7 +1942,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "claude_harness"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "codex_harness"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "copilot_auth"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -2178,7 +2178,7 @@ dependencies = [
 
 [[package]]
 name = "copilot_harness"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -3889,7 +3889,7 @@ checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 
 [[package]]
 name = "girard"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "alacritty_terminal",
@@ -3963,7 +3963,7 @@ dependencies = [
 
 [[package]]
 name = "girard_harness"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -6612,7 +6612,7 @@ dependencies = [
 
 [[package]]
 name = "mcp_client"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -6849,7 +6849,7 @@ dependencies = [
 
 [[package]]
 name = "model_gateway"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -8547,7 +8547,7 @@ dependencies = [
 
 [[package]]
 name = "providers"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -9064,7 +9064,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "relay"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "anyhow",
  "axum",
@@ -9088,7 +9088,7 @@ dependencies = [
 
 [[package]]
 name = "remote_protocol"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "chacha20poly1305 0.11.0",
  "data-encoding",
@@ -9727,7 +9727,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "anyhow",
  "keyring",
@@ -12036,7 +12036,7 @@ dependencies = [
 
 [[package]]
 name = "web_search"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "anyhow",
  "reqwest",

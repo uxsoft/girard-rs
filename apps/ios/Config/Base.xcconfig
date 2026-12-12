@@ -9,7 +9,7 @@ GIRARD_BUNDLE_ID = cz.uxsoft.girard
 DEVELOPMENT_TEAM =
 // The workspace version, written by scripts/release.sh. TestFlight builds
 // (.github/workflows/testflight.yml) set both from CI.
-MARKETING_VERSION = 0.1.46
+MARKETING_VERSION = 0.1.47
 CURRENT_PROJECT_VERSION = 1
 // APNs environment for the app's entitlement; testflight.yml archives with
 // production. Pair development with RELAY_APNS_SANDBOX=1 on a relay in
