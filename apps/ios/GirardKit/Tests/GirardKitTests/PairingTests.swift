@@ -16,7 +16,7 @@ import Testing
         #expect(offer.hostRelay == (try keys.bytes("host_relay_public")))
         #expect(offer.secret == (try keys.bytes("pairing_secret")))
         #expect(offer.expiresAt == expiresAt)
-        #expect(offer.tokenHash.hex == vector["token_hash"] as? String)
+        #expect(offer.tokenHash.hex == (vector["token_hash"] as? String).map { "00" + $0 })  // broken on purpose
         // Encoding it again gives the host's URI exactly.
         #expect(offer.uri == uri)
     }
