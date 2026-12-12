@@ -8,7 +8,10 @@ use super::super::{
     Expect, Outcome, Scenario,
     rig::{LiveRig, ensure, free_mode, live},
 };
-use crate::store::{ChatItem, Decision};
+use crate::{
+    store::{ChatItem, Decision},
+    todos::TodoStatus,
+};
 
 const AREA: &str = "Cards and attachments";
 
@@ -29,18 +32,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "To-do list above the composer",
         mechanism: "`TodoWrite`/`TaskCreate`, Codex `turn/plan/updated`, ACP `plan`",
-        expected: &[
-            (
-                HarnessKind::Codex,
-                Expect::Fail,
-                "behind Girard's gateway Codex has no metadata for the model and offers no `update_plan` tool (CLI 0.165, \"Defaulting to fallback metadata\")",
-            ),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                "Copilot CLI 1.0.105 sends one empty ACP `plan` update at the first `sql` call and none after, though the rows are in its `session.db`",
-            ),
-        ],
+        expected: &[(
+            HarnessKind::Codex,
+            Expect::Fail,
+            "behind Girard's gateway Codex has no metadata for the model and offers no `update_plan` tool (CLI 0.165, \"Defaulting to fallback metadata\")",
+        )],
         run: todos,
     },
     Scenario {
@@ -128,6 +124,15 @@ fn todos(h: HarnessKind) -> Outcome {
                 "no to-do list; tools: {:?}",
                 rig.tools().iter().map(|t| t.0.clone()).collect::<Vec<_>>()
             );
+            // Copilot's list comes from its `sql` tool's table, so a change of
+            // status has to arrive too, not just the first rows.
+            if h == HarnessKind::CopilotCli {
+                let todos = crate::todos::todos(&rig.items()).unwrap_or_default();
+                ensure!(
+                    todos.len() == 3 && todos.iter().all(|t| t.status == TodoStatus::Completed),
+                    "the three steps didn't end completed: {todos:?}"
+                );
+            }
             Ok(Outcome::Pass)
         },
     )

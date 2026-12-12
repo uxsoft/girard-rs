@@ -7,7 +7,7 @@ use agent_core::HarnessKind;
 use sha2::Digest as _;
 
 use super::super::{
-    Expect, Outcome, Scenario,
+    Outcome, Scenario,
     rig::{LiveRig, asking_mode, ensure, free_mode, live},
 };
 use crate::{
@@ -57,12 +57,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Trusting an MCP server from its permission card",
         mechanism: "`PermissionRequest.mcp_server` → Trust button → `McpServerConfig::trusted` \
-                    (Codex: `mcpServer/elicitation/request` with `codex_approval_kind`)",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "ACP's `session/request_permission` doesn't name the MCP server, so the card has only Always allow (copilot_harness/src/events.rs)",
-        )],
+                    (Codex: `mcpServer/elicitation/request` with `codex_approval_kind`; \
+                    Copilot: the server in the `tool_call`'s title)",
+        expected: &[],
         run: mcp_trust,
     },
 ];
