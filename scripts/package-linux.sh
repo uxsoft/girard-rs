@@ -3,7 +3,7 @@
 # a .deb (needs cargo-deb) and an AppImage (downloads linuxdeploy if needed).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+version=$(scripts/version.sh)
 arch=$(uname -m)
 dist=target/dist
 tools=target/tools

@@ -6,7 +6,7 @@
 #   APPLE_API_KEY_PATH (the .p8 file), APPLE_API_KEY_ID, APPLE_API_ISSUER_ID
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+version=$(scripts/version.sh)
 arch=$(uname -m) # arm64 or x86_64
 app=target/release/Girard.app
 dmg="target/dist/Girard-$version-macos-$arch.dmg"

@@ -308,7 +308,9 @@ public actor HostConnection {
         let reader = Task { [frames] in
             var frames = frames
             do {
-                while let frame = try await frames.next() {
+                // On this actor: the iterator came in from it, and a plain
+                // `next()` would send it away (an error since Swift 6.2).
+                while let frame = try await frames.next(isolation: self) {
                     await self.receive(frame, generation: generation)
                 }
             } catch {}
