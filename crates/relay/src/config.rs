@@ -10,12 +10,27 @@ pub struct RelayConfig {
     pub bind: SocketAddr,
     pub apns: ApnsMode,
     pub limits: Limits,
-    /// `RELAY_TRUST_PROXY=1`: take the client's address from the last
-    /// `X-Forwarded-For` hop, for a relay behind a proxy that sets it.
-    pub trust_proxy: bool,
+    /// `RELAY_TRUST_PROXY`: where the client's address comes from.
+    pub trust_proxy: TrustProxy,
     /// `RELAY_PUSH_SECRET`: the bearer secret other relays send to this
     /// one's `POST /v1/push`. Unset, the endpoint isn't served.
     pub push_secret: Option<String>,
+}
+
+/// Whose word the relay takes for a client's address, which every per-IP
+/// limit counts by (`RELAY_TRUST_PROXY`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrustProxy {
+    /// Nobody's: the socket's peer is the client.
+    #[default]
+    Off,
+    /// `1`: a proxy in front of the relay, whose `X-Forwarded-For` hop is
+    /// the client.
+    Proxy,
+    /// `cloudflare`: the same proxy, with Cloudflare in front of it. When
+    /// the proxy's hop is one of Cloudflare's addresses, the client is in
+    /// `CF-Connecting-IP`.
+    Cloudflare,
 }
 
 /// How the relay delivers pushes (`RELAY_APNS_MODE`).
@@ -162,7 +177,17 @@ impl RelayConfig {
                 limits.ping_interval_secs
             );
         }
-        let trust_proxy = flag(&var, "RELAY_TRUST_PROXY")?;
+        let trust_proxy = if optional(&var, "RELAY_TRUST_PROXY")
+            .is_some_and(|text| text.eq_ignore_ascii_case("cloudflare"))
+        {
+            TrustProxy::Cloudflare
+        } else if flag(&var, "RELAY_TRUST_PROXY")
+            .context("RELAY_TRUST_PROXY must be cloudflare, or on or off")?
+        {
+            TrustProxy::Proxy
+        } else {
+            TrustProxy::Off
+        };
         let push_secret = optional(&var, "RELAY_PUSH_SECRET");
         Ok(Self {
             bind,
@@ -232,7 +257,7 @@ mod tests {
         assert_eq!(config.bind, "0.0.0.0:8080".parse().unwrap());
         assert_eq!(config.apns, ApnsMode::Off);
         assert_eq!(config.limits, Limits::default());
-        assert!(!config.trust_proxy);
+        assert_eq!(config.trust_proxy, TrustProxy::Off);
         assert_eq!(config.push_secret, None);
     }
 
@@ -246,10 +271,18 @@ mod tests {
         .unwrap();
         assert_eq!(config.limits.ping_interval_secs, 5);
         assert_eq!(config.limits.idle_timeout_secs, 12);
-        assert!(config.trust_proxy);
-        for (value, on) in [("TRUE", true), ("yes", true), ("Off", false), ("0", false)] {
+        assert_eq!(config.trust_proxy, TrustProxy::Proxy);
+        for (value, trust) in [
+            ("TRUE", TrustProxy::Proxy),
+            ("yes", TrustProxy::Proxy),
+            ("cloudflare", TrustProxy::Cloudflare),
+            (" Cloudflare\n", TrustProxy::Cloudflare),
+            ("Off", TrustProxy::Off),
+            ("0", TrustProxy::Off),
+            ("", TrustProxy::Off),
+        ] {
             let config = super::tests::config(&[("RELAY_TRUST_PROXY", value)]).unwrap();
-            assert_eq!(config.trust_proxy, on, "{value}");
+            assert_eq!(config.trust_proxy, trust, "{value}");
         }
         assert!(super::tests::config(&[("RELAY_TRUST_PROXY", "maybe")]).is_err());
         let direct = [

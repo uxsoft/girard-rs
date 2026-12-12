@@ -135,6 +135,10 @@ Hardening, enforced by the relay:
   (`RELAY_MAX_*`). An IP (an IPv6 /64) over its limit gets HTTP 429 before any upgrade. Behind a
   proxy, `RELAY_TRUST_PROXY=1` counts the last `X-Forwarded-For` hop, the one that proxy added,
   instead of the proxy's own address. Earlier hops are whatever the client sent.
+  `RELAY_TRUST_PROXY=cloudflare` is for Cloudflare in front of that proxy: when the hop is one of
+  Cloudflare's addresses, the client is the one in `CF-Connecting-IP`. A client that skips
+  Cloudflare can send that header too, so from any other hop it is ignored. The limit on forwarded
+  pushes counts the same address.
   A host over `RELAY_MAX_HOSTS`, or an allowed controller over the channel limit, gets
   `rate_limited`.
 - Each socket has a bounded send queue, and nothing is buffered without bound. A sender waits
@@ -491,6 +495,7 @@ services:
       RUST_LOG: info
       # Behind a proxy that appends X-Forwarded-For (Traefik, Caddy, nginx),
       # so connection limits count clients rather than the proxy.
+      # With Cloudflare in front of that proxy: cloudflare.
       # RELAY_TRUST_PROXY: "1"
       # Push straight to APNs with the app's token key (see Push
       # notifications), or set RELAY_APNS_MODE: forward with
@@ -543,8 +548,9 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
    upgrades to be deliberate.
 2. **Environment.** For settings beyond the defaults, add them to `environment:` as
    `RELAY_MAX_HOSTS: ${RELAY_MAX_HOSTS}` and set the values in the *Environment* tab. The table
-   below lists every setting. An empty value for a required setting is an error, as is an unset
-   one.
+   below lists every setting. An empty value for a required setting stops the relay at startup, as
+   does an unset one. Write required ones as `${NAME:?set it in the Environment tab}`: the
+   deployment then fails while the old container still runs.
 3. **Push.** To forward pushes to a service that holds the app's key, set
    `RELAY_APNS_MODE=forward`, `RELAY_APNS_FORWARD_URL` (its `…/v1/push`) and
    `RELAY_APNS_FORWARD_SECRET`. To push with your own key, `direct` mode reads an APNs
@@ -556,11 +562,17 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
 
    ```yaml
    volumes:
-     - ../files/apns.p8:/run/secrets/apns.p8:ro
+     - type: bind
+       source: ../files/apns.p8
+       target: /run/secrets/apns.p8
+       read_only: true
+       bind:
+         create_host_path: false
    ```
 
    Dokploy keeps file mounts in the service's `files` folder, which the compose file sees as
-   `../files`. Then set `RELAY_APNS_MODE=direct`, `RELAY_APNS_KEY_FILE=/run/secrets/apns.p8`,
+   `../files`. `create_host_path: false` fails the deployment when the file isn't there; Docker
+   would otherwise mount an empty folder in its place. Then set `RELAY_APNS_MODE=direct`, `RELAY_APNS_KEY_FILE=/run/secrets/apns.p8`,
    `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID` and `RELAY_APNS_TOPIC`. The key stays out of the
    environment and the image. Also set `RELAY_PUSH_SECRET` to let other relays forward pushes
    through this one.
@@ -576,9 +588,9 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
    `/v1/connect/{host_id}`. Traefik forwards WebSocket upgrades on a plain HTTP router without
    extra configuration, so leave the router alone. Don't add buffering or compression
    middlewares to it. `RELAY_TRUST_PROXY=1` makes the relay count connections by the address
-   Traefik appends to `X-Forwarded-For`. Behind Cloudflare's proxy that is Cloudflare's address, so
-   everyone on one Cloudflare edge shares a limit: raise `RELAY_MAX_CONNECTS_PER_IP_MINUTE` (the
-   deployed relay uses 600), or make the DNS record DNS-only.
+   Traefik appends to `X-Forwarded-For`. If the domain is proxied by Cloudflare (the orange cloud),
+   set `RELAY_TRUST_PROXY=cloudflare`: with `1`, that address is Cloudflare's, and everyone on one
+   Cloudflare edge shares the limits on connections and on forwarded pushes.
 6. **Deploy**, then check it from outside: `curl https://relay.example.com/healthz`. The
    compose `healthcheck` shows the container as healthy in Dokploy's view and on
    `docker ps`. Point an uptime monitor at the same URL to be told when it goes down.
@@ -588,18 +600,26 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
 `wss://girard.uxsoft.app` is the Compose service `relay` in the Dokploy project `Girard`, behind
 Cloudflare's proxy. Dokploy deploys it from this repository; GitHub Actions has no part in it:
 
-1. A push to `master` changes something under `crates/relay/` or `crates/remote_protocol/` (the
-   service's *Watch Paths*).
+1. A push to `master` changes something the image is built from. The service's *Watch Paths* list
+   the same files as [`.dockerignore`](../.dockerignore): `crates/relay/**`,
+   `crates/remote_protocol/**`, `Cargo.toml` and `Cargo.lock`, and `.dockerignore` itself. Change
+   them together.
 2. GitHub tells Dokploy through Dokploy's GitHub App, as for any push.
 3. Dokploy pulls `master`, builds [`crates/relay/Dockerfile`](../crates/relay/Dockerfile) on the
    server and replaces the container, as [`crates/relay/compose.yaml`](../crates/relay/compose.yaml)
-   says. Every socket drops, and hosts and devices reconnect by themselves. If the build fails, the
-   old container keeps running.
+   says. Every socket drops, and hosts and devices reconnect by themselves. If the build fails, or
+   the key file or a required variable is missing, the old container keeps running.
 
-Other pushes, releases among them, leave the relay alone, so `/healthz` reports the version it was
-built at. *Deploy* in Dokploy rebuilds it by hand, for example after a dependency update that
-changed only `Cargo.lock`. To roll back, revert the change on `master`. The image `release.yml`
-publishes is for relays people host themselves; this one doesn't use it.
+Every release bumps the version in `Cargo.toml` and `Cargo.lock`, so it redeploys the relay too, and
+`/healthz` reports the latest release. A push to `master` that changes the relay therefore deploys
+twice: once for the change and once for its version bump. Dokploy names each deployment after its
+commit. To roll back, revert the change on `master`: whatever file it touched to get deployed, the
+revert touches too. The image `release.yml` publishes is for relays people host themselves; this one
+doesn't use it.
+
+[`compose.yaml`](../crates/relay/compose.yaml) is the setup above with the image built instead of
+pulled, push turned on and Cloudflare trusted. Keep the two alike otherwise. `RUST_LOG` can be set in
+the *Environment* tab without a commit.
 
 It pushes `direct` to production APNs. The key is the service's file mount `apns.p8`, and its key id
 and team id are in the *Environment* tab. Development builds of the iOS app register with sandbox
@@ -619,5 +639,5 @@ APNs, so they get no pushes from it.
 | `RELAY_MAX_HOSTS`, `RELAY_MAX_CHANNELS_PER_HOST`, `RELAY_MAX_CONNECTS_PER_IP_MINUTE`, `RELAY_AUTH_TIMEOUT_SECS` | 1000, 16, 30, 10 | limits |
 | `RELAY_PING_SECS`, `RELAY_IDLE_TIMEOUT_SECS` | 30, 75 | ping interval; how long a silent socket stays open (must be longer than the ping interval) |
 | `RELAY_WRITE_TIMEOUT_SECS` | 10 | how long a socket may take to accept a frame before it is dropped |
-| `RELAY_TRUST_PROXY` | off | `1` (or `true`, `yes`, `on`): count connections by the last `X-Forwarded-For` hop, which Traefik adds; other values are an error |
+| `RELAY_TRUST_PROXY` | off | `1` (or `true`, `yes`, `on`): count connections by the last `X-Forwarded-For` hop, which Traefik adds. `cloudflare`: the same, but take the client from `CF-Connecting-IP` when that hop is Cloudflare. Other values are an error |
 | `RUST_LOG` | `info` | log filter |

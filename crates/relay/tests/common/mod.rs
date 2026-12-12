@@ -9,7 +9,7 @@ use std::{net::SocketAddr, time::Duration};
 use futures::{SinkExt as _, StreamExt as _};
 use relay::{
     RelayConfig,
-    config::{ApnsMode, Limits},
+    config::{ApnsMode, Limits, TrustProxy},
 };
 use remote_protocol::{
     HostId, RelayKey,
@@ -37,7 +37,7 @@ pub fn config(limits: Limits) -> RelayConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         apns: ApnsMode::Off,
         limits,
-        trust_proxy: false,
+        trust_proxy: TrustProxy::Off,
         push_secret: None,
     }
 }
