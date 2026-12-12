@@ -117,32 +117,127 @@ apps/ios/
 
 ## Building
 
-GirardKit's tests run on macOS without a simulator (Xcode 16 or later):
-
-```sh
-swift test --package-path apps/ios/GirardKit
-```
-
-CI runs them in the `GirardKit` workflow (`.github/workflows/ios-kit.yml`) on
-pull requests that touch `apps/ios` or `crates/remote_protocol`, along with the
-app's build and tests on a simulator. Locally:
+You need a Mac with Xcode 26, which CI and TestFlight builds use, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+The `.xcodeproj` is generated from `project.yml` and isn't committed.
 
 ```sh
 brew install xcodegen
+# GirardKit's tests, on macOS without a simulator
+swift test --package-path apps/ios/GirardKit
+# the app's unit, screenshot and UI tests on a simulator
 cd apps/ios && xcodegen
 TEST_RUNNER_SNAPSHOT_DIR=/tmp/girard-screens \
   xcodebuild test -scheme Girard -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
+Open `Girard.xcodeproj` to run it on a simulator. Run `xcodegen` again after adding files
+or changing `project.yml`.
+
 `ScreenshotTests` renders each designed screen in light and dark from the
 fixtures and writes the PNGs to `SNAPSHOT_DIR` (and attaches them to the
-results); nothing is compared against them. CI uploads them as the
-`screenshots` artifact.
+results); nothing is compared against them.
 
-To build for your own device, put your bundle id and team in
-`Config/Local.xcconfig` (not committed):
+## CI
 
-```
-GIRARD_BUNDLE_ID = com.example.girard
-DEVELOPMENT_TEAM = ABCDE12345
-```
+`.github/workflows/ios.yml` runs on every pull request that touches `apps/ios` or
+`crates/remote_protocol`, and by hand from the Actions tab:
+
+- **`ios-kit`**: `swift test` on GirardKit. Its tests replay `crates/remote_protocol/testdata`
+  from the repository, so a protocol change that breaks Swift fails here.
+- **`protocol`**: `cargo test -p remote_protocol`. The golden tests check that the vectors
+  match the Rust code. `tests/swift_coverage.rs` is the guard on the Swift side. It fails in
+  these cases, and also runs in `mise run test` on Linux:
+  - No GirardKit test loads a vector file, with `Vectors.load("name.json")` or as a
+    parameterized test's argument. Comments don't count.
+  - The tests stop reading from `testdata`.
+  - `ios.yml` stops running `swift test` on protocol pull requests, including when that
+    job gets an `if:` or `needs:` that could skip it.
+- **`ios-app`**: `xcodegen`, then `xcodebuild test` on an iPhone simulator, and a Release
+  build. It uses the same `macos-26` image, and so the same Xcode, as TestFlight uploads. The screenshots are uploaded as the `screenshots` artifact, and the result bundle
+  as well when the job fails.
+
+The Rust-wide checks are in `check.yml` (every platform, clippy, the relay image), which
+still runs only by hand.
+
+## TestFlight
+
+`.github/workflows/testflight.yml` archives the app, signs it, and uploads it to
+TestFlight:
+
+- **When it runs.** Every release reaches it. A `v*` tag pushed by hand (after
+  `mise run release x.y.z`) starts it, and `bump.yml` dispatches it on each patch release,
+  since tags pushed with the workflow token don't trigger workflows. To upload any other ref,
+  run it by hand with `gh workflow run testflight.yml --ref <ref>`.
+- **Version and build.** The version is the workspace's (`scripts/version.sh`, which
+  `scripts/release.sh` also writes into `Config/Base.xcconfig`). The build number is the
+  run's Unix time, so it keeps growing across re-runs and if the workflow is renamed.
+- **Missing secrets.** A release without the secrets below skips the upload with a notice,
+  checked on Linux so it costs no macOS minutes. A run started by hand fails instead.
+- **Push environment.** The archive is built with `GIRARD_APS_ENVIRONMENT=production`.
+- **Signing.** Signing is automatic and cloud-managed (`-allowProvisioningUpdates` with
+  an App Store Connect API key). No certificates or profiles are kept in the repository.
+- **Secrets.** These are the same key the macOS release notarizes with:
+
+  | Secret | |
+  |---|---|
+  | `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | the App Store Connect API key (Users and Access › Integrations). It needs the **Admin** role, so Xcode can create the distribution certificate and profiles. |
+  | `APPLE_API_KEY_P8_BASE64` | its `AuthKey_<id>.p8`, base64-encoded |
+  | `APPLE_TEAM_ID` | the team id (Membership details) |
+
+Set these up once in the developer portal and App Store Connect:
+
+1. **Identifiers.** Register the App ID `cz.uxsoft.girard` with Push Notifications and App
+   Groups, and the App ID `cz.uxsoft.girard.notify` with App Groups. Assign both to the app
+   group `group.cz.uxsoft.girard`.
+2. **App record.** In App Store Connect, create an app for the bundle id `cz.uxsoft.girard`.
+   It's listed as "Girard by uxsoft", because "Girard" is taken on the App Store. The home
+   screen still shows "Girard".
+3. **Testers.** In TestFlight, the internal group "Team" has automatic distribution on, so
+   every upload reaches its testers in the TestFlight app.
+
+Uploads, and the API key itself, fail with `REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED` while
+Apple has an updated Developer Program License Agreement waiting. The account holder
+accepts it on developer.apple.com › Account.
+
+## Your own build
+
+When you self-host the relay, you can also build and sign the app under your own Apple
+developer account:
+
+1. **Bundle id and team.** Put them in `Config/Local.xcconfig` (not committed):
+
+   ```
+   GIRARD_BUNDLE_ID = com.example.girard
+   DEVELOPMENT_TEAM = ABCDE12345
+   ```
+
+   The notification extension is `<bundle id>.notify`, and the shared app group is
+   `group.<bundle id>`.
+2. **Identifiers.** Register the App IDs with the same capabilities as above, or let Xcode
+   do it. Signing is automatic, so with your account added in Xcode's settings, running on a
+   device registers what's missing.
+3. **APNs environment.** `GIRARD_APS_ENVIRONMENT` is `development` for builds run from
+   Xcode. Use `production` for archives you distribute through TestFlight or ad hoc.
+
+### Push notifications and `RELAY_APNS_MODE`
+
+APNs only accepts pushes for an app signed with the token key (`.p8`) of the team that
+signs it, sent with the app's bundle id as the topic. So the relay that talks to APNs has
+to hold the key of the team that built the app on the phone. The full setup is in
+[`docs/remote-control.md`](../../docs/remote-control.md) (Push notifications, and the
+relay's Settings).
+
+- **Your own build:** `RELAY_APNS_MODE=direct`.
+  - Create an APNs key in your team (Certificates, Identifiers & Profiles › Keys, with Apple
+    Push Notifications service).
+  - Mount the key as a file and set `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`,
+    `RELAY_APNS_TEAM_ID`, and `RELAY_APNS_TOPIC` (your `GIRARD_BUNDLE_ID`).
+  - Builds run from Xcode register with the sandbox, so pair them with
+    `RELAY_APNS_SANDBOX=1`. TestFlight and App Store builds use production.
+- **The App Store or TestFlight build:** `RELAY_APNS_MODE=forward`.
+  - Your relay can't hold the publisher's key, so it passes each still-sealed push to the
+    publisher's push service: set `RELAY_APNS_FORWARD_URL` (its `…/v1/push`) and
+    `RELAY_APNS_FORWARD_SECRET`.
+  - That service is a relay in `direct` mode with the publisher's key and
+    `RELAY_PUSH_SECRET`.
+  - The forwarder never sees what a push says: only the phone's push key opens it.

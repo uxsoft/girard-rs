@@ -8,7 +8,7 @@ profile="${1:-release}"
 cd "$(dirname "$0")/.."
 if [[ "$profile" == "release" ]]; then cargo build --release --locked -p girard; else cargo build -p girard; fi
 app="target/$profile/Girard.app"
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+version=$(scripts/version.sh)
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$profile/girard" "$app/Contents/MacOS/girard"

@@ -1,36 +1,55 @@
-# Runs GirardKit's tests on macOS: the Swift side of crates/remote_protocol,
-# checked against the vectors in crates/remote_protocol/testdata. Then
-# builds Girard for iOS and runs its unit, screenshot and UI tests on a
-# simulator, uploading the light and dark screenshots. It runs on pull
-# requests that touch either, and by hand from the Actions tab. The
-# "iOS: CI and TestFlight" ticket folds this into check.yml.
-name: GirardKit
+# GirardKit, the Swift side of crates/remote_protocol, and Girard for iOS.
+# Runs on pull requests that touch either, and by hand from the Actions tab:
+#
+# - `protocol`: the crate's tests. The golden tests keep the vectors in
+#   crates/remote_protocol/testdata in step with the code, and
+#   tests/swift_coverage.rs fails when a vector has no Swift test loading it,
+#   or when this workflow stops running GirardKit's tests on protocol changes.
+# - `ios-kit`: GirardKit's tests, which replay those vectors, so a protocol
+#   change that breaks Swift fails here.
+# - `ios-app`: builds Girard for iOS, runs its unit, screenshot and UI tests on
+#   a simulator, uploads the light and dark screenshots, and checks the
+#   Release build.
+#
+# The Rust-wide checks are in check.yml, run by hand.
+name: iOS
 
 on:
   pull_request:
     paths:
       - apps/ios/**
       - crates/remote_protocol/**
-      - .github/workflows/ios-kit.yml
+      - .github/workflows/ios.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-kit-${{ github.ref }}
+  group: ios-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    runs-on: macos-15
+  protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p remote_protocol
+
+  ios-kit:
+    # The same image, so the same Xcode, as testflight.yml.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
       - run: swift --version
       - run: swift test --package-path apps/ios/GirardKit
 
-  app:
-    runs-on: macos-15
+  ios-app:
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
       - id: version
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version=$(scripts/version.sh)
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Tag $GITHUB_REF_NAME doesn't match the Cargo.toml version $version"
             exit 1
