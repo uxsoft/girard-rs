@@ -105,14 +105,15 @@ jobs:
       - run: cargo test --locked -p remote_protocol
 
   ios-kit:
-    runs-on: macos-15
+    # The same image, so the same Xcode, as testflight.yml.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
       - run: swift --version
       - run: swift test --package-path apps/ios/GirardKit
 
   ios-app:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

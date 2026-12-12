@@ -117,7 +117,7 @@ apps/ios/
 
 ## Building
 
-You need a Mac with Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+You need a Mac with Xcode 26, which CI and TestFlight builds use, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 The `.xcodeproj` is generated from `project.yml` and isn't committed.
 
 ```sh
@@ -183,8 +183,14 @@ Set these up once in the developer portal and App Store Connect:
    Groups, and the App ID `cz.uxsoft.girard.notify` with App Groups. Assign both to the app
    group `group.cz.uxsoft.girard`.
 2. **App record.** In App Store Connect, create an app for the bundle id `cz.uxsoft.girard`.
-3. **Testers.** In TestFlight, add an internal testing group with the people who should
-   get builds. They install them with the TestFlight app.
+   It's listed as "Girard by uxsoft", because "Girard" is taken on the App Store. The home
+   screen still shows "Girard".
+3. **Testers.** In TestFlight, the internal group "Team" has automatic distribution on, so
+   every upload reaches its testers in the TestFlight app.
+
+Uploads, and the API key itself, fail with `REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED` while
+Apple has an updated Developer Program License Agreement waiting. The account holder
+accepts it on developer.apple.com › Account.
 
 ## Your own build
 
