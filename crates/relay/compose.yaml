@@ -1,0 +1,28 @@
+# The relay at girard.uxsoft.app, built and run by Dokploy. A push to master
+# that changes the relay redeploys it. See "The deployed relay" in
+# docs/remote-control.md.
+#
+# Paths are relative to the repository root: Dokploy passes it to
+# `docker compose` as --project-directory.
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: crates/relay/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    environment:
+      RUST_LOG: info
+      RELAY_TRUST_PROXY: "1"
+      # Behind Cloudflare, Traefik reports Cloudflare's address, so all
+      # clients on one edge share this limit.
+      RELAY_MAX_CONNECTS_PER_IP_MINUTE: "600"
+      RELAY_APNS_MODE: direct
+      RELAY_APNS_KEY_FILE: /run/secrets/apns.p8
+      # Both set in the service's Environment tab.
+      RELAY_APNS_KEY_ID: ${RELAY_APNS_KEY_ID}
+      RELAY_APNS_TEAM_ID: ${RELAY_APNS_TEAM_ID}
+      RELAY_APNS_TOPIC: cz.uxsoft.girard
+    volumes:
+      # A Dokploy file mount, kept outside the checkout.
+      - ../files/apns.p8:/run/secrets/apns.p8:ro

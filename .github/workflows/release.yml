@@ -1,7 +1,6 @@
 # Builds the release files on a v* tag, publishes them as a GitHub Release,
 # updates the Homebrew cask (uxsoft/homebrew-tap) and the AUR packages, and
-# pushes the relay's image (ghcr.io/uxsoft/girard-relay:<version>, :latest),
-# which girard.uxsoft.app is then redeployed with.
+# pushes the relay's image (ghcr.io/uxsoft/girard-relay:<version>, :latest).
 # A tag push or a dispatch on a v* tag (bump.yml's, on every push to master)
 # publishes. Run it by hand on a branch for a dry run: it builds and uploads
 # the files as workflow artifacts, builds the relay image, and publishes
@@ -161,8 +160,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       packages: write
-    outputs:
-      latest: ${{ steps.tag.outputs.latest }}
     env:
       IMAGE: ghcr.io/uxsoft/girard-relay
       VERSION: ${{ needs.version.outputs.version }}
@@ -179,8 +176,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - id: tag
-        run: |
+      - run: |
           sources=()
           for file in digests/*/relay-digest; do
             sources+=("$IMAGE@$(cat "$file")")
@@ -192,9 +188,7 @@ jobs:
             | sed 's|.*refs/tags/v||' | sort -V | tail -1)
           if [[ "$newest" == "$VERSION" ]]; then
             tags+=(-t "$IMAGE:latest")
-            latest=true
           else
-            latest=false
             echo "::notice::v$newest is newer than v$VERSION, so :latest stays"
           fi
           # GHCR reads a multi-arch package's details from the index.
@@ -205,49 +199,6 @@ jobs:
             --annotation "index:org.opencontainers.image.description=Girard's remote-control relay" \
             "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:$VERSION"
-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
-
-  # girard.uxsoft.app runs :latest on Dokploy, whose webhook pulls it and
-  # restarts the relay. Needs only the image, so a failed app build doesn't
-  # hold the relay back. See "The deployed relay" in docs/remote-control.md.
-  relay-deploy:
-    if: needs.relay-manifest.outputs.latest == 'true'
-    needs: [version, relay-manifest]
-    runs-on: ubuntu-latest
-    permissions: {}
-    # One at a time, so two releases don't wait on each other's version.
-    concurrency:
-      group: relay-deploy
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      WEBHOOK: ${{ secrets.DOKPLOY_RELAY_WEBHOOK }}
-    steps:
-      - if: env.WEBHOOK == ''
-        run: echo "::notice::No DOKPLOY_RELAY_WEBHOOK secret, so the relay isn't redeployed"
-      - name: Ask Dokploy to redeploy the relay
-        if: env.WEBHOOK != ''
-        # Shaped like a GitHub push, which is where Dokploy takes the
-        # deployment's title from.
-        run: |
-          jq -n --arg title "girard-relay $VERSION" --arg sha "$GITHUB_SHA" \
-            '{head_commit: {id: $sha, message: $title}}' \
-            | curl --silent --show-error --fail-with-body --max-time 30 \
-              -H 'Content-Type: application/json' -H 'X-GitHub-Event: push' \
-              --data @- "$WEBHOOK"
-      - name: Wait for the new version to answer
-        if: env.WEBHOOK != ''
-        run: |
-          for _ in {1..60}; do
-            running=$(curl --silent --fail --max-time 5 https://girard.uxsoft.app/healthz \
-              | jq -r .version || true)
-            if [[ "$running" == "$VERSION" ]]; then
-              echo "girard.uxsoft.app runs $VERSION"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::girard.uxsoft.app still answers '${running:-nothing}', not $VERSION; see the relay's deployments in Dokploy"
-          exit 1
 
   release:
     if: github.ref_type == 'tag'

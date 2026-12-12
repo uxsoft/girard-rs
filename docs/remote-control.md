@@ -585,15 +585,25 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
 
 ### The deployed relay
 
-`wss://girard.uxsoft.app` is this setup: the Compose service `relay` in the Dokploy project
-`Girard`, behind Cloudflare's proxy, running `:latest` and pushing `direct` to production APNs.
-Development builds of the iOS app register with sandbox APNs, so they get no pushes from it.
+`wss://girard.uxsoft.app` is the Compose service `relay` in the Dokploy project `Girard`, behind
+Cloudflare's proxy. Dokploy deploys it from this repository; GitHub Actions has no part in it:
 
-Each release redeploys it. Once `release.yml` has moved `:latest`, its `relay-deploy` job calls the
-service's deploy webhook (repository secret `DOKPLOY_RELAY_WEBHOOK`; without it the job does
-nothing) and waits until `/healthz` answers with the new version. The restart drops every socket,
-and hosts and devices reconnect by themselves. To roll back, pin the image to an older version in
-Dokploy and deploy.
+1. A push to `master` changes something under `crates/relay/` or `crates/remote_protocol/` (the
+   service's *Watch Paths*).
+2. GitHub tells Dokploy through Dokploy's GitHub App, as for any push.
+3. Dokploy pulls `master`, builds [`crates/relay/Dockerfile`](../crates/relay/Dockerfile) on the
+   server and replaces the container, as [`crates/relay/compose.yaml`](../crates/relay/compose.yaml)
+   says. Every socket drops, and hosts and devices reconnect by themselves. If the build fails, the
+   old container keeps running.
+
+Other pushes, releases among them, leave the relay alone, so `/healthz` reports the version it was
+built at. *Deploy* in Dokploy rebuilds it by hand, for example after a dependency update that
+changed only `Cargo.lock`. To roll back, revert the change on `master`. The image `release.yml`
+publishes is for relays people host themselves; this one doesn't use it.
+
+It pushes `direct` to production APNs. The key is the service's file mount `apns.p8`, and its key id
+and team id are in the *Environment* tab. Development builds of the iOS app register with sandbox
+APNs, so they get no pushes from it.
 
 ### Settings
 
