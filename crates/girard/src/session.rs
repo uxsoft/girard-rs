@@ -791,6 +791,13 @@ impl Session {
         self.busy
     }
 
+    /// Whether a message waits for the previous process to end
+    /// ([`Self::hold_until_ended`]): the session isn't busy yet, but will be.
+    #[cfg(test)]
+    pub fn holds_message(&self) -> bool {
+        self.end_wait.is_some()
+    }
+
     /// Whether the agent is at work: in a turn, or running tasks in the
     /// background whose results it will act on. Messages still go out right
     /// away while only background tasks run.

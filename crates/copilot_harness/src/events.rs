@@ -26,7 +26,25 @@ impl Driver {
                 }
                 self.next_request += 1;
                 let request_id = format!("acp-{}", self.next_request);
-                let (name, input) = map_tool(call);
+                // The request gives an MCP tool's own name or display title;
+                // its `tool_call` came first and named it in full. A shell
+                // command's request is never one.
+                let title = call["title"].as_str().unwrap_or_default();
+                let mcp_call = call["toolCallId"]
+                    .as_str()
+                    .filter(|_| call["kind"] != "execute")
+                    .and_then(|id| self.mcp_calls.get(id));
+                let (name, input, mcp_server) = match mcp_call {
+                    Some(name) => (
+                        name.clone(),
+                        call["rawInput"].clone(),
+                        server_of(name, title, &self.mcp_keys).map(str::to_string),
+                    ),
+                    None => {
+                        let tool = map_tool(call);
+                        (tool.name, tool.input, None)
+                    }
+                };
                 let can_always = options.iter().any(|o| o["kind"] == "allow_always");
                 self.pending.insert(request_id.clone(), (id, options));
                 self.emit(Event::PermissionRequest(PermissionRequest {
@@ -41,7 +59,7 @@ impl Driver {
                     } else {
                         Value::Null
                     },
-                    mcp_server: None,
+                    mcp_server,
                 }));
             }
             Incoming::Request { id, method, .. } => {
@@ -83,12 +101,14 @@ impl Driver {
             }
             "tool_call" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
-                let (name, input) = map_tool(u);
+                let MappedTool { name, input, mcp } = map_tool(u);
                 self.in_message = false;
                 self.emit(Event::MessageStart {
                     parent_tool_use_id: None,
                 });
-                self.tools.insert(id.clone(), name.clone());
+                if mcp {
+                    self.mcp_calls.insert(id.clone(), name.clone());
+                }
                 self.emit(Event::Assistant {
                     message_id: None,
                     parent_tool_use_id: None,
@@ -165,6 +185,7 @@ impl Driver {
 
     pub(super) fn tool_done(&mut self, u: &Value) {
         let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
+        self.mcp_calls.remove(&id);
         let failed = u["status"] == "failed";
         let mut content = tool_content(&u["content"]);
         if content.is_empty() {

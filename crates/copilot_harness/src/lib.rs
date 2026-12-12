@@ -109,7 +109,8 @@ impl Harness for CopilotHarness {
             loading: false,
             pending: HashMap::new(),
             next_request: 0,
-            tools: HashMap::new(),
+            mcp_keys: unique_keys(&req.mcp_servers),
+            mcp_calls: HashMap::new(),
             turn_started: None,
             last_text: String::new(),
             in_message: false,
@@ -163,8 +164,11 @@ struct Driver {
     /// Our request id → (JSON-RPC id, options).
     pending: HashMap<String, (Value, Vec<Value>)>,
     next_request: u64,
-    /// Tool call id → mapped tool name, for updates.
-    tools: HashMap<String, String>,
+    /// The keys of the MCP servers Girard passed, which the user can trust.
+    mcp_keys: Vec<String>,
+    /// The id → `<server>-<tool>` name of each MCP tool call running in
+    /// this turn, for its permission request.
+    mcp_calls: HashMap<String, String>,
     turn_started: Option<Instant>,
     last_text: String,
     in_message: bool,
@@ -188,9 +192,11 @@ mod items;
 mod mcp_log;
 mod permissions;
 mod read_only;
+use items::MappedTool;
 use items::current_mode;
 use items::map_tool;
 use items::prompt_blocks;
+use items::server_of;
 use items::tool_content;
 use items::tool_images;
 #[cfg(test)]

@@ -431,9 +431,14 @@ impl LiveRig {
         }
     }
 
+    /// Whether a turn runs, or is about to: after a restart the message waits
+    /// for the old process to end.
     pub fn busy(&mut self) -> bool {
         let session = self.session.clone();
-        self.cx.update(|cx| session.read(cx).is_busy())
+        self.cx.update(|cx| {
+            let session = session.read(cx);
+            session.is_busy() || session.holds_message()
+        })
     }
 
     /// Whether the session shows working: in a turn, or running background

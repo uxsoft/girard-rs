@@ -10,10 +10,6 @@ pub(super) mod permissions;
 
 use super::Scenario;
 
-/// Why Copilot CLI's calls of Girard's read-only tools lose their names.
-const COPILOT_READ_KIND: &str = "Copilot sends Girard's read-only tools as ACP kind `read` or `search`, \
-     which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66)";
-
 pub(super) const GROUPS: &[&[Scenario]] = &[
     core::ALL,
     permissions::ALL,

@@ -5,7 +5,7 @@ use std::time::Duration;
 use agent_core::HarnessKind;
 
 use super::super::{
-    Expect, Outcome, Scenario,
+    Outcome, Scenario,
     rig::{LiveRig, asking_mode, ensure, free_mode, live},
 };
 use crate::{
@@ -82,11 +82,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "Girard's tools run without asking",
         mechanism: "trusted MCP server (`permissions.allow`, `default_tools_approval_mode`, \
                     `--allow-tool`)",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            super::COPILOT_READ_KIND,
-        )],
+        expected: &[],
         run: girard_tools_trusted,
     },
 ];

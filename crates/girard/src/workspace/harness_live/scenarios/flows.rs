@@ -7,7 +7,7 @@ use agent_core::HarnessKind;
 use gpui_kit::Entity;
 
 use super::super::{
-    Expect, Outcome, Scenario,
+    Outcome, Scenario,
     rig::{LiveRig, ensure, free_mode, live},
 };
 use crate::{
@@ -41,11 +41,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Run a project automation now",
         mechanism: "`AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            super::COPILOT_READ_KIND,
-        )],
+        expected: &[],
         run: automation,
     },
     Scenario {

@@ -213,7 +213,7 @@ impl Driver {
                 for (request_id, _) in std::mem::take(&mut self.pending) {
                     self.emit(Event::PermissionCancelled { request_id });
                 }
-                self.tools.clear();
+                self.mcp_calls.clear();
                 self.last_text.clear();
                 self.in_message = false;
                 self.usage_total = Usage::default();
@@ -303,6 +303,8 @@ impl Driver {
         for (request_id, _) in std::mem::take(&mut self.pending) {
             self.emit(Event::PermissionCancelled { request_id });
         }
+        // Nor does a call stopped while it asked get a final update.
+        self.mcp_calls.clear();
         let info = match r {
             Ok(v) => {
                 let stop = v["stopReason"].as_str().unwrap_or("end_turn");
