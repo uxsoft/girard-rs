@@ -431,9 +431,14 @@ impl LiveRig {
         }
     }
 
+    /// Whether a turn runs, or is about to: after a restart the message waits
+    /// for the old process to end.
     pub fn busy(&mut self) -> bool {
         let session = self.session.clone();
-        self.cx.update(|cx| session.read(cx).is_busy())
+        self.cx.update(|cx| {
+            let session = session.read(cx);
+            session.is_busy() || session.holds_message()
+        })
     }
 
     /// Whether the session shows working: in a turn, or running background
@@ -443,15 +448,12 @@ impl LiveRig {
         self.cx.update(|cx| session.read(cx).is_working())
     }
 
-    /// Waits for the running turn to end, and before it for one held back
-    /// until the previous process has ended.
+    /// Waits for the running turn to end.
     pub fn wait_idle(&mut self, timeout: Duration) -> Result<(), String> {
         // A turn starts on the next pump at the latest.
         self.pump();
         ensure!(
-            self.wait_until(timeout, |r| {
-                !r.busy() && !r.read_session(|s| s.holds_message())
-            }),
+            self.wait_until(timeout, |r| !r.busy()),
             "the turn didn't end within {}s",
             timeout.as_secs()
         );

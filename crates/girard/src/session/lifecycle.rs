@@ -51,12 +51,6 @@ impl Session {
         false
     }
 
-    /// Whether a message waits for the previous process to end.
-    #[cfg(test)]
-    pub(crate) fn holds_message(&self) -> bool {
-        self.resend.is_some()
-    }
-
     /// Holds `message` back until the process ended last has, then sends
     /// it: first, before the queue.
     pub(super) fn hold_until_ended(

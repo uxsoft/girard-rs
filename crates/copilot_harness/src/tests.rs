@@ -133,19 +133,188 @@ fn endpoints_get_the_model_from_the_environment_only() {
 }
 
 #[test]
-fn maps_tools() {
-    let (name, input) = map_tool(&json!({
+fn maps_copilots_own_tools() {
+    let map = |call: Value| {
+        let tool = map_tool(&call);
+        assert!(!tool.mcp, "{call}");
+        (tool.name, tool.input)
+    };
+    let (name, input) = map(json!({
         "kind": "execute", "title": "Run", "rawInput": {"command": "ls"}
     }));
     assert_eq!(name, "Bash");
     assert_eq!(input["command"], "ls");
-    let (name, input) = map_tool(&json!({
+    let (name, input) = map(json!({
         "kind": "edit", "title": "Edit", "rawInput": {"path": "/a.rs"}
     }));
     assert_eq!(name, "Edit");
     assert_eq!(input["file_path"], "/a.rs");
-    let (name, _) = map_tool(&json!({"kind": "think", "title": "Thinking"}));
+    let (name, input) = map(json!({
+        "kind": "read", "title": "Viewing /a.rs", "rawInput": {"path": "/a.rs"}
+    }));
+    assert_eq!(name, "Read");
+    assert_eq!(input["file_path"], "/a.rs");
+    let (name, input) = map(json!({
+        "kind": "search", "title": "Searching", "rawInput": {"query": "x"}
+    }));
+    assert_eq!(name, "Grep");
+    assert_eq!(input["pattern"], "x");
+    let (name, _) = map(json!({"kind": "think", "title": "Thinking"}));
     assert_eq!(name, "Thinking");
+    // Titles that look like `<server>-<tool>`: a command, the model's own
+    // description of one, and either before the input is there.
+    for raw in [
+        json!({"command": "browser-sync"}),
+        json!({"command": "npm start", "description": "browser-sync"}),
+        Value::Null,
+    ] {
+        let call = json!({"kind": "execute", "title": "browser-sync", "rawInput": raw});
+        assert_eq!(map(call).0, "Bash", "{raw}");
+    }
+    let call = json!({"kind": "execute", "title": "browser-sync", "status": "pending"});
+    assert_eq!(map(call).0, "Bash");
+    for title in [
+        "docs-related files",
+        "docs-",
+        "-docs",
+        "docs",
+        "my-dir/a.rs",
+    ] {
+        let call = json!({"kind": "read", "title": title, "rawInput": {}});
+        assert_eq!(map(call).0, "Read", "{title}");
+    }
+    let call = json!({"kind": "read", "title": "my-dir", "rawInput": {"path": "my-dir"}});
+    assert_eq!(map(call).0, "Read");
+}
+
+/// Copilot gives an MCP tool a kind from its annotations, whoever configured
+/// the server.
+#[test]
+fn mcp_tools_keep_their_names() {
+    for (kind, title) in [
+        ("read", "girard-list_tickets"),
+        ("search", "girard-web_search"),
+        ("edit", "girard-create_mcp_server"),
+        ("execute", "girard-delete_mcp_server"),
+        ("other", "girard-create_ticket"),
+        ("read", "docs-2-get-page"),
+        ("read", "my_srv-list"),
+        ("read", "github-mcp-server-list_issues"),
+    ] {
+        // An argument called `command` doesn't make it a shell call.
+        for raw in [
+            json!({"path": "/x", "query": "q", "command": "npx"}),
+            json!({}),
+        ] {
+            let call = json!({"kind": kind, "title": title, "rawInput": raw});
+            assert_eq!(
+                map_tool(&call),
+                MappedTool {
+                    name: title.into(),
+                    input: raw,
+                    mcp: true
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tools_server_is_named_only_when_certain() {
+    let keys = ["docs", "github", "my-srv", "api", "api-2"].map(String::from);
+    let of = |name: &str, title: &str| server_of(name, title, &keys);
+    assert_eq!(of("docs-web_search", "web_search"), Some("docs"));
+    assert_eq!(of("docs-web_search", "Search the web"), Some("docs"));
+    assert_eq!(of("docs-get-page", "get-page"), Some("docs"));
+    assert_eq!(of("my-srv-list", "list"), Some("my-srv"));
+    // Perhaps a tool of a server Girard doesn't know, `docs-internal`.
+    assert_eq!(of("docs-internal-get", "Get a page"), None);
+    // Copilot's own GitHub server.
+    assert_eq!(of("github-mcp-server-get_me", "get_me"), None);
+    assert_eq!(of("github-mcp-server-get_me", "Get my user profile"), None);
+    // `api`'s tool `2-get` and `api-2`'s tool `get` look the same.
+    assert_eq!(of("api-2-get", "get"), None);
+    assert_eq!(of("api-get", "get"), Some("api"));
+    assert_eq!(of("other-get", "get"), None);
+    assert_eq!(of("docsearch-get", "get"), None);
+}
+
+/// Copilot's permission request for tool call `id`.
+fn ask(id: &str, kind: &str, title: &str, raw: Value) -> Incoming {
+    Incoming::Request {
+        id: json!(1),
+        method: "session/request_permission".into(),
+        params: json!({
+            "toolCall": {"toolCallId": id, "kind": kind, "title": title, "rawInput": raw},
+            "options": [{"kind": "allow_once", "optionId": "once"}],
+        }),
+    }
+}
+
+fn asked(stream: &mut fmpsc::UnboundedReceiver<Event>) -> PermissionRequest {
+    drain(stream)
+        .into_iter()
+        .find_map(|e| match e {
+            Event::PermissionRequest(r) => Some(r),
+            _ => None,
+        })
+        .expect("a permission request")
+}
+
+/// The permission request of an MCP call has the tool's own name or display
+/// title and kind `other` (CLI 1.0.125).
+#[tokio::test]
+async fn mcp_permission_requests_name_the_tool_and_its_server() {
+    let (mut driver, mut stream, rpc) = silent_driver();
+    driver.mcp_keys = vec!["docs".into()];
+    let raw = json!({"command": "npx", "path": "/x"});
+    driver.update(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute",
+        "title": "docs-create", "rawInput": raw, "status": "pending",
+    }));
+    driver.on_message(ask("c1", "other", "Create a page", raw.clone()));
+    let request = asked(&mut stream);
+    assert_eq!(request.tool_name, "docs-create");
+    assert_eq!(request.input, raw);
+    assert_eq!(request.mcp_server.as_deref(), Some("docs"));
+    assert_eq!(request.decision_reason.as_deref(), Some("Create a page"));
+    // Whatever a call was taken for, a shell command's request is one.
+    driver.on_message(ask(
+        "c1",
+        "execute",
+        "rm -r x",
+        json!({"command": "rm -r x"}),
+    ));
+    let request = asked(&mut stream);
+    assert_eq!(request.tool_name, "Bash");
+    assert_eq!(request.mcp_server, None);
+    // Forgotten once the call ends.
+    driver.update(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+    }));
+    assert!(driver.mcp_calls.is_empty());
+    rpc.kill();
+}
+
+/// A call stopped while it asks for permission gets no final update.
+#[tokio::test]
+async fn mcp_calls_are_forgotten_when_the_turn_ends() {
+    let (mut driver, mut stream, rpc) = silent_driver();
+    driver.mcp_keys = vec!["docs".into()];
+    driver.update(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "read",
+        "title": "docs-get", "rawInput": {}, "status": "pending",
+    }));
+    driver.on_message(ask("c1", "other", "get", json!({})));
+    assert_eq!(driver.mcp_calls.len(), 1);
+    driver.finish_turn(Ok(json!({"stopReason": "cancelled"})));
+    assert!(driver.mcp_calls.is_empty());
+    assert!(
+        drain(&mut stream)
+            .iter()
+            .any(|e| matches!(e, Event::PermissionCancelled { .. }))
+    );
+    rpc.kill();
 }
 
 #[test]
@@ -383,7 +552,8 @@ fn test_driver(
         loading: false,
         pending: HashMap::new(),
         next_request: 0,
-        tools: HashMap::new(),
+        mcp_keys: Vec::new(),
+        mcp_calls: HashMap::new(),
         turn_started: None,
         last_text: String::new(),
         in_message: false,

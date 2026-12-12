@@ -6,7 +6,7 @@ use std::time::Duration;
 use agent_core::HarnessKind;
 
 use super::super::{
-    Expect, Outcome, Scenario,
+    Outcome, Scenario,
     rig::{LiveRig, asking_mode, ensure, free_mode, live},
 };
 use crate::{
@@ -22,11 +22,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "List sessions and message one",
         mechanism: "`list_sessions`, `send_message` → `Session::deliver`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            super::COPILOT_READ_KIND,
-        )],
+        expected: &[],
         run: intercom,
     },
     Scenario {
@@ -34,11 +30,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Create, list and edit tickets",
         mechanism: "`create_ticket`, `list_tickets`, `edit_ticket`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            super::COPILOT_READ_KIND,
-        )],
+        expected: &[],
         run: tickets,
     },
     Scenario {
@@ -54,11 +46,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Web search",
         mechanism: "`web_search` (DuckDuckGo or Serper)",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            super::COPILOT_READ_KIND,
-        )],
+        expected: &[],
         run: web_search,
     },
     Scenario {
@@ -75,11 +63,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "List and save skills",
         mechanism: "`list_skills`, `save_skill`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            super::COPILOT_READ_KIND,
-        )],
+        expected: &[],
         run: skills_tools,
     },
     Scenario {
@@ -87,11 +71,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Schedule, list, cancel and receive a wake-up call",
         mechanism: "`schedule_wakeup`, `list_wakeups`, `cancel_wakeup` → `Sender::Wakeup`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            super::COPILOT_READ_KIND,
-        )],
+        expected: &[],
         run: wakeups,
     },
     Scenario {

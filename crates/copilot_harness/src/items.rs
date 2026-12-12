@@ -44,8 +44,57 @@ pub(super) fn tool_content(content: &Value) -> String {
         .join("\n")
 }
 
-/// Maps an ACP tool call onto a Claude Code tool name and input.
-pub(super) fn map_tool(call: &Value) -> (String, Value) {
+/// An ACP tool call as Girard shows it.
+#[derive(Debug, PartialEq)]
+pub(super) struct MappedTool {
+    pub name: String,
+    pub input: Value,
+    /// It is an MCP server's tool, and `name` is its `<server>-<tool>` title.
+    pub mcp: bool,
+}
+
+/// Whether ACP tool call `call` is an MCP server's tool: Girard's, one of
+/// Copilot's own configuration, or its built-in GitHub server's. Copilot
+/// titles those with the name the model calls, `<server>-<tool>`, and its
+/// own tools with a phrase ("Viewing /a.rs") or an argument: a shell call's
+/// command or description (CLI 1.0.125). The kind doesn't tell: an MCP
+/// tool's comes from its annotations.
+fn is_mcp_tool(call: &Value) -> bool {
+    // Without its input, a title can't be told from an argument.
+    let Some(input) = call["rawInput"].as_object() else {
+        return false;
+    };
+    let title = call["title"].as_str().unwrap_or_default();
+    title
+        .split_once('-')
+        .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty())
+        && title
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && input.values().all(|value| value != title)
+}
+
+/// The server among `keys` whose tool is called `name` (`<key>-<tool>`), as
+/// far as that is certain: the tools of a server the user trusts run without
+/// asking, so when in doubt it is nobody's. `title` is what the permission
+/// request calls the tool: its own name, or a display title the server
+/// chose.
+///
+/// Both halves may contain `-`. `github-mcp-server-get_me` isn't a tool of a
+/// server called `github`, and `docs-2-get` may be one of `docs` or `docs-2`.
+pub(super) fn server_of<'a>(name: &str, title: &str, keys: &'a [String]) -> Option<&'a str> {
+    let mut matches = keys.iter().filter_map(|key| {
+        let tool = name.strip_prefix(key.as_str())?.strip_prefix('-')?;
+        Some((key.as_str(), tool))
+    });
+    let (key, tool) = matches.next()?;
+    let certain = matches.next().is_none() && (tool == title || !tool.contains('-'));
+    certain.then_some(key)
+}
+
+/// Maps one of Copilot's own ACP tool calls onto a Claude Code tool name and
+/// input; an MCP server's tool keeps its title.
+pub(super) fn map_tool(call: &Value) -> MappedTool {
     let raw = &call["rawInput"];
     let mut input = if raw.is_object() {
         raw.clone()
@@ -58,13 +107,27 @@ pub(super) fn map_tool(call: &Value) -> (String, Value) {
         .or_else(|| call["locations"][0]["path"].as_str())
         .map(str::to_string);
     let title = call["title"].as_str().unwrap_or("Tool").to_string();
+    let mcp = is_mcp_tool(call);
     let name = match call["kind"].as_str().unwrap_or_default() {
+        _ if mcp => {
+            return MappedTool {
+                name: title,
+                input,
+                mcp,
+            };
+        }
         "execute" => "Bash",
         "edit" | "delete" | "move" => "Edit",
         "read" => "Read",
         "search" => "Grep",
         "fetch" => "WebFetch",
-        _ => return (title, input),
+        _ => {
+            return MappedTool {
+                name: title,
+                input,
+                mcp,
+            };
+        }
     };
     if let Some(path) = path
         && input["file_path"].is_null()
@@ -74,7 +137,11 @@ pub(super) fn map_tool(call: &Value) -> (String, Value) {
     if name == "Grep" && input["pattern"].is_null() {
         input["pattern"] = raw["query"].clone();
     }
-    (name.to_string(), input)
+    MappedTool {
+        name: name.to_string(),
+        input,
+        mcp,
+    }
 }
 
 /// A `session/prompt` prompt: the text with non-image attachments (and

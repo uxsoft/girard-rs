@@ -59,7 +59,7 @@ The live suite is the 43 scenarios in
 all of them on the scripted model (`web_search` was skipped on 2026-12-12, when
 DuckDuckGo refused the search, and passed on 2026-12-10), including the rows
 where the CLIs fall short: switching the model on Claude Code and Codex,
-Copilot's nesting and MCP names, and Claude Code's plan mode letting a write
+Copilot's nesting of subagent calls, and Claude Code's plan mode letting a write
 through after one click.
 
 ## What the model gets

@@ -8,7 +8,10 @@ use super::super::{
     Expect, Outcome, Scenario,
     rig::{LiveRig, ensure, free_mode, live},
 };
-use crate::store::{ChatItem, Decision};
+use crate::{
+    store::{ChatItem, Decision},
+    todos::TodoStatus,
+};
 
 const AREA: &str = "Cards and attachments";
 
@@ -31,11 +34,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         mechanism: "`TodoWrite`/`TaskCreate`, Codex `turn/plan/updated`, ACP `plan`",
         // Codex's `update_plan` is off unless `tools.update_plan` turns it on,
         // which Girard does.
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "Copilot CLI 1.0.105 sends one empty ACP `plan` update at the first `sql` call and none after, though the rows are in its `session.db`",
-        )],
+        expected: &[],
         run: todos,
     },
     Scenario {
@@ -123,6 +122,15 @@ fn todos(h: HarnessKind) -> Outcome {
                 "no to-do list; tools: {:?}",
                 rig.tools().iter().map(|t| t.0.clone()).collect::<Vec<_>>()
             );
+            // Copilot's list comes from its `sql` tool's table, so a change of
+            // status has to arrive too, not just the first rows.
+            if h == HarnessKind::CopilotCli {
+                let todos = crate::todos::todos(&rig.items()).unwrap_or_default();
+                ensure!(
+                    todos.len() == 3 && todos.iter().all(|t| t.status == TodoStatus::Completed),
+                    "the three steps didn't end completed: {todos:?}"
+                );
+            }
             Ok(Outcome::Pass)
         },
     )

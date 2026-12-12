@@ -59,7 +59,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         expected: &[(
             HarnessKind::CopilotCli,
             Expect::Partial,
-            "not built with `.steering()`: interrupt and resend (copilot_harness/src/driver.rs:272)",
+            "not built with `.steering()`: interrupt and resend (`CopilotHarness::spawn`)",
         )],
         run: steer,
     },
@@ -110,12 +110,12 @@ pub(in super::super) const ALL: &[Scenario] = &[
             (
                 HarnessKind::Codex,
                 Expect::Partial,
-                "pushes a total only, no breakdown (codex_harness/src/events.rs:447-459)",
+                "pushes a total only, no breakdown (`context_usage` in codex_harness/src/events.rs)",
             ),
             (
                 HarnessKind::CopilotCli,
                 Expect::Partial,
-                "pushes a total only, no breakdown (copilot_harness/src/events.rs:189-195)",
+                "pushes a total only, no breakdown (`context_usage` in copilot_harness/src/events.rs)",
             ),
         ],
         run: context_usage,
