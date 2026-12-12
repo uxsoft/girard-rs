@@ -585,7 +585,7 @@ Swarm services, which have no read-only option, and Compose keeps `read_only: tr
 
 ### The deployed relay
 
-`wss://relay.uxsoft.app` is this setup: the Compose service `relay` in the Dokploy project
+`wss://girard.uxsoft.app` is this setup: the Compose service `relay` in the Dokploy project
 `Girard`, behind Cloudflare's proxy, running `:latest` and pushing `direct` to production APNs.
 Development builds of the iOS app register with sandbox APNs, so they get no pushes from it.
 

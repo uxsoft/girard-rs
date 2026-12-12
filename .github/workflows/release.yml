@@ -1,7 +1,7 @@
 # Builds the release files on a v* tag, publishes them as a GitHub Release,
 # updates the Homebrew cask (uxsoft/homebrew-tap) and the AUR packages, and
 # pushes the relay's image (ghcr.io/uxsoft/girard-relay:<version>, :latest),
-# which relay.uxsoft.app is then redeployed with.
+# which girard.uxsoft.app is then redeployed with.
 # A tag push or a dispatch on a v* tag (bump.yml's, on every push to master)
 # publishes. Run it by hand on a branch for a dry run: it builds and uploads
 # the files as workflow artifacts, builds the relay image, and publishes
@@ -207,7 +207,7 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:$VERSION"
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
-  # relay.uxsoft.app runs :latest on Dokploy, whose webhook pulls it and
+  # girard.uxsoft.app runs :latest on Dokploy, whose webhook pulls it and
   # restarts the relay. Needs only the image, so a failed app build doesn't
   # hold the relay back. See "The deployed relay" in docs/remote-control.md.
   relay-deploy:
@@ -238,15 +238,15 @@ jobs:
         if: env.WEBHOOK != ''
         run: |
           for _ in {1..60}; do
-            running=$(curl --silent --fail --max-time 5 https://relay.uxsoft.app/healthz \
+            running=$(curl --silent --fail --max-time 5 https://girard.uxsoft.app/healthz \
               | jq -r .version || true)
             if [[ "$running" == "$VERSION" ]]; then
-              echo "relay.uxsoft.app runs $VERSION"
+              echo "girard.uxsoft.app runs $VERSION"
               exit 0
             fi
             sleep 5
           done
-          echo "::error::relay.uxsoft.app still answers '${running:-nothing}', not $VERSION; see the relay's deployments in Dokploy"
+          echo "::error::girard.uxsoft.app still answers '${running:-nothing}', not $VERSION; see the relay's deployments in Dokploy"
           exit 1
 
   release:
