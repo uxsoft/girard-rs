@@ -36,6 +36,23 @@ async fn effort_is_sent_in_plan_and_execution_and_default_clears_override() {
 
 use futures::{FutureExt, StreamExt};
 
+/// A folder of the test's own, removed when it ends.
+pub(super) struct TestDir(pub PathBuf);
+
+impl TestDir {
+    pub fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("girard-codex-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        Self(dir)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
 pub(super) fn test_driver(
     script: &str,
 ) -> (Driver, EventStream, mpsc::UnboundedReceiver<Incoming>) {
@@ -51,6 +68,7 @@ pub(super) fn test_driver(
         model_provider: Some("custom-provider".into()),
         turn_id: None,
         interrupt_pending: false,
+        stopping: false,
         mode: "plan".into(),
         model: Some("selected-model".into()),
         effort: None,

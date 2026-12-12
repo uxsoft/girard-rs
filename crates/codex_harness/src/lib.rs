@@ -128,8 +128,12 @@ impl Harness for CodexHarness {
             Some(_) => HarnessKind::Codex.spec().binary.into(),
             None => HarnessKind::Codex.locate()?,
         };
-        let catalog = catalog::write(&req);
-        let (cmd, model_provider) = launch::command(binary, &req, catalog.as_ref())?;
+        let (catalog, switches) = catalog::prepare(&req, || match &req.container {
+            // Asking would take a second `podman exec`.
+            Some(_) => bundled::Bundled::assumed(),
+            None => bundled::Bundled::of(&binary, &req.env),
+        });
+        let (cmd, model_provider) = launch::command(binary.clone(), &req, catalog.as_ref())?;
         let in_place = launch::sets_effort_in_place(&req);
         let (rpc, incoming) = RpcClient::spawn_agent(cmd, req.container.as_ref())?;
         let (events_tx, events_rx) = fmpsc::unbounded();
@@ -142,6 +146,7 @@ impl Harness for CodexHarness {
             model_provider: Some(model_provider),
             turn_id: None,
             interrupt_pending: false,
+            stopping: false,
             mode: self.normalize_mode(&req.mode),
             model: req.model.clone(),
             effort: req.effort.clone(),
@@ -160,11 +165,14 @@ impl Harness for CodexHarness {
             subagents: HashMap::new(),
             commands: HashMap::new(),
         };
-        let binding = req.binding.clone();
-        tokio::spawn(driver.run(req, incoming, cmd_rx));
+        tokio::spawn(async move {
+            driver.run(req, incoming, cmd_rx).await;
+            // Only once the process has ended.
+            drop(catalog);
+        });
         let mut process = ChannelProcess::new(rpc, cmd_tx)
             .steering()
-            .switching_model(move |m| catalog::switches_to(&binding, catalog.as_ref(), m));
+            .switching_model(move |m| switches.allow(m));
         if in_place {
             process = process.setting_effort();
         }
@@ -196,6 +204,9 @@ struct Driver {
     turn_id: Option<String>,
     /// Stop arrived before the turn's id was known; sent once it is.
     interrupt_pending: bool,
+    /// The turn is ending because the user pressed Stop, rather than being
+    /// interrupted for another reason.
+    stopping: bool,
     mode: String,
     model: Option<String>,
     effort: Option<String>,
@@ -222,7 +233,7 @@ struct Driver {
     /// spawned them.
     subagents: HashMap<String, Subagent>,
     /// The shell commands each thread's running turn started, by item id:
-    /// Codex leaves them running when the turn is interrupted.
+    /// Codex leaves them running when the turn is stopped.
     commands: HashMap<String, HashSet<String>>,
 }
 
@@ -239,6 +250,7 @@ struct Subagent {
     done: bool,
 }
 
+mod bundled;
 mod catalog;
 mod commands;
 mod launch;

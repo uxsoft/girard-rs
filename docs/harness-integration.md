@@ -363,21 +363,28 @@ Each item below says which route it applies to.
   Codex compacted too late for a 200K model. Girard now describes these
   models in a `model_catalog_json` (`codex_harness/src/catalog.rs`): the
   context window and efforts the provider reports, with `apply_patch` on.
-  - The catalog replaces the one bundled with Codex, which OpenAI's own
-    models need. So sessions on `gpt-…` and `codex-…` models get none, and a
-    switch between the two kinds restarts Codex.
-  - A GPT model Codex doesn't bundle, such as an older one on Copilot, still
-    has no `apply_patch`.
+  - The catalog replaces the one bundled with Codex, so sessions on models
+    Codex bundles get none, and a switch between the two kinds restarts
+    Codex. Girard asks the CLI which those are (`codex debug models
+    --bundled`, `codex_harness/src/bundled.rs`); for a container's CLI it
+    assumes 0.175's list. OpenAI models missing from it (`o3`, `gpt-4.1`,
+    `gpt-5-mini`) are described like any other.
+  - OpenAI's models before GPT-5 don't take freeform tools, which
+    `apply_patch` is. They get it only where the gateway translates it to a
+    function, not on an upstream that speaks Responses.
+  - Each process has a catalog file of its own in `~/.girard/run`, removed
+    when the process ends. Codex reads it again for every thread.
   - Plan mode: the sandbox refuses a shell write outright, but `apply_patch`
     asks. Girard declines it there without a card
     (`codex_harness/src/permissions.rs`), so `plan_refuses_writes` passes.
 - **A command outlived Stop** (any route; fixed 2026-12-12, ⚠️
   `interrupt_mid` before). Codex keeps an interrupted turn's commands running
-  on purpose, as background terminals. When a turn is interrupted, Girard
+  on purpose, as background terminals. When the user stops a turn, Girard
   ends the commands that turn started with
   `thread/backgroundTerminals/list` and `/terminate`
   (`codex_harness/src/commands.rs`). Commands of earlier turns, such as a dev
-  server, keep running.
+  server, keep running, and so do those of a subagent another agent
+  interrupts.
 - **Sandbox escalation shows the permission card.** In `read-only` mode the
   sandbox refuses the write. Codex's instructions have the model retry with
   `sandbox_permissions: "require_escalated"`, and that retry raises Girard's

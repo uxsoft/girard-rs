@@ -136,7 +136,7 @@ pub(super) fn sets_effort_in_place(req: &SpawnRequest) -> bool {
 pub(super) fn command(
     binary: PathBuf,
     req: &SpawnRequest,
-    catalog: Option<&catalog::Catalog>,
+    catalog: Option<&catalog::CatalogFile>,
 ) -> Result<(tokio::process::Command, String)> {
     // Codex refuses `request_user_input` outside plan mode without this
     // feature, leaving the agent no question tool (as of CLI 0.167, where
@@ -148,7 +148,7 @@ pub(super) fn command(
         "tools.update_plan.enabled=true".to_string(),
     ];
     if let Some(catalog) = catalog {
-        let path = toml_str(&catalog.path.to_string_lossy());
+        let path = toml_str(&catalog.0.to_string_lossy());
         config.push(format!("model_catalog_json={path}"));
     }
     let mut cmd_env = Vec::new();
@@ -329,15 +329,16 @@ mod launch_tests {
 
     #[test]
     fn a_model_codex_does_not_know_comes_with_a_catalog() {
-        let dir = std::env::temp_dir().join(format!("girard-launch-{}", std::process::id()));
+        let dir = super::tests::TestDir::new("launch");
         let mut req = request(gateway(), None);
         req.model = Some("claude-haiku-4.5".into());
-        req.runtime_dir = dir.clone();
-        let catalog = catalog::write(&req).unwrap();
+        req.runtime_dir = dir.0.clone();
+        let (catalog, _) = catalog::prepare(&req, bundled::Bundled::assumed);
+        let catalog = catalog.unwrap();
         let (cmd, _) = command(PathBuf::from("codex"), &req, Some(&catalog)).unwrap();
-        let flag = format!("model_catalog_json={:?}", catalog.path);
+        let path = toml_str(&catalog.0.to_string_lossy());
+        let flag = format!("model_catalog_json={path}");
         assert!(cmd.as_std().get_args().any(|a| a == flag.as_str()));
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

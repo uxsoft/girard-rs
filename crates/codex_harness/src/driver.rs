@@ -110,6 +110,8 @@ impl Driver {
         if reset {
             self.turn_id = None;
             self.interrupt_pending = false;
+            self.stopping = false;
+            self.commands.clear();
             self.pending.clear();
             self.files.clear();
             self.usage = Usage::default();
@@ -145,11 +147,17 @@ impl Driver {
                 self.respond(&id, decision);
                 self.implement_approved_plan().await;
             }
+            // Only Stop asks for this: messages go into the running turn
+            // (`steering`), and no card of Codex's that is denied with an
+            // interrupt holds up a turn (`Pending::Plan`).
             // `turn/interrupt` needs the turn's id, which may not be known yet.
-            Command::Interrupt => match self.turn_id {
-                Some(_) => self.interrupt(),
-                None => self.interrupt_pending = true,
-            },
+            Command::Interrupt => {
+                self.stopping = true;
+                match self.turn_id {
+                    Some(_) => self.interrupt(),
+                    None => self.interrupt_pending = true,
+                }
+            }
             Command::Mode(m) => {
                 self.mode = mode(&m).id.to_string();
                 self.implement_approved_plan().await;
@@ -234,6 +242,7 @@ impl Driver {
         }
         // A Stop handled before this turn was asked for belongs to an earlier one.
         self.interrupt_pending = false;
+        self.stopping = false;
         self.last_text = None;
         self.last_error = None;
         self.proposed_plan = None;
