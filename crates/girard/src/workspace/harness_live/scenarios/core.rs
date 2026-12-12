@@ -45,12 +45,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "interrupt_mid",
         area: AREA,
         feature: "Stop a running shell command",
-        mechanism: "`AgentProcess::interrupt`",
-        expected: &[(
-            HarnessKind::Codex,
-            Expect::Partial,
-            "the command outlives Stop as a child of `codex app-server` (CLI 0.165)",
-        )],
+        mechanism: "`AgentProcess::interrupt` (Codex keeps the turn's commands running; Girard \
+                    ends them with `thread/backgroundTerminals/terminate`)",
+        expected: &[],
         run: interrupt_mid,
     },
     Scenario {

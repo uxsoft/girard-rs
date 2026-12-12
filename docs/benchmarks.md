@@ -31,9 +31,9 @@ paired 95% intervals in the tables below, not just the means.
   - **Tokens:** Claude Code sent 3.4× the input tokens. Its system prompt and
     tool list go out with every request.
   - **Codex** solved 21.7%. That is mostly a handicap of the route: behind the
-    gateway, Codex has no metadata for `gemma4`, so it offers neither `update_plan`
-    nor `apply_patch`, and made about 3 tool calls per task against 6.5 for
-    Girard's harness. It is not a verdict on Codex with its own models.
+    gateway, Codex offered neither `update_plan` nor `apply_patch` for `gemma4`
+    (Girard turns both on since 2026-12-12), and made about 3 tool calls per task
+    against 6.5 for Girard's harness. It is not a verdict on Codex with its own models.
 - **E2: freehand vs. guided on a small model.**
   - **Score:** the guided profile (file tools, a workflow prompt, compaction)
     solved 63.3%, a difference of +1.7 points (CI −11.7 to +16.7).

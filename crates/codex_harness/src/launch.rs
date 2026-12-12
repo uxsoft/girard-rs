@@ -136,11 +136,21 @@ pub(super) fn sets_effort_in_place(req: &SpawnRequest) -> bool {
 pub(super) fn command(
     binary: PathBuf,
     req: &SpawnRequest,
+    catalog: Option<&catalog::CatalogFile>,
 ) -> Result<(tokio::process::Command, String)> {
     // Codex refuses `request_user_input` outside plan mode without this
     // feature, leaving the agent no question tool (as of CLI 0.167, where
     // the feature is still "under development").
-    let mut config = vec!["features.default_mode_request_user_input=true".to_string()];
+    let mut config = vec![
+        "features.default_mode_request_user_input=true".to_string(),
+        // Codex offers its to-do tool (`update_plan`) only when asked to,
+        // whatever the model (as of CLI 0.175).
+        "tools.update_plan.enabled=true".to_string(),
+    ];
+    if let Some(catalog) = catalog {
+        let path = toml_str(&catalog.0.to_string_lossy());
+        config.push(format!("model_catalog_json={path}"));
+    }
     let mut cmd_env = Vec::new();
     let model_provider = match &req.binding {
         Binding::Native => "openai".to_string(),
@@ -210,11 +220,12 @@ mod launch_tests {
             container: None,
             auto_by_girard: false,
             state_dir: std::env::temp_dir(),
+            models: Vec::new(),
         }
     }
 
     fn args_with(binding: Binding, effort: Option<&str>) -> Vec<String> {
-        let (cmd, _) = command(PathBuf::from("codex"), &request(binding, effort)).unwrap();
+        let (cmd, _) = command(PathBuf::from("codex"), &request(binding, effort), None).unwrap();
         cmd.as_std()
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -273,7 +284,7 @@ mod launch_tests {
             (Binding::Native, "openai"),
         ] {
             let (cmd, thread_provider) =
-                command(PathBuf::from("codex"), &request(binding, None)).unwrap();
+                command(PathBuf::from("codex"), &request(binding, None), None).unwrap();
             assert_eq!(thread_provider, provider);
             let args: Vec<String> = cmd
                 .as_std()
@@ -303,6 +314,31 @@ mod launch_tests {
                     .any(|a| a == "features.default_mode_request_user_input=true")
             );
         }
+    }
+
+    #[test]
+    fn the_to_do_tool_is_on_for_every_provider() {
+        for binding in [Binding::Native, gateway(), direct_endpoint()] {
+            assert!(
+                args(binding)
+                    .iter()
+                    .any(|a| a == "tools.update_plan.enabled=true")
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_codex_does_not_know_comes_with_a_catalog() {
+        let dir = super::tests::TestDir::new("launch");
+        let mut req = request(gateway(), None);
+        req.model = Some("claude-haiku-4.5".into());
+        req.runtime_dir = dir.0.clone();
+        let (catalog, _) = catalog::prepare(&req, bundled::Bundled::assumed);
+        let catalog = catalog.unwrap();
+        let (cmd, _) = command(PathBuf::from("codex"), &req, Some(&catalog)).unwrap();
+        let path = toml_str(&catalog.0.to_string_lossy());
+        let flag = format!("model_catalog_json={path}");
+        assert!(cmd.as_std().get_args().any(|a| a == flag.as_str()));
     }
 
     #[test]

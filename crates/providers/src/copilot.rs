@@ -185,6 +185,7 @@ impl From<&copilot_auth::Model> for ListedModel {
                 m.default_reasoning_effort.as_deref(),
                 m.reasoning_effort_unsupported(),
             ),
+            context_window: m.context_window(),
         }
     }
 }

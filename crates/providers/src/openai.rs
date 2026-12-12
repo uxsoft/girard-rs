@@ -178,6 +178,10 @@ fn parse_models(body: &Value, endpoints: &[String]) -> Vec<ListedModel> {
                     entry.default_reasoning_effort.as_deref(),
                     matches!(support, Some(EffortSupport::Flag(false))),
                 ),
+                context_window: entry
+                    .context_length
+                    .or(entry.max_model_len)
+                    .filter(|n| *n > 0),
                 id,
             })
         })
@@ -208,6 +212,12 @@ struct ListingEntry {
     default_reasoning_effort: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     capabilities: Option<ListingCapabilities>,
+    /// The context window, as OpenRouter lists it.
+    #[serde(default, deserialize_with = "lenient")]
+    context_length: Option<u64>,
+    /// The context window, as vLLM lists it.
+    #[serde(default, deserialize_with = "lenient")]
+    max_model_len: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -310,6 +320,7 @@ impl Provider for DevProvider {
                         } else {
                             crate::catalog_effort(None, None, true)
                         },
+                        context_window: Some(200_000),
                         ..Default::default()
                     })
                     .collect();
@@ -349,11 +360,12 @@ mod tests {
     fn parses_listed_models() {
         let body = serde_json::json!({"data": [
             {"id": "openai/gpt-5", "name": "GPT-5",
-             "supported_reasoning_efforts": ["low", "high"], "default_reasoning_effort": "low"},
+             "supported_reasoning_efforts": ["low", "high"], "default_reasoning_effort": "low",
+             "context_length": 400_000},
             {"id": "anthropic/claude", "supportedReasoningEfforts": ["medium"],
              "defaultReasoningEffort": "medium"},
-            {"id": "local", "name": "", "capabilities": {"supports": {"reasoning_effort": ["low", "xhigh"]}}},
-            {"id": "flagged", "capabilities": {"supports": {"reasoning_effort": false}}},
+            {"id": "local", "name": "", "max_model_len": 32_768, "capabilities": {"supports": {"reasoning_effort": ["low", "xhigh"]}}},
+            {"id": "flagged", "context_length": "long", "capabilities": {"supports": {"reasoning_effort": false}}},
             {"id": "ollama", "capabilities": ["completion", "tools"], "name": 7},
             {"name": "no id"},
         ]});
@@ -378,6 +390,9 @@ mod tests {
         assert!(gpt_effort.supports("high"));
         assert_eq!(gpt_effort.default.as_deref(), Some("low"));
         assert_eq!(gpt.name, "GPT-5");
+        assert_eq!(gpt.context_window, Some(400_000));
+        assert_eq!(local.context_window, Some(32_768));
+        assert_eq!(flagged.context_window, None);
         assert_eq!(models[4].vendor, "openai");
         assert!(claude.effort.as_ref().unwrap().supports("medium"));
         assert!(local.effort.as_ref().unwrap().supports("xhigh"));

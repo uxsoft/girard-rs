@@ -33,6 +33,10 @@ pub struct Capabilities {
     pub kind: String,
     #[serde(default)]
     pub supports: Option<Supports>,
+    /// Token limits, read by [`Model::context_window`]: kept as they come, so
+    /// an odd value can't drop the whole listing.
+    #[serde(default)]
+    pub limits: serde_json::Value,
     #[serde(default, alias = "supportedReasoningEfforts")]
     pub supported_reasoning_efforts: Option<Vec<String>>,
 }
@@ -84,6 +88,16 @@ impl Model {
 
     pub fn multiplier(&self) -> Option<f64> {
         self.billing.as_ref().and_then(|b| b.multiplier)
+    }
+
+    /// The most input the model takes, in tokens: Copilot refuses a prompt
+    /// over `max_prompt_tokens`, which is often below the context window.
+    pub fn context_window(&self) -> Option<u64> {
+        let limits = &self.capabilities.as_ref()?.limits;
+        ["max_prompt_tokens", "max_context_window_tokens"]
+            .into_iter()
+            .filter_map(|key| limits[key].as_u64().filter(|n| *n > 0))
+            .min()
     }
 
     fn reasoning_effort_support(&self) -> Option<&ReasoningEffortSupport> {
@@ -157,5 +171,25 @@ mod tests {
         .unwrap();
         assert!(flagged.reasoning_effort_unsupported());
         assert!(flagged.reasoning_levels().is_none());
+    }
+
+    #[test]
+    fn the_context_window_is_what_a_prompt_may_take() {
+        let window = |capabilities: serde_json::Value| {
+            let model: Model = serde_json::from_value(
+                serde_json::json!({"id": "m", "capabilities": capabilities}),
+            )
+            .unwrap();
+            model.context_window()
+        };
+        let limits = serde_json::json!({"limits": {
+            "max_context_window_tokens": 200_000, "max_prompt_tokens": 128_000,
+            "max_output_tokens": 64_000
+        }});
+        assert_eq!(window(limits), Some(128_000));
+        let total = serde_json::json!({"limits": {"max_context_window_tokens": 200_000}});
+        assert_eq!(window(total), Some(200_000));
+        assert_eq!(window(serde_json::json!({"limits": "none"})), None);
+        assert_eq!(window(serde_json::json!({})), None);
     }
 }

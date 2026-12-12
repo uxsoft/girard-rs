@@ -924,6 +924,19 @@ impl ProviderHub {
                 base_url: gateway.openai_base(provider),
                 api_key: gateway.secret.clone(),
             });
+        // Only Codex is told about the provider's models, and only away from
+        // its own sign-in.
+        let models = match (harness, &binding) {
+            (HarnessKind::Codex, agent_core::Binding::Endpoint { .. }) => conn
+                .models
+                .iter()
+                .map(|m| agent_core::ModelInfo {
+                    effort: m.effort_for(harness, p.kind()),
+                    ..m.clone()
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         Ok(SpawnContext {
             effort: self.effort_capabilities(harness, provider, model),
             harness: harnesses::get(harness),
@@ -936,6 +949,7 @@ impl ProviderHub {
             read_dirs: Vec::new(),
             unsupported_modes: self.unsupported_modes(provider, model),
             auto_review,
+            models,
         })
     }
 }

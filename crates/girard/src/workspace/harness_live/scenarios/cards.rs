@@ -32,11 +32,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "To-do list above the composer",
         mechanism: "`TodoWrite`/`TaskCreate`, Codex `turn/plan/updated`, ACP `plan`",
-        expected: &[(
-            HarnessKind::Codex,
-            Expect::Fail,
-            "behind Girard's gateway Codex has no metadata for the model and offers no `update_plan` tool (CLI 0.165, \"Defaulting to fallback metadata\")",
-        )],
+        // Codex's `update_plan` is off unless `tools.update_plan` turns it on,
+        // which Girard does.
+        expected: &[],
         run: todos,
     },
     Scenario {

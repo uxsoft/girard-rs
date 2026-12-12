@@ -59,6 +59,8 @@ pub struct Arm {
     pub binding: Binding,
     pub env: Vec<(String, String)>,
     pub model: String,
+    /// The provider's models, as the app hands them to the harness.
+    pub models: Vec<agent_core::ModelInfo>,
     pub effort: Option<String>,
     pub profile: String,
     pub variant: String,
@@ -232,6 +234,7 @@ async fn drive(arm: &Arm, task: &Task, work: &Path, scratch: &Path, row: &mut Ro
         container: arm.container.clone(),
         auto_by_girard: false,
         state_dir: config.join("harness"),
+        models: arm.models.clone(),
     };
     let (process, mut events) = h.spawn(req).context("starting the harness")?;
     let deadline = Duration::from_secs(task.timeout_s);

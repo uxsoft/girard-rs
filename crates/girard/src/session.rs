@@ -50,6 +50,9 @@ pub struct SpawnContext {
     /// Girard reviews the auto mode's permission requests, with this
     /// session's model, because the harness can't for it.
     pub auto_review: Option<auto_review::Reviewer>,
+    /// The provider's models, with the efforts the harness can ask of each.
+    /// Empty for a harness that isn't told about them (all but Codex).
+    pub models: Vec<agent_core::ModelInfo>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

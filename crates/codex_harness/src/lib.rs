@@ -4,7 +4,11 @@
 
 pub mod account;
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use agent_core::{
     AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
@@ -124,7 +128,12 @@ impl Harness for CodexHarness {
             Some(_) => HarnessKind::Codex.spec().binary.into(),
             None => HarnessKind::Codex.locate()?,
         };
-        let (cmd, model_provider) = launch::command(binary, &req)?;
+        let (catalog, switches) = catalog::prepare(&req, || match &req.container {
+            // Asking would take a second `podman exec`.
+            Some(_) => bundled::Bundled::assumed(),
+            None => bundled::Bundled::of(&binary, &req.env),
+        });
+        let (cmd, model_provider) = launch::command(binary.clone(), &req, catalog.as_ref())?;
         let in_place = launch::sets_effort_in_place(&req);
         let (rpc, incoming) = RpcClient::spawn_agent(cmd, req.container.as_ref())?;
         let (events_tx, events_rx) = fmpsc::unbounded();
@@ -137,6 +146,7 @@ impl Harness for CodexHarness {
             model_provider: Some(model_provider),
             turn_id: None,
             interrupt_pending: false,
+            stopping: false,
             mode: self.normalize_mode(&req.mode),
             model: req.model.clone(),
             effort: req.effort.clone(),
@@ -153,9 +163,16 @@ impl Harness for CodexHarness {
             implement_plan: false,
             read_dirs: agent_core::read_only::canonical_dirs(&req.read_dirs),
             subagents: HashMap::new(),
+            commands: HashMap::new(),
         };
-        tokio::spawn(driver.run(req, incoming, cmd_rx));
-        let mut process = ChannelProcess::new(rpc, cmd_tx).steering();
+        tokio::spawn(async move {
+            driver.run(req, incoming, cmd_rx).await;
+            // Only once the process has ended.
+            drop(catalog);
+        });
+        let mut process = ChannelProcess::new(rpc, cmd_tx)
+            .steering()
+            .switching_model(move |m| switches.allow(m));
         if in_place {
             process = process.setting_effort();
         }
@@ -187,6 +204,9 @@ struct Driver {
     turn_id: Option<String>,
     /// Stop arrived before the turn's id was known; sent once it is.
     interrupt_pending: bool,
+    /// The turn is ending because the user pressed Stop, rather than being
+    /// interrupted for another reason.
+    stopping: bool,
     mode: String,
     model: Option<String>,
     effort: Option<String>,
@@ -212,6 +232,9 @@ struct Driver {
     /// Subagents' threads, by id: their items nest under the call that
     /// spawned them.
     subagents: HashMap<String, Subagent>,
+    /// The shell commands each thread's running turn started, by item id:
+    /// Codex leaves them running when the turn is stopped.
+    commands: HashMap<String, HashSet<String>>,
 }
 
 /// A thread a `spawnAgent` call started.
@@ -227,6 +250,9 @@ struct Subagent {
     done: bool,
 }
 
+mod bundled;
+mod catalog;
+mod commands;
 mod launch;
 #[cfg(test)]
 use launch::mcp_overrides;

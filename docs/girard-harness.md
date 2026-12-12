@@ -52,14 +52,15 @@ Results the paper reports:
 | Permissions | modes, rules, hooks | sandbox modes (Seatbelt, Landlock), approvals | read-only classifier, Girard's reviewer in Auto, Landlock / Seatbelt in Plan |
 | Extensions | plugins, skills, hooks, MCP | plugins, skills, hooks, MCP | Claude-format plugins, skills, hooks, MCP |
 | Models | Anthropic Messages | OpenAI Responses | any the gateway serves, in its richest format |
-| Live suite (simulated) | 39 ✅ 2 ⚠️ 1 ❌ | 37 ✅ 3 ⚠️ 2 ❌ | **43 ✅** |
+| Live suite (simulated, 2026-12-12) | 38 ✅ 2 ⚠️ 3 ❌ | 39 ✅ 2 ⚠️ 1 ❌ | **42 ✅** (1 skipped) |
 
 The live suite is the 43 scenarios in
 [`harness-integration.md`](harness-integration.md). Girard's harness passes
-all of them on the scripted model, including the rows where the CLIs fall
-short: Codex's to-do list on gateway models, a command that outlives Stop,
-Copilot's nesting and MCP names, and Claude Code's plan mode letting a
-write through after one click.
+all of them on the scripted model (`web_search` was skipped on 2026-12-12, when
+DuckDuckGo refused the search, and passed on 2026-12-10), including the rows
+where the CLIs fall short: switching the model on Claude Code and Codex,
+Copilot's nesting of subagent calls, and Claude Code's plan mode letting a write
+through after one click.
 
 ## What the model gets
 
