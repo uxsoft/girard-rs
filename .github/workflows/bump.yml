@@ -1,8 +1,8 @@
 # Releases every push to master as the next patch version: bumps it with
-# scripts/release.sh, pushes the commit and tag, and starts release.yml on the
-# tag. Tags pushed with the workflow token don't trigger workflows, so the
-# release is dispatched instead; for the same reason the bump commit doesn't
-# start this workflow again.
+# scripts/release.sh, pushes the commit and tag, and starts release.yml and
+# testflight.yml (Girard for iOS) on the tag. Tags pushed with the workflow
+# token don't trigger workflows, so the release is dispatched instead; for the
+# same reason the bump commit doesn't start this workflow again.
 name: Bump
 
 on:
@@ -53,4 +53,6 @@ jobs:
       - name: Start the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run release.yml --ref "v${{ steps.bump.outputs.version }}"
+        run: |
+          gh workflow run release.yml --ref "v${{ steps.bump.outputs.version }}"
+          gh workflow run testflight.yml --ref "v${{ steps.bump.outputs.version }}"

@@ -24,6 +24,8 @@ perl -0pi -e "s/^version = \".*?\"/version = \"$version\"/m" Cargo.toml
 metainfo=crates/girard/resources/dev.uxsoft.Girard.metainfo.xml
 grep -q "release version=\"$version\"" "$metainfo" ||
   perl -pi -e "s|<releases>|<releases>\n    <release version=\"$version\" date=\"$(date +%F)\"/>|" "$metainfo"
+# Girard for iOS: CI passes the version too, this keeps local builds in step.
+perl -pi -e "s/^MARKETING_VERSION = .*/MARKETING_VERSION = $version/" apps/ios/Config/Base.xcconfig
 cargo update --workspace
 git commit -am "Release v$version"
 git tag -a "v$version" -m "Girard $version"

@@ -7,11 +7,13 @@
 
 GIRARD_BUNDLE_ID = cz.uxsoft.girard
 DEVELOPMENT_TEAM =
-MARKETING_VERSION = 0.1.40
+// The workspace version, written by scripts/release.sh. TestFlight builds
+// (.github/workflows/testflight.yml) set both from CI.
+MARKETING_VERSION = 0.1.45
 CURRENT_PROJECT_VERSION = 1
-// APNs environment for the app's entitlement; App Store and TestFlight
-// exports switch it to production. Pair with RELAY_APNS_SANDBOX=1 on a
-// relay in `direct` mode.
+// APNs environment for the app's entitlement; testflight.yml archives with
+// production. Pair development with RELAY_APNS_SANDBOX=1 on a relay in
+// `direct` mode.
 GIRARD_APS_ENVIRONMENT = development
 
 #include? "Local.xcconfig"
