@@ -173,6 +173,8 @@ pub(crate) struct ListedModel {
     pub multiplier: Option<f64>,
     /// `None` when the catalog says nothing about reasoning effort.
     pub effort: Option<EffortCapabilities>,
+    /// The most input the model takes, in tokens, when the catalog says.
+    pub context_window: Option<u64>,
 }
 
 impl ListedModel {
@@ -193,6 +195,7 @@ impl ListedModel {
         info.wires = wires_from_endpoints(&self.endpoints);
         info.multiplier = self.multiplier;
         info.effort = self.effort.clone();
+        info.context_window = self.context_window;
         info
     }
 }

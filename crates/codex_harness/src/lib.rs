@@ -4,7 +4,11 @@
 
 pub mod account;
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use agent_core::{
     AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
@@ -124,7 +128,8 @@ impl Harness for CodexHarness {
             Some(_) => HarnessKind::Codex.spec().binary.into(),
             None => HarnessKind::Codex.locate()?,
         };
-        let (cmd, model_provider) = launch::command(binary, &req)?;
+        let catalog = catalog::write(&req);
+        let (cmd, model_provider) = launch::command(binary, &req, catalog.as_ref())?;
         let in_place = launch::sets_effort_in_place(&req);
         let (rpc, incoming) = RpcClient::spawn_agent(cmd, req.container.as_ref())?;
         let (events_tx, events_rx) = fmpsc::unbounded();
@@ -153,9 +158,13 @@ impl Harness for CodexHarness {
             implement_plan: false,
             read_dirs: agent_core::read_only::canonical_dirs(&req.read_dirs),
             subagents: HashMap::new(),
+            commands: HashMap::new(),
         };
+        let binding = req.binding.clone();
         tokio::spawn(driver.run(req, incoming, cmd_rx));
-        let mut process = ChannelProcess::new(rpc, cmd_tx).steering();
+        let mut process = ChannelProcess::new(rpc, cmd_tx)
+            .steering()
+            .switching_model(move |m| catalog::switches_to(&binding, catalog.as_ref(), m));
         if in_place {
             process = process.setting_effort();
         }
@@ -212,6 +221,9 @@ struct Driver {
     /// Subagents' threads, by id: their items nest under the call that
     /// spawned them.
     subagents: HashMap<String, Subagent>,
+    /// The shell commands each thread's running turn started, by item id:
+    /// Codex leaves them running when the turn is interrupted.
+    commands: HashMap<String, HashSet<String>>,
 }
 
 /// A thread a `spawnAgent` call started.
@@ -227,6 +239,8 @@ struct Subagent {
     done: bool,
 }
 
+mod catalog;
+mod commands;
 mod launch;
 #[cfg(test)]
 use launch::mcp_overrides;

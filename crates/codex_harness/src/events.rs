@@ -10,6 +10,7 @@ impl Driver {
     }
 
     pub(super) fn notification(&mut self, method: &str, params: &Value) {
+        self.track_commands(method, params);
         if let Some(thread) = params["threadId"]
             .as_str()
             .filter(|id| *id != self.thread_id)

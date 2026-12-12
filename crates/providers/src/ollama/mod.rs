@@ -165,6 +165,8 @@ fn model_info(model: &LocalModel, details: &ModelDetails) -> ListedModel {
         listed: details.tools(),
         multiplier: None,
         effort,
+        // What the gateway's copy of the model runs with.
+        context_window: Some(context_window(details, model.size, total_memory())),
     }
 }
 

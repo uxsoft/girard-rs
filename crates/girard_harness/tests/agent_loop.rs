@@ -172,6 +172,7 @@ impl Rig {
             container: None,
             auto_by_girard: false,
             state_dir: self.dir.path().join("harness"),
+            models: Vec::new(),
         }
     }
 

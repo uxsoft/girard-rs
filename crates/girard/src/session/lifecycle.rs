@@ -51,6 +51,12 @@ impl Session {
         false
     }
 
+    /// Whether a message waits for the previous process to end.
+    #[cfg(test)]
+    pub(crate) fn holds_message(&self) -> bool {
+        self.resend.is_some()
+    }
+
     /// Holds `message` back until the process ended last has, then sends
     /// it: first, before the queue.
     pub(super) fn hold_until_ended(
@@ -259,6 +265,7 @@ impl Session {
             container,
             auto_by_girard: spawn.auto_review.is_some(),
             state_dir: store::data_dir().join("harness"),
+            models: spawn.models.clone(),
         };
         for skip in &spawn.mcp_skipped {
             match &skip.sign_in {

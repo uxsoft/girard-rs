@@ -28,6 +28,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
             read_dirs: Vec::new(),
             unsupported_modes: Vec::new(),
             auto_review: None,
+            models: Vec::new(),
         };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
@@ -236,6 +237,7 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.setup.harness = HarnessKind::Codex;
@@ -351,6 +353,7 @@ fn copilot_plan_mode_turns_proposed_plans_into_cards(cx: &mut TestAppContext) {
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.setup.harness = HarnessKind::CopilotCli;
@@ -561,6 +564,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
             read_dirs: Vec::new(),
             unsupported_modes: Vec::new(),
             auto_review: None,
+            models: Vec::new(),
         };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
@@ -663,6 +667,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             read_dirs: Vec::new(),
             unsupported_modes: Vec::new(),
             auto_review: None,
+            models: Vec::new(),
         };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
@@ -859,6 +864,7 @@ fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut Tes
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.setup.harness = HarnessKind::Codex;
@@ -944,6 +950,7 @@ fn a_stdio_server_whose_command_is_missing_is_reported_at_launch(cx: &mut TestAp
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let notices = |s: &Session| {
         s.record
@@ -1018,6 +1025,7 @@ fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContex
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let spawn = spawn_for(HarnessKind::CopilotCli);
     let new_session = |effort: Option<&str>, cx: &mut TestAppContext| {
@@ -1198,6 +1206,7 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.setup.harness = HarnessKind::Codex;
@@ -1275,6 +1284,7 @@ fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let session =
         cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
@@ -1435,6 +1445,7 @@ fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppCont
             read_dirs: Vec::new(),
             unsupported_modes: Vec::new(),
             auto_review: None,
+            models: Vec::new(),
         };
         let mut record = SessionRecord::new(
             &project,
@@ -1536,6 +1547,7 @@ fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestA
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let message = |text: &str| QueuedMessage {
         text: format!("[Girard message from session \"A\" (id a)]\n{text}"),
@@ -1635,6 +1647,7 @@ fn attachments_reach_the_harness_and_the_transcript(cx: &mut TestAppContext) {
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let attachments = vec![
         SavedAttachment::Image(SavedImage {
@@ -1702,6 +1715,7 @@ fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let record = SessionRecord::new(&project, AgentSetup::default());
     let session = cx.new(|cx| Session::new(record, cx));
@@ -1857,6 +1871,7 @@ fn recovery_session(
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let project = ProjectRecord::new("Project".into(), temp.path().into());
     let record = SessionRecord::new(
@@ -2279,6 +2294,7 @@ fn fake_spawn(kind: HarnessKind, observed: &Arc<Mutex<Observed>>) -> SpawnContex
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     }
 }
 
@@ -2400,6 +2416,7 @@ fn turns_record_their_time_split_and_skip_subagent_launchers(cx: &mut TestAppCon
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let session =
         cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
@@ -2827,6 +2844,7 @@ fn reviewers_run_native_reviews_without_plan_cards(cx: &mut TestAppContext) {
             read_dirs: Vec::new(),
             unsupported_modes: Vec::new(),
             auto_review: None,
+            models: Vec::new(),
         };
         let mut record = SessionRecord::new(
             &project,
@@ -3495,6 +3513,7 @@ fn girard_reviews_auto_mode_permission_requests(cx: &mut TestAppContext) {
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: Some(crate::session::auto_review::Reviewer::Fixed(verdict)),
+        models: Vec::new(),
     };
     let project = ProjectRecord::new("Test".into(), temp.path().into());
     let record = SessionRecord::new(
@@ -3613,6 +3632,7 @@ fn leaving_auto_mode_hands_a_reviewed_request_to_the_user(cx: &mut TestAppContex
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: Some(Reviewer::Fixed(|_| Verdict::Allow("Looks fine.".into()))),
+        models: Vec::new(),
     };
     let project = ProjectRecord::new("Test".into(), temp.path().into());
     let record = SessionRecord::new(
@@ -3686,6 +3706,7 @@ fn turns_report_the_speed_of_their_responses(cx: &mut TestAppContext) {
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
         auto_review: None,
+        models: Vec::new(),
     };
     let samples = Arc::new(Mutex::new(Vec::new()));
     let new_session = |kind: HarnessKind, provider: &str, cx: &mut TestAppContext| {

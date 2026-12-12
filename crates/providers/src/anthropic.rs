@@ -137,6 +137,7 @@ fn parse_models(body: &Value) -> Vec<ListedModel> {
                 listed: true,
                 multiplier: None,
                 effort,
+                context_window: m["max_input_tokens"].as_u64().filter(|n| *n > 0),
                 id,
             })
         })
@@ -176,7 +177,8 @@ mod tests {
     #[test]
     fn reads_anthropics_model_listing() {
         let body = serde_json::json!({"data": [
-            {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "type": "model"},
+            {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "type": "model",
+             "max_input_tokens": 1_000_000},
             {"id": "claude-haiku-5-5", "type": "model"}
         ]});
         let models = parse_models(&body);
@@ -185,6 +187,8 @@ mod tests {
         assert_eq!(models[1].name, "claude-haiku-5-5");
         assert_eq!(models[0].endpoints, [MESSAGES_PATH]);
         assert!(models[0].effort.is_some());
+        assert_eq!(models[0].context_window, Some(1_000_000));
+        assert_eq!(models[1].context_window, None);
     }
 
     #[test]

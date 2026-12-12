@@ -454,7 +454,8 @@ pub struct ChannelProcess<C> {
     commands: mpsc::UnboundedSender<C>,
     steers: bool,
     sets_effort: bool,
-    fixed_model: bool,
+    /// Whether the process can switch to a model without a restart.
+    switches_model: Box<dyn Fn(&str) -> bool + Send>,
 }
 
 impl<C: From<ProcessCommand> + Send> ChannelProcess<C> {
@@ -464,7 +465,7 @@ impl<C: From<ProcessCommand> + Send> ChannelProcess<C> {
             commands,
             steers: false,
             sets_effort: false,
-            fixed_model: false,
+            switches_model: Box::new(|_| true),
         }
     }
 
@@ -481,8 +482,14 @@ impl<C: From<ProcessCommand> + Send> ChannelProcess<C> {
     }
 
     /// The model is fixed at launch, so changing it means a restart.
-    pub fn fixed_model(mut self) -> Self {
-        self.fixed_model = true;
+    pub fn fixed_model(self) -> Self {
+        self.switching_model(|_| false)
+    }
+
+    /// The driver changes the model in place ([`ProcessCommand::Model`]) only
+    /// to those `allowed`; others mean a restart.
+    pub fn switching_model(mut self, allowed: impl Fn(&str) -> bool + Send + 'static) -> Self {
+        self.switches_model = Box::new(allowed);
         self
     }
 
@@ -516,10 +523,11 @@ impl<C: From<ProcessCommand> + Send> AgentProcess for ChannelProcess<C> {
     }
 
     fn set_model(&self, model: &str) -> bool {
-        if !self.fixed_model {
+        let in_place = (self.switches_model)(model);
+        if in_place {
             self.send(ProcessCommand::Model(model.into()));
         }
-        !self.fixed_model
+        in_place
     }
 
     fn set_effort(&self, effort: Option<&str>, default: Option<&str>) -> bool {
@@ -648,6 +656,13 @@ mod tests {
         let fixed = fixed.fixed_model();
         assert!(!fixed.set_model("m"));
         assert!(sent.try_recv().is_err());
+
+        let (some, mut sent) = process();
+        let some = some.switching_model(|m| m == "known");
+        assert!(!some.set_model("m"));
+        assert!(sent.try_recv().is_err());
+        assert!(some.set_model("known"));
+        assert!(matches!(sent.try_recv(), Ok(ProcessCommand::Model(m)) if m == "known"));
     }
 
     #[tokio::test]

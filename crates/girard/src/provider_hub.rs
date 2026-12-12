@@ -936,6 +936,14 @@ impl ProviderHub {
             read_dirs: Vec::new(),
             unsupported_modes: self.unsupported_modes(provider, model),
             auto_review,
+            models: conn
+                .models
+                .iter()
+                .map(|m| agent_core::ModelInfo {
+                    effort: m.effort_for(harness, p.kind()),
+                    ..m.clone()
+                })
+                .collect(),
         })
     }
 }

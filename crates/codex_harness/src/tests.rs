@@ -36,7 +36,9 @@ async fn effort_is_sent_in_plan_and_execution_and_default_clears_override() {
 
 use futures::{FutureExt, StreamExt};
 
-fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<Incoming>) {
+pub(super) fn test_driver(
+    script: &str,
+) -> (Driver, EventStream, mpsc::UnboundedReceiver<Incoming>) {
     let mut command = tokio::process::Command::new("sh");
     command.arg("-c").arg(script);
     let (rpc, incoming) = RpcClient::spawn(command).unwrap();
@@ -65,11 +67,12 @@ fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<In
         implement_plan: false,
         read_dirs: Vec::new(),
         subagents: HashMap::new(),
+        commands: HashMap::new(),
     };
     (driver, stream, incoming)
 }
 
-async fn captured_request(incoming: &mut mpsc::UnboundedReceiver<Incoming>) -> Value {
+pub(super) async fn captured_request(incoming: &mut mpsc::UnboundedReceiver<Incoming>) -> Value {
     match incoming.recv().await.unwrap() {
         Incoming::Notification { method, params } => {
             assert_eq!(method, "captured");
@@ -1057,4 +1060,35 @@ fn a_users_own_model_provider_is_reported_when_girard_overrides_it() {
         None
     );
     assert_eq!(driver::overridden_provider(&json!({}), "openai"), None);
+}
+
+#[tokio::test]
+async fn file_changes_are_declined_in_plan_mode_without_a_card() {
+    let script = r#"
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+        sleep 5
+    "#;
+    let request = |driver: &mut Driver| {
+        driver.request(
+            json!(41),
+            "item/fileChange/requestApproval",
+            json!({"threadId": "old-thread", "itemId": "patch"}),
+        );
+    };
+    let (mut driver, mut events, mut incoming) = test_driver(script);
+    request(&mut driver);
+    let answer = captured_request(&mut incoming).await;
+    assert_eq!(answer["id"], 41);
+    assert_eq!(answer["result"]["decision"], "decline");
+    assert!(events.next().now_or_never().is_none());
+
+    // Outside it, the user decides.
+    driver.mode = "read-only".into();
+    request(&mut driver);
+    assert!(matches!(
+        events.next().now_or_never(),
+        Some(Some(Event::PermissionRequest(r))) if r.tool_name == "Edit"
+    ));
+    driver.rpc.kill();
 }

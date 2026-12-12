@@ -443,12 +443,15 @@ impl LiveRig {
         self.cx.update(|cx| session.read(cx).is_working())
     }
 
-    /// Waits for the running turn to end.
+    /// Waits for the running turn to end, and before it for one held back
+    /// until the previous process has ended.
     pub fn wait_idle(&mut self, timeout: Duration) -> Result<(), String> {
         // A turn starts on the next pump at the latest.
         self.pump();
         ensure!(
-            self.wait_until(timeout, |r| !r.busy()),
+            self.wait_until(timeout, |r| {
+                !r.busy() && !r.read_session(|s| s.holds_message())
+            }),
             "the turn didn't end within {}s",
             timeout.as_secs()
         );

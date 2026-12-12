@@ -1,0 +1,7 @@
+codex_prompt.md is Codex's generic prompt, unchanged:
+https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/models-manager/prompt.md
+
+OpenAI Codex
+Copyright 2025 OpenAI
+Licensed under the Apache License, Version 2.0 (see LICENSE at the root of
+this repository for its text).

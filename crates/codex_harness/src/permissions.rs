@@ -92,6 +92,12 @@ impl Driver {
                     mcp_server: None,
                 }));
             }
+            // Plan mode's sandbox refuses a shell write outright, but
+            // `apply_patch` asks: one click would change files before any
+            // plan is approved.
+            "item/fileChange/requestApproval" if mode(&self.mode).collaboration == "plan" => {
+                self.rpc.respond(id, json!({"decision": "decline"}));
+            }
             "item/fileChange/requestApproval" => {
                 let request_id = self.request_id();
                 self.pending

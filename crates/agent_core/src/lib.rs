@@ -173,6 +173,9 @@ pub struct ModelInfo {
     /// None means unknown; an empty list means explicitly unsupported.
     #[serde(default)]
     pub effort: Option<EffortCapabilities>,
+    /// The most input the model takes, in tokens (`None`: unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
     /// Modes the harness refuses for this model (empty: none known).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsupported_modes: Vec<String>,
@@ -188,6 +191,7 @@ impl ModelInfo {
             multiplier: None,
             is_default: false,
             effort: None,
+            context_window: None,
             unsupported_modes: Vec::new(),
         }
     }
@@ -285,6 +289,9 @@ pub struct SpawnRequest {
     /// Where an in-process harness keeps its conversations (Girard's data
     /// folder); CLI harnesses keep their own.
     pub state_dir: PathBuf,
+    /// The provider's models, for a harness that has to be told about them
+    /// (Codex), with the efforts it can ask of each.
+    pub models: Vec<ModelInfo>,
 }
 
 /// Writes `body` to a new file in `dir` only the user can read.
