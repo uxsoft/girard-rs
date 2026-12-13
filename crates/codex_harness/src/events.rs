@@ -320,6 +320,7 @@ impl Driver {
                 content,
                 images: Vec::new(),
                 is_error,
+                patch: None,
             }],
         });
     }

@@ -103,6 +103,13 @@ impl Session {
                     return;
                 }
                 match this.record.items.get_mut(ix) {
+                    // The harness told with the result, and knows best: the
+                    // file may have been read while it was written.
+                    Some(ChatItem::Tool {
+                        edit: Some(_),
+                        result: Some(_),
+                        ..
+                    }) => return,
                     Some(ChatItem::Tool { edit, .. }) => *edit = Some(base),
                     _ => {
                         this.edits.bases.insert(ix, base);
@@ -136,7 +143,7 @@ impl Session {
         }
     }
 
-    fn edit_changed(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn edit_changed(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.edits.previews.remove(&ix);
         self.touch(ix);
         self.changed(cx);

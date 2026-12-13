@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use agent_core::patch::{self, CONTEXT, with_newline};
 use gpui_kit::component::highlighter::HighlightTheme;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,8 +16,6 @@ use crate::canvas::diff_viewer::{StyledLine, style_lines};
 pub const SHOWN_LINES: usize = 40;
 /// Lines shown then, beyond which only the Diff tab has them all.
 pub const ALL_LINES: usize = 2_000;
-/// Unchanged lines kept around a change.
-const CONTEXT: usize = 3;
 /// Largest file read to place an edit in, in bytes.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// Largest patch kept with a tool call, in bytes.
@@ -30,6 +29,14 @@ pub enum EditBase {
     Lines(Vec<u32>),
     /// The hunks of a whole file written over another.
     Patch(String),
+}
+
+impl EditBase {
+    /// The base of a file written over another with the hunks `patch`,
+    /// unless that is too large to keep.
+    pub fn patch(patch: String) -> Option<Self> {
+        (patch.len() <= MAX_PATCH_BYTES).then_some(Self::Patch(patch))
+    }
 }
 
 /// One replacement in a file: the old text and the new.
@@ -121,15 +128,12 @@ pub fn read_base(name: &str, input: &Value, cwd: &Path) -> Option<EditBase> {
     let changes = changes(name, input);
     if let [(path, Change::Write(new))] = changes[..] {
         let old = read(path)?;
+        // Nothing changes, or the harness has written it already: then it
+        // tells what it changed with the result.
         if old == new {
             return None;
         }
-        let (old, new) = (with_newline(&old), with_newline(new));
-        let patch = TextDiff::from_lines(&old, &new)
-            .unified_diff()
-            .context_radius(CONTEXT)
-            .to_string();
-        return (patch.len() <= MAX_PATCH_BYTES).then_some(EditBase::Patch(patch));
+        return EditBase::patch(patch::between(&old, new));
     }
     let lines: Vec<u32> = changes
         .iter()
@@ -158,14 +162,6 @@ pub fn read_base(name: &str, input: &Value, cwd: &Path) -> Option<EditBase> {
         .iter()
         .any(|line| *line > 0)
         .then_some(EditBase::Lines(lines))
-}
-
-fn with_newline(text: &str) -> String {
-    match text {
-        "" => String::new(),
-        _ if text.ends_with('\n') => text.to_string(),
-        _ => format!("{text}\n"),
-    }
 }
 
 /// The hunks turning `old` into `new`, numbered from `line` (0: unknown) in

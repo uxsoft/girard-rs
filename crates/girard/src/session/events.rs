@@ -1,4 +1,5 @@
 use super::*;
+use crate::edit_diff::EditBase;
 
 /// How many ended background tasks are kept for a late `task_notification`.
 const ENDED_KEPT: usize = 16;
@@ -398,11 +399,17 @@ in again; the session restarts to load it."
                     input,
                     result,
                     is_error,
+                    edit,
                     ..
                 }) = self.record.items.get_mut(ix)
             {
                 *result = Some(strip_reminders(&r.content));
                 *is_error = r.is_error;
+                let overwrote = r.patch.and_then(EditBase::patch);
+                let edited = overwrote.is_some();
+                if edited {
+                    *edit = overwrote;
+                }
                 let published = (name == crate::chat::artifact::ARTIFACT_TOOL)
                     .then(|| {
                         crate::chat::artifact::artifact_link(input, result.as_deref(), r.is_error)
@@ -415,7 +422,11 @@ in again; the session restarts to load it."
                         first,
                     });
                 }
-                self.touch(ix);
+                if edited {
+                    self.edit_changed(ix, cx);
+                } else {
+                    self.touch(ix);
+                }
                 if !r.images.is_empty() {
                     self.save_tool_images(r.tool_use_id, r.images, cx);
                 }

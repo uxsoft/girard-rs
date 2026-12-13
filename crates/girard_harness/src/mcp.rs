@@ -246,6 +246,7 @@ impl Hub {
                         .collect(),
                     is_error: result["isError"].as_bool() == Some(true),
                     interrupt: false,
+                    ..Default::default()
                 }
             }
             Err(e) => ToolOutput::error(format!("The tool failed: {e:#}")),

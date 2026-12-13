@@ -30,6 +30,10 @@ pub struct ToolResult {
     #[serde(default)]
     pub images: Vec<ImageData>,
     pub is_error: bool,
+    /// The unified hunks of a whole file written over another, when the
+    /// harness tells: by the time its call is seen, the old one may be gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -312,6 +316,7 @@ pub fn todo_write_events(items: impl IntoIterator<Item = (String, String)>) -> [
                 content: String::new(),
                 images: Vec::new(),
                 is_error: false,
+                patch: None,
             }],
         },
     ]

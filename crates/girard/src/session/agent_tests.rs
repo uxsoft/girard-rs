@@ -846,7 +846,7 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
             message_id: None, parent_tool_use_id: Some("parent".into()),
             content: vec![agent_core::ContentBlock::Text("hidden".into()), agent_core::ContentBlock::ToolUse { id: "tool".into(), name: "Read".into(), input: serde_json::json!({"file_path":"file"}) }],
         }, cx);
-        s.handle_event(Event::ToolResults { parent_tool_use_id: Some("parent".into()), results: vec![agent_core::ToolResult { tool_use_id: "tool".into(), content: "contents".into(), images: vec![], is_error: false }] }, cx);
+        s.handle_event(Event::ToolResults { parent_tool_use_id: Some("parent".into()), results: vec![agent_core::ToolResult { tool_use_id: "tool".into(), content: "contents".into(), images: vec![], is_error: false , patch: None}] }, cx);
         assert_eq!(s.record.items.len(), 3);
         assert!(matches!(&s.record.items[2], ChatItem::Tool { nested: true, result: Some(text), .. } if text == "contents"));
     });
@@ -2248,6 +2248,7 @@ fn summary_follows_the_task_list(cx: &mut TestAppContext) {
             content: content.into(),
             images: Vec::new(),
             is_error: false,
+            patch: None,
         }],
     };
     session.update(cx, |s, cx| {
@@ -2440,6 +2441,7 @@ fn turns_record_their_time_split_and_skip_subagent_launchers(cx: &mut TestAppCon
                 content: "ok".into(),
                 images: vec![],
                 is_error: false,
+                patch: None,
             }],
         };
         s.send("Go", &spawn, cx);
@@ -2579,6 +2581,7 @@ fn batched_events_end_as_events_handled_one_by_one(cx: &mut TestAppContext) {
                     content: "ok".into(),
                     images: Vec::new(),
                     is_error: false,
+                    patch: None,
                 }],
             },
             Event::MessageStart {
@@ -3127,6 +3130,7 @@ fn claude_signals_reach_the_workspace(cx: &mut TestAppContext) {
             content: content.into(),
             images: Vec::new(),
             is_error,
+            patch: None,
         }],
     };
     let system = |subtype: &str, raw: serde_json::Value| Event::System {
@@ -4238,7 +4242,7 @@ fn a_turn_totals_the_files_it_edited(cx: &mut TestAppContext) {
                         tool_use_id: id.into(),
                         content: "ok".into(),
                         images: vec![],
-                        is_error,
+                        is_error, patch: None
                     }],
                 },
                 cx,
@@ -4269,6 +4273,89 @@ fn a_turn_totals_the_files_it_edited(cx: &mut TestAppContext) {
         s.send("Again", &spawn, cx);
         s.handle_event(result(false), cx);
         assert_eq!(files(s), []);
+        s.stop(cx);
+    });
+}
+
+/// A harness can write a file before its old text is read: what the harness
+/// says the write changed counts then, at once and for good.
+#[gpui_kit::test]
+fn an_overwrite_shows_its_change_though_it_is_already_made(cx: &mut TestAppContext) {
+    use agent_core::{ContentBlock, ToolResult};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let file = session.read_with(cx, |s, _| s.record.cwd.join("a.txt"));
+    std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+    let write = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+        s.handle_event(
+            Event::Assistant {
+                message_id: None,
+                parent_tool_use_id: None,
+                content: vec![ContentBlock::ToolUse {
+                    id: "w".into(),
+                    name: "Write".into(),
+                    input: serde_json::json!({"file_path": file, "content": "one\ntwo\nthree\n"}),
+                }],
+            },
+            cx,
+        );
+    };
+    let done = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+        s.handle_event(
+            Event::ToolResults {
+                parent_tool_use_id: None,
+                results: vec![ToolResult {
+                    tool_use_id: "w".into(),
+                    content: "ok".into(),
+                    images: vec![],
+                    is_error: false,
+                    patch: Some("@@ -1,3 +1,3 @@\n one\n-2\n+two\n three\n".into()),
+                }],
+            },
+            cx,
+        );
+    };
+    let counts = |s: &Session| match s.record.items.iter().next_back() {
+        Some(ChatItem::Result { files, .. }) => {
+            assert_eq!(files.len(), 1);
+            (files[0].additions, files[0].deletions)
+        }
+        other => panic!("{other:?}"),
+    };
+    let edits = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ChatItem::Tool { edit, .. } => Some(edit.clone()),
+                _ => None,
+            })
+            .next_back()
+            .unwrap()
+    };
+    session.update(cx, |s, cx| {
+        s.send("Fix it", &spawn, cx);
+        write(s, cx);
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        assert_eq!(edits(s), None, "nothing to compare with");
+        done(s, cx);
+        s.handle_event(result(false), cx);
+        assert_eq!(counts(s), (1, 1));
+    });
+    // Read halfway through the write, and only after the result.
+    std::fs::write(&file, "one\n").unwrap();
+    session.update(cx, |s, cx| {
+        s.send("Again", &spawn, cx);
+        write(s, cx);
+        done(s, cx);
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        s.handle_event(result(false), cx);
+        assert_eq!(counts(s), (1, 1));
         s.stop(cx);
     });
 }

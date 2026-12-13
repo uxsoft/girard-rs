@@ -216,6 +216,7 @@ impl Driver {
                 content,
                 images: tool_images(&u["content"]),
                 is_error: failed,
+                patch: None,
             }],
         });
     }

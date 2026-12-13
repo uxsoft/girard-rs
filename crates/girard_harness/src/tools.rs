@@ -123,6 +123,8 @@ pub struct ToolOutput {
     /// The user stopped the turn in answering (a denied card with
     /// interrupt, a plan sent back).
     pub interrupt: bool,
+    /// What a file written over another changed; only for Girard to show.
+    pub patch: Option<String>,
 }
 
 impl ToolOutput {
@@ -352,8 +354,8 @@ pub async fn ask_permission(
                 format!("The user refused this: {message}")
             },
             is_error: true,
-            images: Vec::new(),
             interrupt,
+            ..Default::default()
         }),
         None => Err(ToolOutput::error("The session ended.")),
     }
@@ -633,7 +635,7 @@ pub async fn bash(env: &Env, args: &Value, token: &CancelToken, read_only: bool)
         is_error: ran.code.is_some_and(|c| c != 0) || ran.timed_out,
         interrupt: ran.stopped,
         text,
-        images: Vec::new(),
+        ..Default::default()
     }
 }
 
