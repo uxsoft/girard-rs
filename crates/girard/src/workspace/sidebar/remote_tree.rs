@@ -81,8 +81,9 @@ impl Workspace {
         });
         if !shown {
             let (host, session) = (host_id.to_string(), session_id.to_string());
+            let header = self.header.clone();
             self.remote_view =
-                Some(cx.new(|cx| RemoteSessionView::new(&host, &session, window, cx)));
+                Some(cx.new(|cx| RemoteSessionView::new(&host, &session, header, window, cx)));
         }
         self.settings.active_board = None;
         self.settings.home.open = false;

@@ -1649,7 +1649,7 @@ fn canvas_ui_preview() {
             })
             .unwrap();
             cx.run_until_parked();
-            choose(cx, add_menu_rows(), MenuRow::Reopen);
+            choose(cx, add_menu_rows(&CanvasTool::ALL), MenuRow::Reopen);
         };
 
         let diff = state.tabs[0].id.clone();
@@ -4966,7 +4966,7 @@ fn the_terminal_and_web_pages_keep_the_move_key() {
     });
 }
 
-/// The strip under a ticket conversation's header, in both appearances: an
+/// A ticket's steps and moves in its conversation's toolbar, in both appearances: an
 /// implementation ready to move on, a plan waiting for approval, and a review
 /// with findings to fix.
 #[test]
@@ -5054,7 +5054,7 @@ fn ticket_strip_preview() {
     }
 }
 
-/// A ticket's conversation moves it on from the strip under its header, by
+/// A ticket's conversation moves it on from its toolbar, by
 /// its button or Cmd/Ctrl+Shift+Enter, and stays in front; a move that can't
 /// run is disabled and says why. Needs no renderer, so it runs with the
 /// default tests.
@@ -5134,9 +5134,6 @@ fn the_ticket_strip_moves_its_ticket() {
                     .try_find(id)
                     .map(|b| b.label().unwrap_or_default().to_owned())
             };
-            if let Some(strip) = window.try_find("ticket-strip") {
-                assert_eq!(strip.bounds().size.height, px(design::TICKET_STRIP_HEIGHT));
-            }
             (
                 window.try_find("ticket-strip").is_some(),
                 button("ticket-strip-next"),
@@ -7465,7 +7462,8 @@ fn settings_analytics_preview() {
 }
 
 /// The sidebar, main and canvas headers form one band: their controls sit
-/// on its middle line, in a session, on the board and beside the rail.
+/// on its middle line, in a session, on the board and beside the rail. The
+/// tools share the toolbar's.
 #[test]
 #[ignore = "requires Vulkan"]
 fn header_bands_line_up() {
@@ -7508,8 +7506,16 @@ fn header_bands_line_up() {
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            let middle = px(design::HEADER_HEIGHT / 2.);
+            let band = design::HEADER_HEIGHT / 2.;
+            let toolbar = design::HEADER_HEIGHT + design::TOOLBAR_HEIGHT / 2.;
+            let tools = [
+                "find-in-conversation",
+                "reveal",
+                "board-settings",
+                "board-sync",
+            ];
             for &id in ids {
+                let middle = px(if tools.contains(&id) { toolbar } else { band });
                 let bounds = window.find(id).bounds();
                 assert_eq!(bounds.size.height, px(design::COMPACT_CONTROL), "{id}");
                 assert!(
@@ -7527,6 +7533,8 @@ fn header_bands_line_up() {
             "session-project",
             "find-in-conversation",
             "reveal",
+            "board-resources",
+            "canvas-place",
             "canvas-add-tab",
             "canvas-toggle",
         ],
@@ -7698,7 +7706,7 @@ fn claude_signals_ui_preview() {
         shot(&mut cx, "findings");
         let tab = cx.update(|cx| {
             let w = workspace.read(cx);
-            let scope = w.canvas_scope(cx).unwrap();
+            let scope = w.canvas_scope(cx);
             w.settings.canvas_tabs[&scope]
                 .active_tab()
                 .cloned()
@@ -7715,7 +7723,7 @@ fn claude_signals_ui_preview() {
         shot(&mut cx, "finding-file");
         let opened = cx.update(|cx| {
             let w = workspace.read(cx);
-            let scope = w.canvas_scope(cx).unwrap();
+            let scope = w.canvas_scope(cx);
             w.settings.canvas_tabs[&scope]
                 .active_tab()
                 .cloned()

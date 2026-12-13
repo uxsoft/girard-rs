@@ -2,7 +2,9 @@
 //! per stage. Its cards are the boards' own, drawn as one-line chips.
 use super::board::{self, Edges, SpinnerSlots};
 use super::*;
-use crate::workspace::canvas_panel::canvas_toggle_button;
+use crate::workspace::main_header::{
+    MainHeader, crumb_button, crumb_icon, crumb_separator, crumb_title, crumbs,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -284,16 +286,20 @@ pub(crate) struct AllBoards {
     drag_generation: u64,
     spinner_slots: SpinnerSlots,
     spinners: Entity<board::BoardSpinners>,
+    header: MainHeader,
     _theme: Subscription,
+    _room: Subscription,
 }
 
 impl AllBoards {
     pub(super) fn new(
         model: OverviewModel,
         workspace: WeakEntity<Workspace>,
+        header: MainHeader,
         cx: &mut Context<Self>,
     ) -> Self {
         let spinner_slots = SpinnerSlots::default();
+        let room = cx.observe(header.room_entity(), |_, _, cx| cx.notify());
         let mut this = Self {
             model: OverviewModel::default(),
             workspace,
@@ -310,7 +316,9 @@ impl AllBoards {
             drag_generation: 0,
             spinner_slots: spinner_slots.clone(),
             spinners: cx.new(|_| board::BoardSpinners::new(spinner_slots)),
+            header,
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            _room: room,
         };
         this.set_model(model, false, cx);
         this
@@ -506,54 +514,26 @@ impl AllBoards {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
         let workspace = self.workspace.clone();
-        let crumbs = h_flex()
-            .flex_1()
-            .min_w(px(120.))
-            .gap_1()
-            .text_sm()
-            .child(
-                h_flex()
-                    .id("all-boards-home")
-                    .flex_shrink_0()
-                    .h(px(design::COMPACT_CONTROL))
-                    .px_1p5()
-                    .gap_1p5()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .font_medium()
-                    .text_color(theme.muted_foreground)
-                    .hover(|d| d.bg(theme.muted))
-                    .child(Icon::new(Lucide::LayoutDashboard).size(px(design::ROW_ICON)))
-                    .child("Home")
+        self.header.band(
+            crumbs()
+                .child(
+                    crumb_button(
+                        "all-boards-home",
+                        Some(crumb_icon(Lucide::LayoutDashboard)),
+                        "Home",
+                        cx,
+                    )
+                    .tooltip("Open Home")
                     .on_click(move |_, _, cx| {
                         workspace.update(cx, |w, cx| w.open_home(cx)).ok();
                     }),
-            )
-            .child(
-                Icon::new(Lucide::ChevronRight)
-                    .xsmall()
-                    .text_color(theme.muted_foreground),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .px_1p5()
-                    .font_semibold()
-                    .truncate()
-                    .child("All Boards"),
-            );
-        design::header_bar(cx)
-            .pl_2()
-            .pr_2()
-            .child(crumbs)
-            .when(!self.model.canvas_open, |header| {
-                let workspace = self.workspace.clone();
-                header.child(canvas_toggle_button(false).on_click(move |_, _, cx| {
-                    workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
-                }))
-            })
+                )
+                .child(crumb_separator(cx))
+                .child(crumb_title("All Boards")),
+            self.model.canvas_open,
+            cx,
+        )
     }
 
     /// The row naming each stage over its column, with its total.
@@ -1364,7 +1344,8 @@ impl Workspace {
             view.clone()
         } else {
             let workspace = cx.weak_entity();
-            let view = cx.new(|cx| AllBoards::new(model, workspace, cx));
+            let header = self.header.clone();
+            let view = cx.new(|cx| AllBoards::new(model, workspace, header, cx));
             self.workflow.overview = Some(view.clone());
             view
         };

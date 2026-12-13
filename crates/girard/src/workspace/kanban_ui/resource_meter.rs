@@ -1,9 +1,8 @@
-//! The board header's meter of the CPU and memory Girard's agents use,
-//! against the whole computer, and its popover listing each agent.
+//! The header's meter of the CPU and memory Girard's agents use, against the
+//! whole computer, and its popover listing each agent.
 //!
-//! One meter serves every board. It samples while the workspace shows a
-//! board, and redraws only when what it shows changes, since that redraws
-//! the board around it.
+//! One meter serves every view of the main pane. It redraws only when what it
+//! shows changes, since that redraws the view around it.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -13,41 +12,19 @@ use gpui_kit::component::popover::PopoverState;
 use super::*;
 use crate::containers::ContainerStats;
 use crate::processes::{Machine, Scanner, Usage, usage_by_session};
+use crate::workspace::main_header::{HeaderRoom, Room};
 
-/// How often a shown meter samples.
+/// How often the meter samples while the window is in front.
 const POLL: Duration = Duration::from_secs(2);
-/// When a board is shown, the wait between the sample that starts measuring
+/// And while another window is: it always shows, so it doesn't stop.
+const POLL_INACTIVE: Duration = Duration::from_secs(10);
+/// When the window comes to the front, the wait between the sample that starts measuring
 /// CPU afresh and the first one shown: longer than sysinfo's minimum.
 const BASELINE: Duration = Duration::from_millis(500);
 /// Podman is slow to answer, so containers are asked every this many samples.
 const CONTAINERS_EVERY: u32 = 2;
 /// An idle row's opacity.
 const IDLE_OPACITY: f32 = 0.62;
-/// The narrowest board header with room for the meter's bars, and for its
-/// numbers; narrower ones show only the count.
-const FULL_WIDTH: f32 = 920.;
-const NUMBERS_WIDTH: f32 = 640.;
-
-/// How much of the meter a board's header has room for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Density {
-    #[default]
-    Full,
-    Numbers,
-    Count,
-}
-
-impl Density {
-    fn for_width(width: Pixels) -> Self {
-        if width >= px(FULL_WIDTH) {
-            Self::Full
-        } else if width >= px(NUMBERS_WIDTH) {
-            Self::Numbers
-        } else {
-            Self::Count
-        }
-    }
-}
 
 /// A session the meter counts, as the workspace describes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -276,6 +253,17 @@ impl Reading {
         }
     }
 
+    /// What the header shows of it: all but the popover's rows and totals.
+    fn headline(&self) -> impl PartialEq + use<> {
+        (
+            self.working,
+            self.agents_cpu,
+            self.agents_memory,
+            self.cpu_shares(),
+            self.memory_shares(),
+        )
+    }
+
     /// The agents' and everything else's shares of the computer's CPU.
     fn cpu_shares(&self) -> (f32, f32) {
         let agents = self.agents_cpu.unwrap_or(0.);
@@ -336,48 +324,103 @@ pub(in crate::workspace) struct ResourceMeter {
     workspace: WeakEntity<Workspace>,
     sampler: Arc<Mutex<Sampler>>,
     reading: Reading,
-    density: Density,
-    /// The project whose board shows the meter; it samples only meanwhile.
-    shown: Option<String>,
+    room: Entity<HeaderRoom>,
+    /// Whose Processes tab the popover opens: the canvas's project or
+    /// session; none where the canvas belongs to neither.
+    processes: Option<String>,
+    /// The window is in front.
+    active: bool,
+    /// The popover shows, with more than the header does.
+    open: bool,
+    /// Never samples, so tests of the workspace don't scan the computer's
+    /// processes or call podman.
+    #[cfg(test)]
+    still: bool,
     panel: Option<Entity<ResourcePanel>>,
-    /// Samples while a board is shown.
+    /// It was shown, from when it samples.
+    started: bool,
     _poll: Option<Task<()>>,
 }
 
 impl ResourceMeter {
-    pub(in crate::workspace) fn new(agents: AgentSource, workspace: WeakEntity<Workspace>) -> Self {
+    pub(in crate::workspace) fn new(
+        agents: AgentSource,
+        room: Entity<HeaderRoom>,
+        workspace: WeakEntity<Workspace>,
+    ) -> Self {
         Self {
             agents,
             workspace,
             sampler: Arc::default(),
             reading: Reading::default(),
-            density: Density::default(),
-            shown: None,
+            room,
+            processes: None,
+            active: true,
+            open: false,
+            #[cfg(test)]
+            still: false,
             panel: None,
+            started: false,
             _poll: None,
         }
     }
 
     /// A meter that always shows `reading`, sampling nothing: for tests.
     #[cfg(test)]
-    pub(in crate::workspace) fn fixed(reading: Reading) -> Self {
+    pub(in crate::workspace) fn fixed(reading: Reading, room: Entity<HeaderRoom>) -> Self {
         Self {
             reading,
-            ..Self::new(Rc::new(|_| Vec::new()), WeakEntity::new_invalid())
+            ..Self::new(Rc::new(|_| Vec::new()), room, WeakEntity::new_invalid())
         }
     }
 
-    /// Which project's board the workspace shows, if any. Sampling starts
-    /// afresh when a board appears, so its first CPU figures cover the last
-    /// moment rather than the time it was hidden, and stops when none shows.
-    pub(in crate::workspace) fn show(&mut self, project: Option<&str>, cx: &mut Context<Self>) {
-        let was_shown = self.shown.is_some();
-        self.shown = project.map(str::to_string);
-        match (was_shown, project.is_some()) {
-            (false, true) => self._poll = Some(self.poll(cx)),
-            (true, false) => self._poll = None,
-            _ => {}
+    /// Whether [`Self::show`] with `processes` would change nothing.
+    pub(in crate::workspace) fn shows(&self, processes: Option<&str>) -> bool {
+        self.started && self.processes.as_deref() == processes
+    }
+
+    /// The main pane shows the meter, beside a canvas with a Processes tab
+    /// for `processes`, if any. The first time starts sampling.
+    pub(in crate::workspace) fn show(&mut self, processes: Option<String>, cx: &mut Context<Self>) {
+        if self.processes != processes {
+            self.processes = processes;
+            // The popover offers the tab only where there is one.
+            if self.open {
+                cx.notify();
+            }
         }
+        if !self.started {
+            self.started = true;
+            self.start(cx);
+        }
+    }
+
+    /// Samples less often while the window isn't in front. Back there, it
+    /// starts afresh, so the first CPU figures cover the last moment.
+    pub(in crate::workspace) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        let came_back = active && !self.active;
+        self.active = active;
+        if came_back && self.started {
+            self.start(cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::workspace) fn keep_still(&mut self) {
+        self.still = true;
+    }
+
+    #[cfg(test)]
+    pub(in crate::workspace) fn processes(&self) -> Option<&str> {
+        self.processes.as_deref()
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.still {
+            return;
+        }
+        self._poll = Some(self.poll(cx));
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) -> Task<()> {
@@ -403,10 +446,13 @@ impl ResourceMeter {
                 // containers' CPU is measured from the start too.
                 let first = wait == BASELINE;
                 cx.background_executor().timer(wait).await;
-                wait = POLL;
-                let Ok(sample) = this.update(cx, |this, cx| this.sample(first, cx)) else {
+                let Ok((sample, next)) = this.update(cx, |this, cx| {
+                    let next = if this.active { POLL } else { POLL_INACTIVE };
+                    (this.sample(first, cx), next)
+                }) else {
                     return;
                 };
+                wait = next;
                 let reading = sample.await;
                 if this
                     .update(cx, |this, cx| this.set_reading(reading, cx))
@@ -418,20 +464,21 @@ impl ResourceMeter {
         })
     }
 
-    fn set_reading(&mut self, reading: Reading, cx: &mut Context<Self>) {
-        if self.reading != reading {
-            self.reading = reading;
+    pub(in crate::workspace) fn set_reading(&mut self, reading: Reading, cx: &mut Context<Self>) {
+        if self.reading == reading {
+            return;
+        }
+        // What only the popover shows doesn't redraw the view around it.
+        let shows = self.open || self.reading.headline() != reading.headline();
+        self.reading = reading;
+        if shows {
             cx.notify();
         }
     }
 
-    /// Fits the meter to a board header `width` wide.
-    pub(in crate::workspace) fn fit(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        let density = Density::for_width(width);
-        if self.density != density {
-            self.density = density;
-            cx.notify();
-        }
+    fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.open = open;
+        cx.notify();
     }
 
     /// Samples on the background executor, asking podman too when
@@ -505,9 +552,9 @@ impl Render for ResourceMeter {
             .ghost()
             .px_2()
             .accessibility_label(label)
-            .tooltip("Agent resource usage")
-            .child(match self.density {
-                Density::Full => h_flex()
+            .tooltip("Agents on this computer")
+            .child(match self.room.read(cx).get() {
+                Room::Wide | Room::Regular => h_flex()
                     .gap_3()
                     .text_xs()
                     .font_medium()
@@ -524,7 +571,7 @@ impl Render for ResourceMeter {
                         cpu_text(reading.agents_cpu),
                     ))
                     .child(meter("RAM", reading.memory_shares(), memory)),
-                Density::Numbers => h_flex()
+                Room::Compact => h_flex()
                     .gap_1p5()
                     .text_xs()
                     .font_medium()
@@ -540,12 +587,16 @@ impl Render for ResourceMeter {
                             .font_family(theme.mono_font_family.clone())
                             .child(memory),
                     ),
-                Density::Count => h_flex().text_xs().font_medium().child(badge),
+                Room::Narrow => h_flex().text_xs().font_medium().child(badge),
             });
         let panel = self.panel(cx);
+        let meter = cx.entity().downgrade();
         Popover::new("board-resources-popover")
             .anchor(Anchor::TopRight)
             .w(design::layout_px(420.))
+            .on_open_change(move |open, _, cx| {
+                meter.update(cx, |meter, cx| meter.set_open(*open, cx)).ok();
+            })
             .trigger(trigger)
             .content(move |_, _, cx| {
                 let popover = cx.entity().downgrade();
@@ -630,16 +681,16 @@ impl ResourcePanel {
             .ok();
     }
 
-    /// Opens the Processes tab of the project whose board shows the meter.
+    /// Opens the Processes tab of the project or session on screen.
     fn open_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.meter.read(cx).shown.clone();
+        let scope = self.meter.read(cx).processes.clone();
         if let Some(popover) = self.popover.as_ref().and_then(WeakEntity::upgrade) {
             popover.update(cx, |p, cx| p.dismiss(window, cx));
         }
         self.workspace
             .update(cx, |w, cx| {
-                if let Some(project) = &project {
-                    w.show_processes(project, None, cx);
+                if let Some(scope) = &scope {
+                    w.show_processes(scope, None, cx);
                 }
             })
             .ok();
@@ -651,6 +702,7 @@ impl Render for ResourcePanel {
         let theme = cx.theme().clone();
         let brand = design::brand(cx);
         let reading = self.meter.read(cx).reading.clone();
+        let has_processes = self.meter.read(cx).processes.is_some();
         let mono = theme.mono_font_family.clone();
         let machine_row = |label: &'static str, shares, value: String, of: String| {
             h_flex()
@@ -803,15 +855,17 @@ impl Render for ResourcePanel {
                     .justify_between()
                     .text_color(theme.muted_foreground)
                     .child("Bars are relative to the busiest agent")
-                    .child(
-                        design::compact_button("resource-processes")
-                            .small()
-                            .ghost()
-                            .label("Open Processes")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_processes(window, cx)),
-                            ),
-                    ),
+                    .when(has_processes, |row| {
+                        row.child(
+                            design::compact_button("resource-processes")
+                                .small()
+                                .ghost()
+                                .label("Open Processes")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_processes(window, cx)
+                                })),
+                        )
+                    }),
             )
     }
 }
@@ -1017,20 +1071,24 @@ mod tests {
     }
 
     mod polling {
-        use super::super::{BASELINE, POLL, ResourceMeter};
+        use super::super::{BASELINE, HeaderRoom, POLL, POLL_INACTIVE, Reading, ResourceMeter};
         use gpui_kit::{AppContext as _, WeakEntity};
-        use std::rc::Rc;
+        use std::{cell::Cell, rc::Rc};
 
         #[gpui_kit::test]
-        fn samples_only_while_a_board_shows(cx: &mut gpui_kit::TestAppContext) {
-            let samples = Rc::new(std::cell::Cell::new(0));
+        fn samples_from_when_it_shows_and_less_behind_other_windows(
+            cx: &mut gpui_kit::TestAppContext,
+        ) {
+            let samples = Rc::new(Cell::new(0));
             let counted = samples.clone();
+            let room = cx.new(|_| HeaderRoom::default());
             let meter = cx.new(|_| {
                 ResourceMeter::new(
                     Rc::new(move |_| {
                         counted.set(counted.get() + 1);
                         Vec::new()
                     }),
+                    room,
                     WeakEntity::new_invalid(),
                 )
             });
@@ -1041,31 +1099,68 @@ mod tests {
             wait(cx, POLL * 3);
             assert_eq!(samples.get(), 0);
 
-            meter.update(cx, |m, cx| m.show(Some("p"), cx));
+            meter.update(cx, |m, cx| m.show(Some("p".into()), cx));
             cx.run_until_parked();
             // The baseline, then the first sample shown soon after.
             assert_eq!(samples.get(), 1);
             wait(cx, BASELINE);
             assert_eq!(samples.get(), 2);
             // Readings that don't change, and nothing drawn, don't stop it.
-            wait(cx, POLL * 3);
+            for _ in 0..3 {
+                wait(cx, POLL);
+            }
             assert_eq!(samples.get(), 5);
-            // Another board: still sampling, with no new baseline.
-            meter.update(cx, |m, cx| m.show(Some("q"), cx));
+            // Another view: still sampling, with no new baseline.
+            meter.update(cx, |m, cx| m.show(None, cx));
             wait(cx, POLL);
             assert_eq!(samples.get(), 6);
-            assert_eq!(
-                meter.read_with(cx, |m, _| m.shown.clone()),
-                Some("q".into())
-            );
+            meter.read_with(cx, |m, _| assert_eq!(m.processes(), None));
 
-            meter.update(cx, |m, cx| m.show(None, cx));
-            wait(cx, POLL * 3);
-            assert_eq!(samples.get(), 6);
-            // Shown again: measured afresh at once.
-            meter.update(cx, |m, cx| m.show(Some("p"), cx));
-            cx.run_until_parked();
+            // Behind another window: the sample under way, then fewer.
+            meter.update(cx, |m, cx| m.set_active(false, cx));
+            wait(cx, POLL);
             assert_eq!(samples.get(), 7);
+            wait(cx, POLL_INACTIVE / 2);
+            assert_eq!(samples.get(), 7);
+            wait(cx, POLL_INACTIVE / 2);
+            assert_eq!(samples.get(), 8);
+            // Back in front: measured afresh at once.
+            meter.update(cx, |m, cx| m.set_active(true, cx));
+            cx.run_until_parked();
+            assert_eq!(samples.get(), 9);
+        }
+
+        /// The meter sits in every view's header, conversations included, so
+        /// what only its popover shows doesn't redraw them.
+        #[gpui_kit::test]
+        fn only_what_the_header_shows_redraws_it(cx: &mut gpui_kit::TestAppContext) {
+            let room = cx.new(|_| HeaderRoom::default());
+            let meter = cx.new(|_| ResourceMeter::fixed(Reading::default(), room));
+            let redraws = Rc::new(Cell::new(0));
+            let counted = redraws.clone();
+            let _watch =
+                cx.update(|cx| cx.observe(&meter, move |_, _| counted.set(counted.get() + 1)));
+            let mut reading = Reading::new(
+                &[super::agent("a", true)],
+                &super::sample(&[("a", 4., 400 * super::MB)]),
+            );
+            let set = |cx: &mut gpui_kit::TestAppContext, reading: &Reading| {
+                let reading = reading.clone();
+                meter.update(cx, |m, cx| m.set_reading(reading, cx));
+                cx.run_until_parked();
+                redraws.replace(0)
+            };
+            assert_eq!(set(cx, &reading), 1);
+            reading.rows[0].title = "Renamed".into();
+            assert_eq!(set(cx, &reading), 0);
+            reading.working = 2;
+            assert_eq!(set(cx, &reading), 1);
+            // Open, the popover shows the rows.
+            meter.update(cx, |m, cx| m.set_open(true, cx));
+            cx.run_until_parked();
+            redraws.set(0);
+            reading.rows[0].title = "Renamed again".into();
+            assert_eq!(set(cx, &reading), 1);
         }
     }
 }

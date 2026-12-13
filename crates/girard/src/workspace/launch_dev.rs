@@ -153,10 +153,11 @@ enum Probe {
 }
 
 impl Workspace {
-    /// The header button that launches `session`'s dev server.
+    /// The toolbar button that launches `session`'s dev server.
     pub(super) fn launch_button(
         &self,
         session: &Entity<Session>,
+        labels: bool,
         cx: &mut Context<Self>,
     ) -> Button {
         let probing = self.launch_probes.contains(session.read(cx).id());
@@ -169,10 +170,7 @@ impl Workspace {
             }
         };
         let session = session.clone();
-        crate::design::compact_button("launch-dev")
-            .icon(Lucide::Play)
-            .small()
-            .ghost()
+        main_header::tool("launch-dev", Lucide::Play, "Run dev", labels)
             .disabled(probing)
             .tooltip(tooltip)
             .on_click(
@@ -422,7 +420,7 @@ impl Workspace {
                 tabs.add_browser(launch_url(port), None, true);
             }
         }
-        if self.canvas_scope(cx).as_deref() == Some(scope.as_str()) {
+        if self.canvas_scope(cx) == scope {
             self.settings.canvas_open = true;
         }
         self.save_settings();

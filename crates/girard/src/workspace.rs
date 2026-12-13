@@ -110,8 +110,8 @@ pub struct Workspace {
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
     context_panel: Option<Entity<ContextPanel>>,
-    /// The boards' meter of what the agents use.
-    resource_meter: Entity<kanban_ui::resource_meter::ResourceMeter>,
+    /// The band every view of the main pane has, with the resource meter.
+    header: main_header::MainHeader,
     projects: Vec<ProjectRecord>,
     workflow: kanban_ui::WorkflowState,
     sessions: Vec<Entity<Session>>,
@@ -138,6 +138,8 @@ pub struct Workspace {
     /// The canvas tab shown, and when it was switched to (`None` for the
     /// first one shown), for its fade.
     canvas_tab_shown: Option<(String, Option<std::time::Instant>)>,
+    /// Keeps the active canvas tab in sight.
+    canvas_tabs_scroll: ScrollHandle,
     /// Counts the workspace's notifications; derived state built in render
     /// remembers the revision it was built at.
     revision: u64,
@@ -551,20 +553,27 @@ impl Workspace {
                 }
             }),
         );
-        let resource_meter = {
+        let header = {
             let workspace = cx.weak_entity();
             let agents = workspace.clone();
-            cx.new(|_| {
-                kanban_ui::resource_meter::ResourceMeter::new(
-                    Rc::new(move |cx| {
-                        agents
-                            .read_with(cx, |w, cx| w.resource_agents(cx))
-                            .unwrap_or_default()
-                    }),
-                    workspace,
-                )
-            })
+            main_header::MainHeader::new(
+                Rc::new(move |cx| {
+                    agents
+                        .read_with(cx, |w, cx| w.resource_agents(cx))
+                        .unwrap_or_default()
+                }),
+                workspace,
+                cx,
+            )
         };
+        #[cfg(test)]
+        header.meter().update(cx, |meter, _| meter.keep_still());
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            let active = window.is_window_active();
+            this.header
+                .meter()
+                .update(cx, |meter, cx| meter.set_active(active, cx));
+        }));
         subs.push(remote_changes);
         let mut this = Self {
             window_handle: window.window_handle(),
@@ -573,7 +582,7 @@ impl Workspace {
             mcp_revision: 0,
             usage_panels: HashMap::new(),
             context_panel: None,
-            resource_meter,
+            header,
             projects,
             workflow: kanban_ui::WorkflowState {
                 tickets,
@@ -595,6 +604,7 @@ impl Workspace {
             sidebar_closing_from: None,
             canvas_closing_from: None,
             canvas_tab_shown: None,
+            canvas_tabs_scroll: ScrollHandle::new(),
             revision: 0,
             delete_reasons_revision: None,
             active,
@@ -1180,6 +1190,9 @@ mod home_view;
 mod launch_dev;
 #[cfg(all(test, target_os = "linux"))]
 mod local_models_ui_tests;
+pub(crate) mod main_header;
+#[cfg(all(test, target_os = "linux"))]
+mod main_header_tests;
 mod main_view;
 #[cfg(all(test, target_os = "linux"))]
 mod perf_bench;

@@ -1,8 +1,9 @@
-//! The strip under a ticket conversation's header: where the ticket is in its
-//! workflow, and its next move, so it moves on without going to the board.
+//! What a ticket's conversation adds to its toolbar: where the ticket is in
+//! its workflow, and its next move, so it moves on without going to the board.
 use super::*;
+use crate::workspace::main_header::{Room, tool};
 
-/// The step the strip marks current: none before work starts, and past the
+/// The step the toolbar marks current: none before work starts, and past the
 /// last once the ticket is done.
 fn strip_step(ticket: &Ticket) -> Option<usize> {
     match ticket.stage {
@@ -21,12 +22,15 @@ fn skip_label(stage: Stage) -> String {
 }
 
 impl Workspace {
-    /// A ticket conversation's activity badge, after its title, and the
-    /// strip under its header, which a ticket run elsewhere doesn't get. Both
-    /// come from one lookup of the ticket's sessions and of what blocks it.
+    /// A ticket conversation's activity badge, after its title, and what its
+    /// toolbar ends with, which a ticket run elsewhere doesn't get: the
+    /// steps, taking the room that's left, `usage` and its moves. Both come
+    /// from one lookup of the ticket's sessions and of what blocks it.
     pub(in crate::workspace) fn render_ticket_header(
         &self,
         ticket: &Ticket,
+        usage: Option<AnyElement>,
+        room: Room,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
         let session = self.ticket_session(ticket, cx);
@@ -63,38 +67,40 @@ impl Workspace {
             TicketActivity::Ready if ticket.stage == Stage::Planning => TicketActivity::Waiting,
             activity => activity,
         };
-        let steps = board::ticket_steps(
-            strip_step(ticket),
-            self.sent_findings(ticket, cx),
-            shown,
-            cx,
-        );
-        let theme = cx.theme();
+        let steps = board::Steps {
+            step: strip_step(ticket),
+            findings: self.sent_findings(ticket, cx),
+            activity: shown,
+        };
+        let steps = if room.labels() {
+            steps.line(cx).into_any_element()
+        } else {
+            board::current_step("ticket-step", steps, room, None, cx).into_any_element()
+        };
+        // What it waits for takes the usage's room.
+        let usage =
+            usage.filter(|_| !matches!(shown, TicketActivity::Waiting | TicketActivity::Error));
         let mut row = h_flex()
             .id("ticket-strip")
-            .h(px(design::TICKET_STRIP_HEIGHT))
-            .flex_shrink_0()
-            .gap_2()
-            .pl_4()
-            .pr_3()
-            .bg(theme.background)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex_1().min_w_0().overflow_hidden().child(steps));
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(h_flex().flex_1().min_w_0().overflow_hidden().child(steps))
+            .children(usage);
         if let Some((stage, reason)) = skip {
             let id = ticket.id.clone();
             row = row.child(
-                design::compact_button("ticket-strip-skip")
-                    .ghost()
-                    .flex_shrink_0()
-                    .label(skip_label(stage))
-                    .disabled(reason.is_some())
-                    .tooltip(
-                        reason.unwrap_or_else(|| board::move_tooltip(ticket.stage, stage).into()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.move_ticket_from_conversation(&id, stage, window, cx)
-                    })),
+                tool(
+                    "ticket-strip-skip",
+                    Lucide::ChevronsRight,
+                    skip_label(stage),
+                    room == Room::Wide,
+                )
+                .disabled(reason.is_some())
+                .tooltip(reason.unwrap_or_else(|| board::move_tooltip(ticket.stage, stage).into()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.move_ticket_from_conversation(&id, stage, window, cx)
+                })),
             );
         }
         if let Some((stage, reason)) = next {
@@ -102,6 +108,7 @@ impl Workspace {
             let action = CardAction::Move(stage);
             let button = design::compact_button("ticket-strip-next")
                 .flex_shrink_0()
+                .px_2()
                 .label(action.step_label())
                 .accessibility_label(action.label());
             let button = match reason {

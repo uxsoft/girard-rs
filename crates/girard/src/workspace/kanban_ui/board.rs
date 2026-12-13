@@ -1,7 +1,13 @@
 //! Retained, virtualized board presentation. Workflow mutations live in Workspace.
 use super::*;
 use crate::agent_picker::{self, AgentPicker, ButtonIcon, CustomPick};
-use crate::workspace::canvas_panel::canvas_toggle_button;
+use crate::workspace::{
+    main_header::{
+        MainHeader, Room, crumb, crumb_separator, crumb_title, crumbs, tool, tool_divider, toolbar,
+        toolbar_gap, toolbar_note,
+    },
+    sidebar,
+};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -154,7 +160,7 @@ pub(super) struct BoardModel {
     pub autopilot: Option<AutopilotStrip>,
 }
 
-/// The steps autopilot takes a ticket through, as its strip lists them.
+/// The steps autopilot takes a ticket through, as the toolbar lists them.
 pub(super) const AUTOPILOT_STEPS: [&str; 6] = [
     "Plan",
     "Implement",
@@ -164,7 +170,7 @@ pub(super) const AUTOPILOT_STEPS: [&str; 6] = [
     "Done",
 ];
 
-/// The strip under the header while autopilot is on.
+/// What the toolbar shows while autopilot is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AutopilotStrip {
     /// The ticket it works on; `None` while it waits for To Do tickets.
@@ -1030,23 +1036,24 @@ pub(crate) struct Board {
     remote_branches: Rc<RefCell<Option<RepoBranches>>>,
     /// Cards that just landed in their column, and when: they fade in.
     arrived: HashMap<String, std::time::Instant>,
-    /// What the agents use, shared by every board.
-    meter: Entity<resource_meter::ResourceMeter>,
+    header: MainHeader,
     /// Where its visible cards want a spinner, and the view that turns them.
     spinner_slots: SpinnerSlots,
     spinners: Entity<BoardSpinners>,
     #[cfg(test)]
     renders: usize,
     _theme: Subscription,
+    _room: Subscription,
 }
 
 impl Board {
     pub(super) fn new(
         model: BoardModel,
         workspace: WeakEntity<Workspace>,
-        meter: Entity<resource_meter::ResourceMeter>,
+        header: MainHeader,
         cx: &mut Context<Self>,
     ) -> Self {
+        let room = cx.observe(header.room_entity(), |_, _, cx| cx.notify());
         let spinner_slots = SpinnerSlots::default();
         let mut board = Self {
             model: model.clone(),
@@ -1062,12 +1069,13 @@ impl Board {
             drag_generation: 0,
             remote_branches: Rc::default(),
             arrived: HashMap::new(),
-            meter,
+            header,
             spinner_slots: spinner_slots.clone(),
             spinners: cx.new(|_| BoardSpinners::new(spinner_slots)),
             #[cfg(test)]
             renders: 0,
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            _room: room,
         };
         for column in &mut board.model.columns {
             column.clear();
@@ -1419,7 +1427,7 @@ impl Board {
     /// The merge target button and its popover: the remote, the branch
     /// tickets merge into and whether through pull requests, each saved as
     /// it's picked.
-    fn render_settings(&mut self, cx: &mut Context<Self>) -> Popover {
+    fn render_settings(&mut self, labels: bool, cx: &mut Context<Self>) -> Popover {
         use crate::workspace::project_settings::{
             RepositoryRows, load_repository_branches, repository_rows,
         };
@@ -1439,7 +1447,7 @@ impl Board {
         let (path, board) = (model.path.clone(), cx.weak_entity());
         let (workspace, project) = (self.workspace.clone(), model.project.clone());
         Popover::new("board-settings")
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::TopLeft)
             .w(crate::design::layout_px(320.))
             .on_open_change({
                 let branches = branches.clone();
@@ -1453,16 +1461,20 @@ impl Board {
                 }
             })
             .trigger(
-                crate::design::compact_button("board-settings")
-                    .ghost()
-                    .small()
-                    .icon(Lucide::GitBranch)
-                    .label(model.branch.clone())
-                    .accessibility_label(format!(
-                        "Repository settings, merge target {}",
-                        model.branch
-                    ))
-                    .tooltip("Repository settings"),
+                tool(
+                    "board-settings",
+                    Lucide::GitBranch,
+                    short_branch(&model.branch),
+                    labels,
+                )
+                .accessibility_label(format!(
+                    "Repository settings, merge target {}",
+                    model.branch
+                ))
+                .tooltip(format!(
+                    "Repository settings · merges into {}",
+                    model.branch
+                )),
             )
             .content(move |_, _, cx| {
                 let branches = branches.borrow().clone();
@@ -1476,8 +1488,9 @@ impl Board {
             })
     }
 
-    /// Manual or Autopilot: who moves the board's tickets on.
-    fn render_mode(&self, cx: &mut Context<Self>) -> Div {
+    /// Manual or Autopilot: who moves the board's tickets on. Icons without
+    /// `labels`, in a narrow pane.
+    fn render_mode(&self, labels: bool, cx: &mut Context<Self>) -> Div {
         let on = self.model.autopilot.is_some();
         let segment = |autopilot: bool, cx: &mut Context<Self>| {
             let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
@@ -1491,9 +1504,9 @@ impl Board {
                 cx,
             )
             .tooltip(if autopilot {
-                "Works through To Do one ticket at a time"
+                "Autopilot: works through To Do one ticket at a time"
             } else {
-                "You move tickets between columns"
+                "Manual: you move tickets between columns"
             })
             .on_click(move |_, window, cx| {
                 workspace
@@ -1502,19 +1515,78 @@ impl Board {
             })
         };
         let brand = design::brand(cx);
-        let manual = segment(false, cx).label("Manual");
-        let autopilot = segment(true, cx)
-            .when(on, |b| {
-                b.text_color(brand.accent_text)
-                    .child(div().size(px(7.)).rounded_full().bg(brand.accent))
+        let named =
+            |button: gpui_kit::component::button::Button, icon: Lucide, name: &'static str| {
+                if labels {
+                    button.label(name)
+                } else {
+                    button
+                        .child(Icon::new(icon).size(px(14.)))
+                        .accessibility_label(name)
+                }
+            };
+        let manual = named(segment(false, cx), Lucide::Hand, "Manual");
+        let autopilot = segment(true, cx).when(on, |b| {
+            b.text_color(brand.accent_text).when(labels, |b| {
+                b.child(div().size(px(7.)).rounded_full().bg(brand.accent))
             })
-            .label("Autopilot");
+        });
+        let autopilot = named(autopilot, Lucide::Bot, "Autopilot");
         design::segmented(cx).child(manual).child(autopilot)
     }
 
-    /// The strip under the header while autopilot is on: the ticket it works
-    /// on, where that ticket is, and how many wait their turn.
-    fn render_autopilot(&self, strip: &AutopilotStrip, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// What the board can do, then what autopilot is doing.
+    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> Div {
+        let room = self.header.room(cx);
+        let autopilot = self.model.autopilot.clone();
+        // The ticket autopilot works on takes the labels' place.
+        let labels = match &autopilot {
+            Some(strip) if strip.ticket.is_some() => room >= Room::Wide,
+            _ => room.labels(),
+        };
+        let row = toolbar(cx)
+            .child(self.render_mode(room > Room::Narrow, cx))
+            .child(tool_divider(cx))
+            .child(self.render_settings(labels, cx))
+            .child({
+                let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
+                tool(
+                    "board-worktree-setup",
+                    Lucide::Wrench,
+                    "Worktree setup",
+                    labels,
+                )
+                .tooltip("Worktree setup")
+                .on_click(move |_, window, cx| {
+                    workspace
+                        .update(cx, |w, cx| w.open_worktree_setup(&project, window, cx))
+                        .ok();
+                })
+            })
+            .child(self.render_sync(labels, cx))
+            .child({
+                let path = self.model.path.clone();
+                tool("board-folder", IconName::FolderOpen, "Folder", labels)
+                    .accessibility_label("Open folder")
+                    .tooltip("Open folder")
+                    .on_click(move |_, _, _| crate::launch::open_url(&path))
+            })
+            .child(toolbar_gap());
+        match autopilot {
+            Some(strip) => row.children(self.render_autopilot(&strip, room, cx)),
+            None => row,
+        }
+    }
+
+    /// The toolbar's end while autopilot is on: the ticket it works on, the
+    /// step it is at, with every step and the queue on hover, and the way to
+    /// its conversation.
+    fn render_autopilot(
+        &self,
+        strip: &AutopilotStrip,
+        room: Room,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = cx.theme();
         let brand = design::brand(cx);
         let tile = div()
@@ -1530,99 +1602,96 @@ impl Board {
                     .xsmall()
                     .text_color(brand.accent_text),
             );
-        let mut row = h_flex()
-            .id("autopilot-strip")
-            .h(px(design::HEADER_HEIGHT))
-            .flex_shrink_0()
-            .gap_2p5()
-            .pl_4()
-            .pr_3()
-            .overflow_hidden()
-            .bg(theme.background)
-            .border_b_1()
-            .border_color(theme.border)
-            .text_sm()
-            .child(tile)
-            .child(div().flex_shrink_0().font_semibold().child("Autopilot"));
-        match &strip.ticket {
-            Some(ticket) => {
-                row = row
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(theme.muted_foreground)
-                            .child("·"),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w(px(280.))
-                            .truncate()
-                            .font_medium()
-                            .child(ticket.title.clone()),
-                    )
-                    .child(
-                        ticket_steps(Some(ticket.step), ticket.findings, ticket.activity, cx)
-                            .ml_2(),
-                    );
-            }
-            None => {
-                row = row.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.muted_foreground)
-                        .child("Waiting for tickets: move them from Backlog to To Do"),
-                );
-            }
+        let roomy = room > Room::Narrow;
+        let mut row = Vec::new();
+        if roomy {
+            row.push(tile.into_any_element());
         }
-        row = row.child(div().flex_1()).child(
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("{} queued in To Do", strip.queued)),
-        );
-        if let Some(ticket) = &strip.ticket {
-            // Waiting for an answer, or stuck on an error: both need you.
-            let waiting = matches!(
-                ticket.activity,
-                TicketActivity::Waiting | TicketActivity::Error
+        let Some(ticket) = &strip.ticket else {
+            row.push(
+                toolbar_note("Waiting for tickets: move them from Backlog to To Do", cx)
+                    .into_any_element(),
             );
-            let (workspace, id) = (self.workspace.clone(), ticket.id.clone());
-            let button = design::compact_button("autopilot-open")
-                .label("Open conversation")
-                .on_click(move |_, window, cx| {
-                    workspace
-                        .update(cx, |w, cx| w.open_ticket(&id, window, cx))
-                        .ok();
-                });
-            row = row.child(if waiting {
-                button.primary()
-            } else {
-                button.secondary()
-            });
+            return row;
+        };
+        if roomy {
+            row.push(
+                div()
+                    .min_w_0()
+                    .max_w(px(280.))
+                    .px_1()
+                    .truncate()
+                    .text_sm()
+                    .font_medium()
+                    .child(ticket.title.clone())
+                    .into_any_element(),
+            );
         }
+        row.push(
+            current_step(
+                "autopilot-step",
+                Steps {
+                    step: Some(ticket.step),
+                    findings: ticket.findings,
+                    activity: ticket.activity,
+                },
+                room,
+                Some(format!("{} queued in To Do", strip.queued).into()),
+                cx,
+            )
+            .into_any_element(),
+        );
+        // Waiting for an answer, or stuck on an error: both need you.
+        let waiting = matches!(
+            ticket.activity,
+            TicketActivity::Waiting | TicketActivity::Error
+        );
+        let (workspace, id) = (self.workspace.clone(), ticket.id.clone());
+        let button = design::compact_button("autopilot-open")
+            .flex_shrink_0()
+            .accessibility_label("Open conversation")
+            .map(|button| {
+                if roomy {
+                    button.px_2().label("Open conversation")
+                } else {
+                    button
+                        .small()
+                        .icon(Lucide::MessageSquare)
+                        .tooltip("Open conversation")
+                }
+            })
+            .on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |w, cx| w.open_ticket(&id, window, cx))
+                    .ok();
+            });
+        row.push(if waiting {
+            button.primary().into_any_element()
+        } else {
+            button.secondary().into_any_element()
+        });
         row
     }
 
     /// The sync button, whose cloud tells the GitHub issue sync's state, and
     /// its popover to turn the sync on or off.
-    fn render_sync(&mut self, cx: &mut Context<Self>) -> Popover {
+    fn render_sync(&mut self, labels: bool, cx: &mut Context<Self>) -> Popover {
         let sync = self.model.sync.clone();
-        let (icon, color) = sync_mark(&sync, cx.theme());
+        let (icon, color, label) = sync_mark(&sync, cx.theme());
         let workspace = self.workspace.clone();
         let project = self.model.project.clone();
         Popover::new("board-sync")
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::TopLeft)
             .w(crate::design::layout_px(320.))
             .trigger(
-                crate::design::compact_button("board-sync")
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(icon).text_color(color))
-                    .accessibility_label(sync.status.clone())
-                    .tooltip(sync.status.clone()),
+                tool(
+                    "board-sync",
+                    Icon::new(icon).text_color(color),
+                    label,
+                    labels,
+                )
+                .accessibility_label(sync.status.clone())
+                .tooltip(sync.status.clone()),
             )
             .content(move |_, _, cx| {
                 crate::workspace::project_settings::sync_rows(
@@ -1635,33 +1704,31 @@ impl Board {
     }
 }
 
-/// A ticket's steps in [`AUTOPILOT_STEPS`]: done ones checked, the current
-/// one tinted with what the ticket is doing, the rest muted, joined by short
-/// lines. No `step` mutes them all; one past the last checks them all.
-pub(super) fn ticket_steps(
-    step: Option<usize>,
-    findings: Option<usize>,
-    activity: TicketActivity,
-    cx: &App,
-) -> Div {
-    let theme = cx.theme();
-    let brand = design::brand(cx);
-    let mut steps = h_flex().flex_shrink_0();
-    for (ix, name) in AUTOPILOT_STEPS.iter().enumerate() {
-        let label: SharedString = match (ix, findings) {
+/// Where a ticket is among [`AUTOPILOT_STEPS`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Steps {
+    /// The current one: none before work starts, past the last once done.
+    pub step: Option<usize>,
+    /// How many findings went to the agent, once known.
+    pub findings: Option<usize>,
+    pub activity: TicketActivity,
+}
+
+impl Steps {
+    fn label(&self, ix: usize) -> SharedString {
+        match (ix, self.findings) {
             (3, Some(1)) => "Fix 1 finding".into(),
             (3, Some(n)) if n > 0 => format!("Fix {n} findings").into(),
-            _ => (*name).into(),
-        };
-        if ix > 0 {
-            steps = steps.child(div().w(px(18.)).h(px(1.)).bg(
-                if step.is_some_and(|step| ix <= step) {
-                    theme.muted_foreground.opacity(0.5)
-                } else {
-                    theme.border
-                },
-            ));
+            _ => AUTOPILOT_STEPS[ix].into(),
         }
+    }
+
+    /// Step `ix` as a chip: checked once done, tinted with what the ticket
+    /// is doing while it's current, else muted.
+    fn chip(&self, ix: usize, suffixed: bool, cx: &App) -> Div {
+        let theme = cx.theme();
+        let brand = design::brand(cx);
+        let label = self.label(ix);
         let chip = h_flex()
             .h(px(24.))
             .px_2()
@@ -1669,13 +1736,13 @@ pub(super) fn ticket_steps(
             .rounded(theme.radius)
             .text_xs()
             .font_medium();
-        let chip = if step.is_some_and(|step| ix < step) {
+        if self.step.is_some_and(|step| ix < step) {
             chip.text_color(theme.foreground)
                 .child(Icon::new(Lucide::Check).xsmall().text_color(theme.success))
                 .child(label)
-        } else if step == Some(ix) {
-            let dot = div().size(px(7.)).rounded_full();
-            let (mark, suffix) = match activity {
+        } else if self.step == Some(ix) {
+            let dot = div().size(px(7.)).flex_shrink_0().rounded_full();
+            let (mark, suffix) = match self.activity {
                 TicketActivity::Waiting => (
                     dot.border_1().border_color(brand.accent).into_any_element(),
                     " · waiting for you",
@@ -1686,27 +1753,94 @@ pub(super) fn ticket_steps(
             chip.bg(brand.accent_soft)
                 .text_color(brand.accent_text)
                 .font_semibold()
+                .min_w_0()
                 .child(mark)
-                .child(format!("{label}{suffix}"))
+                .child(div().min_w_0().truncate().child(if suffixed {
+                    format!("{label}{suffix}").into()
+                } else {
+                    label
+                }))
         } else {
             chip.text_color(theme.muted_foreground).child(label)
-        };
-        steps = steps.child(chip);
+        }
     }
-    steps
+
+    /// All of them, joined by short lines.
+    pub fn line(&self, cx: &App) -> Div {
+        let theme = cx.theme();
+        let mut steps = h_flex().flex_shrink_0();
+        for ix in 0..AUTOPILOT_STEPS.len() {
+            if ix > 0 {
+                steps = steps.child(div().w(px(18.)).h(px(1.)).bg(
+                    if self.step.is_some_and(|step| ix <= step) {
+                        theme.muted_foreground.opacity(0.5)
+                    } else {
+                        theme.border
+                    },
+                ));
+            }
+            steps = steps.child(self.chip(ix, true, cx));
+        }
+        steps
+    }
+}
+
+/// Only the step `steps` is at, with all of them on hover, then `note`. What
+/// the ticket waits for goes with them where tools are icons. Before
+/// work starts that's the first step, and once it's done the last.
+pub(super) fn current_step(
+    id: &'static str,
+    steps: Steps,
+    room: Room,
+    note: Option<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let shown = steps.step.unwrap_or(0).min(AUTOPILOT_STEPS.len() - 1);
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .child(steps.chip(shown, room.labels(), cx))
+        .tooltip(move |window, cx| {
+            let note = note.clone();
+            gpui_kit::component::tooltip::Tooltip::element(move |_, cx| {
+                v_flex()
+                    .gap_1()
+                    .child(steps.line(cx))
+                    .children(note.clone().map(|note| {
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(note)
+                    }))
+            })
+            .build(window, cx)
+        })
+}
+
+/// `branch` for the toolbar, whose other tools need room too; its tooltip has
+/// all of it.
+fn short_branch(branch: &str) -> String {
+    const MOST: usize = 28;
+    if branch.chars().count() <= MOST {
+        return branch.into();
+    }
+    let start: String = branch.chars().take(MOST - 1).collect();
+    format!("{start}…")
 }
 
 /// The issue sync's cloud and its color: checked when synced, alert when the
-/// last sync failed, turning arrows while one runs, struck through when off.
-fn sync_mark(sync: &SyncPresentation, theme: &Theme) -> (Lucide, Hsla) {
+/// last sync failed, turning arrows while one runs, struck through when off;
+/// and the word for it.
+fn sync_mark(sync: &SyncPresentation, theme: &Theme) -> (Lucide, Hsla, &'static str) {
     if !sync.on {
-        (Lucide::CloudOff, theme.muted_foreground)
+        (Lucide::CloudOff, theme.muted_foreground, "Sync off")
     } else if sync.running {
-        (Lucide::CloudSync, theme.muted_foreground)
+        (Lucide::CloudSync, theme.muted_foreground, "Syncing")
     } else if sync.failed {
-        (Lucide::CloudAlert, theme.danger)
+        (Lucide::CloudAlert, theme.danger, "Sync failed")
     } else {
-        (Lucide::CloudCheck, theme.success)
+        (Lucide::CloudCheck, theme.success, "Synced")
     }
 }
 
@@ -1736,93 +1870,25 @@ impl Render for Board {
         // Its cards record their spinners again as they're laid out.
         self.spinner_slots.clear();
         let theme = cx.theme().clone();
-        // The project, then the board, as the session header's crumbs.
-        let crumbs = h_flex()
-            .flex_1()
-            .min_w(px(120.))
-            .gap_1()
-            .text_sm()
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .h(px(crate::design::COMPACT_CONTROL))
-                    .px_1p5()
-                    .gap_1p5()
-                    .font_medium()
-                    .text_color(theme.muted_foreground)
-                    .when_some(self.model.icon.clone(), |d, icon| {
-                        d.child(
-                            img(icon)
-                                .size(px(crate::design::ROW_ICON))
-                                .flex_shrink_0()
-                                .rounded(px(3.)),
-                        )
-                    })
-                    .child(self.model.name.clone()),
-            )
-            .child(
-                Icon::new(Lucide::ChevronRight)
-                    .xsmall()
-                    .text_color(theme.muted_foreground),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .px_1p5()
-                    .font_semibold()
-                    .truncate()
-                    .child("Kanban"),
-            );
-        let header = crate::design::header_bar(cx)
-            .pl_2()
-            .pr_2()
-            .relative()
-            .child({
-                // The meter shows as much as the header has room for.
-                let meter = self.meter.clone();
-                canvas(
-                    move |bounds, _, cx| {
-                        meter.update(cx, |meter, cx| meter.fit(bounds.size.width, cx));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full()
-            })
-            .child(crumbs)
-            .child(self.meter.clone())
-            .child(self.render_mode(cx))
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(18.))
-                    .mx_1()
-                    .flex_shrink_0()
-                    .bg(theme.border),
-            )
-            .child(self.render_settings(cx))
-            .child({
-                let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
-                crate::design::compact_button("board-worktree-setup")
-                    .small()
-                    .ghost()
-                    .icon(Lucide::Wrench)
-                    .accessibility_label("Worktree setup")
-                    .tooltip("Worktree setup")
-                    .on_click(move |_, window, cx| {
-                        workspace
-                            .update(cx, |w, cx| w.open_worktree_setup(&project, window, cx))
-                            .ok();
-                    })
-            })
-            .child(self.render_sync(cx))
-            // An open canvas has its own button to hide it.
-            .when(!self.model.canvas_open, |header| {
-                let workspace = self.workspace.clone();
-                header.child(canvas_toggle_button(false).on_click(move |_, _, cx| {
-                    workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
-                }))
-            });
+        let header = self.header.band(
+            crumbs()
+                .child(crumb(
+                    Some(sidebar::project_picture(
+                        self.model.icon.clone(),
+                        &self.model.name,
+                        design::ROW_ICON,
+                        px(3.),
+                        cx,
+                    )),
+                    self.model.name.clone(),
+                    cx,
+                ))
+                .child(crumb_separator(cx))
+                .child(crumb_title("Kanban")),
+            self.model.canvas_open,
+            cx,
+        );
+        let toolbar = self.render_toolbar(cx);
         // Sized to its columns so the horizontal scroll container measures their width.
         let mut columns = h_flex()
             .h_full()
@@ -2036,7 +2102,7 @@ impl Render for Board {
                 }
             }))
             .child(header)
-            .when_some(self.model.autopilot.clone(), |d, strip| d.child(self.render_autopilot(&strip, cx)))
+            .child(toolbar)
             // A notice: tinted with the status color, as in the transcript.
             .when_some(self.model.error.clone(), |d, error| d.child(div().mx_4().mt_3().px_3().py_2()
                 .rounded(theme.radius).border_1().border_color(theme.danger.opacity(0.5)).bg(theme.danger.opacity(0.08))
@@ -2234,9 +2300,19 @@ fn git_row(card_id: &str, git: &crate::kanban::GitStatus, cx: &App) -> Option<St
 mod tests {
     use super::*;
 
-    /// A meter showing nothing, which samples nothing.
-    fn test_meter(cx: &mut App) -> Entity<resource_meter::ResourceMeter> {
-        cx.new(|_| resource_meter::ResourceMeter::fixed(Default::default()))
+    /// A header whose meter shows nothing and samples nothing.
+    fn test_header(cx: &mut App) -> MainHeader {
+        MainHeader::fixed(Default::default(), cx)
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_long_branches_are_shortened() {
+        assert_eq!(short_branch("origin/master"), "origin/master");
+        assert_eq!(short_branch(&"é".repeat(28)), "é".repeat(28));
+        assert_eq!(
+            short_branch(&"é".repeat(29)),
+            format!("{}…", "é".repeat(27))
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -2756,7 +2832,7 @@ mod tests {
     // A separate module: the glob import above shadows `#[test]`.
     mod arrivals {
         use super::super::Board;
-        use super::{card, model, test_meter};
+        use super::{card, model, test_header};
         use crate::kanban::Stage;
         use gpui_kit::{AppContext as _, WeakEntity};
         use std::time::Duration;
@@ -2770,7 +2846,7 @@ mod tests {
             });
             let (model, _) = model(Stage::Todo);
             let board = cx.new(|cx| {
-                let meter = test_meter(cx);
+                let meter = test_header(cx);
                 Board::new(model.clone(), WeakEntity::new_invalid(), meter, cx)
             });
             board.read_with(cx, |board, _| assert!(board.arrived.is_empty()));
@@ -2800,7 +2876,7 @@ mod tests {
     // A separate module: the glob import above shadows `#[test]`.
     mod scrolling {
         use super::super::{Board, TicketActivity};
-        use super::{card, model, test_meter};
+        use super::{card, model, test_header};
         use crate::kanban::Stage;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, ScrollDelta, WeakEntity, point, px, size};
@@ -2844,8 +2920,8 @@ mod tests {
             let working = with_card(Stage::InProgress, TicketActivity::Working);
             let mut shell = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let board =
-                    cx.new(|cx| Board::new(working, WeakEntity::new_invalid(), test_meter(cx), cx));
+                let board = cx
+                    .new(|cx| Board::new(working, WeakEntity::new_invalid(), test_header(cx), cx));
                 let view = cx.new(|_| Shell { board, shown: true });
                 shell = Some(view.clone());
                 gpui_kit::base::Root::new(view, window, cx)
@@ -2948,7 +3024,7 @@ mod tests {
             let mut board = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
                 let view =
-                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_header(cx), cx));
                 board = Some(view.clone());
                 gpui_kit::base::Root::new(view, window, cx)
             });
@@ -3016,7 +3092,7 @@ mod tests {
             let mut board = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
                 let view =
-                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_header(cx), cx));
                 board = Some(view.clone());
                 gpui_kit::base::Root::new(view, window, cx)
             });
@@ -3044,7 +3120,7 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/resource-meter-ui-test"]
     fn resource_meter_ui_preview() {
-        use super::super::resource_meter::{AgentRow, Reading, ResourceMeter};
+        use super::super::resource_meter::{AgentRow, Reading};
         use crate::assets::Assets;
         use gpui_kit::component::{Theme, ThemeMode};
         use gpui_kit::test::TestWindowExt as _;
@@ -3129,8 +3205,9 @@ mod tests {
             let reading = reading.clone();
             let handle = cx
                 .open_window(size(px(1100.), px(460.)), |window, cx| {
-                    let meter = cx.new(|_| ResourceMeter::fixed(reading));
-                    let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), meter, cx));
+                    let header = MainHeader::fixed(reading, cx);
+                    let view =
+                        cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), header, cx));
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -3215,8 +3292,9 @@ mod tests {
             model.pull_requests = true;
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
-                    let view = cx
-                        .new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
+                    let view = cx.new(|cx| {
+                        Board::new(model, WeakEntity::new_invalid(), test_header(cx), cx)
+                    });
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -3257,8 +3335,9 @@ mod tests {
             local.pull_requests = true;
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
-                    let view = cx
-                        .new(|cx| Board::new(local, WeakEntity::new_invalid(), test_meter(cx), cx));
+                    let view = cx.new(|cx| {
+                        Board::new(local, WeakEntity::new_invalid(), test_header(cx), cx)
+                    });
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -3297,7 +3376,7 @@ mod tests {
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
                     let view = cx.new(|cx| {
-                        Board::new(synced, WeakEntity::new_invalid(), test_meter(cx), cx)
+                        Board::new(synced, WeakEntity::new_invalid(), test_header(cx), cx)
                     });
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
@@ -3326,7 +3405,7 @@ mod tests {
 
     mod header {
         use super::super::Board;
-        use super::{model, test_meter};
+        use super::{model, test_header};
         use crate::kanban::Stage;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, WeakEntity, px, size};
@@ -3367,12 +3446,14 @@ mod tests {
                     (sync(true, false, true), Lucide::CloudAlert, theme.danger),
                     (sync(true, false, false), Lucide::CloudCheck, theme.success),
                 ] {
-                    assert_eq!(sync_mark(&state, theme), (icon, color));
+                    let (shown, tint, _) = sync_mark(&state, theme);
+                    assert_eq!((shown, tint), (icon, color));
                 }
             });
         }
 
-        /// The header's controls sit on the middle line of the header band.
+        /// The header's controls sit on the middle line of the band, the
+        /// tools on the toolbar's.
         #[gpui_kit::test]
         fn header_controls_are_centered_in_the_band(cx: &mut gpui_kit::TestAppContext) {
             cx.update(|cx| {
@@ -3383,19 +3464,21 @@ mod tests {
             model.sync.on = true;
             let (_, cx) = cx.add_window_view(|window, cx| {
                 let view =
-                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_header(cx), cx));
                 gpui_kit::base::Root::new(view, window, cx)
             });
             cx.simulate_resize(size(px(1200.), px(500.)));
             cx.update(|window, cx| {
                 window.render_frame(cx);
-                let middle = px(crate::design::HEADER_HEIGHT / 2.);
-                for id in [
-                    "board-resources",
-                    "board-settings",
-                    "board-worktree-setup",
-                    "board-sync",
-                    "canvas-toggle",
+                let band = crate::design::HEADER_HEIGHT / 2.;
+                let tools = crate::design::HEADER_HEIGHT + crate::design::TOOLBAR_HEIGHT / 2.;
+                for (id, middle) in [
+                    ("board-resources", px(band)),
+                    ("canvas-toggle", px(band)),
+                    ("board-settings", px(tools)),
+                    ("board-worktree-setup", px(tools)),
+                    ("board-sync", px(tools)),
+                    ("board-folder", px(tools)),
                 ] {
                     let bounds = window.find(id).bounds();
                     assert_eq!(

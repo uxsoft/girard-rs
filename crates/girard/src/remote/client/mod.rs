@@ -327,6 +327,31 @@ impl RemoteComputers {
         cx.notify();
     }
 
+    /// A computer that only looks connected, with one project and session:
+    /// for tests of what shows them. Returns the session's transcript, which
+    /// the caller holds on to.
+    #[cfg(test)]
+    pub(crate) fn seed(
+        &mut self,
+        host: PairedHost,
+        project: ProjectSummary,
+        session: SessionSummary,
+        cx: &mut Context<Self>,
+    ) -> Entity<RemoteTranscript> {
+        let (host_id, session_id) = (host.host_id.clone(), session.id.clone());
+        self.computers.push(Computer {
+            role: host.role,
+            host,
+            status: ConnStatus::Online,
+            projects: vec![project],
+            sessions: vec![session],
+            attention: Vec::new(),
+            commands: mpsc::unbounded_channel().0,
+            _events: Task::ready(()),
+        });
+        self.open(&host_id, &session_id, cx)
+    }
+
     fn computer_mut(&mut self, host_id: &str) -> Option<&mut Computer> {
         self.computers
             .iter_mut()

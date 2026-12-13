@@ -641,8 +641,8 @@ impl Workspace {
             board.update(cx, |board, cx| board.set_model(model, cx));
             board.clone()
         } else {
-            let (workspace, meter) = (cx.weak_entity(), self.resource_meter.clone());
-            let board = cx.new(|cx| Board::new(model, workspace, meter, cx));
+            let (workspace, header) = (cx.weak_entity(), self.header.clone());
+            let board = cx.new(|cx| Board::new(model, workspace, header, cx));
             self.workflow
                 .board_views
                 .insert(project_id.to_owned(), board.clone());
