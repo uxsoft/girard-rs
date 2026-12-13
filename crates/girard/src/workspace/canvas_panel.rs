@@ -336,8 +336,37 @@ impl Workspace {
                 .is_some_and(|viewer| viewer.read(cx).is_dirty(cx))
     }
 
+    /// Closes the current tab, or hides the canvas when it has none and goes
+    /// back to the message box.
+    fn close_active_canvas_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It still takes keys while it slides away.
+        if !self.settings.canvas_open {
+            return;
+        }
+        match self.active_canvas_tab(cx) {
+            Some(id) => self.request_close_canvas_tab(&id, window, cx),
+            None => {
+                self.toggle_canvas(cx);
+                self.focus_composer(window, cx);
+            }
+        }
+    }
+
+    /// The id of the tab the canvas shows.
+    fn active_canvas_tab(&self, cx: &App) -> Option<String> {
+        let tabs = self.settings.canvas_tabs.get(&self.canvas_scope(cx)?)?;
+        Some(tabs.active_tab()?.id.clone())
+    }
+
     /// Closes tab `id`, after asking about unsaved edits when it has some.
-    fn request_close_canvas_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Focus inside the current tab moves to the canvas first, so it isn't
+    /// lost with the tab, whenever that closes.
+    fn request_close_canvas_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas_focus.contains_focused(window, cx)
+            && self.active_canvas_tab(cx).as_deref() == Some(id)
+        {
+            window.focus(&self.canvas_focus, cx);
+        }
         if let Some(editor) = self.file_editors.get(id).cloned() {
             self.update_canvas_tabs(cx, |tabs| tabs.select(id));
             editor.update(cx, |editor, cx| editor.request_close(cx));
@@ -1287,8 +1316,8 @@ impl Workspace {
             fill_menu(menu, tab_menu_rows(tab), |row| match row {
                 MenuRow::Close => PopupMenuItem::new("Close")
                     .icon(Icon::new(Lucide::X))
-                    .on_click(action(|this, id, _, cx| {
-                        this.request_close_canvas_tab(id, cx)
+                    .on_click(action(|this, id, window, cx| {
+                        this.request_close_canvas_tab(id, window, cx)
                     })),
                 MenuRow::CloseOthers => PopupMenuItem::new("Close others")
                     .disabled(tabs.tabs.len() < 2)
@@ -1445,12 +1474,22 @@ impl Workspace {
                 .size(px(20.))
                 .min_w(px(20.))
                 .accessibility_label("Close tab")
-                .tooltip("Close tab")
+                .map(|close| {
+                    if selected {
+                        close.tooltip_with_action(
+                            "Close tab",
+                            &crate::CloseCanvasTab,
+                            Some(canvas::CONTEXT),
+                        )
+                    } else {
+                        close.tooltip("Close tab")
+                    }
+                })
                 .on_click(cx.listener({
                     let id = id.clone();
-                    move |this, _, _, cx| {
+                    move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.request_close_canvas_tab(&id, cx);
+                        this.request_close_canvas_tab(&id, window, cx);
                     }
                 }));
             strip = strip.child(
@@ -1486,10 +1525,10 @@ impl Workspace {
                         MouseButton::Middle,
                         cx.listener({
                             let id = id.clone();
-                            move |this, _, _, cx| {
+                            move |this, _, window, cx| {
                                 if this.canvas_middle_press.take() == Some(id.clone()) {
                                     cx.stop_propagation();
-                                    this.request_close_canvas_tab(&id, cx);
+                                    this.request_close_canvas_tab(&id, window, cx);
                                 }
                             }
                         }),
@@ -1581,6 +1620,11 @@ impl Workspace {
             .canvas_closing_from
             .unwrap_or_else(|| self.canvas_width(window));
         let canvas = v_flex()
+            .key_context(canvas::CONTEXT)
+            .track_focus(&self.canvas_focus)
+            .on_action(cx.listener(|this, _: &crate::CloseCanvasTab, window, cx| {
+                this.close_active_canvas_tab(window, cx)
+            }))
             .relative()
             .w(px(full))
             .h_full()

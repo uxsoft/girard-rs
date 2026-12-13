@@ -25,6 +25,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, v_flex};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
+/// The key context of the canvas, its tab strip included.
+pub const CONTEXT: &str = "Canvas";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CanvasTool {

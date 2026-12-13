@@ -247,6 +247,9 @@ tint, is too faint to tell on from off.
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;
     Cmd/Ctrl+Shift+B also toggles it.
+  - With focus in the canvas, Cmd/Ctrl+W closes the shown tab as its × does, from a terminal or
+    page too, and hides the canvas once no tab is left. Focus stays on the canvas as tabs close,
+    so the key repeats; clicking a tab or a tool that takes no focus itself puts it there.
   - 420px wide; drag the left edge to resize it from 320px up to nearly the whole window: it
     stops where the conversation or board would get narrower than 400px (`MAIN_MIN_WIDTH`).
     A narrower window narrows a wide canvas to keep that room, down to the canvas's own 320px.

@@ -178,6 +178,9 @@ pub struct Workspace {
     /// The canvas tab the middle button went down on, closed if it comes up
     /// there too.
     canvas_middle_press: Option<String>,
+    /// Focus on the canvas itself: where a click lands that nothing in it
+    /// takes, and what's left once the focused tab closes.
+    canvas_focus: FocusHandle,
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
     /// File explorers of open Files tabs, by tab id.
     file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
@@ -616,6 +619,7 @@ impl Workspace {
             canvas_file_events: HashMap::new(),
             closed_canvas_tabs: HashMap::new(),
             canvas_middle_press: None,
+            canvas_focus: cx.focus_handle(),
             diff_viewers: HashMap::new(),
             file_explorers: HashMap::new(),
             terminals: HashMap::new(),

@@ -117,6 +117,7 @@ actions!(
         MoveTicketToNextStage,
         ToggleSidebar,
         ToggleCanvas,
+        CloseCanvasTab,
         FindInConversation,
         FindNext,
         FindPrevious,
@@ -216,6 +217,9 @@ pub(crate) const COMMAND_PALETTE_KEY: &str = "secondary-k";
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
 /// Shows or hides the canvas (Cmd+Shift+B on macOS, Ctrl+Shift+B elsewhere).
 pub(crate) const TOGGLE_CANVAS_KEY: &str = "secondary-shift-b";
+/// Closes the canvas's current tab, or the canvas once it has none, while
+/// focus is in it (Cmd+W on macOS, Ctrl+W elsewhere).
+pub(crate) const CLOSE_CANVAS_TAB_KEY: &str = "secondary-w";
 
 /// Opens the search box over the conversation (Cmd+F on macOS, Ctrl+F elsewhere).
 pub(crate) const FIND_KEY: &str = "secondary-f";
@@ -350,7 +354,8 @@ fn on_workspace_action<A: Action + Clone>(
 }
 
 /// The app's Ctrl chords a focused terminal lets through to its program
-/// outside macOS: shells and TUIs use them.
+/// outside macOS: shells and TUIs use them. Not [`CLOSE_CANVAS_TAB_KEY`]: it
+/// closes a terminal's tab like any other.
 pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
     TOGGLE_SIDEBAR_KEY,
     FIND_KEY,
@@ -376,6 +381,12 @@ pub(crate) fn app_bindings(cx: &App) -> Vec<KeyBinding> {
         crate::key_binding(cx, COMMAND_PALETTE_KEY, OpenCommandPalette, None),
         crate::key_binding(cx, TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
         crate::key_binding(cx, TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+        crate::key_binding(
+            cx,
+            CLOSE_CANVAS_TAB_KEY,
+            CloseCanvasTab,
+            Some(canvas::CONTEXT),
+        ),
         crate::key_binding(cx, FIND_KEY, FindInConversation, None),
         crate::key_binding(cx, FIND_NEXT_KEY, FindNext, None),
         crate::key_binding(cx, FIND_PREVIOUS_KEY, FindPrevious, None),

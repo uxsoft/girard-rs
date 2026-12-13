@@ -461,8 +461,10 @@ impl Render for FileEditor {
                         .label("Cancel")
                         .xsmall()
                         .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.confirm_close = false;
+                            this.editor
+                                .update(cx, |editor, cx| editor.focus(window, cx));
                             cx.notify();
                         })),
                 ],
