@@ -160,6 +160,8 @@ pub struct Workspace {
     composer_owner: Option<String>,
     /// Drafts of the other sessions, by session id.
     drafts: HashMap<String, composer::Draft>,
+    /// Saves the drafts and queues in a moment; see [`drafts`].
+    drafts_save: Option<Task<()>>,
     /// Highlighted row of the slash-command popup.
     completion_ix: usize,
     /// Escape hides the popup until the composer text changes.
@@ -327,6 +329,7 @@ impl Workspace {
                 crate::crash::record_lost_display(gpui_web::stop_reading_display());
                 crate::crash::mark_quitting();
                 crate::run_marker::clear_running();
+                this.save_drafts(cx);
                 // Harnesses end by themselves at end of input; killed
                 // outright, one can lose a sign-in it was refreshing.
                 for session in &this.sessions {
@@ -414,6 +417,7 @@ impl Workspace {
             .into_iter()
             .map(|r| cx.new(|cx| Session::new(r, cx)))
             .collect();
+        let drafts = drafts::restore(&sessions, cx);
         drop(sessions_new);
         crate::perf::mark("sessions_new");
         for s in &sessions {
@@ -608,7 +612,8 @@ impl Workspace {
             composer,
             composer_attachments: Vec::new(),
             composer_owner: None,
-            drafts: HashMap::new(),
+            drafts,
+            drafts_save: None,
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
@@ -728,7 +733,14 @@ impl Workspace {
                 if this.session_summaries.get(&session.entity_id()) == Some(&summary) {
                     return;
                 }
+                let queued = summary.queue.clone();
                 let before = this.session_summaries.insert(session.entity_id(), summary);
+                if before
+                    .as_ref()
+                    .map_or(!queued.is_empty(), |b| b.queue != queued)
+                {
+                    this.drafts_changed(cx);
+                }
                 this.show_first_todos(before.as_ref(), &session, cx);
                 this.sync_ticket_effort(&session, cx);
                 let status = session.read(cx).status();
@@ -1194,6 +1206,7 @@ pub(crate) mod disk_tab;
 pub(crate) use chat_search::register_find_actions;
 mod command_palette;
 mod composer;
+mod drafts;
 mod flags;
 #[cfg(all(test, target_os = "linux"))]
 mod harness_live;
