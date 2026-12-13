@@ -1124,7 +1124,7 @@ impl Workspace {
     /// the canvas, at 1-based `line` when it opens in the editor.
     pub(super) fn open_file_at(
         &mut self,
-        path: &str,
+        path: impl AsRef<std::path::Path>,
         line: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,

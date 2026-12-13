@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::FutureExt as _;
+use futures::future::Shared;
 use gpui_kit::*;
 
 use crate::canvas::branch::{Target, fork};
@@ -24,6 +26,8 @@ pub struct FileIndex {
     files: Vec<String>,
     /// Those changed on the folder's branch, or since the last commit.
     changed: Vec<(String, FileStatus)>,
+    /// `files` by name, to find one by the end of its path.
+    by_name: HashMap<String, Vec<u32>>,
 }
 
 /// A found file.
@@ -69,7 +73,18 @@ fn name_of(path: &str) -> &str {
 
 impl FileIndex {
     fn new(files: Vec<String>, changed: Vec<(String, FileStatus)>) -> Self {
-        Self { files, changed }
+        let mut by_name: HashMap<String, Vec<u32>> = HashMap::new();
+        for (ix, path) in files.iter().enumerate() {
+            by_name
+                .entry(name_of(path).to_string())
+                .or_default()
+                .push(ix as u32);
+        }
+        Self {
+            files,
+            changed,
+            by_name,
+        }
     }
 
     /// Reads the files below `dir`. Blocks on Git and the disk.
@@ -161,6 +176,24 @@ impl FileIndex {
             ),
         }
     }
+
+    /// The listed file `path` names, whole or by the end of its path. Of
+    /// several, a changed one, or else the shortest path.
+    pub fn resolve(&self, path: &str) -> Option<&str> {
+        let path = path.trim_start_matches("./");
+        let named = self.by_name.get(name_of(path))?;
+        let suffix = format!("/{path}");
+        let mut found: Vec<&str> = named
+            .iter()
+            .map(|ix| self.files[*ix as usize].as_str())
+            .filter(|file| *file == path || file.ends_with(&suffix))
+            .collect();
+        found.sort_by_key(|file| {
+            let changed = self.changed.iter().any(|(path, _)| path == file);
+            (*file != path, !changed, file.len())
+        });
+        found.first().copied()
+    }
 }
 
 fn split(out: &[u8]) -> Vec<String> {
@@ -207,11 +240,15 @@ fn walk(dir: &Path) -> Vec<String> {
     files
 }
 
+type Reading = Shared<Task<Arc<FileIndex>>>;
+
 #[derive(Default)]
 struct Slot {
     index: Option<Arc<FileIndex>>,
     read_at: Option<Instant>,
-    reading: bool,
+    reading: Option<Reading>,
+    /// Whether it was read knowing what the branch merges into.
+    with_target: bool,
 }
 
 /// The lists read so far, by folder.
@@ -233,31 +270,53 @@ impl FileIndexes {
     /// they are in. `target` is what the folder's branch merges into.
     pub fn refresh(&mut self, dir: &Path, target: Option<Target>, cx: &mut Context<Self>) {
         let slot = self.folders.entry(dir.to_path_buf()).or_default();
-        if slot.reading || slot.read_at.is_some_and(|at| at.elapsed() < FRESH) {
+        let fresh = slot.read_at.is_some_and(|at| at.elapsed() < FRESH);
+        if (slot.reading.is_some() || fresh) && slot.with_target >= target.is_some() {
             return;
         }
-        slot.reading = true;
         let folder = dir.to_path_buf();
-        let reading = {
-            let folder = folder.clone();
-            cx.background_spawn(async move { FileIndex::read(&folder, target.as_ref()) })
-        };
+        slot.with_target = target.is_some();
+        let reading = cx
+            .background_spawn(async move { Arc::new(FileIndex::read(&folder, target.as_ref())) })
+            .shared();
+        slot.reading = Some(reading.clone());
+        let folder = dir.to_path_buf();
         cx.spawn(async move |this, cx| {
-            let index = reading.await;
+            let index = reading.clone().await;
             this.update(cx, |this, cx| {
-                this.folders.insert(
-                    folder,
-                    Slot {
-                        index: Some(Arc::new(index)),
-                        read_at: Some(Instant::now()),
-                        reading: false,
-                    },
-                );
+                let slot = this.folders.entry(folder).or_default();
+                // A later read took over.
+                if slot.reading.as_ref().is_none_or(|r| !r.ptr_eq(&reading)) {
+                    return;
+                }
+                slot.index = Some(index);
+                slot.read_at = Some(Instant::now());
+                slot.reading = None;
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// `dir`'s files, read now if they never were.
+    pub fn load(
+        &mut self,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Option<Arc<FileIndex>>> + Send + use<> {
+        let index = self.get(dir);
+        if index.is_none() {
+            self.refresh(dir, None, cx);
+        }
+        let reading = self.folders.get(dir).and_then(|slot| slot.reading.clone());
+        async move {
+            match (index, reading) {
+                (Some(index), _) => Some(index),
+                (None, Some(reading)) => Some(reading.await),
+                (None, None) => None,
+            }
+        }
     }
 }
 
@@ -307,6 +366,20 @@ mod tests {
         );
         assert_eq!(index.find("", 2).others.len(), 2);
         assert_eq!(index.find("zzz", 2).len(), 0);
+    }
+
+    #[test]
+    fn a_path_resolves_by_its_end() {
+        let index = index(
+            &["a/b/mod.rs", "b/mod.rs", "src/x/mod.rs", "README.md"],
+            &["src/x/mod.rs"],
+        );
+        assert_eq!(index.resolve("README.md"), Some("README.md"));
+        assert_eq!(index.resolve("./b/mod.rs"), Some("b/mod.rs"));
+        assert_eq!(index.resolve("x/mod.rs"), Some("src/x/mod.rs"));
+        assert_eq!(index.resolve("mod.rs"), Some("src/x/mod.rs"), "changed");
+        assert_eq!(index.resolve("d.rs"), None);
+        assert_eq!(index.resolve("y/mod.rs"), None);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
+use crate::edit_diff::display_path;
 use crate::{
     design, harnesses,
     image_viewer::ImageKey,
@@ -18,8 +19,8 @@ use crate::{
     mcp_card::McpCard,
     question_card::QuestionCard,
     session::{
-        Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_parts,
-        tool_summary,
+        Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_file,
+        tool_parts, tool_summary,
     },
     store::{
         ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SavedAttachment, SavedImage,
@@ -447,8 +448,15 @@ fn render_row(
             .then(|| crate::kanban::review::from_report_findings(input))
             .flatten();
         let (server, label) = tool_parts(name);
+        let summary = tool_summary(name, input);
+        let file = tool_file(name, input).filter(|file| file.path == summary);
+        let summary = match &file {
+            Some(file) => display_path(&file.path, &s.record.cwd).to_string(),
+            None => summary,
+        };
         let row = ToolRow {
-            summary: one_line(&tool_summary(name, input), 110),
+            summary: one_line(&summary, 110),
+            file,
             server: server.map(str::to_string),
             name: label.to_string(),
             has_result: result.is_some(),
@@ -1323,7 +1331,8 @@ pub(crate) mod findings;
 mod gallery;
 pub use gallery::open_image;
 mod container_prep;
-mod edit;
+pub(crate) mod edit;
+pub(crate) mod peek;
 mod plan;
 mod ticket_summary;
 mod tool;

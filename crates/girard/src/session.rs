@@ -112,6 +112,15 @@ pub enum SessionEvent {
     OpenChange {
         path: std::path::PathBuf,
     },
+    /// The user asked to see a file in the canvas.
+    OpenFile {
+        path: std::path::PathBuf,
+        line: Option<u32>,
+    },
+    /// The user asked to attach a file to the next message.
+    AttachFile {
+        path: std::path::PathBuf,
+    },
     /// The user asked to send the message whose turn failed again.
     RetryTurn,
     TurnFinished,
@@ -681,7 +690,6 @@ impl Session {
         }
     }
 
-    /// Makes the session report `tasks` running in the background.
     /// A done edit with `done` and one asking with `asked`; their rows.
     #[cfg(test)]
     pub(crate) fn preview_edits(
@@ -718,6 +726,13 @@ impl Session {
         self.read_edit_base(tool, cx);
         self.changed(cx);
         (tool, card)
+    }
+
+    /// Adds `item` to the transcript.
+    #[cfg(test)]
+    pub(crate) fn preview_item(&mut self, item: ChatItem, cx: &mut Context<Self>) {
+        self.push(item);
+        self.changed(cx);
     }
 
     /// A reply to a turn that changed `files`.
@@ -770,6 +785,7 @@ impl Session {
         self.changed(cx);
     }
 
+    /// Makes the session report `tasks` running in the background.
     #[cfg(test)]
     pub(crate) fn preview_background_tasks(&mut self, tasks: Vec<agent_core::BackgroundTask>) {
         self.background_tasks = tasks;
@@ -1363,6 +1379,24 @@ fn strip_reminders(s: &str) -> String {
     }
     out.push_str(rest);
     out.trim_end().to_string()
+}
+
+/// The file a tool call is about, and the line it starts at.
+pub fn tool_file(name: &str, input: &Value) -> Option<crate::file_ref::FileRef> {
+    if !matches!(
+        name,
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+    ) {
+        return None;
+    }
+    let path = input.get("file_path").or(input.get("notebook_path"))?;
+    let line = input.get("offset").and_then(Value::as_u64);
+    Some(crate::file_ref::FileRef {
+        path: path.as_str()?.to_string(),
+        line: line
+            .and_then(|line| line.try_into().ok())
+            .filter(|n| *n > 0),
+    })
 }
 
 /// One-line human summary of a tool call's input.

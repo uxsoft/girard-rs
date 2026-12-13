@@ -266,7 +266,7 @@ fn change(
 
 /// The tints of the matches in `text`, the first of which is the row's
 /// `first`-th.
-fn search_marks(
+pub(crate) fn search_marks(
     search: &EditSearch,
     first: usize,
     text: &str,

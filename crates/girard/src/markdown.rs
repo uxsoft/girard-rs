@@ -78,7 +78,7 @@ pub fn plain_text_markdown(text: &str) -> String {
         .join("\\\n")
 }
 
-fn is_url(s: &str) -> bool {
+pub(crate) fn is_url(s: &str) -> bool {
     s.split_once(':').is_some_and(|(scheme, rest)| {
         scheme.len() > 1
             && scheme
@@ -239,7 +239,7 @@ fn local_link_path(link: &str, cwd: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(filename))
 }
 
-fn open_link(link: &str, cwd: &Path, cx: &mut App) {
+pub(crate) fn open_link(link: &str, cwd: &Path, cx: &mut App) {
     match local_link_path(link, cwd) {
         Some(path) => crate::launch::open_url(path),
         None => cx.open_url(link),

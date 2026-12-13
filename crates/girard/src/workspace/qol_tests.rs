@@ -675,6 +675,134 @@ fn qol_quick_open_preview() {
     }
 }
 
+/// A reply and a tool row that name files of [`branch_repo`], and one that
+/// isn't there.
+const NAMES_FILES: &str = "The pause comes from `events.rs:4`. The rest is in \
+    [the retry module](retry.rs), not in `missing.rs:593` as `the docs` say.";
+
+fn show_files(f: &mut Fixture) -> PathBuf {
+    let session = f.session.clone();
+    let path = f.update(|_, _, cx| session.read(cx).record.cwd.clone());
+    branch_repo(&path);
+    let read = store::ChatItem::Tool {
+        id: "t".into(),
+        name: "Read".into(),
+        input: serde_json::json!({ "file_path": path.join("session/events.rs"), "offset": 2 }),
+        result: Some("…".into()),
+        images: Vec::new(),
+        is_error: false,
+        nested: false,
+        edit: None,
+    };
+    f.update(|_, _, cx| {
+        session.update(cx, |s, cx| {
+            s.preview_turn(NAMES_FILES, &[], cx);
+            s.preview_item(read, cx);
+        })
+    });
+    settle_files(f);
+    path
+}
+
+/// Moves the pointer over `id`, and waits for what that brings up.
+fn hover(f: &mut Fixture, id: &str) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let id = gpui_kit::ElementId::Name(id.to_string().into());
+    let at = f.window(|window, cx| {
+        let position = window.find(id).bounds().center();
+        let input = gpui_kit::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Default::default(),
+        };
+        window.dispatch_event(gpui_kit::PlatformInput::MouseMove(input), cx);
+        position
+    });
+    f.cx.advance_clock(std::time::Duration::from_millis(400));
+    settle_files(f);
+    at
+}
+
+fn click(f: &mut Fixture, position: gpui_kit::Point<gpui_kit::Pixels>) {
+    f.window(|window, cx| {
+        let (button, modifiers) = (gpui_kit::MouseButton::Left, Default::default());
+        let down = gpui_kit::MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(gpui_kit::PlatformInput::MouseDown(down), cx);
+        let up = gpui_kit::MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        };
+        window.dispatch_event(gpui_kit::PlatformInput::MouseUp(up), cx);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn paths_in_replies_show_and_open_their_file() {
+    let mut f = Fixture::new();
+    let path = show_files(&mut f);
+    let opened = |f: &mut Fixture| {
+        f.update(|w, _, cx| {
+            let scope = w.canvas_scope(cx).unwrap();
+            let tabs = w.settings.canvas_tabs.get(&scope);
+            tabs.and_then(|tabs| tabs.active_tab()?.path.clone())
+        })
+    };
+    let at = |text: &str| format!("file-{}-path", NAMES_FILES.find(text).unwrap());
+
+    assert!(!f.shows("peek-open"));
+    let missing = hover(&mut f, &at("`missing"));
+    assert!(!f.shows("peek-open"), "not a file after all");
+    click(&mut f, missing);
+    assert_eq!(opened(&mut f), None);
+
+    let named = hover(&mut f, &at("`events"));
+    assert!(f.shows("peek-open"));
+    click(&mut f, named);
+    assert_eq!(opened(&mut f), Some(path.join("session/events.rs")));
+
+    // Even clicked before its file was looked up. The last card closes first,
+    // since it covers the link.
+    hover(&mut f, &at("`missing"));
+    assert!(!f.shows("peek-open"));
+    let link = gpui_kit::ElementId::Name(at("[the retry").into());
+    let link = f.window(|window, _| window.find(link).bounds().center());
+    click(&mut f, link);
+    settle_files(&mut f);
+    assert_eq!(opened(&mut f), Some(path.join("retry.rs")));
+
+    // A tool row's path opens the file; the rest of the row still unfolds it.
+    let tool = hover(&mut f, "tool-path-2-path");
+    click(&mut f, tool);
+    assert_eq!(opened(&mut f), Some(path.join("session/events.rs")));
+    let session = f.session.clone();
+    assert!(f.update(|_, _, cx| !session.read(cx).expanded.contains(&2)));
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_peek_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1000., 640.));
+        show_files(&mut f);
+        f.screenshot(&format!("peek-rest-{name}"));
+        let at = NAMES_FILES.find("`events").unwrap();
+        hover(&mut f, &format!("file-{at}-path"));
+        f.screenshot(&format!("peek-{name}"));
+        let session = f.session.clone();
+        f.update(|_, _, cx| session.update(cx, |s, cx| s.set_search("events", false, cx)));
+        settle_files(&mut f);
+        hover(&mut f, "tool-path-2-path");
+        f.screenshot(&format!("peek-tool-{name}"));
+    }
+}
+
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
 fn qol_mention_preview() {

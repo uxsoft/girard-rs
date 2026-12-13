@@ -395,6 +395,11 @@ tint, is too faint to tell on from off.
   chip before the query: "Files in <project>" leads, everything else that matches follows. Opened
   with Cmd/Ctrl+K, files come last. In both, what matched of a title is in `accent_text` 600, and
   a changed file has its Git letter at the right.
+- **File peek** (QoL canvas, "Open file paths in the canvas", C). At rest a path is plain inline
+  code, a link a link, a tool row's path muted mono. Hovering one whose file exists turns it
+  `accent_text` (inline code on `accent_soft`, a tool row's path underlined) and after 350ms
+  shows a 420px popover below it: file icon, mono path, Open, attach, copy, then five lines
+  around the one named, that one on `accent_soft`.
 - **File list for `@`** (QoL canvas, "@ to mention files", B). The slash-command popup, 460px
   wide: groups under `text_xs` 600 muted headings, "Changed on this branch" first. A row is a
   muted file icon, the name in 500, its folder in `text_xs` muted, and the Git letter in mono at

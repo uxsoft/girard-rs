@@ -19,6 +19,10 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::chat::edit::search_marks;
+use crate::chat::peek::PathText;
+use crate::edit_diff::display_path;
+use crate::file_ref::FileRef;
 use crate::image_viewer::{GalleryImage, ImageKey};
 use crate::session::Session;
 
@@ -59,10 +63,11 @@ impl Conversation {
 pub fn conversation_extensions(conversation: Conversation) -> MarkdownExtensions {
     MarkdownExtensions::default()
         .plugin(MermaidPlugin(Some(conversation.clone())))
-        .plugin(ImagePlugin(conversation))
+        .plugin(ImagePlugin(conversation.clone()))
+        .plugin(FilePlugin(conversation))
         .plugin(MathBlockPlugin)
         .plugin(MathInlinePlugin)
-        .parser_revision(2)
+        .parser_revision(3)
 }
 
 /// Rendered SVG, sized in its own pixels.
@@ -482,6 +487,141 @@ fn mermaid_image(source: &str, dark: bool) -> Option<GalleryImage> {
         open: None,
         vector: true,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Files
+
+/// Longest path drawn in one piece, which can't break across lines.
+const MAX_PATH: usize = 60;
+
+struct FileData {
+    file: FileRef,
+    /// What the path reads, or the link's words.
+    shown: SharedString,
+    link: Option<SharedString>,
+}
+
+/// Paths in inline code and links to files of a conversation, which show the
+/// file on hover and open it in the canvas.
+struct FilePlugin(Conversation);
+
+impl FilePlugin {
+    fn file(&self, node: &Node) -> Option<FileData> {
+        match node {
+            Node::InlineCode(code) => {
+                let file = FileRef::parse(&code.value)?;
+                // Agents like whole paths, which rarely fit a line.
+                let shown = match code.value.len() > MAX_PATH {
+                    true => display_path(&code.value, &self.0.cwd),
+                    false => &code.value,
+                };
+                (shown.len() <= MAX_PATH).then(|| FileData {
+                    file,
+                    shown: shown.to_string().into(),
+                    link: None,
+                })
+            }
+            Node::Link(link) => {
+                let file = FileRef::parse_link(&link.url)?;
+                let words = link.children.iter().map(|child| match child {
+                    Node::Text(text) => Some(text.value.as_str()),
+                    Node::InlineCode(code) => Some(code.value.as_str()),
+                    _ => None,
+                });
+                let shown = words.collect::<Option<String>>()?;
+                (shown.len() <= MAX_PATH && !shown.trim().is_empty()).then(|| FileData {
+                    file,
+                    shown: shown.into(),
+                    link: Some(link.url.clone().into()),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl MarkdownPlugin for FilePlugin {
+    fn name(&self) -> &str {
+        "file"
+    }
+
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let data = self.file(node)?;
+        let source = cx.node_source(node).unwrap_or_default().to_string();
+        let shown = data.shown.clone();
+        Some(MarkdownNode::new("file", data).text(shown).markdown(source))
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        context: &InlineRenderContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let data = node.data::<FileData>()?;
+        let source = node.source_range();
+        let id = format!("file-{}", source.clone().map_or(0, |range| range.start));
+        let theme = cx.theme().clone();
+        let brand = crate::design::brand(cx);
+        let search = self.0.session.upgrade().and_then(|session| {
+            let session = session.read(cx);
+            session.inline_search(&data.shown, source)
+        });
+        let marks =
+            search.map_or_else(Vec::new, |search| search_marks(&search, 0, &data.shown, cx));
+        let text = StyledText::new(data.shown.clone()).with_highlights(marks);
+        let path = PathText {
+            file: data.file.clone(),
+            cwd: self.0.cwd.clone(),
+            session: self.0.session.clone(),
+            link: data.link.clone(),
+        };
+        let (accent, soft) = (brand.accent_text, brand.accent_soft);
+        // As the text view draws inline code: smaller, in a box around the
+        // capitals' height. A link is text like any other.
+        let font_size = context.font_size() * if data.link.is_some() { 1. } else { 0.875 };
+        let mut font = context.text_style().font();
+        if data.link.is_none() {
+            font.family = theme.mono_font_family.clone();
+        }
+        let metrics = window.text_system();
+        let font = metrics.resolve_font(&font);
+        let cap = metrics.cap_height(font, font_size);
+        let (ascent, descent) = (
+            metrics.ascent(font, font_size),
+            // Some fonts count it as negative.
+            metrics.descent(font, font_size).abs(),
+        );
+        let (height, baseline) = match data.link.is_some() {
+            true => (ascent + descent, ascent),
+            false => {
+                let around = font_size * 0.125 + descent / 2.;
+                (cap + around * 2., around + cap)
+            }
+        };
+        let draw = |found: bool, d: Stateful<Div>| {
+            let line = div()
+                .relative()
+                .top(baseline - (height + ascent - descent) / 2.)
+                .whitespace_nowrap()
+                .text_size(font_size)
+                .line_height(height)
+                .child(text);
+            let d = d.h(height).rounded(px(4.)).child(line);
+            let d = match data.link.is_some() {
+                true => d.text_color(theme.link).underline(),
+                false => d
+                    .px(px(4.))
+                    .bg(theme.muted)
+                    .font_family(theme.mono_font_family.clone()),
+            };
+            d.when(found, |d| d.hover(|d| d.bg(soft).text_color(accent)))
+        };
+        let element = path.render(id.into(), draw, window, cx);
+        Some(InlineElement::new(element).with_baseline(baseline))
+    }
 }
 
 // ---------------------------------------------------------------------------

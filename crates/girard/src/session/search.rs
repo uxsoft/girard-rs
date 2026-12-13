@@ -537,6 +537,31 @@ impl Session {
         })
     }
 
+    /// How a search marks `text`, drawn in place of the Markdown `source` of
+    /// a reply; the view itself marks only what it draws as text.
+    pub fn inline_search(
+        &self,
+        text: &str,
+        source: Option<Range<usize>>,
+    ) -> Option<super::EditSearch> {
+        let search = self.search.as_ref()?;
+        let current = search.current_match().and_then(|(key, range)| {
+            let (rendered, _) = search.found.get(key)?;
+            let at = rendered.range_for_source(source?)?;
+            let here = rendered.as_str().get(at.clone()) == Some(text)
+                && at.start <= range.start
+                && range.end <= at.end;
+            let matches = find_matches(text, &search.query, search.case_sensitive);
+            here.then(|| range.start - at.start)
+                .and_then(|start| matches.iter().position(|m| m.start == start))
+        });
+        Some(super::EditSearch {
+            query: search.query.clone(),
+            case_sensitive: search.case_sensitive,
+            current,
+        })
+    }
+
     pub fn is_searching(&self) -> bool {
         self.search.is_some()
     }
