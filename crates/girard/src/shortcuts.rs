@@ -4,9 +4,9 @@ use crate::canvas::browser;
 use crate::canvas::terminal::{COPY_KEY, PASTE_KEY};
 use crate::{
     COMMAND_PALETTE_KEY, FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, FOCUS_COMPOSER_KEY,
-    MOVE_TICKET_KEY, NEW_TICKET_KEY, NEXT_SESSION_ALT_KEY, NEXT_SESSION_KEY, OPEN_ALL_BOARDS_KEY,
-    OPEN_FILE_KEY, OPEN_HOME_KEY, OPEN_KANBAN_KEY, OPEN_SESSION_KEYS, OPEN_SETTINGS_KEY,
-    PREVIOUS_SESSION_ALT_KEY, PREVIOUS_SESSION_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
+    MOVE_TICKET_KEY, NEW_TICKET_KEY, NEXT_SESSION_ALT_KEY, NEXT_SESSION_KEY, NEXT_WAITING_KEY,
+    OPEN_ALL_BOARDS_KEY, OPEN_FILE_KEY, OPEN_HOME_KEY, OPEN_KANBAN_KEY, OPEN_SESSION_KEYS,
+    OPEN_SETTINGS_KEY, PREVIOUS_SESSION_ALT_KEY, PREVIOUS_SESSION_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
     TOGGLE_SIDEBAR_KEY,
 };
 
@@ -45,6 +45,10 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(
                 &[OPEN_SESSION_KEYS[0], OPEN_SESSION_KEYS[8]],
                 "Open session 1 to 9, top to bottom",
+            ),
+            shortcut(
+                &[NEXT_WAITING_KEY],
+                "Next conversation that needs you, then the next finished one",
             ),
             shortcut(&[FOCUS_COMPOSER_KEY], "Focus the message box"),
         ],

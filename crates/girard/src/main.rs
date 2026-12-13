@@ -128,6 +128,7 @@ actions!(
         NextSession,
         PreviousSession,
         FocusComposer,
+        NextWaiting,
         OpenHome,
         OpenAllBoards,
         OpenSession1,
@@ -264,6 +265,9 @@ pub(crate) const OPEN_SESSION_KEYS: [&str; 9] = if cfg!(target_os = "macos") {
 /// Puts the cursor in the message box.
 pub(crate) const FOCUS_COMPOSER_KEY: &str = "secondary-j";
 
+/// Goes to the next conversation waiting for you, then the next finished one.
+pub(crate) const NEXT_WAITING_KEY: &str = "secondary-shift-j";
+
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
 pub(crate) const APP_ID: &str = "dev.uxsoft.Girard";
@@ -323,6 +327,7 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Next Session", NextSession),
                 MenuItem::action("Previous Session", PreviousSession),
+                MenuItem::action("Next Waiting or Finished", NextWaiting),
                 MenuItem::separator(),
                 MenuItem::action("Message Box", FocusComposer),
             ],
@@ -399,6 +404,7 @@ fn navigation_bindings(cx: &App) -> Vec<KeyBinding> {
         crate::key_binding(cx, PREVIOUS_SESSION_ALT_KEY, PreviousSession, None),
         crate::key_binding(cx, NEXT_SESSION_ALT_KEY, NextSession, None),
         crate::key_binding(cx, FOCUS_COMPOSER_KEY, FocusComposer, None),
+        crate::key_binding(cx, NEXT_WAITING_KEY, NextWaiting, None),
         crate::key_binding(cx, OPEN_HOME_KEY, OpenHome, None),
         crate::key_binding(cx, OPEN_ALL_BOARDS_KEY, OpenAllBoards, None),
         crate::key_binding(cx, OPEN_SESSION_KEYS[0], OpenSession1, None),
@@ -500,6 +506,9 @@ fn register_navigation_actions(
     );
     on_workspace_action(window, workspace, cx, |w, _: &FocusComposer, window, cx| {
         w.focus_composer(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &NextWaiting, window, cx| {
+        w.next_waiting(window, cx)
     });
     on_workspace_action(window, workspace, cx, |w, _: &OpenHome, _, cx| {
         w.open_home(cx)

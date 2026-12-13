@@ -305,6 +305,10 @@ pub struct SessionRecord {
     /// Flagged to come back to; ticket sessions use their ticket's flag instead.
     #[serde(default)]
     pub flagged: bool,
+    /// Its last turn finished while it was out of view, and you haven't
+    /// looked since.
+    #[serde(default)]
+    pub unseen: bool,
     pub id: String,
     pub title: String,
     pub cwd: PathBuf,
@@ -403,6 +407,7 @@ impl SessionRecord {
             project_orchestrator: false,
             workflow_blocked: false,
             flagged: false,
+            unseen: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
             automation_id: None,

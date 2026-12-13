@@ -213,6 +213,7 @@ pub enum TicketPhase {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionSummary {
     status: Status,
+    unseen: bool,
     busy: bool,
     title: String,
     updated_at: chrono::DateTime<Utc>,
@@ -627,6 +628,7 @@ impl Session {
         let r = &self.record;
         SessionSummary {
             status: self.status(),
+            unseen: r.unseen,
             busy: self.busy,
             title: r.title.clone(),
             updated_at: r.updated_at,
@@ -649,6 +651,16 @@ impl Session {
             search_status: self.search_status(),
             todos: self.todos.clone(),
             usage: r.usage.clone(),
+        }
+    }
+
+    /// Marks the conversation as finished out of view, or as seen. Its place
+    /// in lists stays: `updated_at` doesn't change.
+    pub fn set_unseen(&mut self, unseen: bool, cx: &mut Context<Self>) {
+        if self.record.unseen != unseen {
+            self.record.unseen = unseen;
+            self.save();
+            cx.notify();
         }
     }
 

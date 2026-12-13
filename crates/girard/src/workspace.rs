@@ -385,6 +385,8 @@ impl Workspace {
                     _ => {}
                 },
             ),
+            // Back at the window, the conversation in view is seen.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             cx.observe(&composer, |this, _, cx| {
                 this.follow_mention(cx);
                 this.follow_message_box(cx);
@@ -779,6 +781,12 @@ impl Workspace {
                 let previous = std::mem::replace(&mut last_status, status);
                 if let Some(alert) = crate::notifications::alert(previous, status) {
                     this.notify_status(alert, &session, window, cx);
+                    if alert == crate::notifications::Alert::Finished {
+                        this.turn_finished_unseen(&session, window, cx);
+                    }
+                }
+                if status == Status::Working {
+                    session.update(cx, |s, cx| s.set_unseen(false, cx));
                 }
                 cx.notify();
             }),
@@ -1049,6 +1057,7 @@ impl Render for Workspace {
         static FIRST_RENDER: std::sync::Once = std::sync::Once::new();
         FIRST_RENDER.call_once(|| crate::perf::mark("first_render"));
         self.follow_shown_session(cx);
+        self.see_active(window, cx);
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         self.drop_abandoned_panel_drag(cx);
@@ -1310,6 +1319,7 @@ mod remote_peer;
 mod remote_push;
 #[cfg(test)]
 mod remote_tests;
+mod unseen;
 mod wakeups;
 
 #[cfg(test)]

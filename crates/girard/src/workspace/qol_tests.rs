@@ -86,6 +86,8 @@ impl Fixture {
         let window: AnyWindowHandle = handle.into();
         cx.update(|cx| {
             cx.bind_keys(crate::app_bindings(cx));
+            cx.bind_keys(crate::navigation_bindings(cx));
+            crate::register_navigation_actions(window, &workspace.downgrade(), cx);
             crate::register_workspace_actions(window, &workspace.downgrade(), cx);
             crate::register_palette_action(window, &workspace.downgrade(), cx);
         });
@@ -1177,5 +1179,117 @@ fn qol_quit_preview() {
         f.update(|_, _, cx| session.update(cx, |s, _| s.preview_status(Status::Working)));
         f.press("cmd-q");
         f.screenshot(&format!("quit-{name}"));
+    }
+}
+
+/// Ends `session`'s turn, as its agent does.
+fn finish_turn(f: &mut Fixture, session: &Entity<Session>) {
+    for status in [Status::Working, Status::Idle] {
+        f.update(|_, _, cx| {
+            session.update(cx, |s, cx| {
+                s.preview_status(status);
+                cx.notify();
+            })
+        });
+    }
+}
+
+#[::core::prelude::v1::test]
+fn a_turn_that_ends_out_of_view_is_listed_until_seen() {
+    let mut f = Fixture::new();
+    let project = f.project.clone();
+    let (other, done, review) = f.update(|w, window, cx| {
+        let other = add_session(w, &project, "Other", window, cx);
+        let done = add_ticket(w, &project, "Done", Stage::Done, window, cx);
+        let review = add_session(w, &project, "Review", window, cx);
+        review.update(cx, |s, _| s.record.review_of = Some("gone".into()));
+        (other, done, review)
+    });
+    let unseen =
+        |f: &mut Fixture, s: &Entity<Session>| f.update(|_, _, cx| s.read(cx).record.unseen);
+
+    // The one in view is seen as it ends.
+    f.window(|window, _| window.activate_window());
+    let shown = f.session.clone();
+    finish_turn(&mut f, &shown);
+    assert!(!unseen(&mut f, &shown));
+
+    let updated = f.update(|_, _, cx| other.read(cx).record.updated_at);
+    finish_turn(&mut f, &other);
+    assert!(unseen(&mut f, &other));
+    assert_eq!(
+        f.update(|_, _, cx| other.read(cx).record.updated_at),
+        updated
+    );
+    finish_turn(&mut f, &review);
+    assert!(!unseen(&mut f, &review), "its ticket reports it");
+
+    // Working again, it isn't finished any more.
+    f.update(|_, _, cx| {
+        other.update(cx, |s, cx| {
+            s.preview_status(Status::Working);
+            cx.notify();
+        })
+    });
+    assert!(!unseen(&mut f, &other));
+
+    // What needs you comes first, then what finished; opening it marks it.
+    finish_turn(&mut f, &other);
+    finish_turn(&mut f, &done);
+    let waiting = f.update(|w, window, cx| add_session(w, &project, "Waiting", window, cx));
+    f.update(|_, _, cx| {
+        waiting.update(cx, |s, cx| {
+            s.preview_status(Status::NeedsInput);
+            cx.notify();
+        })
+    });
+    f.press(crate::NEXT_WAITING_KEY);
+    assert!(f.update(|w, _, _| w.active.as_ref() == Some(&waiting)));
+    f.press(crate::NEXT_WAITING_KEY);
+    assert!(f.update(|w, _, _| w.active.as_ref() == Some(&other)));
+    assert!(!unseen(&mut f, &other));
+
+    // Marked as seen from the heading.
+    f.update(|w, window, cx| w.activate(shown.clone(), window, cx));
+    finish_turn(&mut f, &other);
+    f.update(|w, _, cx| w.mark_seen(std::slice::from_ref(&other), cx));
+    assert!(!unseen(&mut f, &other));
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_finished_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1240., 820.));
+        let project = f.project.clone();
+        f.window(|window, _| window.activate_window());
+        let made = f.update(|w, window, cx| {
+            w.unfold_project(&project.id);
+            [
+                "Pause the queue",
+                "Retry failed turns",
+                "Filter the board",
+                "App icon",
+            ]
+            .map(|title| add_session(w, &project, title, window, cx))
+        });
+        finish_turn(&mut f, &made[0]);
+        finish_turn(&mut f, &made[1]);
+        f.update(|_, _, cx| {
+            made[2].update(cx, |s, cx| {
+                s.preview_status(Status::Working);
+                cx.notify();
+            })
+        });
+        f.screenshot(&format!("finished-{name}"));
+        f.update(|w, _, cx| {
+            w.settings.sidebar_collapsed = true;
+            made[2].update(cx, |s, cx| {
+                s.preview_status(Status::Idle);
+                cx.notify();
+            });
+            cx.notify();
+        });
+        f.screenshot(&format!("finished-rail-{name}"));
     }
 }
