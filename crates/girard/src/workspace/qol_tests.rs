@@ -1417,7 +1417,8 @@ fn the_board_filters_by_text_and_toggles() {
 #[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
 fn qol_board_filter_preview() {
     for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-        let mut f = Fixture::drawing(mode, (1500., 620.));
+        // Wide enough for the field at any GIRARD_PREVIEW_ZOOM.
+        let mut f = Fixture::drawing(mode, (2000., 620.));
         board(&mut f);
         f.update(|w, _, cx| {
             w.workflow.tickets[4].flagged = true;

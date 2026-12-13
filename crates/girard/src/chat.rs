@@ -71,6 +71,8 @@ impl Render for Session {
                 .items_center()
                 .justify_center()
                 .gap_3()
+                .px_4()
+                .text_center()
                 .child(crate::assets::app_logo(px(52.)).opacity(0.6))
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)

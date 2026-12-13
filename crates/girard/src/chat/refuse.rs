@@ -46,28 +46,38 @@ pub(super) fn render(session: &Entity<Session>, ix: usize, cx: &mut App) -> Opti
                 }
             })
             .child(
+                // In a narrow pane the buttons go below, so the reason stays
+                // readable while it is typed.
                 h_flex()
+                    .flex_wrap()
                     .gap_1p5()
                     .child(
                         div()
-                            .flex_1()
+                            .flex_grow(1.)
+                            .flex_basis(px(200.))
                             .min_w_0()
                             .child(Input::new(&input).h(px(design::CONTROL))),
                     )
                     .child(
-                        design::button(("refuse", ix))
-                            .label(label)
-                            .primary()
-                            .child(design::key_hint("↵", KeyOn::Accent, cx))
-                            .on_click(on(Session::refuse)),
-                    )
-                    .child(
-                        design::button(("refuse-back", ix))
-                            .icon(IconName::Close)
-                            .ghost()
-                            .accessibility_label("Back to the choices")
-                            .tooltip("Back to the choices")
-                            .on_click(on(Session::cancel_refusal)),
+                        h_flex()
+                            .flex_none()
+                            .ml_auto()
+                            .gap_1p5()
+                            .child(
+                                design::button(("refuse", ix))
+                                    .label(label)
+                                    .primary()
+                                    .child(design::key_hint("↵", KeyOn::Accent, cx))
+                                    .on_click(on(Session::refuse)),
+                            )
+                            .child(
+                                design::button(("refuse-back", ix))
+                                    .icon(IconName::Close)
+                                    .ghost()
+                                    .accessibility_label("Back to the choices")
+                                    .tooltip("Back to the choices")
+                                    .on_click(on(Session::cancel_refusal)),
+                            ),
                     ),
             )
             .child(
