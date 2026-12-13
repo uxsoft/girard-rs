@@ -253,7 +253,8 @@ impl Workspace {
             && !ticket.initial_sent
             && let Some(session) = session
         {
-            self.send_initial_prompt(&ticket.id, ticket.prompt.clone(), session, window, cx);
+            let prompt = ticket.agent_prompt().to_owned();
+            self.send_initial_prompt(&ticket.id, prompt, session, window, cx);
         }
         cx.notify();
     }

@@ -207,7 +207,7 @@ pub(crate) const QUIT_KEY: &str = "cmd-q";
 /// Opens the settings dialog.
 pub(crate) const OPEN_SETTINGS_KEY: &str = "cmd-,";
 
-/// Opens the new-ticket dialog on the Kanban board; shown on its button.
+/// Opens the quick ticket bar, from anywhere.
 pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
 /// Opens the Kanban board of the conversation's project (Cmd+Shift+K on
 /// macOS, Ctrl+Shift+K elsewhere).
@@ -380,7 +380,6 @@ pub(crate) fn app_bindings(cx: &App) -> Vec<KeyBinding> {
     vec![
         crate::key_binding(cx, QUIT_KEY, Quit, None),
         crate::key_binding(cx, OPEN_SETTINGS_KEY, OpenSettings, None),
-        // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
         crate::key_binding(cx, NEW_TICKET_KEY, NewTicket, None),
         // Only acts in a project conversation.
         crate::key_binding(cx, OPEN_KANBAN_KEY, OpenKanban, None),

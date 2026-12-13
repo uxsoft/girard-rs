@@ -66,7 +66,7 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         "Projects & Kanban",
         &[
             shortcut(&[OPEN_KANBAN_KEY], "Open the project's Kanban board"),
-            shortcut(&[NEW_TICKET_KEY], "New ticket (on a visible board)"),
+            shortcut(&[NEW_TICKET_KEY], "New ticket, from anywhere"),
             shortcut(
                 &[MOVE_TICKET_KEY],
                 "Move the ticket to its next stage (in its conversation)",

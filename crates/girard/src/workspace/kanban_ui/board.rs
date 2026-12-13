@@ -1967,14 +1967,7 @@ impl Render for Board {
                             .small()
                             .icon(IconName::Plus)
                             .label("New")
-                            .child(
-                                gpui_kit::component::kbd::Kbd::new(
-                                    crate::keystroke(crate::NEW_TICKET_KEY, cx.platform_info().os)
-                                        .unwrap(),
-                                )
-                                .outline(),
-                            )
-                            .tooltip("New ticket")
+                            .tooltip("New ticket with a prompt")
                             .on_click(move |_, window, cx| {
                                 workspace
                                     .update(cx, |workspace, cx| {

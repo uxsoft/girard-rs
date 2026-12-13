@@ -469,6 +469,15 @@ impl Ticket {
             });
         }
     }
+    /// What its agent is asked to do: the prompt, or the title of a ticket
+    /// added with only that.
+    pub fn agent_prompt(&self) -> &str {
+        if self.prompt.trim().is_empty() {
+            &self.title
+        } else {
+            &self.prompt
+        }
+    }
     /// When it entered its stage; tickets from before Girard logged stages
     /// don't say.
     pub fn entered_stage(&self) -> Option<DateTime<Utc>> {

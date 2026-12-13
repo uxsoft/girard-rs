@@ -610,11 +610,7 @@ impl Workspace {
                 "New ticket",
                 project_name(project),
             );
-            entries.push(if self.settings.active_board.is_some() {
-                entry.keys(&[NEW_TICKET_KEY])
-            } else {
-                entry
-            });
+            entries.push(entry.keys(&[NEW_TICKET_KEY]));
         }
         for project in projects.iter().filter(|p| Some(&p.id) != current.as_ref()) {
             entries.push(action(
@@ -845,7 +841,7 @@ impl Workspace {
                 PaletteAction::OpenSettings => self.open_settings(window, cx),
                 PaletteAction::NewTicket { project } => {
                     if self.project(&project).is_some() {
-                        self.edit_ticket(&project, None, window, cx);
+                        self.open_quick_ticket(project, window, cx);
                     }
                 }
                 PaletteAction::NewAutomation => self.open_automation_dialog(None, window, cx),

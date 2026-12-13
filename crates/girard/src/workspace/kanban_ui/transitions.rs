@@ -74,6 +74,22 @@ impl Workspace {
         }
     }
 
+    /// [`Self::transition_ticket`], returning why it can't instead of saying
+    /// so.
+    pub(in crate::workspace) fn try_transition(
+        &mut self,
+        id: &str,
+        destination: Stage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let follow_up = self
+            .apply_ticket_move(id, destination, MoveOrigin::Board, cx)
+            .map_err(|refusal| refusal.reason)?;
+        self.finish_ticket_move(follow_up, window, cx);
+        Ok(())
+    }
+
     /// Moves a ticket without a window, for a paired device: the ticket is
     /// checked, and moved and saved now, or the reason comes back. What needs
     /// the window runs right after, in it; the receiver hears whether that
@@ -379,7 +395,7 @@ impl Workspace {
             let text = if session.read(cx).record.items.flags().has_user {
                 "Continue planning. Resolve remaining questions and produce the complete final plan.".into()
             } else {
-                kanban::ticket_message(&ticket, ticket.prompt.clone())
+                kanban::ticket_message(&ticket, ticket.agent_prompt().into())
             };
             let Some(t) = self.ticket_mut(id) else {
                 return;

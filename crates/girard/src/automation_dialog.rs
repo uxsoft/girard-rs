@@ -24,7 +24,7 @@ use crate::{
 
 const WORDS: titled_doc::Words = titled_doc::Words {
     title: "name",
-    body: "what the agent should do on every run",
+    body: Some("what the agent should do on every run"),
 };
 
 /// What the form edits.

@@ -4897,8 +4897,9 @@ fn app_shortcuts_reach_the_workspace() {
         Some(girard.id.clone())
     );
 
-    // The form it opens files the ticket on that board.
+    // The form behind its bar files the ticket on that board.
     press(&mut cx, crate::NEW_TICKET_KEY);
+    press(&mut cx, "tab");
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("save-ticket").label(), Some("Add ticket"));

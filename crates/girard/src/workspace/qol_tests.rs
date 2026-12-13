@@ -1410,3 +1410,74 @@ fn qol_board_filter_preview() {
         f.screenshot(&format!("board-filter-folded-{name}"));
     }
 }
+
+/// The last ticket: its title, prompt and stage.
+fn last_ticket(f: &mut Fixture) -> Option<(String, String, Stage)> {
+    f.update(|w, _, _| {
+        let ticket = w.workflow.tickets.last()?;
+        Some((ticket.title.clone(), ticket.prompt.clone(), ticket.stage))
+    })
+}
+
+#[::core::prelude::v1::test]
+fn a_line_adds_a_ticket_from_anywhere() {
+    let mut f = Fixture::new();
+    let project = f.project.clone();
+    let open = |f: &mut Fixture| f.window(|window, cx| window.has_active_dialog(cx));
+    // The same key closes it again, and an empty line adds nothing.
+    f.press(crate::NEW_TICKET_KEY);
+    assert!(open(&mut f));
+    f.press("enter");
+    assert!(open(&mut f) && last_ticket(&mut f).is_none());
+    f.press(crate::NEW_TICKET_KEY);
+    assert!(!open(&mut f));
+
+    f.press(crate::NEW_TICKET_KEY);
+    f.press("F i x enter");
+    assert!(!open(&mut f));
+    assert_eq!(
+        last_ticket(&mut f),
+        Some(("Fix".into(), String::new(), Stage::Backlog))
+    );
+    f.update(|w, _, _| {
+        let ticket = w.workflow.tickets.last().unwrap();
+        assert_eq!(ticket.agent_prompt(), "Fix");
+        assert_eq!(ticket.project_id, project.id);
+        assert!(w.settings.active_board.is_none(), "still where you were");
+    });
+
+    // Nothing to run it with: it stays in the Backlog.
+    f.press(crate::NEW_TICKET_KEY);
+    f.press("G o secondary-enter");
+    assert_eq!(
+        last_ticket(&mut f),
+        Some(("Go".into(), String::new(), Stage::Backlog))
+    );
+
+    // Tab goes on in the form, which takes a title alone too.
+    f.press(crate::NEW_TICKET_KEY);
+    f.press("B a r tab");
+    assert!(open(&mut f));
+    assert_eq!(last_ticket(&mut f).unwrap().0, "Go");
+    assert!(f.update(|w, _, _| {
+        w.quick_ticket
+            .as_ref()
+            .is_none_or(|bar| bar.upgrade().is_none())
+    }));
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_quick_ticket_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1240., 620.));
+        f.press(crate::NEW_TICKET_KEY);
+        f.press("F i x space t h e space l o g i n");
+        f.screenshot(&format!("quick-ticket-{name}"));
+        f.press("enter");
+        f.screenshot(&format!("quick-ticket-added-{name}"));
+        f.press(crate::NEW_TICKET_KEY);
+        f.press("O t h e r tab");
+        f.screenshot(&format!("quick-ticket-form-{name}"));
+    }
+}

@@ -149,6 +149,8 @@ pub struct Workspace {
     active: Option<Entity<Session>>,
     /// The search box over the active conversation, while open.
     chat_search: Option<chat_search::ChatSearch>,
+    /// The quick ticket bar, alive while its dialog is open.
+    quick_ticket: Option<WeakEntity<quick_ticket::QuickTicket>>,
     /// The command palette, alive while its dialog is open.
     palette: Option<WeakEntity<command_palette::PaletteView>>,
     /// The cached PNGs of projects' icons, by project id.
@@ -634,6 +636,7 @@ impl Workspace {
             delete_reasons_revision: None,
             active,
             chat_search: None,
+            quick_ticket: None,
             palette: None,
             project_icons,
             renaming_project: None,
@@ -1311,6 +1314,7 @@ mod peers;
 mod provider_sign_in;
 #[cfg(test)]
 mod qol_tests;
+mod quick_ticket;
 mod quit;
 mod recovery;
 #[cfg(test)]

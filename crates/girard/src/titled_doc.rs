@@ -2,10 +2,10 @@
 //! then the body. Tickets and automations are written this way.
 
 /// What a document is called in its errors: the heading (`title`, `name`)
-/// and the body (`what the agent should do`).
+/// and the body (`what the agent should do`), unless it may be empty.
 pub struct Words {
     pub title: &'static str,
-    pub body: &'static str,
+    pub body: Option<&'static str>,
 }
 
 /// The heading and body of `text`, or what's missing, in `words`.
@@ -21,8 +21,10 @@ pub fn split(text: &str, words: &Words) -> Result<(String, String), String> {
         return Err(format!("Write the {} after the #.", words.title));
     }
     let body = rest.trim();
-    if body.is_empty() {
-        return Err(format!("Write {} under the {}.", words.body, words.title));
+    if let Some(what) = words.body
+        && body.is_empty()
+    {
+        return Err(format!("Write {what} under the {}.", words.title));
     }
     Ok((title.to_string(), body.to_string()))
 }
@@ -54,7 +56,7 @@ mod tests {
 
     const WORDS: Words = Words {
         title: "title",
-        body: "what the agent should do",
+        body: Some("what the agent should do"),
     };
 
     #[test]
@@ -88,6 +90,14 @@ mod tests {
                 .contains("under the title")
         );
         assert!(split("", &WORDS).is_err());
+        let optional = Words {
+            title: "title",
+            body: None,
+        };
+        assert_eq!(
+            split("# Fix the board\n", &optional),
+            Ok(("Fix the board".into(), String::new()))
+        );
     }
 
     #[test]
