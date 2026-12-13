@@ -116,6 +116,8 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         &[
             shortcut(&["enter"], "Send message"),
             shortcut(&["shift-enter"], "New line"),
+            shortcut(&["secondary-enter"], "Send now, into the running turn"),
+            shortcut(&["escape"], "Stop the agent (press it twice)"),
         ],
     ),
     (
@@ -199,7 +201,15 @@ mod tests {
     fn search_filters_by_action_group_and_key() {
         assert_eq!(search("").len(), GROUPS.len());
         assert_eq!(actions("SIDEBAR"), ["Collapse or expand the sidebar"]);
-        assert_eq!(actions("composer"), ["Send message", "New line"]);
+        assert_eq!(
+            actions("composer"),
+            [
+                "Send message",
+                "New line",
+                "Send now, into the running turn",
+                "Stop the agent (press it twice)",
+            ]
+        );
         assert_eq!(
             actions("shift enter"),
             [

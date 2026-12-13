@@ -260,6 +260,125 @@ fn only_a_ticket_with_a_worktree_offers_it() {
 }
 
 #[::core::prelude::v1::test]
+fn drafts_and_queues_come_back_after_a_restart() {
+    let mut f = Fixture::new();
+    let project = f.project.clone();
+    let session = f.session.clone();
+    let other = f.update(|w, window, cx| add_session(w, &project, "Other", window, cx));
+    f.window(|_, _| ());
+    f.update(|w, window, cx| {
+        w.composer
+            .update(cx, |c, cx| c.set_value("Half a thought", window, cx));
+        other.update(cx, |s, cx| {
+            s.queue.push("Then test".into());
+            cx.notify();
+        });
+    });
+    f.update(|w, window, cx| w.activate(other.clone(), window, cx));
+    f.window(|_, _| ());
+    f.cx.advance_clock(std::time::Duration::from_secs(1));
+    f.cx.run_until_parked();
+
+    // What the next start reads, into sessions as they load.
+    for s in [&session, &other] {
+        f.update(|_, _, cx| s.update(cx, |s, _| s.queue.clear()));
+    }
+    let drafts = f.update(|_, _, cx| super::drafts::restore(&[session.clone(), other.clone()], cx));
+    f.update(|_, _, cx| {
+        let draft = &drafts[session.read(cx).id()];
+        assert_eq!(draft.content.text().as_ref(), "Half a thought");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(other.read(cx).queue, ["Then test".into()]);
+        assert!(other.read(cx).paused().is_some(), "held for the user");
+    });
+
+    // A deleted conversation's go with it.
+    f.update(|w, _, cx| {
+        w.sessions.clear();
+        w.save_drafts(cx);
+    });
+    let drafts = f.update(|_, _, cx| super::drafts::restore(std::slice::from_ref(&session), cx));
+    assert!(drafts.is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn escape_twice_stops_the_agent() {
+    let mut f = Fixture::new();
+    let session = f.session.clone();
+    f.window(|_, _| ());
+    f.update(|w, window, cx| w.focus_composer(window, cx));
+    f.press("escape");
+    assert!(
+        f.update(|w, _, _| w.stop_armed.is_none()),
+        "nothing to stop"
+    );
+    f.update(|_, _, cx| session.update(cx, |s, _| s.preview_status(Status::Working)));
+    f.press("escape");
+    assert!(f.update(|w, _, _| w.stop_armed.is_some()));
+    // Too late, it only asks again.
+    f.cx.advance_clock(std::time::Duration::from_secs(2));
+    f.cx.run_until_parked();
+    assert!(f.update(|w, _, _| w.stop_armed.is_none()));
+    assert!(session_busy(&mut f));
+    f.press("escape escape");
+    assert!(!session_busy(&mut f));
+}
+
+#[::core::prelude::v1::test]
+fn the_send_now_key_steers_the_running_turn() {
+    let mut f = Fixture::new();
+    let session = f.session.clone();
+    f.window(|_, _| ());
+    f.update(|w, window, cx| {
+        session.update(cx, |s, _| s.preview_status(Status::Working));
+        w.composer
+            .update(cx, |c, cx| c.set_value("Mind the tests", window, cx));
+        w.focus_composer(window, cx);
+    });
+    f.press("secondary-enter");
+    f.update(|w, _, cx| {
+        // No agent takes it here, so it goes first once the turn is cut.
+        assert_eq!(session.read(cx).queue, ["Mind the tests".into()]);
+        assert!(w.composer.read(cx).value().is_empty());
+    });
+}
+
+fn session_busy(f: &mut Fixture) -> bool {
+    let session = f.session.clone();
+    f.update(|_, _, cx| session.read(cx).is_busy())
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_recovery_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1240., 820.));
+        let session = f.session.clone();
+        f.update(|w, window, cx| {
+            w.settings.sidebar_collapsed = true;
+            session.update(cx, |s, cx| s.preview_failure(&[], cx));
+            w.focus_composer(window, cx);
+        });
+        f.screenshot(&format!("retry-notice-{name}"));
+        f.update(|_, _, cx| {
+            session.update(cx, |s, cx| {
+                s.preview_failure(
+                    &[
+                        "Also update DESIGN.md with the new rules",
+                        "Then run the UI tests",
+                    ],
+                    cx,
+                )
+            })
+        });
+        f.screenshot(&format!("recovery-{name}"));
+        f.update(|_, _, cx| session.update(cx, |s, _| s.preview_status(Status::Working)));
+        f.press("escape");
+        f.screenshot(&format!("escape-{name}"));
+    }
+}
+
+#[::core::prelude::v1::test]
 #[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
 fn qol_quit_preview() {
     for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {

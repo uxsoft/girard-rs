@@ -54,6 +54,8 @@ impl Workspace {
 
     pub(super) fn composer_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drafts_changed(cx);
+        // Typing on means the Esc before wasn't for the agent.
+        self.stop_armed = None;
         self.completion_ix = 0;
         self.completion_dismissed = false;
         self.completion_scroll.scroll_to_item(0);

@@ -240,6 +240,8 @@ pub struct Workspace {
     busy_ring: Entity<crate::send_button::BusyRing>,
     /// The session whose conversation was shown last.
     shown_session: Option<EntityId>,
+    /// Runs while a second Esc stops the turn; see [`Self::escape_pressed`].
+    stop_armed: Option<Task<()>>,
     /// Alive while the question before quitting shows.
     quit_question: std::rc::Weak<()>,
     _subscriptions: Vec<Subscription>,
@@ -363,6 +365,11 @@ impl Workspace {
                 &composer,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter {
+                        shift: false,
+                        secondary: true,
+                        ..
+                    } => this.send_now(window, cx),
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                     InputEvent::Change => this.composer_changed(window, cx),
                     _ => {}
@@ -654,6 +661,7 @@ impl Workspace {
             composer_placeholder: COMPOSER_PLACEHOLDER.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
             shown_session: None,
+            stop_armed: None,
             quit_question: Default::default(),
             _subscriptions: subs,
         };
@@ -1241,6 +1249,7 @@ mod pickers;
 
 #[cfg(test)]
 mod computer_use_tests;
+mod keys;
 mod peer_browser;
 mod peer_computer;
 mod peer_graph;

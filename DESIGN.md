@@ -393,7 +393,8 @@ tint, is too faint to tell on from off.
       icon and its label, its description in the tooltip. Chosen Plan is a
       `design::accent_segment`. Planning a ticket disables the switch.
     - A faint key hint at the right, `text_xs`, keys in mono on `muted`: "/ commands · ⇧↵ new
-      line", or "↵ queues it for after this turn" while the agent works on a draft. It truncates
+      line"; while the agent works, "Esc Esc stops", or "↵ queues it · ⌘↵ sends it now" with a
+      draft; and "Press Esc again to stop" for 1.2s after Esc. It truncates
       first; on narrow panes the switch then wraps under the chip.
   - **Plan mode tints the box:** a `brand.accent` border at 55% on `accent_soft` at 35%.
   - Todo progress and queued messages stay as their own rows above the box.
