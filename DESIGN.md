@@ -30,6 +30,9 @@ https://claude.ai/artifact/SPwEfz9iVaedLUvmhoX1nY
 The ticket strip in a conversation was chosen from header options (variant D · stage strip):
 https://claude.ai/artifact/H5oLYj2Ss9dMuecMfCULD9
 
+Switching between a ticket's conversation and its code review was chosen from four directions
+(variant D · Live peek card): https://claude.ai/artifact/TsPDwgJpPBMMPwikhJ1h9H
+
 Ticket attachments were chosen from four directions (variant A · tray under the description):
 https://claude.ai/artifact/EzYGgPzoPbxHQFvvjSUifR
 
@@ -252,6 +255,11 @@ tint, is too faint to tell on from off.
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;
     Cmd/Ctrl+Shift+B also toggles it.
+  - With focus in the canvas, Cmd/Ctrl+W closes the shown tab as its × does, from a terminal or
+    page too, and hides the canvas once no tab is left. It asks first when a terminal runs a
+    program, which may have a use of its own for the key. Focus stays on the canvas as tabs
+    close, so the key repeats. A click below the tab strip puts it there when the tool takes no
+    focus itself; the tab strip and the resize handle leave it where it is.
   - 420px wide; drag the left edge to resize it from 320px up to nearly the whole window: it
     stops where the conversation or board would get narrower than 400px (`MAIN_MIN_WIDTH`).
     A narrower window narrows a wide canvas to keep that room, down to the canvas's own 320px.
@@ -365,6 +373,23 @@ tint, is too faint to tell on from off.
   opens, shows and copies, then, under a separator, restarts and stops.
 - **Quick ticket bar.** Cmd/Ctrl+N, from anywhere: a 560px dialog without a title or close button, 80px from the top like the command palette. A 16px Plus, the title field and the project picker (compact, secondary; the current project), then under a hairline its keys in `key_hint`s: Enter Backlog, Cmd/Ctrl+Enter To Do, Tab Add a prompt (the ticket form, with the title typed so far), Esc Close. A toast names where it went, with **Open**, and why when To Do refused it. A ticket with only a title sends the title as its prompt.
 - **Board filter.** Right of the crumbs: a 180x28 search field on `sidebar.accent`, then two outlined 28px toggles with counts, **Needs you** (waiting, ready or failed, as All Boards counts) and **Flagged**, in `accent_soft` / `accent_text` while on. Every word typed must be in the title or issue, and the toggles narrow further. Columns then count "1 of 3", and one with nothing left says "Nothing matches here" in a dashed box. Esc clears the text. It lasts with the board until Girard closes. Below 920px of header it folds into a ListFilter button, tinted while on, with the same controls in a popover. A card dropped under the last one shown lands right after it, before the hidden ones; Move to top and bottom use the whole column.
+- **Code review card.** While a ticket is in Code Review, its conversation has a card over the
+  composer that follows the reviewer, until the findings join the chat. The whole card opens the
+  review, as Cmd/Ctrl+Shift+R does; its tooltip carries the key.
+  - Its first line has a mark, the state (600), the reviewer ("Agent · Harness", with Thinking or
+    Writing between steps), the turn's time in mono, and **Open review**, secondary. Under it are
+    the reviewer's last three steps in 22px `text_xs` rows: an icon, the tool (600) and its input
+    in mono, the earlier ones at 70%. What its sub-agents do isn't listed, only the call that
+    runs them.
+  - Marks are the sidebar's: the spinner (a `design::SpinnerView`, so turning it doesn't redraw the
+    card) while it starts or works, the orange ring (`design::waiting_ring`) while it waits for you. Waiting also gives the card the `ACCENT` border, makes the button a primary
+    **Answer**, and ends the steps with what the reviewer asks for.
+  - A failed review has a danger mark, its reason on a line of its own, and a primary
+    **Retry**, disabled with the reason when it can't run. Findings that wait for the ticket's
+    agent to end its turn are counted there too.
+  - The review's own conversation has a 40px bar in the same place, filled and cornered like the card: a chevron, the
+    ticket's title (600), its stage, and **Back to ticket**. It stays once the review is over.
+  - In the chat, the findings checklist's header opens the review too, with a chevron at its end.
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
   - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. After the word comes its age in the regular weight (`· 3h`): how long it has waited for you, else how long it has been in its stage, and in Done when it finished (`· 2h ago`, `· yesterday`). Ages refresh every minute. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
   - Done lists its newest first; a card dragged there keeps its place.
@@ -475,6 +500,9 @@ tint, is too faint to tell on from off.
   - General shows the appearance as three 132×84 pictures of the app (System is half light,
     half dark); the chosen one has a 2px `ACCENT` outline. Notifications have a main switch
     and a checkbox per alert (finishes, needs input, fails), which grey out while it's off.
+    App icon badge has a switch of its own under them, which notifications don't affect; the
+    system draws the badge, so its color and corner aren't Girard's. It is left out where the
+    system has no badges (Windows).
     The terminal font's sample looks like the terminal: a prompt in `accent_text`, then output.
   - Providers is one bordered list with a row per provider: a 28px icon tile, the name, a status
     dot and line (an error below it in `danger`), a chip per harness that can use it (the

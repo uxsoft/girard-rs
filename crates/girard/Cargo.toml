@@ -149,7 +149,9 @@ xcap = "0.9.10"
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 # Computer use's pill: its window without macOS's frame and shadow.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSResponder", "NSView", "NSWindow"] }
+# The Dock icon's badge too.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSDockTile", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -158,6 +160,8 @@ x11rb = { version = "0.13", features = ["randr"] }
 # Computer use on Wayland: the RemoteDesktop portal for input, the
 # Screenshot portal for screenshots.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "remote_desktop", "screencast", "screenshot"] }
+# The app icon's badge in docks, on the runtime ashpd picks.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [build-dependencies]
 # Embeds the icon in Windows builds (see build.rs); unused elsewhere.

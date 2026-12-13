@@ -336,8 +336,77 @@ impl Workspace {
                 .is_some_and(|viewer| viewer.read(cx).is_dirty(cx))
     }
 
+    /// Closes the current tab, asking first when that stops a program, or
+    /// hides the canvas when it has none.
+    fn close_active_canvas_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It still takes keys while it slides away.
+        if !self.settings.canvas_open {
+            return;
+        }
+        let Some(id) = self
+            .canvas_scope(cx)
+            .and_then(|scope| self.settings.canvas_tabs.get(&scope))
+            .and_then(|tabs| Some(tabs.active_tab()?.id.clone()))
+        else {
+            self.toggle_canvas(cx);
+            self.focus_main_pane(window, cx);
+            return;
+        };
+        // Programs in a terminal have uses of their own for the key, so it
+        // may well have been meant for them.
+        let runs_program = self
+            .terminals
+            .get(&id)
+            .is_some_and(|terminal| terminal.view.read(cx).runs_program());
+        if !runs_program {
+            self.request_close_canvas_tab(&id, window, cx);
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        crate::confirm::Confirm::new("Close the terminal and stop its program?", "Close")
+            .cancel("Keep open")
+            .open(window, cx, move |window, cx| {
+                // Focus goes back to the terminal before its tab closes.
+                window.close_dialog(cx);
+                workspace
+                    .update(cx, |this, cx| this.close_canvas_tab(&id, window, cx))
+                    .ok();
+                false
+            });
+    }
+
+    /// Puts focus in the message box, or nowhere when the main pane shows
+    /// something else: the canvas it was in is going.
+    fn focus_main_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let conversation = self.active.is_some()
+            && self.remote_view.is_none()
+            && self.settings.active_board.is_none()
+            && !self.settings.all_boards.open
+            && !self.settings.home.open;
+        if conversation {
+            self.focus_composer(window, cx);
+        } else {
+            window.blur(cx);
+        }
+    }
+
+    /// Whether tab `id` is the one on screen.
+    fn canvas_tab_on_screen(&self, id: &str) -> bool {
+        self.canvas_tab_shown
+            .as_ref()
+            .is_some_and(|(shown, _)| shown == id)
+    }
+
+    /// Moves focus in the tab on screen, which is about to go, to the canvas,
+    /// so it isn't lost with the tab. Focus elsewhere stays.
+    fn keep_canvas_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas_focus.contains_focused(window, cx) {
+            window.focus(&self.canvas_focus, cx);
+        }
+    }
+
     /// Closes tab `id`, after asking about unsaved edits when it has some.
-    fn request_close_canvas_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn request_close_canvas_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.file_editors.get(id).cloned() {
             self.update_canvas_tabs(cx, |tabs| tabs.select(id));
             editor.update(cx, |editor, cx| editor.request_close(cx));
@@ -345,7 +414,7 @@ impl Workspace {
             self.update_canvas_tabs(cx, |tabs| tabs.select(id));
             viewer.update(cx, |viewer, cx| viewer.request_close(cx));
         } else {
-            self.close_canvas_tab(id, cx);
+            self.close_canvas_tab(id, window, cx);
         }
     }
 
@@ -354,19 +423,27 @@ impl Workspace {
         &mut self,
         id: &str,
         view: &Entity<V>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let tab = id.to_string();
-        let events = cx.subscribe(view, move |this, _, event: &FileEditorEvent, cx| {
-            let FileEditorEvent::Close = event;
-            this.close_canvas_tab(&tab, cx);
-        });
+        let events = cx.subscribe_in(
+            view,
+            window,
+            move |this, _, event: &FileEditorEvent, window, cx| {
+                let FileEditorEvent::Close = event;
+                this.close_canvas_tab(&tab, window, cx);
+            },
+        );
         self.canvas_file_events.insert(id.to_string(), events);
     }
 
     /// Closes tab `id` for the user, in whichever scope has it, and offers
     /// it for reopening.
-    fn close_canvas_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn close_canvas_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas_tab_on_screen(id) {
+            self.keep_canvas_focus(window, cx);
+        }
         if let Some((scope, closed)) = self.remove_canvas_tab(id, cx) {
             self.remember_closed_tabs(&scope, [closed]);
         }
@@ -431,7 +508,7 @@ impl Workspace {
             .map(|tab| tab.label())
             .collect();
         if unsaved.is_empty() {
-            self.close_canvas_tabs(&scope, &ids, anchor, cx);
+            self.close_canvas_tabs(&scope, &ids, anchor, window, cx);
             return;
         }
         let workspace = cx.entity().downgrade();
@@ -443,13 +520,15 @@ impl Workspace {
                     .cancel("Keep editing"),
                 |confirm, label| confirm.item(Lucide::FileText, label.to_string()),
             )
-            .open(window, cx, move |_, cx| {
+            .open(window, cx, move |window, cx| {
+                // Focus goes back where it was before its tab closes.
+                window.close_dialog(cx);
                 workspace
                     .update(cx, |this, cx| {
-                        this.close_canvas_tabs(&scope, &ids, &anchor, cx)
+                        this.close_canvas_tabs(&scope, &ids, &anchor, window, cx)
                     })
                     .ok();
-                true
+                false
             });
     }
 
@@ -461,8 +540,12 @@ impl Workspace {
         scope: &str,
         ids: &[String],
         anchor: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if ids.iter().any(|id| self.canvas_tab_on_screen(id)) {
+            self.keep_canvas_focus(window, cx);
+        }
         let mut closed = Vec::new();
         self.update_canvas_tabs_in(scope, cx, |tabs| closed = tabs.close_tabs(ids, anchor));
         self.remember_closed_tabs(scope, closed);
@@ -1019,7 +1102,7 @@ impl Workspace {
             return editor.clone();
         }
         let editor = cx.new(|cx| FileEditor::new(path.to_path_buf(), window, cx));
-        self.watch_close_requests(id, &editor, cx);
+        self.watch_close_requests(id, &editor, window, cx);
         self.file_editors.insert(id.to_string(), editor.clone());
         editor
     }
@@ -1205,7 +1288,7 @@ impl Workspace {
                     Some(viewer) => viewer.clone(),
                     None => {
                         let viewer = cx.new(|cx| MarkdownViewer::new(path.clone(), cx));
-                        self.watch_close_requests(&tab.id, &viewer, cx);
+                        self.watch_close_requests(&tab.id, &viewer, window, cx);
                         self.markdown_viewers.insert(tab.id.clone(), viewer.clone());
                         viewer
                     }
@@ -1340,18 +1423,23 @@ impl Workspace {
             let tab = &tabs.tabs[ix];
             let action = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| {
                 let (workspace, id) = (workspace.clone(), id.clone());
+                // Once the menu has put focus back where it was, so a tab
+                // that closes hands it on.
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    workspace
-                        .update(cx, |this, cx| f(this, &id, window, cx))
-                        .ok();
+                    let (workspace, id) = (workspace.clone(), id.clone());
+                    window.defer(cx, move |window, cx| {
+                        workspace
+                            .update(cx, |this, cx| f(this, &id, window, cx))
+                            .ok();
+                    });
                 }
             };
             let copy = copy_text(tab);
             fill_menu(menu, tab_menu_rows(tab), |row| match row {
                 MenuRow::Close => PopupMenuItem::new("Close")
                     .icon(Icon::new(Lucide::X))
-                    .on_click(action(|this, id, _, cx| {
-                        this.request_close_canvas_tab(id, cx)
+                    .on_click(action(|this, id, window, cx| {
+                        this.request_close_canvas_tab(id, window, cx)
                     })),
                 MenuRow::CloseOthers => PopupMenuItem::new("Close others")
                     .disabled(tabs.tabs.len() < 2)
@@ -1508,12 +1596,22 @@ impl Workspace {
                 .size(px(20.))
                 .min_w(px(20.))
                 .accessibility_label("Close tab")
-                .tooltip("Close tab")
+                .map(|close| {
+                    if selected {
+                        close.tooltip_with_action(
+                            "Close tab",
+                            &crate::CloseCanvasTab,
+                            Some(canvas::CONTEXT),
+                        )
+                    } else {
+                        close.tooltip("Close tab")
+                    }
+                })
                 .on_click(cx.listener({
                     let id = id.clone();
-                    move |this, _, _, cx| {
+                    move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.request_close_canvas_tab(&id, cx);
+                        this.request_close_canvas_tab(&id, window, cx);
                     }
                 }));
             strip = strip.child(
@@ -1549,10 +1647,10 @@ impl Workspace {
                         MouseButton::Middle,
                         cx.listener({
                             let id = id.clone();
-                            move |this, _, _, cx| {
+                            move |this, _, window, cx| {
                                 if this.canvas_middle_press.take() == Some(id.clone()) {
                                     cx.stop_propagation();
-                                    this.request_close_canvas_tab(&id, cx);
+                                    this.request_close_canvas_tab(&id, window, cx);
                                 }
                             }
                         }),
@@ -1568,7 +1666,10 @@ impl Workspace {
                             }
                         }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !this.canvas_tab_on_screen(&id) {
+                            this.keep_canvas_focus(window, cx);
+                        }
                         this.update_canvas_tabs(cx, |tabs| tabs.select(&id));
                     }))
                     .child(label)
@@ -1655,8 +1756,15 @@ impl Workspace {
             // No background: the window's (HoleBackground) shows here,
             // except where a page shows through.
             .child(header)
+            // Focus stays out of the tab strip and the resize handle, so
+            // clicking those keeps the cursor in the message box.
             .child(
                 v_flex()
+                    .key_context(canvas::CONTEXT)
+                    .track_focus(&self.canvas_focus)
+                    .on_action(cx.listener(|this, _: &crate::CloseCanvasTab, window, cx| {
+                        this.close_active_canvas_tab(window, cx)
+                    }))
                     .relative()
                     .flex_1()
                     .min_h_0()

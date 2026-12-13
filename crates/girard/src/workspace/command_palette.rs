@@ -13,8 +13,9 @@ use crate::file_index::{FileIndexes, Hits};
 use crate::palette::{self, Entry, PaletteAction, Section, Target};
 use crate::session::Status;
 use crate::{
-    FIND_KEY, FOCUS_COMPOSER_KEY, MOVE_TICKET_KEY, NEW_TICKET_KEY, OPEN_ALL_BOARDS_KEY,
-    OPEN_HOME_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
+    CODE_REVIEW_KEY, FIND_KEY, FOCUS_COMPOSER_KEY, MOVE_TICKET_KEY, NEW_TICKET_KEY,
+    OPEN_ALL_BOARDS_KEY, OPEN_HOME_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY, TOGGLE_CANVAS_KEY,
+    TOGGLE_SIDEBAR_KEY,
 };
 
 /// Files listed at most, and typed characters from which they are listed
@@ -331,6 +332,7 @@ fn target_icon(target: &Target) -> Icon {
             PaletteAction::OpenCanvasTool(tool) => tool.icon(),
             PaletteAction::OpenKanban => Icon::new(Lucide::Columns3),
             PaletteAction::MoveTicketToNextStage => Icon::new(Lucide::ArrowRight),
+            PaletteAction::ToggleCodeReview => Icon::new(Lucide::ListChecks),
             PaletteAction::ToggleSidebar => Icon::new(IconName::PanelLeftOpen),
             PaletteAction::ToggleCanvas => Icon::new(IconName::PanelRightOpen),
             PaletteAction::FindInConversation => Icon::new(Lucide::Search),
@@ -658,6 +660,11 @@ impl Workspace {
                 .keys(&[MOVE_TICKET_KEY]),
             );
         }
+        if let Some(side) = self.other_side(cx) {
+            entries.push(
+                action(PaletteAction::ToggleCodeReview, side.action()).keys(&[CODE_REVIEW_KEY]),
+            );
+        }
         entries.push(
             action(
                 PaletteAction::ToggleSidebar,
@@ -858,6 +865,7 @@ impl Workspace {
                 PaletteAction::MoveTicketToNextStage => {
                     self.move_active_ticket_to_next_stage(window, cx)
                 }
+                PaletteAction::ToggleCodeReview => self.toggle_code_review(window, cx),
                 PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
                 PaletteAction::ToggleCanvas => self.toggle_canvas(cx),
                 PaletteAction::FindInConversation => self.open_chat_search(window, cx),

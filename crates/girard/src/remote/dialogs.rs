@@ -134,13 +134,7 @@ impl PairDialog {
                 .gap_2()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(crate::design::brand(cx).accent),
-                )
+                .child(crate::design::waiting_ring(cx))
                 .child("Waiting for a device · expires in")
                 .child(
                     div()

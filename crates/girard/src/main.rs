@@ -6,6 +6,7 @@ mod agent_settings;
 mod agents;
 mod allow_list;
 mod app_analytics;
+mod app_badge;
 mod app_bundle;
 mod archive;
 mod assets;
@@ -120,8 +121,10 @@ actions!(
         NewTicket,
         OpenKanban,
         MoveTicketToNextStage,
+        ToggleCodeReview,
         ToggleSidebar,
         ToggleCanvas,
+        CloseCanvasTab,
         FindInConversation,
         FindNext,
         FindPrevious,
@@ -215,6 +218,9 @@ pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-shift-k";
 /// Moves the conversation's ticket to its next stage (Cmd+Shift+Enter on
 /// macOS, Ctrl+Shift+Enter elsewhere).
 pub(crate) const MOVE_TICKET_KEY: &str = "secondary-shift-enter";
+/// Flips between a ticket's conversation and its code review's (Cmd+Shift+R
+/// on macOS, Ctrl+Shift+R elsewhere).
+pub(crate) const CODE_REVIEW_KEY: &str = "secondary-shift-r";
 /// Opens the command palette (Cmd+K on macOS, Ctrl+K elsewhere).
 pub(crate) const COMMAND_PALETTE_KEY: &str = "secondary-k";
 /// Opens it to find a file (Cmd+P on macOS, Ctrl+P elsewhere).
@@ -224,6 +230,9 @@ pub(crate) const OPEN_FILE_KEY: &str = "secondary-p";
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
 /// Shows or hides the canvas (Cmd+Shift+B on macOS, Ctrl+Shift+B elsewhere).
 pub(crate) const TOGGLE_CANVAS_KEY: &str = "secondary-shift-b";
+/// Closes the canvas's current tab, or the canvas once it has none, while
+/// focus is in it (Cmd+W on macOS, Ctrl+W elsewhere).
+pub(crate) const CLOSE_CANVAS_TAB_KEY: &str = "secondary-w";
 
 /// Opens the search box over the conversation (Cmd+F on macOS, Ctrl+F elsewhere).
 pub(crate) const FIND_KEY: &str = "secondary-f";
@@ -363,7 +372,9 @@ fn on_workspace_action<A: Action + Clone>(
 }
 
 /// The app's Ctrl chords a focused terminal lets through to its program
-/// outside macOS: shells and TUIs use them.
+/// outside macOS: shells and TUIs use them. Not [`CLOSE_CANVAS_TAB_KEY`]: it
+/// closes a terminal's tab like any other, asking first when a program runs
+/// in it.
 pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
     TOGGLE_SIDEBAR_KEY,
     FIND_KEY,
@@ -373,6 +384,7 @@ pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
     NEW_TICKET_KEY,
     FOCUS_COMPOSER_KEY,
     MOVE_TICKET_KEY,
+    CODE_REVIEW_KEY,
 ];
 
 /// The app's own shortcuts, outside session navigation.
@@ -386,10 +398,19 @@ pub(crate) fn app_bindings(cx: &App) -> Vec<KeyBinding> {
         // Only acts in a ticket's conversation; the terminal and web pages
         // keep it (`TERMINAL_APP_KEYS`, `canvas::browser::init`).
         crate::key_binding(cx, MOVE_TICKET_KEY, MoveTicketToNextStage, None),
+        // Only acts in a ticket's or its code review's conversation; the
+        // terminal and web pages keep it too.
+        crate::key_binding(cx, CODE_REVIEW_KEY, ToggleCodeReview, None),
         crate::key_binding(cx, COMMAND_PALETTE_KEY, OpenCommandPalette, None),
         crate::key_binding(cx, OPEN_FILE_KEY, OpenFile, None),
         crate::key_binding(cx, TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
         crate::key_binding(cx, TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+        crate::key_binding(
+            cx,
+            CLOSE_CANVAS_TAB_KEY,
+            CloseCanvasTab,
+            Some(canvas::CONTEXT),
+        ),
         crate::key_binding(cx, FIND_KEY, FindInConversation, None),
         crate::key_binding(cx, FIND_NEXT_KEY, FindNext, None),
         crate::key_binding(cx, FIND_PREVIOUS_KEY, FindPrevious, None),
@@ -456,6 +477,12 @@ pub(crate) fn register_workspace_actions(
         workspace,
         cx,
         |w, _: &MoveTicketToNextStage, window, cx| w.move_active_ticket_to_next_stage(window, cx),
+    );
+    on_workspace_action(
+        window,
+        workspace,
+        cx,
+        |w, _: &ToggleCodeReview, window, cx| w.toggle_code_review(window, cx),
     );
     on_workspace_action(window, workspace, cx, |w, _: &OpenSettings, window, cx| {
         w.open_settings(window, cx)

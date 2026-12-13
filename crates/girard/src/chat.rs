@@ -1271,13 +1271,7 @@ fn turn_status_row(sid: &str, indicator: &TurnIndicator, cx: &App) -> AnyElement
     let theme = cx.theme();
     let brand = design::brand(cx);
     let lead = match indicator.activity {
-        // A ring, like the sidebar's: waiting differs in shape, not just color.
-        Activity::WaitingForYou => div()
-            .size(px(7.))
-            .rounded_full()
-            .border_1()
-            .border_color(brand.accent)
-            .into_any_element(),
+        Activity::WaitingForYou => crate::design::waiting_ring(cx).into_any_element(),
         // Turned by the session's clock, not an animation that would redraw
         // the transcript every frame.
         _ => crate::design::stepped_spinner(brand.accent).into_any_element(),
