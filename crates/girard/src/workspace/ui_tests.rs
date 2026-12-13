@@ -2059,16 +2059,14 @@ fn launch_dev_runs_in_a_terminal() {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             settle(cx, 5);
-            let (now, screen) = cx.update(|cx| {
+            let (now, on, screen) = cx.update(|cx| {
                 let w = workspace.read(cx);
                 let screen = w.terminals.values().next().unwrap().view.read(cx);
-                (
-                    w.launches.values().next().unwrap().clone(),
-                    screen.screen_text(),
-                )
+                let launch = w.launches.values().next().unwrap();
+                (launch.state, launch.port, screen.screen_text())
             });
-            if now.state == state {
-                assert_eq!(now.port, port);
+            if now == state {
+                assert_eq!(on, port);
                 return;
             }
             assert!(
@@ -2100,6 +2098,86 @@ fn launch_dev_runs_in_a_terminal() {
     })
     .unwrap();
     reach(&mut cx, LaunchState::Down);
+
+    // Another program gets the port: the stopped app isn't running again.
+    let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    settle(&mut cx, 80);
+    reach(&mut cx, LaunchState::Down);
+    drop(other);
+
+    // The user runs something in the terminal, and something behind it:
+    // launching again leaves both alone and takes a terminal of its own.
+    let first = cx.update(|cx| workspace.read(cx).terminals.keys().next().unwrap().clone());
+    let screen = |cx: &mut HeadlessAppContext, tab: &str| {
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.terminals[tab].view.read(cx).screen_text()
+        })
+    };
+    cx.update(|cx| {
+        workspace.read(cx).terminals[&first]
+            .view
+            .read(cx)
+            .type_text("sh -c 'sleep 8; echo behind-$((2 + 2))' &\rsh -c 'sleep 8; echo tests-$((3 + 4))'\r")
+    });
+    settle(&mut cx, 10);
+    click(&mut cx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let second = loop {
+        settle(&mut cx, 5);
+        let found = cx.update(|cx| {
+            let w = workspace.read(cx);
+            let launch = w.launches.values().next().unwrap();
+            (launch.state == LaunchState::Up).then(|| (launch.tab.clone(), launch.port))
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(std::time::Instant::now() < deadline, "not launched again");
+    };
+    assert_ne!(second.0, first);
+    assert_ne!(second.1, port);
+    assert_eq!(terminal_tabs(&mut cx).len(), 2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        settle(&mut cx, 5);
+        let text = screen(&mut cx, &first);
+        if text.contains("tests-7") && text.contains("behind-4") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{text}");
+    }
+
+    // Stopping an app put in the background ends it, not what runs in front.
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        w.terminals[&second.0].view.read(cx).type_text("\x1a")
+    });
+    settle(&mut cx, 5);
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        w.terminals[&second.0]
+            .view
+            .read(cx)
+            .type_text("bg\rsh -c 'sleep 12; echo tests-$((4 + 5))'\r")
+    });
+    settle(&mut cx, 5);
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.stop_launch(&id, window, cx))
+    })
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        settle(&mut cx, 5);
+        let text = screen(&mut cx, &second.0);
+        if text.contains("tests-9") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{text}");
+    }
+    let state = cx.update(|cx| workspace.read(cx).launches.values().next().unwrap().state);
+    assert_eq!(state, LaunchState::Down);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", second.1)).is_err());
 }
 
 /// A command run in a sandboxed terminal while its container starts runs

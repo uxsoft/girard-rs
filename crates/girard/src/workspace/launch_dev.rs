@@ -16,6 +16,7 @@ use gpui_kit::component::menu::PopupMenuItem;
 use super::canvas_panel::session_canvas_scope;
 use super::*;
 use crate::canvas::CanvasTool;
+use crate::canvas::terminal::InFront;
 
 /// What the Launch button runs.
 const DEV_COMMAND: &str = "mise run dev";
@@ -49,9 +50,12 @@ pub(super) enum LaunchState {
 
 impl LaunchState {
     /// What it is once the port was looked at: an app that lets go of its
-    /// port for one look only restarts, as dev servers do.
+    /// port for one look only restarts, as dev servers do. One that is gone
+    /// stays so until it is launched again: whatever listens there by then
+    /// is something else.
     fn after(self, listens: bool, missed: u32) -> Self {
         match (self, listens) {
+            (Self::Down, _) => Self::Down,
             (_, true) => Self::Up,
             (Self::Up, false) if missed > 1 => Self::Down,
             (state, false) => state,
@@ -60,7 +64,7 @@ impl LaunchState {
 }
 
 /// What a session's Launch button runs.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct Launch {
     /// The terminal tab it runs in.
     pub tab: String,
@@ -70,6 +74,10 @@ pub(super) struct Launch {
     deadline: Option<Instant>,
     /// Whether it is being stopped or restarted.
     ending: bool,
+    /// Whether its page was opened in the browser.
+    opened: bool,
+    /// Looks at the port until the app is down.
+    watch: Task<()>,
 }
 
 impl Launch {
@@ -80,6 +88,8 @@ impl Launch {
             state: LaunchState::Starting,
             deadline: Some(Instant::now() + LISTEN_TIMEOUT),
             ending: false,
+            opened: false,
+            watch: Task::ready(()),
         }
     }
 }
@@ -246,9 +256,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Runs the app again in the terminal an earlier launch opened; otherwise
-    /// checks for a `dev` task, in the session's sandbox when it has one, and runs it in
-    /// a new terminal, or asks the agent for one.
+    /// Runs the app again in the terminal an earlier launch opened, or in a
+    /// new one.
     pub(super) fn launch_dev(
         &mut self,
         session: Entity<Session>,
@@ -263,7 +272,21 @@ impl Workspace {
             self.restart_launch(&id, window, cx);
             return;
         }
-        self.launch_probes.insert(id.clone());
+        self.launch_in_new_terminal(session, window, cx);
+    }
+
+    /// Checks for a `dev` task, in the session's sandbox when it has one, and
+    /// runs it in a new terminal, or asks the agent for one.
+    fn launch_in_new_terminal(
+        &mut self,
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = session.read(cx).id().to_string();
+        if !self.launch_probes.insert(id.clone()) {
+            return;
+        }
         cx.notify();
         let cwd = session.read(cx).record.cwd.clone();
         let spec = self.session_container(&session, cx);
@@ -356,6 +379,17 @@ impl Workspace {
         self.launches.get(id).is_some_and(|l| l.tab == tab) && self.terminals.contains_key(tab)
     }
 
+    /// A free port that no open launch terminal uses.
+    fn free_launch_port(&self) -> Option<u16> {
+        let taken = self
+            .launches
+            .values()
+            .filter(|launch| self.terminals.contains_key(&launch.tab))
+            .map(|launch| launch.port)
+            .collect();
+        free_port(&taken)
+    }
+
     /// Opens a terminal in `session`'s folder, in its own canvas scope and
     /// in its container when `in_sandbox`, runs [`DEV_COMMAND`] there on a
     /// free port and watches for the app.
@@ -371,13 +405,7 @@ impl Workspace {
         let cwd = s.record.cwd.clone();
         // The scope is the session's own: another one may be on screen by now.
         let scope = session_canvas_scope(&s.record);
-        let taken: HashSet<u16> = self
-            .launches
-            .values()
-            .filter(|launch| self.terminals.contains_key(&launch.tab))
-            .map(|launch| launch.port)
-            .collect();
-        let Some(port) = free_port(&taken) else {
+        let Some(port) = self.free_launch_port() else {
             window.push_notification("No free port to launch the app on.", cx);
             return;
         };
@@ -397,28 +425,30 @@ impl Workspace {
         env.push((crate::processes::SESSION_VAR.to_string(), id.clone()));
         let view = self.terminal_view_with_env(&tab, Some(&cwd), env, cx);
         view.update(cx, |view, _| view.run_command(&launch_command(port)));
-        self.launches
-            .insert(id.clone(), Launch::new(tab.clone(), port));
+        self.launches.insert(id.clone(), Launch::new(tab, port));
         if self.active.as_ref() == Some(session) {
             window.focus(&view.focus_handle(cx), cx);
         }
-        self.watch_launch(session.clone(), tab, port, window, cx);
+        self.watch_launch(session.clone(), window, cx);
     }
 
-    /// Keeps the launch's state while `tab` is still the session's launch
-    /// terminal, and opens the app in the browser once it listens on `port`
-    /// for the first time.
+    /// Keeps the state of what `session` launched until it is down or its
+    /// terminal is closed, and opens the app in the browser once it listens
+    /// for the first time. It replaces the launch's previous watch.
     fn watch_launch(
         &mut self,
         session: Entity<Session>,
-        tab: String,
-        port: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let id = session.read(cx).id().to_string();
-        cx.spawn_in(window, async move |this, cx| {
-            let (mut wait, mut missed, mut opened) = (LISTEN_POLL, 0, false);
+        let Some(launch) = self.launches.get(&id) else {
+            return;
+        };
+        let (tab, port) = (launch.tab.clone(), launch.port);
+        let watched = id.clone();
+        let watch = cx.spawn_in(window, async move |this, cx| {
+            let (mut wait, mut missed) = (LISTEN_POLL, 0);
             loop {
                 cx.background_executor().timer(wait).await;
                 let running = this
@@ -452,54 +482,75 @@ impl Workspace {
                                 cx,
                             );
                         }
-                        if up && !std::mem::replace(&mut opened, true) {
+                        if up && !std::mem::replace(&mut launch.opened, true) {
                             this.open_launch_browser(&session, port, cx);
                         }
                         Some(state)
                     })
                     .ok()
                     .flatten();
-                let Some(state) = state else {
-                    return;
-                };
                 wait = match state {
-                    LaunchState::Starting => LISTEN_POLL,
-                    LaunchState::Up | LaunchState::Down => UP_POLL,
+                    Some(LaunchState::Starting) => LISTEN_POLL,
+                    Some(LaunchState::Up) => UP_POLL,
+                    Some(LaunchState::Down) | None => return,
                 };
             }
-        })
-        .detach();
+        });
+        if let Some(launch) = self.launches.get_mut(&watched) {
+            launch.watch = watch;
+        }
     }
 
     /// Ends what session `id` launched, as Ctrl+C in its terminal does, or
-    /// else its processes; true once its port is free. None when it is being
-    /// ended already.
+    /// else its processes; true once its port is free. Anything else that
+    /// runs in the terminal is left alone. None when it is being ended
+    /// already.
     fn end_launch(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let launch = self.launches.get_mut(id).filter(|l| !l.ending)?;
         let view = self.terminals.get(&launch.tab)?.view.clone();
         launch.ending = true;
-        let shell = view.read(cx).shell_pid();
-        let port = launch.port;
+        let (port, down) = (launch.port, launch.state == LaunchState::Down);
+        let in_container = view.read(cx).containerized();
+        let id = id.to_string();
         Some(cx.spawn(async move |_, cx| {
-            // Found first: an app that outlives the `mise` that ran it is no
-            // longer below the shell.
-            let running = match shell {
-                Some(shell) => {
-                    cx.background_executor()
-                        .spawn(async move { crate::processes::below(shell) })
-                        .await
+            let launched = async |cx: &mut AsyncApp| {
+                if in_container {
+                    return Vec::new();
                 }
-                None => Vec::new(),
+                let id = id.clone();
+                cx.background_executor()
+                    .spawn(async move { crate::processes::launched(&id, port) })
+                    .await
             };
-            view.update(cx, |view, _| view.interrupt(false));
-            let freed = async |cx: &mut AsyncApp| {
-                let deadline = Instant::now() + STOP_GRACE;
+            let found = launched(cx).await;
+            let front = view.update(cx, |view, _| view.in_front());
+            let (interrupt, waits) = match front {
+                InFront::Program(group) => {
+                    let ours = crate::processes::any_in_group(&found, group);
+                    (ours, ours)
+                }
+                // At its prompt, Ctrl+C only clears what is typed there: a
+                // launch that hasn't started yet, or half a command the next
+                // one would be added to.
+                InFront::Shell => (true, false),
+                // An app known to be gone isn't what would get it.
+                InFront::Unknown => (!down, !down),
+            };
+            if interrupt {
+                view.update(cx, |view, _| view.interrupt(false));
+            }
+            // Until the port is free and the app has left the terminal.
+            let ended = async |grace: Duration, cx: &mut AsyncApp| {
+                let deadline = Instant::now() + grace;
                 loop {
                     cx.background_executor().timer(PROMPT_AFTER).await;
                     let look = cx
                         .background_executor()
                         .spawn(async move { listening(port) });
-                    if !look.await {
+                    let left = !waits
+                        || front == InFront::Unknown
+                        || view.update(cx, |view, _| view.in_front()) != front;
+                    if !look.await && left {
                         return true;
                     }
                     if Instant::now() >= deadline {
@@ -507,17 +558,25 @@ impl Workspace {
                     }
                 }
             };
-            if freed(cx).await {
+            if waits && ended(STOP_GRACE, cx).await {
                 return true;
             }
-            if shell.is_some() {
-                cx.background_executor()
-                    .spawn(async move { crate::processes::kill(&running) })
-                    .await;
-            } else {
+            if in_container {
+                if !interrupt {
+                    return ended(Duration::ZERO, cx).await;
+                }
                 view.update(cx, |view, _| view.interrupt(true));
+            } else {
+                // Looked for again: the app may have restarted itself.
+                let left = launched(cx).await;
+                if left.is_empty() {
+                    return ended(Duration::ZERO, cx).await;
+                }
+                cx.background_executor()
+                    .spawn(async move { crate::processes::kill(&left) })
+                    .await;
             }
-            freed(cx).await
+            ended(STOP_GRACE, cx).await
         }))
     }
 
@@ -536,6 +595,7 @@ impl Workspace {
                 launch.ending = false;
                 if freed {
                     launch.state = LaunchState::Down;
+                    launch.watch = Task::ready(());
                 } else {
                     let port = launch.port;
                     window.push_notification(
@@ -550,8 +610,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Ends what session `id` launched and runs it again, in the same
-    /// terminal and on the same port.
+    /// Ends what is left of what session `id` launched and runs it again, in
+    /// the same terminal and on the same port; in a new terminal when the
+    /// user runs something else there by now.
     pub(super) fn restart_launch(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ended) = self.end_launch(id, cx) else {
             return;
@@ -564,22 +625,44 @@ impl Workspace {
                     return;
                 };
                 launch.ending = false;
-                let port = launch.port;
-                if !freed {
+                let mut port = launch.port;
+                let was_down = launch.state == LaunchState::Down;
+                if !freed && !was_down {
                     window.push_notification(
                         format!("Port {port} is still in use. Stop the app in its terminal."),
                         cx,
                     );
                     return;
                 }
-                launch.state = LaunchState::Starting;
-                launch.deadline = Some(Instant::now() + LISTEN_TIMEOUT);
-                if let Some(terminal) = this.terminals.get(&launch.tab) {
-                    terminal
-                        .view
-                        .update(cx, |view, _| view.run_command(&launch_command(port)));
-                }
+                launch.state = LaunchState::Down;
+                launch.watch = Task::ready(());
                 cx.notify();
+                let view = this.terminals.get(&launch.tab).map(|t| t.view.clone());
+                let Some(session) = this.session_by_id(&id, cx) else {
+                    return;
+                };
+                let Some(view) = view.filter(|view| !view.read(cx).runs_program()) else {
+                    this.launch_in_new_terminal(session, window, cx);
+                    return;
+                };
+                if !freed {
+                    // Something else took the port since the app ended.
+                    let Some(free) = this.free_launch_port() else {
+                        window.push_notification("No free port to launch the app on.", cx);
+                        return;
+                    };
+                    port = free;
+                }
+                let Some(launch) = this.launches.get_mut(&id) else {
+                    return;
+                };
+                let opened = launch.opened && launch.port == port;
+                *launch = Launch {
+                    opened,
+                    ..Launch::new(launch.tab.clone(), port)
+                };
+                view.update(cx, |view, _| view.run_command(&launch_command(port)));
+                this.watch_launch(session, window, cx);
             })
             .ok();
         })
@@ -825,7 +908,7 @@ mod tests {
         assert_eq!(Up.after(false, 1), Up, "reloading");
         assert_eq!(Up.after(false, 2), Down);
         assert_eq!(Down.after(false, 9), Down);
-        assert_eq!(Down.after(true, 0), Up, "started by hand");
+        assert_eq!(Down.after(true, 0), Down, "another program's port");
     }
 
     #[::core::prelude::v1::test]

@@ -23,7 +23,8 @@ use super::font;
 use super::links::{self, Link};
 use super::mouse::{self, MouseAction};
 use super::{
-    CONTEXT, Effect, EventProxy, TerminalCopy, TerminalCore, TerminalPaste, TerminalSize, keys,
+    CONTEXT, Effect, EventProxy, InFront, TerminalCopy, TerminalCore, TerminalPaste, TerminalSize,
+    keys,
 };
 
 /// Line height as a multiple of the font size.
@@ -229,13 +230,18 @@ impl TerminalView {
         }
     }
 
-    /// The shell's process on this computer; none in a container, whose
-    /// processes aren't this computer's to end.
-    pub fn shell_pid(&self) -> Option<u32> {
+    /// What input goes to; unknown in a container.
+    pub fn in_front(&self) -> InFront {
         match &self.core {
-            Ok(core) if self._guard.is_none() => core.shell_pid(),
-            _ => None,
+            Ok(core) if !self.containerized() => core.in_front(),
+            _ => InFront::Unknown,
         }
+    }
+
+    /// Whether the shell runs in a container, whose processes aren't this
+    /// computer's to end.
+    pub fn containerized(&self) -> bool {
+        self._guard.is_some() || self.starting.is_some()
     }
 
     /// Sends `text` to the shell as if typed.
