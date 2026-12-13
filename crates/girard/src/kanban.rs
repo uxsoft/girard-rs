@@ -649,11 +649,20 @@ pub fn remove(id: &str) -> Result<()> {
     }
     Ok(())
 }
+/// How the planning instructions start.
+macro_rules! planning_session {
+    () => {
+        "This is a Kanban planning session."
+    };
+}
+pub const PLANNING_SESSION: &str = planning_session!();
+
 /// The planning instructions, asking questions as `$ask` says.
 macro_rules! plan_instructions {
     ($ask:literal) => {
         concat!(
-            "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. ",
+            planning_session!(),
+            " Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. ",
             $ask,
             " Once all questions are resolved, return the complete final plan inside ",
             crate::plan_text::plan_open!(),

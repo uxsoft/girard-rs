@@ -804,6 +804,7 @@ fn clearing_a_ticket_session_keeps_its_transcript(cx: &mut TestAppContext) {
         text: "Implement it".into(),
         presentation: None,
         attachments: Vec::new(),
+        at: None,
     });
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
@@ -2203,6 +2204,7 @@ fn a_plan_card_shows_the_plan_its_reply_proposed_once(cx: &mut TestAppContext) {
             text: "Revise".into(),
             presentation: None,
             attachments: vec![],
+            at: None,
         });
         s.push(ChatItem::Plan {
             request_id: "later".into(),
@@ -3033,6 +3035,7 @@ fn review_findings_come_from_the_latest_attempt(cx: &mut TestAppContext) {
         text: "/code-review high the changes since abc".into(),
         presentation: None,
         attachments: Vec::new(),
+        at: None,
     };
     let report = ChatItem::Tool {
         id: "t1".into(),

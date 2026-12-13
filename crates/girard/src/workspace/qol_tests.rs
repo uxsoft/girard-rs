@@ -346,6 +346,100 @@ fn the_send_now_key_steers_the_running_turn() {
     });
 }
 
+/// A conversation of `count` messages with long replies.
+fn long_conversation(f: &mut Fixture, count: usize) {
+    use crate::store::ChatItem;
+    let session = f.session.clone();
+    f.update(|_, _, cx| {
+        session.update(cx, |s, cx| {
+            for n in 1..=count {
+                let text = match n {
+                    3 => "Now pause the queue when a turn fails".to_string(),
+                    _ => format!("Message {n}"),
+                };
+                s.preview_item(
+                    ChatItem::User {
+                        text,
+                        presentation: None,
+                        attachments: Vec::new(),
+                        at: Some(chrono::Utc::now()),
+                    },
+                    cx,
+                );
+                let text = "Queued messages live on the session.\n\n".repeat(40);
+                s.preview_item(
+                    ChatItem::Assistant {
+                        text,
+                        presentation: None,
+                    },
+                    cx,
+                );
+            }
+        })
+    });
+}
+
+#[::core::prelude::v1::test]
+fn ticks_and_keys_jump_between_your_messages() {
+    let mut f = Fixture::new();
+    long_conversation(&mut f, 1);
+    f.window(|_, _| ());
+    assert!(!f.shows("tick-0"), "one message needs no ticks");
+    long_conversation(&mut f, 4);
+    let session = f.session.clone();
+    let mine: Vec<usize> = f.update(|w, window, cx| {
+        w.focus_composer(window, cx);
+        let items = session.read(cx).record.items.iter().enumerate();
+        items
+            .filter(|(_, i)| matches!(i, crate::store::ChatItem::User { .. }))
+            .map(|(ix, _)| ix)
+            .collect()
+    });
+    let top = |f: &mut Fixture| {
+        f.window(|_, _| ());
+        f.update(|_, _, cx| {
+            let scroller = session.read(cx).scroller.read(cx);
+            (
+                scroller.logical_scroll_top().item_ix,
+                scroller.is_scrolled_up(),
+            )
+        })
+    };
+    assert!(!top(&mut f).1, "it starts at the end");
+    f.press("alt-up");
+    assert_eq!(top(&mut f).0, mine[4], "the start of the last");
+    f.press("alt-up alt-up");
+    assert_eq!(top(&mut f).0, mine[2]);
+    f.press("alt-down");
+    assert_eq!(top(&mut f).0, mine[3]);
+    let tick = gpui_kit::ElementId::from(("tick", mine[1]));
+    let at = f.window(|window, _| window.find(tick).bounds().center());
+    click(&mut f, at);
+    assert_eq!(top(&mut f).0, mine[1]);
+    f.press("alt-down alt-down alt-down alt-down");
+    assert!(!top(&mut f).1, "past the last is the end");
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_ticks_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1000., 640.));
+        long_conversation(&mut f, 9);
+        let session = f.session.clone();
+        f.update(|w, window, cx| w.focus_composer(window, cx));
+        f.press("alt-up alt-up alt-up alt-up alt-up alt-up");
+        f.update(|_, _, cx| {
+            session.update(cx, |s, cx| {
+                let third = s.record.items.len() - 14;
+                s.tick_hovered = Some(third);
+                cx.notify();
+            })
+        });
+        f.screenshot(&format!("ticks-{name}"));
+    }
+}
+
 /// A pending request to run `command`.
 fn permission(command: &str) -> crate::store::ChatItem {
     crate::store::ChatItem::Permission {

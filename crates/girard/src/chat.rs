@@ -89,7 +89,8 @@ impl Render for Session {
         // Rows report themselves as the list lays them out.
         self.laid_out.clear();
         let session = cx.entity();
-        MessageScroller::new(
+        let ticks = self.render_ticks(cx);
+        let scroller = MessageScroller::new(
             SharedString::from(format!("scroller-{}", self.record.id)),
             self.scroller.clone(),
             move |ix, window, cx| {
@@ -110,8 +111,13 @@ impl Render for Session {
         .when(self.is_searching(), |scroller| {
             scroller.with_list_style(StyleRefinement::default().pt(SEARCH_CLEARANCE))
         })
-        .size_full()
-        .into_any_element()
+        .size_full();
+        div()
+            .relative()
+            .size_full()
+            .child(scroller)
+            .children(ticks)
+            .into_any_element()
     }
 }
 
@@ -573,6 +579,7 @@ fn render_row(
             text,
             presentation,
             attachments,
+            at: _,
         } => {
             let group = SharedString::from(format!("user-{sid}-{ix}"));
             // A message from a paired device says so under it, as the
@@ -1343,6 +1350,7 @@ pub(crate) mod peek;
 mod plan;
 mod refuse;
 mod ticket_summary;
+mod ticks;
 mod tool;
 mod turn_files;
 mod worktree_setup;

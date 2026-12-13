@@ -1262,6 +1262,7 @@ fn started_sessions_switch_to_an_agent_of_another_harness() {
                     text: "Hi".into(),
                     presentation: None,
                     attachments: Vec::new(),
+                    at: None,
                 }]);
                 let session = cx.new(|cx| Session::new(record, cx));
                 w._subscriptions
@@ -3678,6 +3679,7 @@ fn find_ui_preview() {
                 text: "Why does the parser drop the last token?".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Thinking {
                 text: "The parser loop exits before pushing the final token.".into(),
@@ -3833,6 +3835,7 @@ fn transcript_motion_ui_preview() {
             text: "What does the parser do with a trailing token?".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         },
         ChatItem::Assistant {
             text: "It drops it: the loop exits before the last push.".into(),
@@ -3886,6 +3889,7 @@ fn transcript_motion_ui_preview() {
                     text: "Fix it, and add a test with a trailing token.".into(),
                     presentation: None,
                     attachments: Vec::new(),
+                    at: None,
                 },
                 cx,
             )
@@ -4249,6 +4253,7 @@ fn todos_ui_preview() {
                 text: "Fix the parser and add a test.".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Tool {
                 id: "todo-1".into(),
@@ -7576,6 +7581,7 @@ fn claude_signals_ui_preview() {
             text: "/code-review high, then mock up the settings dialog".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         },
         tool(
             "f1",

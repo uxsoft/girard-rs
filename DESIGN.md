@@ -404,6 +404,11 @@ tint, is too faint to tell on from off.
   card's buttons for one 32px row: a focused field, the primary "Deny and tell Claude" ("Tell
   Claude" on a plan) with its ↵, and a ghost × back to the choices; an xs muted line below says
   that empty just denies.
+- **Message ticks** (QoL canvas, "Jump between your messages", B). One 8×2px tick per message of
+  yours in the rows' right margin, 14px in and clear of the scrollbar, 14px apart and centred in
+  the height; they close up when there isn't room, and at most 60 show. The current message's is
+  14px and `accent`. Hovering shows a 230px popover card to its left with up to three lines of the
+  message and its time.
 - **File peek** (QoL canvas, "Open file paths in the canvas", C). At rest a path is plain inline
   code, a link a link, a tool row's path muted mono. Hovering one whose file exists turns it
   `accent_text` (inline code on `accent_soft`, a tool row's path underlined) and after 350ms

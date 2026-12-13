@@ -1729,6 +1729,7 @@ fn resetting_the_orchestrator_replaces_it_unless_merging() {
                     text: "Hello".into(),
                     presentation: None,
                     attachments: Vec::new(),
+                    at: None,
                 });
                 s.record.harness_session_id = Some("broken".into());
                 store::save_session(&s.record).unwrap();

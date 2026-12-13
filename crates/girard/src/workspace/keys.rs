@@ -64,6 +64,31 @@ impl Workspace {
         true
     }
 
+    /// Alt+Up and Alt+Down: your previous or next message, unless a terminal,
+    /// an editor or another text field has the keys. Whether it went there.
+    pub(super) fn jump_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let by = match event.keystroke.key.as_str() {
+            "up" => -1,
+            "down" => 1,
+            _ => return false,
+        };
+        let alt = event.keystroke.modifiers == Modifiers::alt();
+        let typing = self.composer.read(cx).focus_handle(cx).is_focused(window);
+        if !alt || !typing && window.has_focused_input(cx) || self.settings.active_board.is_some() {
+            return false;
+        }
+        let Some(session) = self.active.clone() else {
+            return false;
+        };
+        session.update(cx, |s, cx| s.jump_message(by, cx));
+        true
+    }
+
     /// Sends what you told the agent while turning down its plan.
     pub(super) fn send_reply(
         &mut self,

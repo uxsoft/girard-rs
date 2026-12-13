@@ -968,6 +968,7 @@ mod tests {
             text: text.into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         }
     }
 

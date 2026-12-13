@@ -178,6 +178,7 @@ impl Session {
                     text: text.text,
                     presentation: text.presentation,
                     attachments: text.attachments,
+                    at: Some(Utc::now()),
                 });
                 self.changed(cx);
                 self.save();
@@ -345,6 +346,7 @@ impl Session {
                 text,
                 presentation,
                 attachments,
+                at: Some(Utc::now()),
             }
         });
         self.begin_turn(start, cx);

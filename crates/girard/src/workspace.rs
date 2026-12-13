@@ -1068,6 +1068,11 @@ impl Render for Workspace {
                 .size_full()
                 .relative()
                 .text_color(theme.foreground)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if this.jump_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(gpui_web::HoleBackground::new(theme.background)),
         );
         // A chat on a local model waits for Ollama: look for it until it runs.

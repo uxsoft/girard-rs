@@ -204,6 +204,7 @@ propose it again: {feedback}"
                 text,
                 presentation: None,
                 attachments: Vec::new(),
+                at: Some(Utc::now()),
             });
             s.changed(cx);
             s.save();

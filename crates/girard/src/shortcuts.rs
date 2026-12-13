@@ -122,6 +122,7 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&["secondary-enter"], "Send now, into the running turn"),
             shortcut(&["escape"], "Stop the agent (press it twice)"),
             shortcut(&["@"], "Name a file in the message"),
+            shortcut(&["alt-up", "alt-down"], "Previous or next message of yours"),
         ],
     ),
     (
@@ -222,6 +223,7 @@ mod tests {
                 "Send now, into the running turn",
                 "Stop the agent (press it twice)",
                 "Name a file in the message",
+                "Previous or next message of yours",
             ]
         );
         assert_eq!(

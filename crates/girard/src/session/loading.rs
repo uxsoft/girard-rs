@@ -205,6 +205,7 @@ mod tests {
                 text: "Hello".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Assistant {
                 text: "Hi there".into(),

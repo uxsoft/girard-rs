@@ -824,6 +824,7 @@ mod tests {
                 text: "find foo please".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Thinking {
                 text: "thinking about Foo".into(),

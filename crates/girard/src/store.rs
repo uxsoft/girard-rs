@@ -70,6 +70,9 @@ pub enum ChatItem {
         presentation: Option<ChatPresentation>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<SavedAttachment>,
+        /// When it was sent (missing in older transcripts).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<DateTime<Utc>>,
     },
     Assistant {
         text: String,
@@ -1997,6 +2000,7 @@ mod tests {
                     path: "/r/notes.pdf".into(),
                 },
             ],
+            at: None,
         };
         let saved = serde_json::to_value(&item).unwrap();
         assert_eq!(
@@ -2244,6 +2248,7 @@ mod tests {
                 text: "Plan it".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Assistant {
                 text: "Here it is.".into(),
@@ -2334,6 +2339,7 @@ mod tests {
             text: "Newer".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         });
         write_atomic(
             &session_path(&record.id),

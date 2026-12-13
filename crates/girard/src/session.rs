@@ -408,6 +408,8 @@ pub struct Session {
     /// The message box is empty, so the keys answer cards.
     answers_keys: bool,
     question_picks: HashMap<usize, cards::QuestionPicks>,
+    /// The message whose tick is under the pointer.
+    pub(crate) tick_hovered: Option<usize>,
     /// The reason being typed for turning a card down.
     refusal: Option<refusal::Refusal>,
     /// Rows that just appeared live, or turned into their summary, and when:
@@ -571,6 +573,7 @@ impl Session {
             key_card: None,
             answers_keys: true,
             question_picks: HashMap::new(),
+            tick_hovered: None,
             refusal: None,
             fresh: HashMap::new(),
             indicator_fresh: None,
@@ -724,6 +727,7 @@ impl Session {
             text: "Pause the queue after a failed turn.".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         });
         let tool = self.push(ChatItem::Tool {
             id: "t".into(),
@@ -799,6 +803,7 @@ impl Session {
             text: "Keep the queue when a turn fails.".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         });
         self.notice(NoticeKind::Error, "API Error: 529 Overloaded".into());
         self.queue = waiting.iter().map(|text| (*text).into()).collect();

@@ -405,6 +405,7 @@ fn user(text: &str) -> ChatItem {
         text: text.into(),
         presentation: None,
         attachments: Vec::new(),
+        at: None,
     }
 }
 
@@ -1005,6 +1006,7 @@ fn remote_actions_preview() {
                     text: message.text,
                     presentation: message.presentation,
                     attachments: Vec::new(),
+                    at: None,
                 },
                 cx,
             );

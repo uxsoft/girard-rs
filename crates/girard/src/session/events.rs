@@ -821,6 +821,7 @@ in again; the session restarts to load it."
                 text,
                 presentation,
                 attachments,
+                at: _,
             } => Some((
                 QueuedMessage {
                     text: text.clone(),

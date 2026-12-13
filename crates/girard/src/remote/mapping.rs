@@ -32,6 +32,7 @@ pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
             text,
             presentation,
             attachments,
+            at: _,
         } => {
             let sender = match presentation {
                 Some(ChatPresentation::SessionMessage { from }) => Some(from.clone()),
@@ -486,11 +487,13 @@ mod tests {
             text: "[Girard message from someone]\nHello".into(),
             presentation,
             attachments: Vec::new(),
+            at: None,
         };
         let plain = ChatItem::User {
             text: "Hello".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         };
         assert_eq!(
             item(&plain, false),
