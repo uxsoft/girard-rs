@@ -3868,3 +3868,108 @@ fn turns_report_the_speed_of_their_responses(cx: &mut TestAppContext) {
     );
     assert_eq!(got[0].first_token_ms, None);
 }
+
+#[gpui_kit::test]
+fn a_failed_turn_can_be_retried_before_the_waiting_messages(cx: &mut TestAppContext) {
+    use super::{Paused, Why};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, observed) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let sent = || observed.lock().unwrap().messages.clone();
+    session.update(cx, |s, cx| {
+        // Nothing waits: the notice offers to retry, not the card.
+        s.send("Fix it", &spawn, cx);
+        s.handle_event(failed_with("API Error: 529 Overloaded"), cx);
+        let notice = s.record.items.len() - 2;
+        assert!(s.retries_at(notice), "{:?}", s.record.items.last());
+        assert_eq!(s.paused(), None);
+        s.retry_turn(&spawn, cx);
+        assert_eq!(sent().iter().filter(|m| *m == "Fix it").count(), 2);
+        assert!(!s.retries_at(notice), "another turn runs");
+
+        // With messages waiting, the card does.
+        s.send("Then test", &spawn, cx);
+        s.handle_event(failed_with("API Error: 529 Overloaded"), cx);
+        let failed = |waiting| {
+            Some(Paused {
+                why: Why::Failed,
+                retry: true,
+                waiting,
+            })
+        };
+        assert_eq!(s.paused(), failed(1));
+        assert!((0..s.record.items.len()).all(|ix| !s.retries_at(ix)));
+        s.retry_turn(&spawn, cx);
+        assert_eq!(sent().last().unwrap(), "Fix it");
+        assert_eq!(s.paused(), None);
+        s.handle_event(result(false), cx);
+        assert!(s.can_continue_queue(), "the queue follows a good retry");
+
+        // Skipping the failed one sends the queue.
+        s.send_queued(&spawn, cx);
+        s.send("And commit", &spawn, cx);
+        s.handle_event(failed_with("API Error: 529 Overloaded"), cx);
+        s.resume_queue(&spawn, cx);
+        assert_eq!(sent().last().unwrap(), "And commit");
+        s.stop(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_stopped_or_restarted_queue_waits_for_the_user(cx: &mut TestAppContext) {
+    use super::{Paused, Why};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, observed) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        let waits = |why, waiting| {
+            Some(Paused {
+                why,
+                retry: false,
+                waiting,
+            })
+        };
+        s.send("Start", &spawn, cx);
+        s.send("Next", &spawn, cx);
+        let mut stopped = result(false);
+        if let Event::Result(info) = &mut stopped {
+            info.subtype = "interrupted".into();
+        }
+        s.handle_event(stopped, cx);
+        assert_eq!(s.paused(), waits(Why::Stopped, 1));
+        s.resume_queue(&spawn, cx);
+        s.handle_event(result(false), cx);
+        assert_eq!(s.paused(), None);
+
+        // From before a restart: another turn doesn't let them out.
+        s.restore_queue(vec!["Old".into(), "Older".into()]);
+        assert_eq!(s.paused(), waits(Why::Restarted, 2));
+        s.send("Something else", &spawn, cx);
+        s.handle_event(result(false), cx);
+        assert_eq!(s.paused(), waits(Why::Restarted, 2));
+        assert_eq!(
+            observed.lock().unwrap().messages.last().unwrap(),
+            "Something else"
+        );
+        s.resume_queue(&spawn, cx);
+        assert_eq!(observed.lock().unwrap().messages.last().unwrap(), "Old");
+        s.stop(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_failure_with_a_way_out_of_its_own_offers_no_retry(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        s.handle_event(offering(&["clear"]), cx);
+        s.send("Fix it", &spawn, cx);
+        s.send("Next", &spawn, cx);
+        s.handle_event(failed_with(TOO_LARGE), cx);
+        assert!(last_notice(s).unwrap().1.is_some());
+        let paused = s.paused().unwrap();
+        assert!(!paused.retry);
+        s.stop(cx);
+    });
+}

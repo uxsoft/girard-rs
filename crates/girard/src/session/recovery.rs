@@ -1,6 +1,8 @@
 //! Getting a failed conversation going again: one that grew too large to
 //! send is compacted once on its own, else the user is offered ways out;
-//! one whose harness lost its sign-in gets a button to sign in again.
+//! one whose harness lost its sign-in gets a button to sign in again. Any
+//! other failed turn can be retried, and messages that waited for it, or for
+//! one that was stopped, wait for the user to send them on.
 
 use super::*;
 use agent_core::HarnessKind;
@@ -76,7 +78,129 @@ pub(super) enum Recovery {
     Continuing,
 }
 
+/// How a turn that didn't finish by itself ended.
+#[derive(Debug)]
+pub(super) struct TurnEnd {
+    why: Why,
+    /// The message it was for, and whether that asks to implement a plan;
+    /// none when the harness began the turn, or the failure is past retrying.
+    message: Option<(QueuedMessage, bool)>,
+    /// The notice that says it failed.
+    notice: Option<usize>,
+}
+
+/// Why messages wait in the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    Failed,
+    Stopped,
+    /// They were waiting when Girard closed.
+    Restarted,
+}
+
+/// A queue that waits for the user to send it on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paused {
+    pub why: Why,
+    /// The failed turn's message can be sent again.
+    pub retry: bool,
+    pub waiting: usize,
+}
+
 impl Session {
+    /// Takes back the messages that were waiting when Girard closed.
+    pub fn restore_queue(&mut self, queue: Vec<QueuedMessage>) {
+        self.queue_held = !queue.is_empty();
+        self.queue = queue;
+    }
+
+    /// Notes that the turn begun at item `turn_start` failed, saying so in
+    /// notice `notice`, if recovery isn't already on its way.
+    pub(super) fn note_failure(&mut self, turn_start: Option<usize>, notice: Option<usize>) {
+        self.turn_end = Some(TurnEnd {
+            why: Why::Failed,
+            message: turn_start.and_then(|ix| self.turn_message(ix)),
+            notice,
+        });
+    }
+
+    pub(super) fn note_stop(&mut self) {
+        self.turn_end = Some(TurnEnd {
+            why: Why::Stopped,
+            message: None,
+            notice: None,
+        });
+    }
+
+    /// Whether a turn could start now.
+    fn can_start_turn(&self) -> bool {
+        !self.busy && !self.workflow_running && !self.read_only() && !self.preparing_container()
+    }
+
+    /// Whether the failed turn can be tried again as it was. A notice with a
+    /// way out of its own (signing in, compacting) needs that first.
+    fn can_retry(&self) -> bool {
+        let Some(end) = &self.turn_end else {
+            return false;
+        };
+        end.message.is_some()
+            && self.can_start_turn()
+            && !end.notice.is_some_and(|ix| {
+                self.record.items.is_loaded()
+                    && matches!(
+                        self.record.items.get(ix),
+                        Some(ChatItem::Notice {
+                            action: Some(_),
+                            ..
+                        })
+                    )
+            })
+    }
+
+    /// The messages waiting for the user to send them on, if any do.
+    pub fn paused(&self) -> Option<Paused> {
+        if self.queue.is_empty() || !self.can_start_turn() {
+            return None;
+        }
+        let why = match &self.turn_end {
+            Some(end) => end.why,
+            None if self.queue_held => Why::Restarted,
+            None => return None,
+        };
+        Some(Paused {
+            why,
+            retry: self.can_retry(),
+            waiting: self.queue.len(),
+        })
+    }
+
+    /// Whether notice `ix` offers to retry its turn: with messages waiting,
+    /// the card above the composer does instead.
+    pub fn retries_at(&self, ix: usize) -> bool {
+        self.queue.is_empty()
+            && self.turn_end.as_ref().is_some_and(|e| e.notice == Some(ix))
+            && self.can_retry()
+    }
+
+    /// Sends the message whose turn failed again. The queue follows once
+    /// that turn is done.
+    pub fn retry_turn(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
+        if !self.can_retry() {
+            return;
+        }
+        if let Some((message, implementation)) = self.turn_end.take().and_then(|end| end.message) {
+            self.queue_held = false;
+            self.dispatch_message(message, implementation, spawn, cx);
+        }
+    }
+
+    /// Sends the waiting messages on, one a turn.
+    pub fn resume_queue(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        self.queue_held = false;
+        self.send_queued(spawn, cx);
+    }
+
     /// Moves recovery along when a turn ends: queues its next automatic step,
     /// or gives the turn's error notice (item `error_notice`) buttons. The
     /// turn started at item `turn_start`.
@@ -126,11 +250,12 @@ impl Session {
                 // failed turn does.
                 self.queue_ready = false;
                 let action = self.offer(Oversize::Unrecoverable);
-                self.push(ChatItem::Notice {
+                let notice = self.push(ChatItem::Notice {
                     kind: NoticeKind::Error,
                     text: "Compacting didn't make the conversation small enough to send. Start a new conversation to continue.".into(),
                     action,
                 });
+                self.note_failure(None, Some(notice));
             }
             return;
         }

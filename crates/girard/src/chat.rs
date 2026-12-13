@@ -1006,6 +1006,22 @@ fn render_row(
                 NoticeKind::Info => theme.info,
             };
             let actions: Vec<_> = match action {
+                None if session.read(cx).retries_at(ix) => {
+                    let session = session.clone();
+                    vec![
+                        crate::design::compact_button(("notice-retry", ix))
+                            .icon(Icon::new(gpui_kit::assets::IconName::RotateCw))
+                            .label("Retry")
+                            .xsmall()
+                            .primary()
+                            .tooltip("Send the message again")
+                            .on_click(move |_, _, cx| {
+                                session.update(cx, |_, cx| {
+                                    cx.emit(crate::session::SessionEvent::RetryTurn)
+                                });
+                            }),
+                    ]
+                }
                 None => Vec::new(),
                 Some(NoticeAction::McpSignIn { server }) => {
                     let session = session.clone();

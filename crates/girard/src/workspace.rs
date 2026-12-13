@@ -845,6 +845,7 @@ impl Workspace {
                         Ok(ctx) => session.update(cx, |s, cx| s.send_queued(&ctx, cx)),
                         Err(err) => window.push_notification(err, cx),
                     },
+                    SessionEvent::RetryTurn => this.retry_turn(session, window, cx),
                     SessionEvent::ImplementPlan { item } => match this.spawn_context(session, cx) {
                         Ok(ctx) => session.update(cx, |s, cx| s.implement_plan(*item, &ctx, cx)),
                         Err(err) => window.push_notification(err, cx),
@@ -1237,6 +1238,7 @@ mod provider_sign_in;
 #[cfg(test)]
 mod qol_tests;
 mod quit;
+mod recovery;
 #[cfg(test)]
 mod remote_client_tests;
 mod remote_peer;

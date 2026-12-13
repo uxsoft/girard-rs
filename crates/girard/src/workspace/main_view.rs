@@ -404,7 +404,14 @@ impl Workspace {
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
         let todos = self.render_todos(&session, &theme, window, cx);
-        let queued = self.render_queue(&session, &queue, &theme, window, cx);
+        let paused = session.read(cx).paused();
+        let queued = self.render_queue(&session, &queue, paused.is_some(), &theme, window, cx);
+        let paused = paused.map(|paused| {
+            crate::motion::enter(
+                div().child(self.render_paused(paused, &theme, cx)),
+                "queue-paused-enter",
+            )
+        });
         let has_draft = !self.composer.read(cx).value().trim().is_empty()
             || !self.composer_attachments.is_empty();
         let draft_attachments = self.render_draft_attachments(cx);
@@ -426,6 +433,7 @@ impl Workspace {
                     .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
                     .children(todos)
+                    .children(paused)
                     .children(queued)
                     .child(
                         v_flex()

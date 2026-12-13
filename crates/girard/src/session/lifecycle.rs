@@ -447,6 +447,7 @@ impl Session {
         self.turn_start = None;
         self.steering = false;
         self.queue_ready = false;
+        self.note_stop();
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.cancel_pending(cx);

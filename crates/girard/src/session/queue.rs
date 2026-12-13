@@ -369,6 +369,7 @@ impl Session {
         self._stop_timer = None;
         self.queue_ready = false;
         self.last_error = None;
+        self.turn_end = None;
         self.compacted = false;
     }
 }

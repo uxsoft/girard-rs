@@ -108,6 +108,8 @@ pub enum SessionEvent {
     CommandsChanged,
     /// The turn ended and the next queued message should be sent.
     SendQueued,
+    /// The user asked to send the message whose turn failed again.
+    RetryTurn,
     TurnFinished,
     /// The user answered an MCP request card. `values` are the secret values
     /// typed into it, held only in memory on their way to the keychain.
@@ -201,7 +203,8 @@ pub struct SessionSummary {
     preparing_container: bool,
     read_only: bool,
     deletion_idle: bool,
-    queue: Vec<QueuedMessage>,
+    pub(crate) queue: Vec<QueuedMessage>,
+    paused: Option<Paused>,
     error: Option<String>,
     pending_action: bool,
     plan_ready: bool,
@@ -231,10 +234,12 @@ pub enum Delivery {
     Queued,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueuedMessage {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<ChatPresentation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::store::SavedAttachment>,
 }
 
@@ -329,6 +334,11 @@ pub struct Session {
     /// Messages written while the agent was working, sent one per turn.
     pub queue: Vec<QueuedMessage>,
     queue_ready: bool,
+    /// The queue is from before a restart: it goes out only once the user
+    /// says so.
+    queue_held: bool,
+    /// How the last turn ended, if it failed or was stopped.
+    turn_end: Option<recovery::TurnEnd>,
     /// The turn was interrupted to steer: send the next queued message even
     /// though it ends as interrupted.
     steering: bool,
@@ -504,6 +514,8 @@ impl Session {
             deletion_detached: false,
             queue: Vec::new(),
             queue_ready: false,
+            queue_held: false,
+            turn_end: None,
             steering: false,
             killing: false,
             got_init: false,
@@ -589,6 +601,7 @@ impl Session {
             read_only: self.read_only(),
             deletion_idle: self.deletion_idle(),
             queue: self.queue.clone(),
+            paused: self.paused(),
             error: self.last_error.clone(),
             pending_action: self.has_pending_action(),
             plan_ready: self.plan_ready(),
@@ -663,6 +676,21 @@ impl Session {
     }
 
     /// Makes the session report `tasks` running in the background.
+    /// A turn that failed while `waiting` messages were queued.
+    #[cfg(test)]
+    pub(crate) fn preview_failure(&mut self, waiting: &[&str], cx: &mut Context<Self>) {
+        self.record.items.clear();
+        let start = self.push(ChatItem::User {
+            text: "Keep the queue when a turn fails.".into(),
+            presentation: None,
+            attachments: Vec::new(),
+        });
+        self.notice(NoticeKind::Error, "API Error: 529 Overloaded".into());
+        self.queue = waiting.iter().map(|text| (*text).into()).collect();
+        self.note_failure(Some(start), Some(start + 1));
+        self.changed(cx);
+    }
+
     #[cfg(test)]
     pub(crate) fn preview_background_tasks(&mut self, tasks: Vec<agent_core::BackgroundTask>) {
         self.background_tasks = tasks;
@@ -1387,6 +1415,7 @@ pub(crate) use progress::tool_parts;
 pub use progress::{Activity, TurnIndicator};
 mod queue;
 mod recovery;
+pub use recovery::{Paused, Why};
 mod review;
 mod search;
 pub(crate) use search::{TextPart, part_text};

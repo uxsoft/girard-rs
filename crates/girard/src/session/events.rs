@@ -732,6 +732,14 @@ in again; the session restarts to load it."
             });
         }
         self.recover(&info, error_notice, turn_start);
+        // Unless recovery took the next step already.
+        if !self.queue_ready && self.turn_end.is_none() {
+            if info.is_error {
+                self.note_failure(turn_start, error_notice);
+            } else if info.subtype == "interrupted" {
+                self.note_stop();
+            }
+        }
         if self.auth_resend_pending {
             // Signed in again during this turn; a failure gave a new button.
             if info.is_error {
@@ -740,7 +748,10 @@ in again; the session restarts to load it."
                 self.resend_after_sign_in(cx);
             }
         }
-        if !self.queue.is_empty() && self.queue_ready {
+        // Messages from before a restart wait for the user; recovery's own
+        // next step, put ahead of them, doesn't.
+        let held = self.queue_held && self.recovery == recovery::Recovery::Idle;
+        if !self.queue.is_empty() && self.queue_ready && !held {
             cx.emit(SessionEvent::SendQueued);
         }
         if self.restart_after_turn {
@@ -896,6 +907,9 @@ in again; the session restarts to load it."
                 let msg = format!("{label} exited unexpectedly ({how}).\n\n{tail}");
                 self.last_error = Some(msg.clone());
                 self.notice(NoticeKind::Error, msg);
+            }
+            if was_busy {
+                self.note_failure(turn_start, self.record.items.len().checked_sub(1));
             }
         }
         self.killing = false;

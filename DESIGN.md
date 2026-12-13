@@ -369,7 +369,13 @@ tint, is too faint to tell on from off.
 - **Question options.** 1px `border` rows. A selected option gets an `ACCENT` border, an
   `accent_soft` fill and an `accent_text` indicator.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
-  Steer is primary; Edit and Cancel are ghost.
+  Steer is primary; Edit and Cancel are ghost. While they're paused Steer is gone.
+- **Recovery card** (QoL canvas, "Retry and paused queue", B). A `card` row directly above the
+  queued messages it's about, and only while some wait: what happened (semibold: "The turn
+  failed", "Stopped", "Not sent yet" after a restart), how many wait in muted `text_xs`, then
+  the buttons. **Retry turn** is primary with **Skip and send queue**
+  secondary; without a turn to retry, **Send queue** is the primary. With nothing waiting there
+  is no card: **Retry** (primary) sits at the right of the error notice.
 - **Composer.** Chosen from five directions (variant E, quiet line + setup chip).
   - A `background` box with a 1px `border`, 11px corners and a 6px inset. It holds the
     attachment tray, if any, then one row: Attach (`+`, ghost), the text, which starts at one
