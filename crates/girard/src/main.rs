@@ -479,16 +479,49 @@ pub(crate) fn register_palette_action(
     });
 }
 
-/// Quitting, the board, a new ticket, moving a ticket on, the settings dialog,
+/// Who is asked before Girard quits: the main window's workspace.
+struct AsksBeforeQuit(AnyWindowHandle, WeakEntity<workspace::Workspace>);
+
+impl Global for AsksBeforeQuit {}
+
+/// Makes [`Quit`] work from the start: it goes through the workspace once
+/// there is one, and quits at once when there is none or it can't be reached.
+pub(crate) fn register_quit(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| {
+        // As in [`on_workspace_action`].
+        cx.defer(|cx| {
+            if !request_quit(cx) {
+                cx.quit();
+            }
+        });
+    });
+}
+
+/// Has the workspace quit, or ask first; false when it can't be reached.
+pub(crate) fn request_quit(cx: &mut App) -> bool {
+    let Some((window, workspace)) = cx
+        .try_global::<AsksBeforeQuit>()
+        .map(|asks| (asks.0, asks.1.clone()))
+    else {
+        return false;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            workspace
+                .update(cx, |w, cx| w.request_quit(window, cx))
+                .is_ok()
+        })
+        .unwrap_or(false)
+}
+
+/// Whom quitting asks, the board, a new ticket, moving a ticket on, the settings dialog,
 /// and the sidebar and canvas.
 pub(crate) fn register_workspace_actions(
     window: AnyWindowHandle,
     workspace: &WeakEntity<workspace::Workspace>,
     cx: &mut App,
 ) {
-    on_workspace_action(window, workspace, cx, |w, _: &Quit, window, cx| {
-        w.request_quit(window, cx)
-    });
+    cx.set_global(AsksBeforeQuit(window, workspace.clone()));
     on_workspace_action(window, workspace, cx, |w, _: &NewTicket, window, cx| {
         w.new_ticket(window, cx)
     });
@@ -643,6 +676,7 @@ fn main() {
             remote::init(cx);
             perf::mark("gpui_init");
 
+            register_quit(cx);
             cx.bind_keys(app_bindings(cx));
             cx.bind_keys(navigation_bindings(cx));
             // After the app's keys: a context-free binding ties with the

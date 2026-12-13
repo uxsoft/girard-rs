@@ -106,6 +106,7 @@ impl Fixture {
         cx.update(|cx| {
             cx.bind_keys(crate::app_bindings(cx));
             cx.bind_keys(crate::navigation_bindings(cx));
+            crate::register_quit(cx);
             crate::register_navigation_actions(window, &workspace.downgrade(), cx);
             crate::register_workspace_actions(window, &workspace.downgrade(), cx);
             crate::register_palette_action(window, &workspace.downgrade(), cx);
@@ -256,6 +257,16 @@ fn quitting_asks_only_when_agents_work() {
     assert!(f.update(|w, _, _| w.quit_question.upgrade().is_some()));
     f.press("escape");
     assert!(f.update(|w, _, _| w.quit_question.upgrade().is_none()));
+}
+
+/// Quitting goes through the workspace while it is there; without it, the app
+/// quits by itself rather than not at all.
+#[::core::prelude::v1::test]
+fn quitting_works_without_the_main_window() {
+    let mut f = Fixture::new();
+    assert!(f.cx.update(crate::request_quit));
+    f.window(|window, _| window.remove_window());
+    assert!(!f.cx.update(crate::request_quit));
 }
 
 #[::core::prelude::v1::test]
@@ -1579,6 +1590,21 @@ fn zoom_keys_scale_the_interface_and_show_a_pill() {
     f.cx.advance_clock(std::time::Duration::from_secs(2));
     f.cx.run_until_parked();
     assert!(!f.shows("zoom-pill-reset"));
+
+    // The pointer on the pill keeps it, also after clicking its buttons.
+    f.press(crate::ZOOM_IN_KEY);
+    let larger = hover(&mut f, "zoom-pill-in");
+    click(&mut f, larger);
+    f.cx.advance_clock(std::time::Duration::from_secs(5));
+    f.cx.run_until_parked();
+    assert_eq!(f.update(|_, _, cx| design::zoom(cx).percent()), 140);
+    assert!(f.shows("zoom-pill-reset"));
+    hover(&mut f, "sidebar-resize");
+    assert!(f.shows("zoom-pill-reset"));
+    f.cx.advance_clock(std::time::Duration::from_secs(2));
+    f.cx.run_until_parked();
+    assert!(!f.shows("zoom-pill-reset"));
+
     f.press(crate::RESET_ZOOM_KEY);
     f.press(crate::ZOOM_OUT_KEY);
     assert_eq!(f.update(|_, _, cx| design::zoom(cx).percent()), 90);

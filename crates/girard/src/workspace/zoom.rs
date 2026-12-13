@@ -12,22 +12,40 @@ use crate::design::{KeyOn, ZoomStep, key_hint, px};
 /// How long the pill stays after the last zoom.
 const PILL_STAYS: Duration = Duration::from_millis(1500);
 
+/// The pill while it shows.
+pub(super) struct ZoomPill {
+    /// Whether the pointer is on it, which keeps it.
+    hovered: bool,
+    /// Takes it away.
+    _hide: Task<()>,
+}
+
 impl Workspace {
     /// Zooms the interface by one `step` and shows its size for a moment.
     pub(crate) fn zoom(&mut self, step: ZoomStep, window: &mut Window, cx: &mut Context<Self>) {
         design::zoom_by(step, window, cx);
-        self.show_zoom_pill(cx);
+        let hovered = self.zoom_pill.as_ref().is_some_and(|pill| pill.hovered);
+        self.show_zoom_pill(hovered, cx);
     }
 
-    fn show_zoom_pill(&mut self, cx: &mut Context<Self>) {
-        self.zoom_pill = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PILL_STAYS).await;
-            this.update(cx, |this, cx| {
-                this.zoom_pill = None;
-                cx.notify();
+    /// Shows the pill for as long as it is `hovered`, or for a moment.
+    fn show_zoom_pill(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        let hide = if hovered {
+            Task::ready(())
+        } else {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PILL_STAYS).await;
+                this.update(cx, |this, cx| {
+                    this.zoom_pill = None;
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        }));
+        };
+        self.zoom_pill = Some(ZoomPill {
+            hovered,
+            _hide: hide,
+        });
         cx.notify();
     }
 
@@ -77,11 +95,7 @@ impl Workspace {
             .bg(theme.background)
             .shadow_md()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.zoom_pill = Some(Task::ready(()));
-                } else {
-                    this.show_zoom_pill(cx);
-                }
+                this.show_zoom_pill(*hovered, cx);
             }))
             .child(step(
                 "zoom-pill-out",

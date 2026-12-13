@@ -226,7 +226,7 @@ pub struct Workspace {
     /// What paired devices subscribed to and were last told.
     remote: remote_peer::RemoteState,
     /// Takes the zoom's pill away again, while it shows.
-    zoom_pill: Option<Task<()>>,
+    zoom_pill: Option<zoom::ZoomPill>,
     /// A session on another computer, shown in the main pane in place of
     /// the active one.
     remote_view: Option<Entity<crate::remote::client::view::RemoteSessionView>>,
