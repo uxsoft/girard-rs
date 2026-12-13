@@ -12,7 +12,7 @@ use gpui_kit::*;
 use super::Session;
 use super::search::{TextPart, find_matches};
 use crate::edit_diff::{self, EditBase, FilePreview};
-use crate::store::ChatItem;
+use crate::store::{ChatItem, TurnFile};
 
 /// A file of an edit: its row in the transcript, and which of the files.
 pub type EditKey = (usize, usize);
@@ -224,6 +224,45 @@ impl Session {
         }
         self.touch(key.0);
         self.changed(cx);
+    }
+
+    /// The files edited since the last turn ended, `start` being where this
+    /// one began, if it's known. Only what its edit tools changed: a shell
+    /// command's changes aren't known.
+    pub(super) fn turn_files(&self, start: Option<usize>) -> Vec<TurnFile> {
+        let items = &self.record.items;
+        let after_last = items
+            .iter()
+            .rposition(|item| matches!(item, ChatItem::Result { .. }))
+            .map_or(0, |ix| ix + 1);
+        let mut files: Vec<TurnFile> = Vec::new();
+        for item in items.iter().skip(after_last.max(start.unwrap_or(0))) {
+            let ChatItem::Tool {
+                name,
+                input,
+                result: Some(_),
+                is_error: false,
+                edit,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            for change in edit_diff::files(name, input, edit.as_ref()) {
+                let path = edit_diff::display_path(&change.path, &self.record.cwd);
+                let ix = files.iter().position(|f| f.path == path);
+                let ix = ix.unwrap_or_else(|| {
+                    files.push(TurnFile {
+                        path: path.to_string(),
+                        ..Default::default()
+                    });
+                    files.len() - 1
+                });
+                files[ix].additions += change.additions;
+                files[ix].deletions += change.deletions;
+            }
+        }
+        files
     }
 
     /// The file `path` of a call names.

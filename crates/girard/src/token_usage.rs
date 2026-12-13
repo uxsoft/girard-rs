@@ -510,6 +510,7 @@ mod tests {
             model: model.map(Into::into),
             harness,
             timing: None,
+            files: Vec::new(),
         }
     }
 

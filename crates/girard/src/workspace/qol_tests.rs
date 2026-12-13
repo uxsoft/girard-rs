@@ -402,6 +402,45 @@ fn qol_edit_preview() {
 
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_turn_files_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1240., 700.));
+        let session = f.session.clone();
+        f.update(|w, _, cx| {
+            w.settings.sidebar_collapsed = true;
+            session.update(cx, |s, cx| {
+                s.preview_turn(
+                    "The queue now pauses after a failed turn, and the cards say so.",
+                    &[
+                        ("session/events.rs", 12, 3),
+                        ("workspace/composer.rs", 41, 9),
+                        ("workspace/ui_tests.rs", 58, 0),
+                    ],
+                    cx,
+                );
+                s.preview_turn(
+                    "Renamed the module everywhere.",
+                    &[
+                        ("crates/girard/src/canvas/mod.rs", 2, 2),
+                        ("crates/girard/src/session/mod.rs", 4, 1),
+                        ("crates/girard/src/main.rs", 1, 1),
+                        ("README.md", 8, 8),
+                        ("DESIGN.md", 120, 14),
+                        ("Cargo.toml", 1, 0),
+                        ("Cargo.lock", 14, 2),
+                        ("mise.toml", 1, 0),
+                    ],
+                    cx,
+                );
+            });
+        });
+        f.window(|_, _| ());
+        f.screenshot(&format!("turn-files-{name}"));
+    }
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
 fn qol_recovery_preview() {
     for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         let mut f = Fixture::drawing(mode, (1240., 820.));

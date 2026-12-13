@@ -844,6 +844,7 @@ mod tests {
             model: Some("m".into()),
             harness: None,
             timing: None,
+            files: Vec::new(),
         }
     }
 

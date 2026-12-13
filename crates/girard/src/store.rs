@@ -160,6 +160,10 @@ pub enum ChatItem {
         /// for the user (missing in older transcripts).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timing: Option<TurnTiming>,
+        /// The files the turn's edits changed (missing in older
+        /// transcripts).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<TurnFile>,
     },
     Notice {
         kind: NoticeKind,
@@ -232,6 +236,15 @@ pub enum SetupStatus {
     Done,
     /// The user went on without it after it failed.
     Skipped,
+}
+
+/// A file a turn's edits changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFile {
+    /// Relative to the session's folder when it's inside.
+    pub path: String,
+    pub additions: usize,
+    pub deletions: usize,
 }
 
 /// A turn's wall-clock time by what it was spent on.
@@ -2108,6 +2121,7 @@ mod tests {
             model: None,
             harness: None,
             timing: None,
+            files: Vec::new(),
         };
         let mut copilot = session("/project", None);
         copilot.setup.provider = providers::COPILOT_ID.into();
@@ -2133,6 +2147,7 @@ mod tests {
                 model: Some("gpt-y".into()),
                 harness: Some(HarnessKind::CopilotCli),
                 timing: None,
+                files: Vec::new(),
             },
         ]);
         let mut other = copilot.clone();
@@ -2184,6 +2199,7 @@ mod tests {
             model: Some("gpt-x".into()),
             harness: Some(HarnessKind::Codex),
             timing: None,
+            files: Vec::new(),
         }]);
         let loaded: SessionRecord =
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();

@@ -719,6 +719,7 @@ mod tests {
             model: None,
             harness: None,
             timing: None,
+            files: Vec::new(),
         };
         assert!(matches!(
             item(&result, false),

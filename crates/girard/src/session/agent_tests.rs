@@ -4076,3 +4076,73 @@ fn an_edit_shows_its_change(cx: &mut TestAppContext) {
         s.stop(cx);
     });
 }
+
+#[gpui_kit::test]
+fn a_turn_totals_the_files_it_edited(cx: &mut TestAppContext) {
+    use agent_core::{ContentBlock, ToolResult};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let cwd = session.read_with(cx, |s, _| s.record.cwd.clone());
+    let files = |s: &Session| match s.record.items.iter().next_back() {
+        Some(ChatItem::Result { files, .. }) => files
+            .iter()
+            .map(|f| (f.path.clone(), f.additions, f.deletions))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    session.update(cx, |s, cx| {
+        let edit = |s: &mut Session, id: &str, name: &str, input, is_error, cx: &mut _| {
+            s.handle_event(
+                Event::Assistant {
+                    message_id: None,
+                    parent_tool_use_id: None,
+                    content: vec![ContentBlock::ToolUse {
+                        id: id.into(),
+                        name: name.into(),
+                        input,
+                    }],
+                },
+                cx,
+            );
+            s.handle_event(
+                Event::ToolResults {
+                    parent_tool_use_id: None,
+                    results: vec![ToolResult {
+                        tool_use_id: id.into(),
+                        content: "ok".into(),
+                        images: vec![],
+                        is_error,
+                    }],
+                },
+                cx,
+            );
+        };
+        let change = |path: &std::path::Path| serde_json::json!({"file_path": path, "old_string": "a", "new_string": "b\nc"});
+        s.send("Fix it", &spawn, cx);
+        edit(s, "1", "Edit", change(&cwd.join("src/a.rs")), false, cx);
+        edit(s, "2", "Edit", change(&cwd.join("src/a.rs")), false, cx);
+        edit(s, "3", "Edit", change(&cwd.join("failed.rs")), true, cx);
+        edit(
+            s,
+            "4",
+            "Write",
+            serde_json::json!({"file_path": "/elsewhere/b", "content": "x"}),
+            false,
+            cx,
+        );
+        s.handle_event(result(false), cx);
+        assert_eq!(
+            files(s),
+            [
+                ("src/a.rs".into(), 4, 2),
+                ("/elsewhere/b".to_string(), 1, 0)
+            ]
+        );
+        // The next turn starts over.
+        s.send("Again", &spawn, cx);
+        s.handle_event(result(false), cx);
+        assert_eq!(files(s), []);
+        s.stop(cx);
+    });
+}

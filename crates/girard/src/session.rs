@@ -720,6 +720,41 @@ impl Session {
         (tool, card)
     }
 
+    /// A reply to a turn that changed `files`.
+    #[cfg(test)]
+    pub(crate) fn preview_turn(
+        &mut self,
+        reply: &str,
+        files: &[(&str, usize, usize)],
+        cx: &mut Context<Self>,
+    ) {
+        self.push(ChatItem::Assistant {
+            text: reply.into(),
+            presentation: None,
+        });
+        self.push(ChatItem::Result {
+            is_error: false,
+            duration_ms: 134_000,
+            num_turns: 6,
+            input_tokens: 18_200,
+            output_tokens: 2_100,
+            cached_tokens: 0,
+            at: Some(Utc::now()),
+            model: None,
+            harness: None,
+            timing: None,
+            files: files
+                .iter()
+                .map(|(path, additions, deletions)| store::TurnFile {
+                    path: path.to_string(),
+                    additions: *additions,
+                    deletions: *deletions,
+                })
+                .collect(),
+        });
+        self.changed(cx);
+    }
+
     /// A turn that failed while `waiting` messages were queued.
     #[cfg(test)]
     pub(crate) fn preview_failure(&mut self, waiting: &[&str], cx: &mut Context<Self>) {

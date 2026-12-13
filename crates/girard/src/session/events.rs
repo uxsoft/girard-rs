@@ -735,6 +735,7 @@ in again; the session restarts to load it."
                     .or_else(|| self.record.setup.model.clone()),
                 harness: Some(self.process_harness),
                 timing,
+                files: self.turn_files(turn_start),
             });
         }
         self.recover(&info, error_notice, turn_start);

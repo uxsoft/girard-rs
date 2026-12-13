@@ -192,6 +192,7 @@ fn item(rng: &mut Rng, ix: usize) -> ChatItem {
             model: None,
             harness: None,
             timing: None,
+            files: Vec::new(),
         },
         8 => ChatItem::Tool {
             id: format!("t{ix}"),

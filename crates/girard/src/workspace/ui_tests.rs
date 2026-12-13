@@ -6837,6 +6837,7 @@ fn project_analytics_preview() {
             tool_ms: 60_000,
             waiting_ms: 20_000,
         }),
+        files: Vec::new(),
     };
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         let temp = tempfile::tempdir().unwrap();
@@ -7105,6 +7106,7 @@ fn settings_analytics_preview() {
             tool_ms: 40_000,
             waiting_ms: 0,
         }),
+        files: Vec::new(),
     };
     let write = |path: &std::path::Path, bytes: usize| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

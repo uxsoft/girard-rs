@@ -375,6 +375,11 @@ tint, is too faint to tell on from off.
   drawn like the Diff tab's lines, with `⋯` between hunks. At 40 lines it stops: "n more lines"
   and **Show all** while the edit is being asked for, **Open diff** once it's made. A search
   match unfolds it and tints the line.
+- **Turn footer** (QoL canvas, "What this turn changed", D). `text_xs` muted at the left, under
+  the reply it ends: a check (or the `danger` alert), time, turns, tokens in and out, and when it
+  ended (with the day once that isn't today). A turn that edited files has a wrapping row of
+  24px `muted` chips above it, 6px corners: the file's name in mono (with its folder when two
+  share a name) and `+n −n`. Five, then "+n more". A chip opens the file's change in the canvas.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
   Steer is primary; Edit and Cancel are ghost. While they're paused Steer is gone.
 - **Recovery card** (QoL canvas, "Retry and paused queue", B). A `card` row directly above the
