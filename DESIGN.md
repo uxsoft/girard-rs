@@ -427,6 +427,9 @@ tint, is too faint to tell on from off.
   - General shows the appearance as three 132×84 pictures of the app (System is half light,
     half dark); the chosen one has a 2px `ACCENT` outline. Notifications have a main switch
     and a checkbox per alert (finishes, needs input, fails), which grey out while it's off.
+    App icon badge has a switch of its own under them, which notifications don't affect; the
+    system draws the badge, so its color and corner aren't Girard's. It is left out where the
+    system has no badges (Windows).
     The terminal font's sample looks like the terminal: a prompt in `accent_text`, then output.
   - Providers is one bordered list with a row per provider: a 28px icon tile, the name, a status
     dot and line (an error below it in `danger`), a chip per harness that can use it (the

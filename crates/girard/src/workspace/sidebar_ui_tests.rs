@@ -7,7 +7,7 @@ use crate::{
     assets::Assets,
     automations::Automation,
     design,
-    session::{Session, Status, TicketPhase},
+    session::{PermissionChoice, Session, Status, TicketPhase},
     store,
 };
 use gpui_kit::component::{Theme, ThemeMode};
@@ -727,6 +727,177 @@ fn sidebar_tree_ui_preview() {
         });
         shot(&mut cx, "long-name");
     }
+}
+
+/// The app icon's number follows what needs you across projects, automations
+/// and the skills sync chat, and the setting that turns it off.
+#[::core::prelude::v1::test]
+fn the_app_icon_counts_what_needs_you() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1240.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    let badge = |cx: &mut HeadlessAppContext| {
+        settle(cx, handle);
+        cx.update(|cx| crate::app_badge::shown(cx))
+    };
+    assert_eq!(badge(&mut cx), 0);
+
+    let folder = temp.path().to_path_buf();
+    let ids = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let ids = seed(w, &folder, cx);
+            cx.notify();
+            ids
+        })
+    });
+    // Three wait and one failed; working and idle ones don't count.
+    assert_eq!(badge(&mut cx), 4);
+
+    // Automations, in a project or not, and the skills sync chat.
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            automation(w, "Morning brief", None, true, Status::NeedsInput, cx);
+            let infra = Some("infra");
+            automation(w, "Nightly audit", infra, true, Status::Error, cx);
+            automation(w, "Stale branches", infra, true, Status::Working, cx);
+            let mut record =
+                store::SessionRecord::new(&w.projects[0], store::AgentSetup::default());
+            record.project_id = None;
+            record.skills_sync = true;
+            let session = cx.new(|cx| Session::new(record, cx));
+            session.update(cx, |s, _| s.preview_status(Status::NeedsInput));
+            w.sessions.push(session);
+            cx.notify();
+        })
+    });
+    assert_eq!(badge(&mut cx), 7);
+
+    // A sidebar search hides rows, not the number.
+    let search = |cx: &mut HeadlessAppContext, query: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.sidebar_search
+                    .update(cx, |input, cx| input.set_value(query, window, cx));
+                cx.notify();
+            });
+        })
+        .unwrap();
+    };
+    search(&mut cx, "certs");
+    assert_eq!(badge(&mut cx), 7);
+    search(&mut cx, "");
+
+    // Sessions tell the workspace when they ask and when you answer.
+    let session = |cx: &mut HeadlessAppContext, title: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let session = w.session_by_id(&ids[title], cx).unwrap();
+                w._subscriptions
+                    .extend(Workspace::watch_session(&session, window, cx));
+                session
+            })
+        })
+        .unwrap()
+    };
+    let waiting = session(&mut cx, "SQLite analytics");
+    cx.update(|cx| {
+        waiting.update(cx, |s, cx| {
+            let ix = s.record.items.len() - 1;
+            s.respond_permission(ix, PermissionChoice::Deny, cx);
+        })
+    });
+    assert_eq!(badge(&mut cx), 6, "answered");
+    let idle = session(&mut cx, "Changelog page copy");
+    cx.update(|cx| {
+        idle.update(cx, |s, cx| {
+            s.preview_status(Status::NeedsInput);
+            cx.notify();
+        })
+    });
+    assert_eq!(badge(&mut cx), 7, "asks");
+
+    // A code review counts with its ticket, also one the sidebar hides while
+    // it is idle, and on its own when only it needs you.
+    let (ticket, reviewer) = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let project = w.projects[0].clone();
+            let ticket = w.session_by_id(&ids["Theme toggle polish"], cx).unwrap();
+            let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+            let mut reviewed = crate::kanban::Ticket::new(
+                &project,
+                "Theme toggle polish".into(),
+                "Prompt".into(),
+                Default::default(),
+            );
+            reviewed.session_id = ticket.read(cx).id().to_string();
+            reviewed.review = Some(crate::kanban::Review::running(record.id.clone()));
+            record.review_of = Some(reviewed.id.clone());
+            w.workflow.tickets.push(reviewed);
+            let reviewer = cx.new(|cx| Session::new(record, cx));
+            reviewer.update(cx, |s, _| s.preview_status(Status::NeedsInput));
+            w.sessions.push(reviewer.clone());
+            cx.notify();
+            (ticket, reviewer)
+        })
+    });
+    assert_eq!(badge(&mut cx), 8, "the review alone");
+    let report = |cx: &mut HeadlessAppContext, session: &Entity<Session>, status: Status| {
+        cx.update(|cx| {
+            session.update(cx, |s, _| s.preview_status(status));
+            workspace.update(cx, |_, cx| cx.notify());
+        })
+    };
+    report(&mut cx, &ticket, Status::Error);
+    assert_eq!(badge(&mut cx), 8, "both, once");
+    cx.update(|cx| workspace.update(cx, |w, _| w.sessions.retain(|s| s != &reviewer)));
+    report(&mut cx, &ticket, Status::Idle);
+    assert_eq!(badge(&mut cx), 7, "removed and retried");
+
+    // A session notifies you whether or not the sidebar has a place for it.
+    let stray = session(&mut cx, "Migrate CI runners");
+    cx.update(|cx| {
+        stray.update(cx, |s, cx| {
+            s.record.project_id = None;
+            s.preview_status(Status::NeedsInput);
+            cx.notify();
+        })
+    });
+    assert_eq!(badge(&mut cx), 8, "outside every project");
+
+    // The switch acts at once, whatever the notifications are set to.
+    let prefer = |cx: &mut HeadlessAppContext, badge: bool| {
+        cx.update(|cx| {
+            cx.set_global(crate::notifications::NotificationPrefs {
+                enabled: false,
+                badge,
+                ..Default::default()
+            })
+        })
+    };
+    prefer(&mut cx, false);
+    assert_eq!(badge(&mut cx), 0);
+    cx.update(|cx| workspace.update(cx, |_, cx| cx.notify()));
+    assert_eq!(badge(&mut cx), 0, "stays off");
+    prefer(&mut cx, true);
+    assert_eq!(badge(&mut cx), 8);
 }
 
 /// The tree without a renderer, so it runs everywhere: what waits for you
@@ -1827,10 +1998,14 @@ fn code_reviews_sit_under_their_ticket() {
             .clone()
     });
     let before = summary(&mut cx);
+    let badge_before = cx.update(|cx| crate::app_badge::shown(cx));
+    assert!(badge_before > 0);
     set(&mut cx, &ticket_id, Status::NeedsInput);
     set(&mut cx, &reviewers["Processes tool design"], Status::Error);
     let both = summary(&mut cx);
     assert_eq!(both.waiting + both.failed, before.waiting + before.failed);
+    let badge = cx.update(|cx| crate::app_badge::shown(cx));
+    assert_eq!(badge, badge_before, "the app icon counts them once too");
     set(&mut cx, &ticket_id, Status::Idle);
     set(
         &mut cx,
