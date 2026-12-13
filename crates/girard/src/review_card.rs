@@ -210,9 +210,22 @@ impl Render for ReviewCard {
         let pending = decision == Decision::Pending;
         // The reviewer's conversation goes when the ticket is Done.
         let reviewer_kept = s.record.ticket != Some(crate::session::TicketPhase::Done);
-        let session = self.session.clone();
+        let open = {
+            let session = self.session.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                session.update(cx, |_, cx| cx.emit(SessionEvent::OpenReview));
+            }
+        };
         let header = h_flex()
+            .id(SharedString::from(format!("review-header-{key}")))
             .gap_2()
+            .rounded(theme.radius)
+            .when(reviewer_kept, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(theme.muted))
+                    .on_click(open.clone())
+            })
             .child({
                 let brand = design::brand(cx);
                 div()
@@ -247,13 +260,13 @@ impl Render for ReviewCard {
                     crate::design::compact_button(SharedString::from(format!("review-open-{key}")))
                         .ghost()
                         .xsmall()
-                        .icon(Icon::new(Lucide::ExternalLink).xsmall())
-                        .tooltip("Open the reviewer's conversation")
-                        .on_click(move |_, _, cx| {
-                            session.update(cx, |_, cx| cx.emit(SessionEvent::OpenReview));
-                        }),
+                        .icon(Icon::new(Lucide::ChevronRight).xsmall())
+                        .accessibility_label("Open the code review")
+                        .tooltip_with_action("Open the code review", &crate::ToggleCodeReview, None)
+                        .on_click(open),
                 )
-            });
+            })
+            .test_support();
         if !pending {
             let outcome = match decision {
                 Decision::Allowed => "Sent to the agent",

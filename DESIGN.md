@@ -30,6 +30,9 @@ https://claude.ai/artifact/SPwEfz9iVaedLUvmhoX1nY
 The ticket strip in a conversation was chosen from header options (variant D · stage strip):
 https://claude.ai/artifact/H5oLYj2Ss9dMuecMfCULD9
 
+Switching between a ticket's conversation and its code review was chosen from four directions
+(variant D · Live peek card): https://claude.ai/artifact/TsPDwgJpPBMMPwikhJ1h9H
+
 Ticket attachments were chosen from four directions (variant A · tray under the description):
 https://claude.ai/artifact/EzYGgPzoPbxHQFvvjSUifR
 
@@ -354,6 +357,22 @@ tint, is too faint to tell on from off.
   - The shortcut and the command palette's "Move ticket to …", listed only while the move can
     run, make the same move. The conversation stays in front. A focused terminal or web page
     keeps the shortcut for its own program or page.
+- **Code review card.** While a ticket is in Code Review, its conversation has a card over the
+  composer that follows the reviewer, until the findings join the chat. The whole card opens the
+  review, as Cmd/Ctrl+Shift+R does; its tooltip carries the key.
+  - Its first line has a mark, the state (600), the reviewer ("Agent · Harness", with Thinking or
+    Writing between steps), the turn's time in mono, and **Open review**, secondary. Under it are
+    the reviewer's last three steps in 22px `text_xs` rows: an icon, the tool (600) and its input
+    in mono, the earlier ones at 70%.
+  - Marks follow the sidebar's shapes: the spinner while it starts or works, the orange ring while
+    it waits for you. Waiting also gives the card the `ACCENT` border, makes the button a primary
+    **Answer**, and ends the steps with what the reviewer asks for.
+  - A failed review has a danger mark, its reason on a line of its own, and a primary
+    **Retry**, disabled with the reason when it can't run. Findings that wait for the ticket's
+    agent to end its turn are counted there too.
+  - The review's own conversation has a 40px bar in the same place, filled and cornered like the card: a chevron, the
+    ticket's title (600), its stage, and **Back to ticket**. It stays once the review is over.
+  - In the chat, the findings checklist's header opens the review too, with a chevron at its end.
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
   - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
   - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px

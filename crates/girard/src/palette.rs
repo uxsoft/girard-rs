@@ -26,6 +26,7 @@ pub(crate) enum PaletteAction {
     OpenCanvasTool(CanvasTool),
     OpenKanban,
     MoveTicketToNextStage,
+    ToggleCodeReview,
     ToggleSidebar,
     ToggleCanvas,
     FindInConversation,
@@ -93,6 +94,7 @@ impl Target {
                 }
                 PaletteAction::OpenKanban => "action:open-kanban".into(),
                 PaletteAction::MoveTicketToNextStage => "action:move-ticket".into(),
+                PaletteAction::ToggleCodeReview => "action:code-review".into(),
                 PaletteAction::ToggleSidebar => "action:toggle-sidebar".into(),
                 PaletteAction::ToggleCanvas => "action:toggle-canvas".into(),
                 PaletteAction::FindInConversation => "action:find".into(),
