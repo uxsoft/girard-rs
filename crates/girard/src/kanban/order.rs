@@ -11,6 +11,10 @@ const VERSION: u32 = 3;
 pub struct BoardOrder {
     version: u32,
     columns: [Vec<String>; 7],
+    /// Done lists its newest first; an order from before that is sorted once.
+    /// A field rather than a version, so older Girards still read the order.
+    #[serde(default)]
+    done_newest_first: bool,
 }
 
 /// An order from before the Backlog column: version 2 has six columns,
@@ -61,6 +65,7 @@ impl Default for BoardOrder {
         Self {
             version: VERSION,
             columns: Default::default(),
+            done_newest_first: false,
         }
     }
 }
@@ -95,22 +100,34 @@ impl BoardOrder {
     }
 
     /// Ticket metadata owns stage membership. Existing order wins, then newly
-    /// discovered tickets append in the caller's stable loaded/insertion order.
+    /// discovered tickets append in the caller's stable loaded/insertion order,
+    /// or lead in Done, the last done first.
     pub fn reconcile(&mut self, project: &str, tickets: &[Ticket]) {
+        if !std::mem::replace(&mut self.done_newest_first, true) {
+            self.columns[Stage::Done.index()].clear();
+        }
         for stage in Stage::ALL {
-            let eligible = tickets
+            let mut eligible: Vec<_> = tickets
                 .iter()
-                .filter(|t| t.project_id == project && t.stage == stage);
+                .filter(|t| t.project_id == project && t.stage == stage)
+                .collect();
+            if stage == Stage::Done {
+                eligible.sort_by_key(|t| std::cmp::Reverse(t.entered_stage()));
+            }
+            let eligible = eligible.into_iter();
             let ids: Vec<_> = eligible.map(|t| t.id.as_str()).collect();
             let valid: HashSet<_> = ids.iter().copied().collect();
             let column = &mut self.columns[stage.index()];
             let mut seen = HashSet::new();
             column.retain(|id| valid.contains(id.as_str()) && seen.insert(id.clone()));
-            for id in ids {
-                if seen.insert(id.to_owned()) {
-                    column.push(id.to_owned());
-                }
-            }
+            let new = ids.into_iter().filter(|id| seen.insert((*id).to_owned()));
+            let at = if stage == Stage::Done {
+                0
+            } else {
+                column.len()
+            };
+            let new: Vec<_> = new.map(str::to_owned).collect();
+            column.splice(at..at, new);
         }
     }
 
@@ -171,6 +188,29 @@ mod tests {
         assert_eq!(order.column(Stage::Planning), ["a", "b"]);
         order.place("a", Stage::Planning, Some("deleted-anchor"));
         assert_eq!(order.column(Stage::Planning), ["b", "a"]);
+    }
+
+    #[test]
+    fn done_leads_with_its_newest_unless_moved_by_hand() {
+        let (project, mut tickets) = tickets();
+        let mut order = BoardOrder::default();
+        // An order from before, oldest first, is sorted once.
+        order.columns[Stage::Done.index()] = vec!["a".into(), "b".into()];
+        tickets[0].set_stage(Stage::Done);
+        tickets[1].set_stage(Stage::Done);
+        tickets[1].stages.last_mut().unwrap().at += chrono::Duration::minutes(1);
+        order.reconcile(&project.id, &tickets);
+        assert_eq!(order.column(Stage::Done), ["b", "a"]);
+        // By hand, it stays, with the next one on top.
+        order.place("a", Stage::Done, Some("b"));
+        tickets[2].set_stage(Stage::Done);
+        tickets[2].stages.last_mut().unwrap().at += chrono::Duration::minutes(2);
+        order.reconcile(&project.id, &tickets);
+        assert_eq!(order.column(Stage::Done), ["c", "a", "b"]);
+        let json = serde_json::to_string(&order).unwrap();
+        let mut again: BoardOrder = serde_json::from_str(&json).unwrap();
+        again.reconcile(&project.id, &tickets);
+        assert_eq!(again, order);
     }
 
     #[test]

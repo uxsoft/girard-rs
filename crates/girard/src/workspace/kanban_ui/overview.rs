@@ -1389,6 +1389,7 @@ mod tests {
                 activity,
                 tooltip: String::new(),
             },
+            age: None,
             error: None,
             working: activity == TicketActivity::Working,
             remote: false,

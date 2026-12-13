@@ -360,7 +360,8 @@ tint, is too faint to tell on from off.
     run, make the same move. The conversation stays in front. A focused terminal or web page
     keeps the shortcut for its own program or page.
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
-  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. After the word comes its age in the regular weight (`· 3h`): how long it has waited for you, else how long it has been in its stage, and in Done when it finished (`· 2h ago`, `· yesterday`). Ages refresh every minute. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - Done lists its newest first; a card dragged there keeps its place.
   - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
     mono badge on `background` instead of the minus, reading "Up next" for the first and
     "Queued" after. It offers no move, which stays in `⋯`. The ticket autopilot is on has the

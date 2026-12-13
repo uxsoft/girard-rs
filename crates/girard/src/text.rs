@@ -73,6 +73,19 @@ fn compact_ago(secs: i64) -> String {
     }
 }
 
+/// When something ended: "now", "5m ago", "3h ago", "yesterday", "4d ago".
+pub(crate) fn ended_ago(at: DateTime<Utc>) -> String {
+    compact_ended_ago((Utc::now() - at).num_seconds())
+}
+
+fn compact_ended_ago(secs: i64) -> String {
+    match secs {
+        ..60 => "now".into(),
+        86_400..172_800 => "yesterday".into(),
+        secs => format!("{} ago", compact_ago(secs)),
+    }
+}
+
 /// Compact time until `at` for the sidebar: "soon", "in 5m", "in 3h", "in 2d".
 pub(crate) fn until(at: DateTime<Utc>) -> String {
     compact_until((at - Utc::now()).num_seconds())
@@ -234,6 +247,10 @@ mod tests {
         assert_eq!(compact_ago(7_200), "2h");
         assert_eq!(compact_ago(172_800), "2d");
         assert_eq!(compact_ago(1_209_600), "2w");
+        assert_eq!(compact_ended_ago(5), "now");
+        assert_eq!(compact_ended_ago(7_200), "2h ago");
+        assert_eq!(compact_ended_ago(90_000), "yesterday");
+        assert_eq!(compact_ended_ago(200_000), "2d ago");
         assert_eq!(compact_until(30), "soon");
         assert_eq!(compact_until(300), "in 5m");
         assert_eq!(compact_until(1_209_600), "in 2w");

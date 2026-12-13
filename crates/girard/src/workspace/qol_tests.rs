@@ -1293,3 +1293,43 @@ fn qol_finished_preview() {
         f.screenshot(&format!("finished-rail-{name}"));
     }
 }
+
+/// The project's board with tickets that entered their stage a while ago.
+fn board(f: &mut Fixture) {
+    let project = f.project.clone();
+    f.update(|w, window, cx| {
+        for (title, stage, hours) in [
+            ("Search the board", Stage::Backlog, 24 * 9),
+            ("Keyboard shortcuts for the board", Stage::Todo, 26),
+            ("Pause the queue after a failed turn", Stage::InProgress, 0),
+            ("Retry failed provider requests", Stage::CodeReview, 3),
+            ("Quick open for project files", Stage::CodeReview, 24 * 5),
+            ("Deploy the relay", Stage::Done, 26),
+            ("Copilot: tools show as Read", Stage::Done, 2),
+        ] {
+            let session = add_ticket(w, &project, title, stage, window, cx);
+            let ticket = w.workflow.tickets.last_mut().unwrap();
+            let at = chrono::Utc::now() - chrono::Duration::hours(hours);
+            ticket.stages.last_mut().unwrap().at = at;
+            if title.starts_with("Quick") {
+                session.update(cx, |s, cx| {
+                    s.preview_status(Status::NeedsInput);
+                    s.record.updated_at = at + chrono::Duration::hours(1);
+                    cx.notify();
+                });
+            }
+        }
+        w.settings.active_board = Some(project.id.clone());
+        cx.notify();
+    });
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_board_ages_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (2300., 620.));
+        board(&mut f);
+        f.screenshot(&format!("board-ages-{name}"));
+    }
+}

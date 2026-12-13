@@ -469,6 +469,14 @@ impl Ticket {
             });
         }
     }
+    /// When it entered its stage; tickets from before Girard logged stages
+    /// don't say.
+    pub fn entered_stage(&self) -> Option<DateTime<Utc>> {
+        self.stages
+            .last()
+            .filter(|entry| entry.stage == self.stage)
+            .map(|entry| entry.at)
+    }
     pub fn save(&self) -> Result<()> {
         store::write_json(&ticket_path(&self.id), self)
     }

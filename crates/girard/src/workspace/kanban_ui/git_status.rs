@@ -8,14 +8,18 @@ use crate::kanban::GitStatus;
 const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Workspace {
-    /// Reads the shown board's statuses every [`EVERY`].
+    /// Reads the shown board's statuses every [`EVERY`], and redraws its
+    /// cards' ages every minute.
     pub(in crate::workspace) fn start_git_status(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            loop {
+            for round in 1u64.. {
                 cx.background_executor().timer(EVERY).await;
                 let shown = this.update(cx, |this, cx| {
                     if let Some(project) = this.settings.active_board.clone() {
                         this.refresh_git_status(&project, cx);
+                        if round.is_multiple_of(60 / EVERY.as_secs()) {
+                            cx.notify();
+                        }
                     }
                 });
                 if shown.is_err() {

@@ -72,6 +72,8 @@ pub(super) struct CardPresentation {
     pub stage: Stage,
     pub state: &'static str,
     pub activity: ActivityPresentation,
+    /// How long it waits for you, else how long it has been in its stage.
+    pub age: Option<String>,
     pub error: Option<String>,
     pub working: bool,
     /// Another computer runs it: read-only here.
@@ -231,7 +233,7 @@ impl CardPresentation {
 
     /// Why the band offers no step, when a blocked action says why: the
     /// activity's own tooltip doesn't.
-    fn blocked_note(&self) -> Option<String> {
+    pub(super) fn blocked_note(&self) -> Option<String> {
         if self.step().is_some() {
             return None;
         }
@@ -451,14 +453,10 @@ fn card_surface(
         } else {
             theme.border
         })
-        .child(card.activity.band(
-            &card.id,
-            card.queue,
-            card.blocked_note().as_deref(),
-            step_button(card, workspace.clone(), cx),
-            spinners,
-            cx,
-        ))
+        .child(
+            card.activity
+                .band(card, step_button(card, workspace.clone(), cx), spinners, cx),
+        )
         .child(
             v_flex()
                 .gap_2()
@@ -2300,6 +2298,7 @@ mod tests {
                 activity: TicketActivity::Idle,
                 tooltip: "No work is running".into(),
             },
+            age: None,
             error: None,
             working: false,
             remote: false,
