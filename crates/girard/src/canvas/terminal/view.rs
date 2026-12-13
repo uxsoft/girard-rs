@@ -203,6 +203,12 @@ impl TerminalView {
         self.core.as_ref().ok()?.title()
     }
 
+    /// Whether closing the tab would stop a program; see
+    /// [`TerminalCore::runs_program`].
+    pub fn runs_program(&self) -> bool {
+        self.core.as_ref().is_ok_and(TerminalCore::runs_program)
+    }
+
     /// Types `command` at the prompt and runs it, once the shell has
     /// started when its container is still starting; the shell keeps the
     /// tab open after the command ends.

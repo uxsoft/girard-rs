@@ -4989,6 +4989,455 @@ fn the_terminal_and_web_pages_keep_the_ticket_keys() {
     });
 }
 
+/// Opens a terminal tab in `scope`, focused, whose shell skips the user's own
+/// zsh setup: without any, zsh greets new users with programs that ask to
+/// make one. `dir` is where it starts and looks for that setup.
+fn open_test_terminal(
+    w: &mut Workspace,
+    scope: &str,
+    dir: &std::path::Path,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<Workspace>,
+) -> (String, Entity<crate::canvas::terminal::view::TerminalView>) {
+    std::fs::write(dir.join(".zshrc"), "").unwrap();
+    let tabs = w.settings.canvas_tabs.entry(scope.to_string());
+    let id = tabs.or_default().add_terminal(dir.into());
+    let env = vec![("ZDOTDIR".into(), dir.to_string_lossy().into_owned())];
+    let shell = w.terminal_view_with_env(&id, Some(dir), env, cx);
+    window.focus(&gpui_kit::Focusable::focus_handle(&shell, cx), cx);
+    cx.notify();
+    (id, shell)
+}
+
+/// Waits, in the real time its shell runs in, until `done` with `terminal`.
+fn wait_for_terminal(
+    cx: &mut HeadlessAppContext,
+    terminal: &Entity<crate::canvas::terminal::view::TerminalView>,
+    done: impl Fn(&crate::canvas::terminal::view::TerminalView) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !cx.update(|cx| done(terminal.read(cx))) {
+        let screen = cx.update(|cx| terminal.read(cx).screen_text());
+        assert!(std::time::Instant::now() < deadline, "{screen}");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+}
+
+/// Cmd/Ctrl+W closes the canvas's shown tab while focus is in the canvas, a
+/// terminal's included, keeps focus there for the next press and hides the
+/// empty canvas. Needs no renderer, so it runs with the default tests.
+#[test]
+fn the_canvas_closes_its_tab_from_the_keyboard() {
+    use super::canvas_panel::{MenuRow, tab_menu_rows};
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use gpui_kit::{MouseButton, Pixels, Point};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let folder = temp.path().join("girard");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("notes.txt");
+    std::fs::write(&file, "One\n").unwrap();
+    let project = store::ProjectRecord::new("Girard".into(), folder.clone());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::code_editor::init(cx);
+        crate::canvas::terminal::font::init(cx);
+        cx.bind_keys(crate::app_bindings(cx));
+        crate::canvas::terminal::init(cx, crate::TERMINAL_APP_KEYS);
+        crate::canvas::browser::init(cx);
+    });
+    let (mut parts, mut diff, mut editor) = (None, None, None);
+    let handle = cx
+        .open_window(size(px(1600.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                let session = cx.new(|cx| Session::new(record, cx));
+                w._subscriptions
+                    .extend(Workspace::watch_session(&session, window, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_open = true;
+                // Room for every tab in the strip.
+                w.settings.canvas_width = Some(700.);
+                w.settings.canvas_tabs.clear();
+                let tabs = w
+                    .settings
+                    .canvas_tabs
+                    .entry(project.id.clone())
+                    .or_default();
+                tabs.add(CanvasTool::Todos);
+                editor = Some(tabs.open_file(CanvasTool::Editor, file.clone()));
+                diff = Some(tabs.add_at(CanvasTool::Diff, folder.clone()));
+                cx.notify();
+            });
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let (workspace, diff, editor) = (parts.unwrap(), diff.unwrap(), editor.unwrap());
+    let draw = |cx: &mut HeadlessAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let press = |cx: &mut HeadlessAppContext| {
+        draw(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            let key = crate::keystroke(crate::CLOSE_CANVAS_TAB_KEY, cx.platform_info().os);
+            window.dispatch_keystroke(key.unwrap(), cx);
+        })
+        .unwrap();
+        draw(cx);
+    };
+    let click = |cx: &mut HeadlessAppContext, id: String| {
+        draw(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(gpui_kit::ElementId::Name(id.into()), cx)
+        })
+        .unwrap();
+        draw(cx);
+    };
+    let press_at = |cx: &mut HeadlessAppContext, position: Point<Pixels>, button: MouseButton| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let modifiers = gpui_kit::Modifiers::default();
+            for input in [
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+            ] {
+                window.dispatch_event(input, cx);
+            }
+        })
+        .unwrap();
+        draw(cx);
+    };
+    let bounds = |cx: &mut HeadlessAppContext, id: String| {
+        draw(cx);
+        cx.update_window(handle.into(), |_, window, _| {
+            window.find(gpui_kit::ElementId::Name(id.into())).bounds()
+        })
+        .unwrap()
+    };
+    // On the tab itself, beside its ×.
+    let press_tab = |cx: &mut HeadlessAppContext, id: &str, button: MouseButton| {
+        let close = bounds(cx, format!("canvas-close-{id}"));
+        let at = gpui_kit::point(close.left() - px(24.), close.center().y);
+        press_at(cx, at, button);
+    };
+    // Below the tab strip, on what the tab shows.
+    let click_body = |cx: &mut HeadlessAppContext| {
+        let toggle = bounds(cx, "canvas-toggle".into());
+        let at = gpui_kit::point(toggle.left(), toggle.bottom() + px(300.));
+        press_at(cx, at, MouseButton::Left);
+    };
+    let focus_composer = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| w.focus_composer(window, cx))
+        })
+        .unwrap();
+        draw(cx);
+    };
+    let composing = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let composer = workspace.read(cx).composer.clone();
+            gpui_kit::Focusable::focus_handle(&composer, cx).is_focused(window)
+        })
+        .unwrap()
+    };
+    let open_terminal = |cx: &mut HeadlessAppContext| {
+        let (id, shell) = cx
+            .update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    open_test_terminal(w, &project.id, temp.path(), window, cx)
+                })
+            })
+            .unwrap();
+        // At its prompt it runs nothing that closing would ask about.
+        wait_for_terminal(cx, &shell, |t| {
+            !t.screen_text().trim().is_empty() && !t.runs_program()
+        });
+        id
+    };
+    let tools = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let tabs = workspace.read(cx).settings.canvas_tabs.get(&project.id);
+            tabs.map_or(Vec::new(), |t| t.tabs.iter().map(|t| t.tool).collect())
+        })
+    };
+    // Whether focus is in the canvas, and on the canvas itself.
+    let focus = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let canvas = workspace.read(cx).canvas_focus.clone();
+            (
+                canvas.contains_focused(window, cx),
+                canvas.is_focused(window),
+            )
+        })
+        .unwrap()
+    };
+
+    let all = [CanvasTool::Todos, CanvasTool::Editor, CanvasTool::Diff];
+
+    // The message box keeps the key from the canvas.
+    draw(&mut cx);
+    focus_composer(&mut cx);
+    press(&mut cx);
+    assert_eq!(tools(&mut cx), all);
+    assert_eq!(focus(&mut cx), (false, false));
+
+    // A focused shell's tab closes; the canvas keeps focus.
+    open_terminal(&mut cx);
+    draw(&mut cx);
+    assert_eq!(focus(&mut cx), (true, false), "the terminal has focus");
+    press(&mut cx);
+    assert_eq!(tools(&mut cx), all);
+    assert_eq!(focus(&mut cx), (true, true));
+
+    // The tab's menu hands focus back to the shell as it closes it.
+    let terminal = open_terminal(&mut cx);
+    press_tab(&mut cx, &terminal, MouseButton::Right);
+    let rows = cx.update(|cx| {
+        let tabs = &workspace.read(cx).settings.canvas_tabs[&project.id].tabs;
+        tab_menu_rows(tabs.iter().find(|t| t.id == terminal).unwrap())
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let close = rows.iter().position(|row| *row == MenuRow::Close).unwrap();
+        window.within("popup-menu").click(close, cx);
+    })
+    .unwrap();
+    draw(&mut cx);
+    assert_eq!(tools(&mut cx), all);
+    assert_eq!(focus(&mut cx), (true, true));
+
+    // So does switching away from it, and the tab strip takes none from the
+    // message box; what the tab shows does.
+    let terminal = open_terminal(&mut cx);
+    draw(&mut cx);
+    press_tab(&mut cx, &terminal, MouseButton::Left);
+    assert_eq!(focus(&mut cx), (true, false), "still in the shell");
+    press_tab(&mut cx, &diff, MouseButton::Left);
+    assert_eq!(focus(&mut cx), (true, true));
+    click(&mut cx, format!("canvas-close-{terminal}"));
+    focus_composer(&mut cx);
+    press_tab(&mut cx, &editor, MouseButton::Left);
+    press_tab(&mut cx, &diff, MouseButton::Left);
+    let handle_at = bounds(&mut cx, "canvas-resize".into()).center();
+    press_at(&mut cx, handle_at, MouseButton::Left);
+    assert!(composing(&mut cx));
+    click_body(&mut cx);
+    assert_eq!(focus(&mut cx), (true, true));
+    press(&mut cx);
+    assert_eq!(tools(&mut cx), [CanvasTool::Todos, CanvasTool::Editor]);
+
+    // Unsaved edits ask first, with the cursor still in them, and Cancel
+    // leaves focus where it was.
+    press_tab(&mut cx, &editor, MouseButton::Left);
+    cx.update_window(handle.into(), |_, window, cx| {
+        let editor = workspace.read(cx).file_editors[&editor].clone();
+        editor.update(cx, |editor, cx| editor.preview_edit("Two\n", window, cx));
+    })
+    .unwrap();
+    focus_composer(&mut cx);
+    click(&mut cx, format!("canvas-close-{editor}"));
+    click(&mut cx, "file-editor-close-cancel".into());
+    assert!(composing(&mut cx));
+    click_body(&mut cx);
+    assert_eq!(focus(&mut cx), (true, false), "the editor has focus");
+    press(&mut cx);
+    assert_eq!(tools(&mut cx), [CanvasTool::Todos, CanvasTool::Editor]);
+    assert_eq!(focus(&mut cx), (true, false), "asking leaves it there");
+    click(&mut cx, "file-editor-close-discard".into());
+    assert_eq!(tools(&mut cx), [CanvasTool::Todos]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "One\n");
+    assert_eq!(focus(&mut cx), (true, true));
+
+    // With no tab left it hides the canvas, for the message box.
+    let canvas_open =
+        |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).settings.canvas_open);
+    press(&mut cx);
+    assert!(tools(&mut cx).is_empty());
+    assert!(canvas_open(&mut cx));
+    press(&mut cx);
+    assert!(!canvas_open(&mut cx));
+    assert!(composing(&mut cx));
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.reopen_canvas_tab(window, cx));
+    })
+    .unwrap();
+    assert_eq!(tools(&mut cx), [CanvasTool::Todos]);
+
+    // Beside a board there's no message box: focus goes, rather than stay on
+    // what's no longer there.
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.open_board(&project.id, cx);
+            w.toggle_canvas(cx);
+            let canvas = w.canvas_focus.clone();
+            window.focus(&canvas, cx);
+        });
+    })
+    .unwrap();
+    press(&mut cx);
+    assert_eq!(focus(&mut cx), (true, true));
+    press(&mut cx);
+    assert!(!canvas_open(&mut cx));
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert!(window.focused(cx).is_none());
+    })
+    .unwrap();
+}
+
+/// Cmd/Ctrl+W asks before it stops what a terminal runs: the key may have been
+/// meant for the program.
+#[cfg(unix)]
+#[test]
+fn the_close_key_asks_before_stopping_a_program() {
+    use crate::store;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let project = store::ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::terminal::font::init(cx);
+        cx.bind_keys(crate::app_bindings(cx));
+        crate::canvas::terminal::init(cx, crate::TERMINAL_APP_KEYS);
+    });
+    let (mut parts, mut terminal) = (None, None);
+    let handle = cx
+        .open_window(size(px(1100.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                w.settings.active_board = Some(project.id.clone());
+                w.settings.canvas_open = true;
+                w.settings.canvas_tabs.clear();
+                let opened = open_test_terminal(w, &project.id, temp.path(), window, cx);
+                terminal = Some(opened.1);
+            });
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let (workspace, terminal) = (parts.unwrap(), terminal.unwrap());
+    let press = |cx: &mut HeadlessAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let key = crate::keystroke(crate::CLOSE_CANVAS_TAB_KEY, cx.platform_info().os);
+            window.dispatch_keystroke(key.unwrap(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let answer = |cx: &mut HeadlessAppContext, button: &'static str| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.render_frame(cx);
+            window.click(button, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let w = workspace.read(cx);
+            (
+                w.terminals.len(),
+                w.canvas_focus.contains_focused(window, cx),
+                w.canvas_focus.is_focused(window),
+            )
+        })
+        .unwrap()
+    };
+    cx.update(|cx| terminal.update(cx, |t, _| t.run_command("sleep 60")));
+    wait_for_terminal(&mut cx, &terminal, |t| t.runs_program());
+    press(&mut cx);
+    assert_eq!(answer(&mut cx, "confirm-cancel"), (1, true, false));
+    press(&mut cx);
+    assert_eq!(answer(&mut cx, "confirm-ok"), (0, true, true));
+}
+
+/// Cmd/Ctrl+W is the canvas's wherever focus is in it, a terminal or web page
+/// included, and nobody's outside it.
+#[test]
+fn every_canvas_tool_leaves_the_close_key_to_the_canvas() {
+    use crate::canvas::{self, browser, terminal};
+    use gpui_kit::KeyContext;
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::code_editor::init(cx);
+        // In the app's order: the tools after the app's own keys.
+        cx.bind_keys(crate::app_bindings(cx));
+        terminal::init(cx, crate::TERMINAL_APP_KEYS);
+        browser::init(cx);
+        let closes = |contexts: &[&str]| {
+            let stack: Vec<KeyContext> = contexts
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect();
+            let key = crate::keystroke(crate::CLOSE_CANVAS_TAB_KEY, cx.platform_info().os).unwrap();
+            let (bindings, _) = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_input(&[key], &stack);
+            bindings
+                .first()
+                .is_some_and(|b| b.action().partial_eq(&crate::CloseCanvasTab))
+        };
+        let canvas = canvas::CONTEXT;
+        assert!(closes(&["Root", canvas]));
+        assert!(closes(&["Root", canvas, terminal::CONTEXT]));
+        assert!(closes(&[
+            "Root",
+            canvas,
+            browser::CONTEXT,
+            browser::PAGE_CONTEXT
+        ]));
+        assert!(closes(&[
+            "Root",
+            canvas,
+            crate::code_editor::CONTEXT,
+            "Input"
+        ]));
+        assert!(!closes(&["Root", "Input"]), "from the composer");
+    });
+}
+
 /// The strip under a ticket conversation's header, in both appearances: an
 /// implementation ready to move on, a plan waiting for approval, and a review
 /// with findings to fix.
