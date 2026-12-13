@@ -18,8 +18,9 @@ use crate::workspace::main_header::{HeaderRoom, Room};
 const POLL: Duration = Duration::from_secs(2);
 /// And while another window is: it always shows, so it doesn't stop.
 const POLL_INACTIVE: Duration = Duration::from_secs(10);
-/// When the window comes to the front, the wait between the sample that starts measuring
-/// CPU afresh and the first one shown: longer than sysinfo's minimum.
+/// The wait between the sample that starts measuring CPU, when the window
+/// comes to the front or a first agent starts, and the one that has it: longer
+/// than sysinfo's minimum.
 const BASELINE: Duration = Duration::from_millis(500);
 /// Podman is slow to answer, so containers are asked every this many samples.
 const CONTAINERS_EVERY: u32 = 2;
@@ -48,7 +49,10 @@ pub(in crate::workspace) type AgentSource = Rc<dyn Fn(&App) -> Vec<AgentRef>>;
 pub(in crate::workspace) struct Sample {
     pub machine: Machine,
     pub sessions: HashMap<String, Usage>,
-    /// Whether CPU was measured over an interval: the first scan's is 0.
+    /// Whether the computer's CPU was measured over an interval: the first
+    /// sample's is 0.
+    pub machine_cpu_known: bool,
+    /// The same for the sessions', which a scan for processes measures.
     pub cpu_known: bool,
     /// Sessions whose CPU isn't measured yet even so: containers podman has
     /// reported only once, or can't report CPU for.
@@ -70,7 +74,9 @@ struct Sampler {
     containers: HashMap<String, ContainerReading>,
     /// Samples since podman was last asked.
     since_containers: u32,
+    /// Process scans since agents last started running.
     scans: u32,
+    samples: u32,
 }
 
 impl Default for Sampler {
@@ -80,19 +86,33 @@ impl Default for Sampler {
             containers: HashMap::new(),
             since_containers: 0,
             scans: 0,
+            samples: 0,
         }
     }
 }
 
 impl Sampler {
-    /// Blocking. Podman is asked when `containers` is set, and otherwise
-    /// every [`CONTAINERS_EVERY`] samples, since it's slow.
-    fn sample(&mut self, containers: bool) -> Sample {
-        let processes = self.scanner.scan();
-        self.scans += 1;
+    /// Blocking. Only what `agents` run is looked for: without any, no
+    /// process is, and podman is asked only for sandboxed ones, when
+    /// `containers` is set and otherwise every [`CONTAINERS_EVERY`] samples,
+    /// since it's slow.
+    fn sample(&mut self, agents: &[AgentRef], containers: bool) -> Sample {
+        let processes = if agents.is_empty() {
+            // The next scan measures processes' CPU afresh.
+            self.scans = 0;
+            Vec::new()
+        } else {
+            self.scans += 1;
+            self.scanner.scan()
+        };
         // After the scan, which refreshed the CPU times.
         let machine = self.scanner.machine();
-        if containers || self.since_containers + 1 >= CONTAINERS_EVERY {
+        self.samples += 1;
+        if !agents.iter().any(|agent| agent.sandboxed) {
+            self.containers.clear();
+            // The first container is asked about at once.
+            self.since_containers = CONTAINERS_EVERY;
+        } else if containers || self.since_containers + 1 >= CONTAINERS_EVERY {
             let now = Instant::now();
             self.containers = container_readings(
                 &crate::containers::session_stats(),
@@ -109,7 +129,8 @@ impl Sampler {
         Sample {
             machine,
             sessions,
-            cpu_known: self.scans > 1,
+            machine_cpu_known: self.samples > 1,
+            cpu_known: self.scans > 1 || (agents.is_empty() && self.samples > 1),
             cpu_unknown,
         }
     }
@@ -245,7 +266,9 @@ impl Reading {
             working: agents.iter().filter(|a| a.working).count(),
             // A total without an agent's CPU would read low.
             agents_cpu: known(total.cpu).filter(|_| !cpu_missing),
-            machine_cpu: known(sample.machine.cpu),
+            machine_cpu: sample
+                .machine_cpu_known
+                .then(|| round_cpu(sample.machine.cpu)),
             agents_memory: round_bytes(total.memory),
             memory_used: round_bytes(sample.machine.memory_used),
             memory_total: round_bytes(sample.machine.memory_total),
@@ -330,8 +353,6 @@ pub(in crate::workspace) struct ResourceMeter {
     processes: Option<String>,
     /// The window is in front.
     active: bool,
-    /// The popover shows, with more than the header does.
-    open: bool,
     /// Never samples, so tests of the workspace don't scan the computer's
     /// processes or call podman.
     #[cfg(test)]
@@ -356,7 +377,6 @@ impl ResourceMeter {
             room,
             processes: None,
             active: true,
-            open: false,
             #[cfg(test)]
             still: false,
             panel: None,
@@ -385,7 +405,7 @@ impl ResourceMeter {
         if self.processes != processes {
             self.processes = processes;
             // The popover offers the tab only where there is one.
-            if self.open {
+            if self.is_open(cx) {
                 cx.notify();
             }
         }
@@ -426,7 +446,11 @@ impl ResourceMeter {
     fn poll(&mut self, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             // A baseline for CPU, shown only when there is nothing better.
-            let Ok(baseline) = this.update(cx, |this, cx| this.sample(true, cx)) else {
+            let Ok((baseline, mut idle)) = this.update(cx, |this, cx| {
+                let agents = (this.agents)(cx);
+                let idle = agents.is_empty();
+                (this.sample(agents, true, cx), idle)
+            }) else {
                 return;
             };
             let baseline = baseline.await;
@@ -447,8 +471,16 @@ impl ResourceMeter {
                 let first = wait == BASELINE;
                 cx.background_executor().timer(wait).await;
                 let Ok((sample, next)) = this.update(cx, |this, cx| {
-                    let next = if this.active { POLL } else { POLL_INACTIVE };
-                    (this.sample(first, cx), next)
+                    let agents = (this.agents)(cx);
+                    // Until now only the computer was measured.
+                    let started = idle && !agents.is_empty();
+                    idle = agents.is_empty();
+                    let next = match this.active {
+                        _ if started => BASELINE,
+                        true => POLL,
+                        false => POLL_INACTIVE,
+                    };
+                    (this.sample(agents, first, cx), next)
                 }) else {
                     return;
                 };
@@ -469,28 +501,37 @@ impl ResourceMeter {
             return;
         }
         // What only the popover shows doesn't redraw the view around it.
-        let shows = self.open || self.reading.headline() != reading.headline();
+        let shows = self.is_open(cx) || self.reading.headline() != reading.headline();
         self.reading = reading;
         if shows {
             cx.notify();
         }
     }
 
-    fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.open = open;
-        cx.notify();
+    /// Whether the popover shows, with more than the header does. The popover
+    /// itself knows: a view drawn in place of the one it opened in drops it
+    /// without closing it.
+    fn is_open(&self, cx: &App) -> bool {
+        self.panel
+            .as_ref()
+            .and_then(|panel| panel.read(cx).popover.as_ref()?.upgrade())
+            .is_some_and(|popover| popover.read(cx).is_open())
     }
 
-    /// Samples on the background executor, asking podman too when
-    /// `containers` is set.
-    fn sample(&mut self, containers: bool, cx: &mut Context<Self>) -> Task<Reading> {
-        let agents = (self.agents)(cx);
+    /// Samples what `agents` use on the background executor, asking podman
+    /// too when `containers` is set.
+    fn sample(
+        &mut self,
+        agents: Vec<AgentRef>,
+        containers: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Reading> {
         let sampler = self.sampler.clone();
         cx.background_executor().spawn(async move {
             let sample = sampler
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .sample(containers);
+                .sample(&agents, containers);
             Reading::new(&agents, &sample)
         })
     }
@@ -594,8 +635,9 @@ impl Render for ResourceMeter {
         Popover::new("board-resources-popover")
             .anchor(Anchor::TopRight)
             .w(design::layout_px(420.))
-            .on_open_change(move |open, _, cx| {
-                meter.update(cx, |meter, cx| meter.set_open(*open, cx)).ok();
+            // Its rows may have changed while it was closed.
+            .on_open_change(move |_, _, cx| {
+                meter.update(cx, |_, cx| cx.notify()).ok();
             })
             .trigger(trigger)
             .content(move |_, _, cx| {
@@ -900,6 +942,7 @@ mod tests {
                 .iter()
                 .map(|&(id, cpu, memory)| (id.to_string(), Usage { cpu, memory }))
                 .collect(),
+            machine_cpu_known: true,
             cpu_known: true,
             cpu_unknown: HashSet::new(),
         }
@@ -966,6 +1009,33 @@ mod tests {
         assert_eq!(cpu_text(reading.agents_cpu), "–");
         assert_eq!(cpu_text(Some(9.4)), "9.4%");
         assert_eq!(cpu_text(Some(38.)), "38%");
+        // The computer's may be known before.
+        assert_eq!(reading.machine_cpu, Some(38.));
+    }
+
+    /// With no agent running, only the computer is measured.
+    #[::core::prelude::v1::test]
+    fn scans_processes_only_for_agents() {
+        let mut sampler = Sampler::default();
+        sampler.sample(&[], true);
+        let idle = sampler.sample(&[], true);
+        assert_eq!(sampler.scans, 0);
+        assert!(idle.machine.memory_used > 0);
+        let reading = Reading::new(&[], &idle);
+        assert_eq!(reading.agents_cpu, Some(0.));
+        assert!(reading.machine_cpu.is_some());
+
+        // The first agent: its CPU needs a second scan, the computer's not.
+        let agents = [agent("a", true)];
+        let first = sampler.sample(&agents, false);
+        assert_eq!(sampler.scans, 1);
+        assert!(first.machine_cpu_known && !first.cpu_known);
+        assert!(sampler.sample(&agents, false).cpu_known);
+        // It ended, and the next one's is measured afresh.
+        sampler.sample(&[], false);
+        assert!(!sampler.sample(&agents, false).cpu_known);
+        // None of them is in a container, so podman was never asked.
+        assert_eq!(sampler.since_containers, CONTAINERS_EVERY);
     }
 
     #[::core::prelude::v1::test]
@@ -1081,12 +1151,18 @@ mod tests {
         ) {
             let samples = Rc::new(Cell::new(0));
             let counted = samples.clone();
+            let running = Rc::new(Cell::new(false));
+            let runs = running.clone();
             let room = cx.new(|_| HeaderRoom::default());
             let meter = cx.new(|_| {
                 ResourceMeter::new(
                     Rc::new(move |_| {
                         counted.set(counted.get() + 1);
-                        Vec::new()
+                        if runs.get() {
+                            vec![super::agent("a", true)]
+                        } else {
+                            Vec::new()
+                        }
                     }),
                     room,
                     WeakEntity::new_invalid(),
@@ -1128,6 +1204,21 @@ mod tests {
             meter.update(cx, |m, cx| m.set_active(true, cx));
             cx.run_until_parked();
             assert_eq!(samples.get(), 9);
+
+            // A first agent starts: its CPU is there soon after it is.
+            wait(cx, BASELINE);
+            running.set(true);
+            wait(cx, POLL);
+            assert_eq!(samples.get(), 11);
+            let cpu = |cx: &mut gpui_kit::TestAppContext| {
+                meter.read_with(cx, |m, _| (m.reading.working, m.reading.agents_cpu))
+            };
+            assert_eq!(cpu(cx), (1, None));
+            wait(cx, BASELINE);
+            assert_eq!(samples.get(), 12);
+            assert_eq!(cpu(cx), (1, Some(0.)));
+            wait(cx, BASELINE);
+            assert_eq!(samples.get(), 12);
         }
 
         /// The meter sits in every view's header, conversations included, so
@@ -1154,12 +1245,6 @@ mod tests {
             reading.rows[0].title = "Renamed".into();
             assert_eq!(set(cx, &reading), 0);
             reading.working = 2;
-            assert_eq!(set(cx, &reading), 1);
-            // Open, the popover shows the rows.
-            meter.update(cx, |m, cx| m.set_open(true, cx));
-            cx.run_until_parked();
-            redraws.set(0);
-            reading.rows[0].title = "Renamed again".into();
             assert_eq!(set(cx, &reading), 1);
         }
     }

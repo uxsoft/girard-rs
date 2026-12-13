@@ -138,7 +138,7 @@ impl MainHeader {
 }
 
 /// The widest a crumb's name gets, so a long one leaves room for the view's.
-const CRUMB_WIDTH: f32 = 180.;
+pub(crate) const CRUMB_WIDTH: f32 = 180.;
 
 /// Where the view is: the start of the band, taking the room that's left.
 pub(crate) fn crumbs() -> Div {
@@ -150,41 +150,39 @@ pub(crate) fn crumbs() -> Div {
         .text_sm()
 }
 
-/// What a crumb shows: its picture and name, muted.
+/// What a crumb shows: its picture and its name, muted and at most `width` px
+/// wide. An empty name takes no room beside the picture.
 pub(crate) fn crumb_label(
     picture: Option<AnyElement>,
     name: impl Into<SharedString>,
+    width: f32,
     cx: &App,
 ) -> Div {
+    let name = Some(name.into()).filter(|name| !name.is_empty());
     h_flex()
         .gap_1p5()
         .font_medium()
         .text_color(cx.theme().muted_foreground)
         .children(picture)
-        .child(div().max_w(px(CRUMB_WIDTH)).truncate().child(name.into()))
+        .children(name.map(|name| div().max_w(px(width)).truncate().child(name)))
 }
 
 /// A crumb that only says where this is.
 pub(crate) fn crumb(picture: Option<AnyElement>, name: impl Into<SharedString>, cx: &App) -> Div {
-    crumb_label(picture, name, cx)
+    crumb_label(picture, name, CRUMB_WIDTH, cx)
         .flex_shrink_0()
         .h(px(design::COMPACT_CONTROL))
         .px_1p5()
 }
 
-/// A crumb that opens what it names.
-pub(crate) fn crumb_button(
-    id: &'static str,
-    picture: Option<AnyElement>,
-    name: impl Into<SharedString>,
-    cx: &App,
-) -> Button {
+/// A crumb that opens what its [`crumb_label`] names.
+pub(crate) fn crumb_button(id: &'static str, label: Div) -> Button {
     design::compact_button(id)
         .ghost()
         .small()
         .flex_shrink_0()
         .px_1p5()
-        .child(crumb_label(picture, name, cx))
+        .child(label)
 }
 
 pub(crate) fn crumb_icon(icon: Lucide) -> AnyElement {

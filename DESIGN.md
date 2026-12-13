@@ -293,7 +293,8 @@ tint, is too faint to tell on from off.
     track what's free. Its popover repeats the bars with a legend, then lists working agents and
     the idle ones still running (62% opacity), each with CPU and memory bars relative to the
     busiest; a row opens its conversation. Open Processes shows where the canvas has that tab. It
-    samples every 2s, or every 10s behind other windows, and podman reports sandboxed sessions.
+    samples every 2s, or every 10s behind other windows. Without an agent running it reads only the
+    computer's CPU and memory, scanning no processes; podman is asked only for sandboxed sessions.
 - **Toolbar.** A 40px row (`design::TOOLBAR_HEIGHT`) on `background` with a hairline under it, under
   the band. Tools are 28px ghost buttons with an icon and a label (`main_header::tool`) at the
   left, with an 18px `border` divider between groups; facts and the next step are at the right.
@@ -306,7 +307,8 @@ tint, is too faint to tell on from off.
     without a session has no toolbar: its buttons are in the middle of the page.
 - **Narrow panes.** What fits follows the main pane's width (`main_header::Room`).
   - Under 1240px, the tools of a ticket, and of a board whose autopilot has one, are icons with
-    tooltips, and a ticket's usage moves to the Context button's tooltip.
+    tooltips, and a ticket's usage moves to the Context button's tooltip. A read-only session has no such
+    button, so its usage stays.
   - Under 920px, all tools are icons, the meter drops its bars, and a ticket shows only its current
     step, with all of them on hover.
   - Under 640px, the meter shows only the count, a session's project only its picture, Manual |

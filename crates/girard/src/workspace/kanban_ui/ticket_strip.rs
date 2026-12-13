@@ -23,9 +23,9 @@ fn skip_label(stage: Stage) -> String {
 
 impl Workspace {
     /// A ticket conversation's activity badge, after its title, and what its
-    /// toolbar ends with, which a ticket run elsewhere doesn't get: the
-    /// steps, taking the room that's left, `usage` and its moves. Both come
-    /// from one lookup of the ticket's sessions and of what blocks it.
+    /// toolbar ends with: the steps, taking the room that's left, `usage` and
+    /// its moves. A ticket run elsewhere has only the usage. Both come from
+    /// one lookup of the ticket's sessions and of what blocks it.
     pub(in crate::workspace) fn render_ticket_header(
         &self,
         ticket: &Ticket,
@@ -50,7 +50,7 @@ impl Workspace {
         );
         let badge = activity.render(&ticket.id, cx);
         if ticket.remote {
-            return (badge, None);
+            return (badge, usage);
         }
         // The same check the move makes, so a button is enabled only when
         // its move goes ahead.
@@ -77,16 +77,19 @@ impl Workspace {
         } else {
             board::current_step("ticket-step", steps, room, None, cx).into_any_element()
         };
-        // What it waits for takes the usage's room.
-        let usage =
-            usage.filter(|_| !matches!(shown, TicketActivity::Waiting | TicketActivity::Error));
+        // What it waits for takes the usage's room, if the Context button can
+        // say it instead, which a read-only session doesn't have.
+        let crowded = matches!(shown, TicketActivity::Waiting | TicketActivity::Error)
+            && session.is_some_and(|s| !s.read_only());
+        let usage = usage.filter(|_| !crowded);
         let mut row = h_flex()
             .id("ticket-strip")
             .flex_1()
             .min_w_0()
             .gap_1()
-            .child(h_flex().flex_1().min_w_0().overflow_hidden().child(steps))
-            .children(usage);
+            .child(h_flex().min_w_0().overflow_hidden().child(steps))
+            // Only what the steps leave: its tooltip has it in full.
+            .child(h_flex().flex_1().min_w_0().justify_end().children(usage));
         if let Some((stage, reason)) = skip {
             let id = ticket.id.clone();
             row = row.child(

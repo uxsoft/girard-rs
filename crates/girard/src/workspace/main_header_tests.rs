@@ -19,7 +19,7 @@ use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, px, size};
 use remote_protocol::rpc;
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 const TITLE: &str = "Make the middle panel header consistent";
 
@@ -438,6 +438,107 @@ fn every_views_controls_fit_a_narrow_pane() {
     }
 }
 
+/// The picture alone stands for the project in a narrow pane, with no room
+/// kept for its name.
+#[test]
+fn a_narrow_panes_project_is_only_its_picture() {
+    let mut girard = Girard::new(plain(), window_for(design::MAIN_MIN_WIDTH));
+    girard.show(View::Chat);
+    let crumb = girard.find("session-project").unwrap();
+    // Its padding on both sides, and nothing else.
+    assert_eq!(crumb.size.width, px(design::ROW_ICON + 2. * 6.));
+}
+
+/// A read-only session has no Context button to say its usage, so the
+/// toolbar does at every width, whatever the ticket waits for.
+#[test]
+fn a_read_only_tickets_usage_stays_in_the_toolbar() {
+    for pane in [1300., 1000., 700., design::MAIN_MIN_WIDTH] {
+        let mut girard = Girard::new(plain(), window_for(pane));
+        girard.show(View::Ticket);
+        assert!(girard.find("context").is_some(), "{pane}");
+        let wide = pane >= 1240.;
+        assert_eq!(girard.find("session-usage").is_some(), wide, "{pane}");
+
+        let (session, ticket) = (girard.ticket.session_id.clone(), girard.ticket.id.clone());
+        girard.update(|w, _, cx| {
+            let session = w.session_by_id(&session, cx).unwrap();
+            session.update(cx, |s, cx| {
+                s.record.workflow_blocked = true;
+                cx.notify();
+            });
+            cx.notify();
+        });
+        for error in [None, Some("The merge failed".to_string())] {
+            girard.update(|w, _, cx| {
+                let ticket = w.workflow.tickets.iter_mut().find(|t| t.id == ticket);
+                ticket.unwrap().error = error.clone();
+                cx.notify();
+            });
+            assert!(girard.find("context").is_none(), "{pane}");
+            for id in ["session-usage", "ticket-strip-next", "reveal"] {
+                let bounds = girard
+                    .find(id)
+                    .unwrap_or_else(|| panic!("no {id} at {pane} {error:?}"));
+                assert!(bounds.right() <= px(window_for(pane)), "{id} at {pane}");
+            }
+            // The usage gives way to the step, not the other way round.
+            if let Some(step) = girard.find("ticket-step") {
+                let usage = girard.find("session-usage").unwrap();
+                assert!(step.right() <= usage.left(), "{pane}: {step:?} {usage:?}");
+                assert!(usage.size.width > px(60.), "{pane}: {usage:?}");
+            }
+        }
+        // One run on another computer has only its usage there.
+        girard.update(|w, _, cx| {
+            let ticket = w.workflow.tickets.iter_mut().find(|t| t.id == ticket);
+            ticket.unwrap().remote = true;
+            cx.notify();
+        });
+        assert!(girard.find("session-usage").is_some(), "{pane}");
+        assert!(girard.find("ticket-strip-next").is_none(), "{pane}");
+    }
+}
+
+/// What only the meter's popover shows redraws the view while it's open, and
+/// no longer once another view took the place of the one it opened in.
+#[test]
+fn the_meters_rows_redraw_only_an_open_popover() {
+    let mut girard = Girard::new(plain(), window_for(1240.));
+    girard.show(View::Board);
+    let meter = girard.update(|w, _, _| w.header.meter().clone());
+    let redraws = Rc::new(Cell::new(0));
+    let counted = redraws.clone();
+    let _watch = girard
+        .cx
+        .update(|cx| cx.observe(&meter, move |_, _| counted.set(counted.get() + 1)));
+    let mut renames = 0;
+    let mut rename = |girard: &mut Girard| {
+        renames += 1;
+        let mut reading = reading();
+        reading.rows[0].title = format!("Renamed {renames}").into();
+        redraws.set(0);
+        girard
+            .cx
+            .update(|cx| meter.update(cx, |meter, cx| meter.set_reading(reading, cx)));
+        girard.settle();
+        redraws.get()
+    };
+    assert_eq!(rename(&mut girard), 0);
+    girard.click("board-resources");
+    assert!(girard.find("resource-processes").is_some());
+    assert_eq!(rename(&mut girard), 1);
+    // As a shortcut does, without closing the popover.
+    girard.show(View::Chat);
+    assert_eq!(rename(&mut girard), 0);
+    assert!(girard.find("resource-processes").is_none());
+    // And back: it opens as before.
+    girard.click("board-resources");
+    assert_eq!(rename(&mut girard), 1);
+    girard.click("board-resources");
+    assert_eq!(rename(&mut girard), 0);
+}
+
 #[test]
 fn the_toggle_opens_a_canvas_in_every_view() {
     let mut girard = Girard::new(plain(), 1500.);
@@ -577,6 +678,12 @@ fn main_header_preview() {
             }
             girard.show(View::Ticket);
             shoot(&mut girard, "ticket-waiting");
+            girard.update(|w, _, cx| {
+                let session = w.session_by_id(&session, cx).unwrap();
+                session.update(cx, |s, _| s.record.workflow_blocked = true);
+                cx.notify();
+            });
+            shoot(&mut girard, "ticket-read-only");
             girard.show(View::Board);
             girard.update(|w, _, cx| {
                 w.workflow.tickets.retain(|t| t.id != ticket);

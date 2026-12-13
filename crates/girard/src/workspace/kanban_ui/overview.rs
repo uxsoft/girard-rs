@@ -3,7 +3,8 @@
 use super::board::{self, Edges, SpinnerSlots};
 use super::*;
 use crate::workspace::main_header::{
-    MainHeader, crumb_button, crumb_icon, crumb_separator, crumb_title, crumbs,
+    CRUMB_WIDTH, MainHeader, crumb_button, crumb_icon, crumb_label, crumb_separator, crumb_title,
+    crumbs,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -520,9 +521,12 @@ impl AllBoards {
                 .child(
                     crumb_button(
                         "all-boards-home",
-                        Some(crumb_icon(Lucide::LayoutDashboard)),
-                        "Home",
-                        cx,
+                        crumb_label(
+                            Some(crumb_icon(Lucide::LayoutDashboard)),
+                            "Home",
+                            CRUMB_WIDTH,
+                            cx,
+                        ),
                     )
                     .tooltip("Open Home")
                     .on_click(move |_, _, cx| {

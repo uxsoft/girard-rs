@@ -1,6 +1,6 @@
 use super::main_header::{
-    crumb, crumb_button, crumb_icon, crumb_separator, crumb_title, crumbs, tool, tool_divider,
-    toolbar, toolbar_gap,
+    CRUMB_WIDTH, crumb, crumb_button, crumb_icon, crumb_label, crumb_separator, crumb_title,
+    crumbs, tool, tool_divider, toolbar, toolbar_gap,
 };
 use super::*;
 
@@ -8,21 +8,12 @@ impl Workspace {
     /// Opens the context window breakdown, asking the harness for it fresh.
     /// Its tooltip has `usage` too, for a toolbar without room for that.
     fn render_context_button(
-        &mut self,
-        session: &Entity<Session>,
+        panel: Entity<ContextPanel>,
         usage: Option<&crate::token_usage::UsageLine>,
         labels: bool,
-        cx: &mut Context<Self>,
+        cx: &App,
     ) -> AnyElement {
-        let panel = match &self.context_panel {
-            Some(panel) if panel.read(cx).session() == session => panel.clone(),
-            _ => {
-                let panel = cx.new(|cx| ContextPanel::new(session.clone(), cx));
-                self.context_panel = Some(panel.clone());
-                panel
-            }
-        };
-        let session = session.clone();
+        let session = panel.read(cx).session().clone();
         let tooltip = match usage {
             Some(usage) => format!("Context window\n\n{}\n{}", usage.text, usage.tooltip),
             None => "Context window".into(),
@@ -42,6 +33,22 @@ impl Workspace {
             )
             .content(move |_, _, _| panel.clone())
             .into_any_element()
+    }
+
+    /// What the Context button of `session` opens, made on first use.
+    fn context_panel(
+        &mut self,
+        session: &Entity<Session>,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextPanel> {
+        match &self.context_panel {
+            Some(panel) if panel.read(cx).session() == session => panel.clone(),
+            _ => {
+                let panel = cx.new(|cx| ContextPanel::new(session.clone(), cx));
+                self.context_panel = Some(panel.clone());
+                panel
+            }
+        }
     }
 
     /// The session's token use for the toolbar; a ticket's sessions also
@@ -191,26 +198,38 @@ impl Workspace {
 
         let room = self.header.room(cx);
         let usage = self.session_usage_line(session.read(cx));
-        let in_ticket = self
+        let writable = !session.read(cx).read_only();
+        let context_panel = writable.then(|| self.context_panel(&session, cx));
+        let ticket = self
             .workflow
             .tickets
             .iter()
-            .any(|t| t.session_id == session.read(cx).id() && !t.remote);
+            .find(|ticket| ticket.session_id == session.read(cx).id());
+        // One run elsewhere has no steps or moves here.
+        let in_ticket = ticket.is_some_and(|ticket| !ticket.remote);
         // A ticket's steps and moves come first: its tools lose their labels
         // sooner, and its usage may only be in the Context button's tooltip.
         let wide = room == main_header::Room::Wide;
         let labels = if in_ticket { wide } else { room.labels() };
         let context_usage = usage.as_ref().filter(|_| in_ticket);
-        let usage_label = match &usage {
-            Some(line) if in_ticket => wide.then(|| line.compact_label("session-usage", cx)),
-            Some(line) if labels => Some(line.label("session-usage", cx)),
-            Some(line) => Some(line.compact_label("session-usage", cx)),
-            None => None,
-        }
-        .map(|label| div().flex_shrink_0().px_1().child(label).into_any_element());
-        let writable = !session.read(cx).read_only();
-        let context_button =
-            writable.then(|| self.render_context_button(&session, context_usage, labels, cx));
+        let usage_label = usage
+            .as_ref()
+            // A read-only session has no Context button to say it instead.
+            .filter(|_| !in_ticket || wide || !writable)
+            .map(|line| {
+                let label = if labels && !in_ticket {
+                    line.label("session-usage", cx)
+                } else {
+                    line.compact_label("session-usage", cx)
+                };
+                div()
+                    .min_w_0()
+                    .px_1()
+                    .child(label.test_support())
+                    .into_any_element()
+            });
+        let context_button = context_panel
+            .map(|panel| Self::render_context_button(panel, context_usage, labels, cx));
         let launch_button = writable.then(|| self.launch_button(&session, labels, cx));
         let search_button = self.chat_search_button(labels, cx);
         let search_box = self.render_chat_search(&session, cx);
@@ -255,21 +274,12 @@ impl Workspace {
                 .child(label)
         });
         let project_id = s.record.project_id.clone();
-        let ticket = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|ticket| ticket.session_id == s.id());
-        // Its activity after the title, and where it is and its next move in
+        // A ticket's activity after the title, and where it is and its next move in
         // the toolbar, which otherwise ends with the usage.
         let (ticket_badge, toolbar_end) = match ticket {
-            Some(ticket) if in_ticket => {
-                let (badge, strip) = self.render_ticket_header(ticket, usage_label, room, cx);
-                (Some(badge), strip)
-            }
             Some(ticket) => {
-                let (badge, _) = self.render_ticket_header(ticket, None, room, cx);
-                (Some(badge), usage_label)
+                let (badge, end) = self.render_ticket_header(ticket, usage_label, room, cx);
+                (Some(badge), end)
             }
             None => (None, usage_label),
         };
@@ -333,7 +343,8 @@ impl Workspace {
                 } else {
                     name.clone()
                 };
-                crumb_button("session-project", Some(picture), shown, cx)
+                let label = crumb_label(Some(picture), shown, CRUMB_WIDTH, cx);
+                crumb_button("session-project", label)
                     .accessibility_label(name.clone())
                     .tooltip(format!("Open {name}'s Kanban"))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx)))

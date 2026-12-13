@@ -148,11 +148,6 @@ impl Workspace {
 
     /// What the canvas of `scope` belongs to.
     fn canvas_place(&self, scope: &str, cx: &App) -> CanvasPlace {
-        let icon = |icon: Lucide| {
-            Icon::new(icon)
-                .size(px(design::ROW_ICON))
-                .into_any_element()
-        };
         if let Some(project) = self.project(scope) {
             return CanvasPlace {
                 picture: sidebar::project_picture(
@@ -176,13 +171,13 @@ impl Workspace {
                     (Lucide::Folder, crate::store::folder_name(&record.cwd))
                 };
                 CanvasPlace {
-                    picture: icon(picture),
+                    picture: main_header::crumb_icon(picture),
                     name: name.into(),
                     folder: Some(record.cwd.clone()),
                 }
             }
             _ => CanvasPlace {
-                picture: icon(Lucide::Monitor),
+                picture: main_header::crumb_icon(Lucide::Monitor),
                 name: "This computer".into(),
                 folder: dirs::home_dir(),
             },
@@ -201,19 +196,12 @@ impl Workspace {
             Some(folder) => format!("{name}\n{}\nClick to open the folder", folder.display()),
             None => name.to_string(),
         };
-        design::compact_button("canvas-place")
-            .small()
-            .ghost()
-            .flex_shrink_0()
-            .px_1p5()
-            .accessibility_label(format!("Canvas of {name}"))
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .font_medium()
-                    .child(picture)
-                    .child(div().max_w(px(CANVAS_PLACE_WIDTH)).truncate().child(name)),
-            )
+        let label = format!("Canvas of {name}");
+        // The canvas's own name, so not muted as a way back is.
+        let place = main_header::crumb_label(Some(picture), name, CANVAS_PLACE_WIDTH, cx)
+            .text_color(cx.theme().secondary_foreground);
+        main_header::crumb_button("canvas-place", place)
+            .accessibility_label(label)
             .tooltip(tooltip)
             .when_some(folder, |chip, folder| {
                 chip.on_click(move |_, _, _| crate::launch::open_url(&folder))
