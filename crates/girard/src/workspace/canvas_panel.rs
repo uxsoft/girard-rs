@@ -326,7 +326,7 @@ impl Workspace {
     }
 
     /// Whether tab `id` holds unsaved edits.
-    fn canvas_tab_dirty(&self, id: &str, cx: &App) -> bool {
+    pub(super) fn canvas_tab_dirty(&self, id: &str, cx: &App) -> bool {
         self.file_editors
             .get(id)
             .is_some_and(|editor| editor.read(cx).is_dirty(cx))

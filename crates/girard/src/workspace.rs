@@ -238,6 +238,8 @@ pub struct Workspace {
     busy_ring: Entity<crate::send_button::BusyRing>,
     /// The session whose conversation was shown last.
     shown_session: Option<EntityId>,
+    /// Alive while the question before quitting shows.
+    quit_question: std::rc::Weak<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -647,6 +649,7 @@ impl Workspace {
             composer_placeholder: COMPOSER_PLACEHOLDER.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
             shown_session: None,
+            quit_question: Default::default(),
             _subscriptions: subs,
         };
         this.migrate_home_brief(cx);
@@ -1213,6 +1216,9 @@ mod peer_mcp;
 mod peer_tickets;
 mod peers;
 mod provider_sign_in;
+#[cfg(test)]
+mod qol_tests;
+mod quit;
 #[cfg(test)]
 mod remote_client_tests;
 mod remote_peer;

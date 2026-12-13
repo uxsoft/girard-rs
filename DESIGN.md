@@ -44,6 +44,10 @@ session, its cards, pairing and states: https://claude.ai/artifact/MU8R6Gu8cnpza
 MCP servers' protocol and capabilities, and adding a server from its URL, were chosen for MCP
 2026-07-28 (variant B · Capability tabs): https://claude.ai/artifact/KxaQ8jWarU3iH7BWf3F1kE
 
+The 22 small comforts of the QoL pass each have four directions on one canvas, a page per
+feature: https://claude.ai/artifact/6ZvKVAAam1BH3QYVLTnM59. The variants chosen are named where
+the components are described below.
+
 Ollama's local models were chosen from four directions (variant A · Inside the provider row),
 with the states, an agent on a local model in the sandbox, and the architecture:
 https://claude.ai/artifact/5sggGXgHjQa58UWU8Tdj6W
@@ -546,6 +550,9 @@ tint, is too faint to tell on from off.
   (counts rather than prose: "The worktree, with 3 uncommitted files"), "This can't be
   undone." in `danger` only when it can't, and Cancel (ghost) beside the red action. Enter
   confirms, Esc cancels.
+  - **Quit Girard?** asks only when something is at stake, and names it: working agents
+    (loader-circle), tickets being set up or merged (git-merge), files with unsaved edits
+    (file-text). Four of a kind are named, longer lists end in "3 more working agents".
 - **Image viewer.** A lightbox: a black 85% room filling the dialog, the picture centred with
   its name and n / count in white over the top left, and every tool in one `popover` pill at
   the bottom (‹ n/count ›, − % +, actual size, copy, open). Clicking off the picture closes it.

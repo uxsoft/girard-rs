@@ -100,6 +100,7 @@ mod token_usage;
 mod transcript;
 mod usage_panel;
 mod wakeups;
+mod window_state;
 mod workspace;
 mod worktree_setup_dialog;
 
@@ -424,6 +425,9 @@ pub(crate) fn register_workspace_actions(
     workspace: &WeakEntity<workspace::Workspace>,
     cx: &mut App,
 ) {
+    on_workspace_action(window, workspace, cx, |w, _: &Quit, window, cx| {
+        w.request_quit(window, cx)
+    });
     on_workspace_action(window, workspace, cx, |w, _: &NewTicket, window, cx| {
         w.new_ticket(window, cx)
     });
@@ -540,7 +544,6 @@ fn main() {
             remote::init(cx);
             perf::mark("gpui_init");
 
-            cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys(app_bindings(cx));
             cx.bind_keys(navigation_bindings(cx));
             // After the app's keys: a context-free binding ties with the
@@ -581,17 +584,15 @@ fn main() {
             })
             .detach();
 
+            let (window_bounds, display_id) = window_state::restored(cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1240.), px(820.)),
-                    cx,
-                ))),
+                window_bounds: Some(window_bounds),
+                display_id,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Girard".into()),
                     ..Default::default()
                 }),
-                window_min_size: Some(size(px(760.), px(480.))),
+                window_min_size: Some(window_state::MIN_SIZE),
                 app_id: Some(APP_ID.into()),
                 icon: window_icon(),
                 // Transparent where the canvas browser's pages show through
@@ -613,10 +614,17 @@ fn main() {
                     // Closing the main window quits with it still open, so
                     // the workspace's quit work (saving sessions, closing
                     // the browser, marking the quit expected) still runs.
+                    let quitting = workspace.downgrade();
                     window
                         .update(cx, |_, window, cx| {
-                            window.on_window_should_close(cx, |_, cx| {
-                                cx.quit();
+                            window_state::follow(window, cx);
+                            window.on_window_should_close(cx, move |window, cx| {
+                                if quitting
+                                    .update(cx, |w, cx| w.request_quit(window, cx))
+                                    .is_err()
+                                {
+                                    cx.quit();
+                                }
                                 false
                             });
                         })
