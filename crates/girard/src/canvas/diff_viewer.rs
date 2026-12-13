@@ -13,12 +13,13 @@ use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 
 use crate::code_editor::{highlight_theme, language_for_path as language};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex, v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, Theme, button::ButtonVariants as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::diff::{self, Changes, FileDiff, FileStatus, LineKind};
+use super::diff::{self, Changes, DiffLine, FileDiff, FileStatus, LineKind};
 
 /// How often a shown diff is reloaded.
 const POLL: Duration = Duration::from_secs(2);
@@ -28,14 +29,14 @@ const SHOWN: Duration = Duration::from_secs(3);
 const MAX_HIGHLIGHT_LINES: usize = 5_000;
 /// Files with more changed lines than this start collapsed.
 const COLLAPSE_LINES: usize = 1_000;
-const ROW_HEIGHT: f32 = 20.;
+pub const DIFF_ROW_HEIGHT: f32 = 20.;
 const TAB_WIDTH: usize = 4;
 
 /// A diff line as drawn: tabs expanded, with its syntax highlights.
 #[derive(Clone)]
-struct StyledLine {
-    text: SharedString,
-    styles: Vec<(Range<usize>, HighlightStyle)>,
+pub struct StyledLine {
+    pub text: SharedString,
+    pub styles: Vec<(Range<usize>, HighlightStyle)>,
 }
 
 /// A file ready to draw: its diff, and a [`StyledLine`] per line of each hunk.
@@ -77,6 +78,8 @@ pub struct DiffViewer {
     rows: Arc<Vec<Row>>,
     widest: Option<usize>,
     scroll: UniformListScrollHandle,
+    /// A file to show, relative to the root or whole, once it is loaded.
+    revealing: Option<PathBuf>,
     /// When the viewer was last drawn; polling pauses while it isn't.
     drawn: Option<Instant>,
     _poll: Task<()>,
@@ -120,6 +123,7 @@ impl DiffViewer {
             rows: Arc::new(Vec::new()),
             widest: None,
             scroll: UniformListScrollHandle::new(),
+            revealing: None,
             drawn: None,
             _poll: poll,
             _refresh: None,
@@ -225,6 +229,39 @@ impl DiffViewer {
             .len();
         self.prepared = Some(Arc::new(prepared));
         self.rebuild_rows();
+        self.reveal_pending();
+    }
+
+    /// Unfolds the changes of the file at `path` and scrolls to them, after
+    /// a fresh load when they aren't there yet.
+    pub fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.revealing = Some(path);
+        self.reveal_pending();
+        if self.revealing.is_some() {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn reveal_pending(&mut self) {
+        let (Some(path), Some(prepared)) = (&self.revealing, &self.prepared) else {
+            return;
+        };
+        let Some(f) = prepared
+            .files
+            .iter()
+            .position(|file| prepared.root.join(&file.diff.path) == prepared.root.join(path))
+        else {
+            return;
+        };
+        let name = prepared.files[f].diff.path.clone();
+        self.revealing = None;
+        if self.collapsed.remove(&name) {
+            self.rebuild_rows();
+        }
+        if let Some(row) = self.rows.iter().position(|row| *row == Row::File(f)) {
+            self.scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
+        }
     }
 
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -309,8 +346,7 @@ impl DiffViewer {
         };
         let theme = cx.theme().clone();
         // Wide enough for the largest line number of either side.
-        let digits = self.gutter_digits;
-        let gutter = px(digits as f32 * f32::from(theme.mono_font_size) * 0.62 + 12.);
+        let gutter = gutter_width(self.gutter_digits, &theme);
         rows[range]
             .iter()
             .map(|row| match *row {
@@ -343,7 +379,7 @@ impl DiffViewer {
                     });
                     h_flex()
                         .id(("diff-file", f))
-                        .h(px(ROW_HEIGHT))
+                        .h(px(DIFF_ROW_HEIGHT))
                         .w_full()
                         .gap_2()
                         .px_2()
@@ -386,7 +422,7 @@ impl DiffViewer {
                         .into_any_element()
                 }
                 Row::Hunk(f, h) => h_flex()
-                    .h(px(ROW_HEIGHT))
+                    .h(px(DIFF_ROW_HEIGHT))
                     .w_full()
                     .pl(gutter * 2. + px(8.))
                     .bg(theme.muted)
@@ -400,51 +436,7 @@ impl DiffViewer {
                     let file = &prepared.files[f];
                     let line = &file.diff.hunks[h].lines[l];
                     let styled = &file.lines[h][l];
-                    let (sign, sign_color, bg) = match line.kind {
-                        LineKind::Added => ("+", theme.success, Some(theme.success.opacity(0.12))),
-                        LineKind::Removed => ("−", theme.danger, Some(theme.danger.opacity(0.12))),
-                        LineKind::Context | LineKind::NoNewline => {
-                            (" ", theme.muted_foreground, None)
-                        }
-                    };
-                    let number = |n: Option<u32>| {
-                        div()
-                            .flex_shrink_0()
-                            .w(gutter)
-                            .pr_2()
-                            .text_right()
-                            .text_color(theme.muted_foreground)
-                            .children(n.map(|n| n.to_string()))
-                    };
-                    let text = if line.kind == LineKind::NoNewline {
-                        div()
-                            .italic()
-                            .text_color(theme.muted_foreground)
-                            .child(styled.text.clone())
-                            .into_any_element()
-                    } else {
-                        StyledText::new(styled.text.clone())
-                            .with_highlights(styled.styles.iter().cloned())
-                            .into_any_element()
-                    };
-                    h_flex()
-                        .h(px(ROW_HEIGHT))
-                        .w_full()
-                        .whitespace_nowrap()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(theme.mono_font_size)
-                        .when_some(bg, |row, bg| row.bg(bg))
-                        .child(number(line.old))
-                        .child(number(line.new))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(16.))
-                                .text_color(sign_color)
-                                .child(sign),
-                        )
-                        .child(div().flex_shrink_0().pr_4().child(text))
-                        .into_any_element()
+                    line_row(line, styled, Some(gutter), Vec::new(), &theme).into_any_element()
                 }
                 Row::Note(f) => {
                     let file = &prepared.files[f].diff;
@@ -454,7 +446,7 @@ impl DiffViewer {
                         (None, false) => "No changes to the contents".to_string(),
                     };
                     h_flex()
-                        .h(px(ROW_HEIGHT))
+                        .h(px(DIFF_ROW_HEIGHT))
                         .w_full()
                         .pl(gutter * 2. + px(8.))
                         .whitespace_nowrap()
@@ -563,8 +555,73 @@ fn rows(prepared: &Prepared, collapsed: &HashSet<String>) -> (Vec<Row>, Option<u
     (rows, widest.1)
 }
 
+/// The width of a column of line numbers with up to `digits` digits.
+pub fn gutter_width(digits: usize, theme: &Theme) -> Pixels {
+    px(digits as f32 * f32::from(theme.mono_font_size) * 0.62 + 12.)
+}
+
+/// A line of a diff: its numbers in both files (none without a `gutter`),
+/// its sign and its text, with `marks` tinted over the syntax colors.
+pub fn line_row(
+    line: &DiffLine,
+    styled: &StyledLine,
+    gutter: Option<Pixels>,
+    marks: Vec<(Range<usize>, HighlightStyle)>,
+    theme: &Theme,
+) -> Div {
+    let (sign, sign_color, bg) = match line.kind {
+        LineKind::Added => ("+", theme.success, Some(theme.success.opacity(0.12))),
+        LineKind::Removed => ("−", theme.danger, Some(theme.danger.opacity(0.12))),
+        LineKind::Context | LineKind::NoNewline => (" ", theme.muted_foreground, None),
+    };
+    let number = |n: Option<u32>, gutter: Pixels| {
+        div()
+            .flex_shrink_0()
+            .w(gutter)
+            .pr_2()
+            .text_right()
+            .text_color(theme.muted_foreground)
+            .children(n.map(|n| n.to_string()))
+    };
+    let text = if line.kind == LineKind::NoNewline {
+        div()
+            .italic()
+            .text_color(theme.muted_foreground)
+            .child(styled.text.clone())
+            .into_any_element()
+    } else if marks.is_empty() {
+        StyledText::new(styled.text.clone())
+            .with_highlights(styled.styles.iter().cloned())
+            .into_any_element()
+    } else {
+        StyledText::new(styled.text.clone())
+            .with_highlights(combine_highlights(styled.styles.iter().cloned(), marks))
+            .into_any_element()
+    };
+    h_flex()
+        .h(px(DIFF_ROW_HEIGHT))
+        .w_full()
+        .whitespace_nowrap()
+        .font_family(theme.mono_font_family.clone())
+        .text_size(theme.mono_font_size)
+        .when_some(bg, |row, bg| row.bg(bg))
+        .when_some(gutter, |row, gutter| {
+            row.child(number(line.old, gutter))
+                .child(number(line.new, gutter))
+        })
+        .when(gutter.is_none(), |row| row.pl_2p5())
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(16.))
+                .text_color(sign_color)
+                .child(sign),
+        )
+        .child(div().flex_shrink_0().pr_4().child(text))
+}
+
 /// The drawn lines of `diff`'s hunks, highlighted when its language is known.
-fn style_lines(diff: &FileDiff, theme: &HighlightTheme) -> Vec<Vec<StyledLine>> {
+pub fn style_lines(diff: &FileDiff, theme: &HighlightTheme) -> Vec<Vec<StyledLine>> {
     let mut lines: Vec<Vec<StyledLine>> = diff
         .hunks
         .iter()

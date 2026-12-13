@@ -2919,6 +2919,7 @@ fn review_findings_come_from_the_latest_attempt(cx: &mut TestAppContext) {
         images: Vec::new(),
         is_error: false,
         nested: false,
+        edit: None,
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.review_of = Some("ticket".into());
@@ -3970,6 +3971,108 @@ fn a_failure_with_a_way_out_of_its_own_offers_no_retry(cx: &mut TestAppContext) 
         assert!(last_notice(s).unwrap().1.is_some());
         let paused = s.paused().unwrap();
         assert!(!paused.retry);
+        s.stop(cx);
+    });
+}
+
+/// The change shows as it was asked for, numbered from the file before it,
+/// and a search finds it in the lines shown.
+#[gpui_kit::test]
+fn an_edit_shows_its_change(cx: &mut TestAppContext) {
+    use super::search::TextPart;
+    use agent_core::{ContentBlock, PermissionRequest};
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let cwd = session.read_with(cx, |s, _| s.record.cwd.clone());
+    std::fs::create_dir_all(&cwd).unwrap();
+    let file = cwd.join("a.rs");
+    std::fs::write(&file, "fn a() {\n    old();\n}\n").unwrap();
+    let input = serde_json::json!({"file_path": file,
+        "old_string": "    old();", "new_string": "    fresh();"});
+    let (tool, card) = session.update(cx, |s, cx| {
+        s.send("Fix it", &spawn, cx);
+        s.handle_event(
+            Event::Assistant {
+                message_id: None,
+                parent_tool_use_id: None,
+                content: vec![ContentBlock::ToolUse {
+                    id: "t1".into(),
+                    name: "Edit".into(),
+                    input: input.clone(),
+                }],
+            },
+            cx,
+        );
+        s.handle_event(
+            Event::PermissionRequest(PermissionRequest {
+                request_id: "r1".into(),
+                tool_name: "Edit".into(),
+                tool_use_id: Some("t1".into()),
+                input: input.clone(),
+                decision_reason: None,
+                permission_suggestions: serde_json::Value::Null,
+                mcp_server: None,
+                blocked_path: None,
+            }),
+            cx,
+        );
+        (s.record.items.len() - 2, s.record.items.len() - 1)
+    });
+    cx.run_until_parked();
+    for ix in [tool, card] {
+        session.update(cx, |s, cx| {
+            assert_eq!(s.edit_paths(ix), [file.to_str().unwrap()]);
+            s.edit_preview(ix, cx);
+        });
+        cx.run_until_parked();
+        session.update(cx, |s, cx| {
+            let files = s.edit_preview(ix, cx).expect("made");
+            let lines = &files[0].diff.hunks[0].lines;
+            assert_eq!((lines[0].old, lines[1].new), (Some(2), Some(2)));
+            assert!(!s.edit_open((ix, 0)), "folded until asked for");
+        });
+    }
+    // Once the file changed, a late report of the edit still finds it.
+    std::fs::write(&file, "\nfn a() {\n    fresh();\n}\n").unwrap();
+    session.update(cx, |s, cx| {
+        let input = serde_json::json!({"file_path": file, "changes": [
+            {"path": file, "old_text": "    old();", "new_text": "    fresh();"}]});
+        s.handle_event(
+            Event::ToolInput {
+                tool_use_id: "t1".into(),
+                input,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        assert!(matches!(
+            s.record.items.get(tool),
+            Some(ChatItem::Tool {
+                edit: Some(crate::edit_diff::EditBase::Lines(lines)),
+                ..
+            }) if *lines == [3]
+        ));
+        s.set_search("fresh", false, cx);
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        assert_eq!(s.search_status(), Some((Some(0), 1)));
+        assert!(s.edit_open((tool, 0)), "unfolded to show the match");
+        assert_eq!(s.edit_search(tool).unwrap().current, Some(0));
+        assert!(
+            s.part_markdown(tool, TextPart::ToolInput)
+                .is_some_and(|text| !text.contains("old_text")),
+            "the input isn't searched as JSON"
+        );
+        s.close_search(cx);
+        assert!(!s.edit_open((tool, 0)));
         s.stop(cx);
     });
 }

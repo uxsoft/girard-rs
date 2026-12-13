@@ -389,6 +389,7 @@ fn remote_computers_preview() {
             images: Vec::new(),
             is_error: false,
             nested: false,
+            edit: None,
         },
     ];
     let Paired {

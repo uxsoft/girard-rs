@@ -865,6 +865,7 @@ impl Workspace {
                         Ok(ctx) => session.update(cx, |s, cx| s.send_queued(&ctx, cx)),
                         Err(err) => window.push_notification(err, cx),
                     },
+                    SessionEvent::OpenChange { path } => this.open_change(path.clone(), cx),
                     SessionEvent::RetryTurn => this.retry_turn(session, window, cx),
                     SessionEvent::ImplementPlan { item } => match this.spawn_context(session, cx) {
                         Ok(ctx) => session.update(cx, |s, cx| s.implement_plan(*item, &ctx, cx)),

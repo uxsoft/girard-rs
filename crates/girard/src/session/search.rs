@@ -62,6 +62,13 @@ fn parts(item: &ChatItem) -> &'static [TextPart] {
         }
         | ChatItem::ImplementationRequest { .. }
         | ChatItem::Thinking { .. } => &[TextPart::Body],
+        // Codex answers an edit with the change its input shows already.
+        ChatItem::Tool {
+            input,
+            result: Some(result),
+            is_error: false,
+            ..
+        } if !result.is_empty() && input["diff"].as_str() == Some(result) => &[TextPart::ToolInput],
         ChatItem::Tool {
             result: Some(_), ..
         } => &[TextPart::ToolInput, TextPart::ToolOutput],
@@ -103,9 +110,16 @@ pub fn part_text(item: &ChatItem, part: TextPart, busy: bool, hide_plan: bool) -
         }
         (ChatItem::ImplementationRequest { text }, _) => PartText::plain(text.clone()),
         (ChatItem::Thinking { text }, _) => PartText::plain(clip(text, MAX_BLOCK_CHARS)),
-        (ChatItem::Tool { input, .. }, TextPart::ToolInput) => {
-            PartText::plain(clip(&pretty_json(input), MAX_BLOCK_CHARS))
-        }
+        (
+            ChatItem::Tool {
+                name, input, edit, ..
+            },
+            TextPart::ToolInput,
+        ) => PartText::plain(
+            // An edit shows its change instead.
+            crate::edit_diff::shown_text(name, input, edit.as_ref())
+                .unwrap_or_else(|| clip(&pretty_json(input), MAX_BLOCK_CHARS)),
+        ),
         (
             ChatItem::Tool {
                 result: Some(result),
@@ -499,6 +513,30 @@ impl Session {
         self.changed(cx);
     }
 
+    /// Whether a search has a match in the text of `key`.
+    pub(super) fn searched_in(&self, key: TextKey) -> bool {
+        self.search
+            .as_ref()
+            .and_then(|search| search.found.get(&key))
+            .is_some_and(|(_, ranges)| !ranges.is_empty())
+    }
+
+    /// How a search marks the change of the edit in row `ix`, while it has
+    /// a match there.
+    pub fn edit_search(&self, ix: usize) -> Option<super::EditSearch> {
+        let key = (ix, TextPart::ToolInput);
+        let search = self.search.as_ref().filter(|_| self.searched_in(key))?;
+        let current = search
+            .current_match()
+            .filter(|(k, _)| *k == key)
+            .and_then(|(_, range)| search.found[&key].1.iter().position(|r| r == range));
+        Some(super::EditSearch {
+            query: search.query.clone(),
+            case_sensitive: search.case_sensitive,
+            current,
+        })
+    }
+
     pub fn is_searching(&self) -> bool {
         self.search.is_some()
     }
@@ -521,6 +559,7 @@ impl Session {
         if reset {
             self.text_views.clear();
             self.part_markdown.clear();
+            self.edits.clear();
             if let Some(search) = &mut self.search {
                 search.found.clear();
                 search.auto_expanded.clear();
@@ -772,6 +811,7 @@ mod tests {
                 images: Vec::new(),
                 is_error: false,
                 nested: false,
+                edit: None,
             },
             ChatItem::Assistant {
                 text: "**bold** foo".into(),

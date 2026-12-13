@@ -89,6 +89,9 @@ pub enum ChatItem {
         images: Vec<SavedImage>,
         is_error: bool,
         nested: bool,
+        /// Where an edit landed in its file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<crate::edit_diff::EditBase>,
     },
     Permission {
         request_id: String,

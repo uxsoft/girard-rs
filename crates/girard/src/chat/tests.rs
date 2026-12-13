@@ -484,6 +484,7 @@ fn clicking_a_tool_image_opens_the_conversation_gallery(cx: &mut TestAppContext)
         images: vec![picture("first.png"), picture("second.png")],
         is_error: false,
         nested: false,
+        edit: None,
     });
     record.items.push(ChatItem::Assistant {
         text: "Here:\n\n![chart](chart.png)\n\n```mermaid\nflowchart TD\n  A --> B\n```\n".into(),

@@ -108,6 +108,10 @@ pub enum SessionEvent {
     CommandsChanged,
     /// The turn ended and the next queued message should be sent.
     SendQueued,
+    /// The user asked to see a file's change in the canvas.
+    OpenChange {
+        path: std::path::PathBuf,
+    },
     /// The user asked to send the message whose turn failed again.
     RetryTurn,
     TurnFinished,
@@ -401,6 +405,7 @@ pub struct Session {
     /// The Markdown last prepared for rows' text views, with a stamp of the
     /// text it was prepared from.
     part_markdown: HashMap<search::TextKey, (u64, SharedString)>,
+    edits: edits::Edits,
     /// The conversation's Markdown plugins, whose images open in the viewer.
     pub(crate) markdown_extensions: gpui_kit::base::MarkdownExtensions,
     /// Rows the transcript laid out when it last rendered.
@@ -544,6 +549,7 @@ impl Session {
             scroller,
             text_views: HashMap::new(),
             part_markdown: HashMap::new(),
+            edits: Default::default(),
             markdown_extensions,
             laid_out: HashSet::new(),
             search: None,
@@ -676,6 +682,44 @@ impl Session {
     }
 
     /// Makes the session report `tasks` running in the background.
+    /// A done edit with `done` and one asking with `asked`; their rows.
+    #[cfg(test)]
+    pub(crate) fn preview_edits(
+        &mut self,
+        done: &serde_json::Value,
+        asked: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> (usize, usize) {
+        self.record.items.clear();
+        self.push(ChatItem::User {
+            text: "Pause the queue after a failed turn.".into(),
+            presentation: None,
+            attachments: Vec::new(),
+        });
+        let tool = self.push(ChatItem::Tool {
+            id: "t".into(),
+            name: "Edit".into(),
+            input: done.clone(),
+            result: Some("The file has been updated.".into()),
+            images: Vec::new(),
+            is_error: false,
+            nested: false,
+            edit: None,
+        });
+        let card = self.push(ChatItem::Permission {
+            request_id: "p".into(),
+            tool_name: "Write".into(),
+            input: asked.clone(),
+            reason: None,
+            suggestions: serde_json::Value::Null,
+            mcp_server: None,
+            decision: crate::store::Decision::Pending,
+        });
+        self.read_edit_base(tool, cx);
+        self.changed(cx);
+        (tool, card)
+    }
+
     /// A turn that failed while `waiting` messages were queued.
     #[cfg(test)]
     pub(crate) fn preview_failure(&mut self, waiting: &[&str], cx: &mut Context<Self>) {
@@ -1413,7 +1457,9 @@ mod loading;
 mod progress;
 pub(crate) use progress::tool_parts;
 pub use progress::{Activity, TurnIndicator};
+mod edits;
 mod queue;
+pub use edits::EditSearch;
 mod recovery;
 pub use recovery::{Paused, Why};
 mod review;

@@ -147,6 +147,7 @@ mod tests {
             images: Vec::new(),
             is_error: false,
             nested: false,
+            edit: None,
         }
     }
 

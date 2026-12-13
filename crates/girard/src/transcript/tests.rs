@@ -201,6 +201,7 @@ fn item(rng: &mut Rng, ix: usize) -> ChatItem {
             images: Vec::new(),
             is_error: false,
             nested: false,
+            edit: None,
         },
         9 => ChatItem::Thinking { text },
         _ => ChatItem::Notice {

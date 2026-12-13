@@ -112,15 +112,21 @@ pub(super) fn render(
             expanded,
             window,
             cx,
-            |_, cx| {
+            |window, cx| {
+                let edited = session.read(cx).edit_paths(ix);
+                let input = if edited.is_empty() {
+                    part_view(session, ix, TextPart::ToolInput, cx).map(|view| {
+                        mono_frame(cx)
+                            .child(TextView::new(&view).selectable(true))
+                            .into_any_element()
+                    })
+                } else {
+                    Some(edit::render(session, ix, edited, !has_result, window, cx))
+                };
                 v_flex()
                     .gap_1()
                     .pl_2()
-                    .children(
-                        part_view(session, ix, TextPart::ToolInput, cx).map(|view| {
-                            mono_frame(cx).child(TextView::new(&view).selectable(true))
-                        }),
-                    )
+                    .children(input)
                     .children(
                         part_view(session, ix, TextPart::ToolOutput, cx).map(|view| {
                             mono_frame(cx)

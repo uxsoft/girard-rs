@@ -348,6 +348,58 @@ fn session_busy(f: &mut Fixture) -> bool {
     f.update(|_, _, cx| session.read(cx).is_busy())
 }
 
+const OLD_QUEUE: &str = "    let steering = take(&mut self.steering);
+    self.queue_ready = true;
+    if self.is_working() {
+        self.finish();
+    }
+";
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_edit_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1240., 1000.));
+        let session = f.session.clone();
+        let cwd = f.update(|_, _, cx| session.read(cx).record.cwd.clone());
+        std::fs::create_dir_all(cwd.join("session")).unwrap();
+        let filler = "// filler\n".repeat(680);
+        std::fs::write(
+            cwd.join("session/events.rs"),
+            format!("{filler}{OLD_QUEUE}"),
+        )
+        .unwrap();
+        let input = serde_json::json!({
+            "file_path": cwd.join("session/events.rs"),
+            "old_string": OLD_QUEUE,
+            "new_string": OLD_QUEUE.replace("= true;", "= steering\n        || !info.is_error;"),
+        });
+        let long: String = (1..=90)
+            .map(|n| format!("line {n} of the notes\n"))
+            .collect();
+        let write = serde_json::json!({"file_path": cwd.join("docs/notes.md"), "content": long});
+        let (tool, card) = f.update(|w, _, cx| {
+            w.settings.sidebar_collapsed = true;
+            session.update(cx, |s, cx| s.preview_edits(&input, &write, cx))
+        });
+        f.window(|_, _| ());
+        f.update(|_, _, cx| session.update(cx, |s, cx| s.toggle_expanded(tool, cx)));
+        f.window(|_, _| ());
+        f.screenshot(&format!("edit-folded-{name}"));
+        f.update(|_, _, cx| {
+            session.update(cx, |s, cx| {
+                s.toggle_edit((tool, 0), cx);
+                s.toggle_edit((card, 0), cx);
+            })
+        });
+        f.window(|_, _| ());
+        f.screenshot(&format!("edit-open-{name}"));
+        f.update(|_, _, cx| session.update(cx, |s, cx| s.set_search("ready", false, cx)));
+        f.window(|_, _| ());
+        f.screenshot(&format!("edit-search-{name}"));
+    }
+}
+
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
 fn qol_recovery_preview() {

@@ -368,6 +368,13 @@ tint, is too faint to tell on from off.
   - Everything else is in the `⋯` menu (20px, ghost), which right-click also opens: the other workflow actions (a disabled one ends in a muted info icon whose tooltip says why), then Flag, then for a ticket with a worktree Copy branch name, Copy worktree path and an Open in … per installed editor (VS Code, Cursor, Zed), and a red **Delete** (Retry deletion… once a deletion failed).
 - **Question options.** 1px `border` rows. A selected option gets an `ACCENT` border, an
   `accent_soft` fill and an `accent_text` indicator.
+- **Edits** (QoL canvas, "Edit preview", B). Where a permission card or an opened edit row
+  would show the call's input, each file gets a 32px `muted` line: chevron, its path in medium
+  mono (relative to the session's folder), `+n −n`, and "Show change" in muted `text_xs` at the
+  right. It starts folded and unfolds (`motion::reveal`) to the change inside a 1px `border`,
+  drawn like the Diff tab's lines, with `⋯` between hunks. At 40 lines it stops: "n more lines"
+  and **Show all** while the edit is being asked for, **Open diff** once it's made. A search
+  match unfolds it and tints the line.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
   Steer is primary; Edit and Cancel are ghost. While they're paused Steer is gone.
 - **Recovery card** (QoL canvas, "Retry and paused queue", B). A `card` row directly above the

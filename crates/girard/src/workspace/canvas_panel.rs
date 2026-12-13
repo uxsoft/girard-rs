@@ -1054,6 +1054,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows the uncommitted changes of the file at `path` in the Diff tab.
+    pub(super) fn open_change(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let (Some(scope), Some(cwd)) = (self.canvas_scope(cx), self.canvas_cwd(cx)) else {
+            return;
+        };
+        let tabs = self.settings.canvas_tabs.entry(scope).or_default();
+        let here = |tab: &&canvas::CanvasTab| {
+            tab.tool == CanvasTool::Diff && tab.path.as_ref().is_none_or(|path| *path == cwd)
+        };
+        let id = match tabs.tabs.iter().find(here) {
+            Some(tab) => tab.id.clone(),
+            None => tabs.add_at(CanvasTool::Diff, cwd.clone()),
+        };
+        tabs.select(&id);
+        self.settings.canvas_open = true;
+        self.diff_viewers
+            .entry(id)
+            .or_insert_with(|| cx.new(|cx| DiffViewer::new(cwd, cx)))
+            .update(cx, |viewer, cx| viewer.reveal(path, cx));
+        self.save_settings();
+        cx.notify();
+    }
+
     /// Opens a finding's file, relative to the open session's folder, in
     /// the canvas, at 1-based `line` when it opens in the editor.
     pub(super) fn open_finding(

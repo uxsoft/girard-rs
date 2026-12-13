@@ -841,18 +841,26 @@ fn render_row(
                     session.update(cx, |s, cx| s.respond_permission(ix, choice, cx));
                 }
             };
+            let edited = session.read(cx).edit_paths(ix);
             card(&theme, pending, cx)
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(icon_tile(IconName::SquareTerminal, &brand))
+                        .child(match edited.is_empty() {
+                            true => icon_tile(IconName::SquareTerminal, &brand),
+                            false => icon_tile(gpui_kit::assets::IconName::Pencil, &brand),
+                        })
                         .child(div().font_semibold().child(format!("Allow {tool_name}?"))),
                 )
-                .child(mono_block(
-                    SharedString::from(format!("permission-input-{sid}-{ix}")),
-                    clip(&tool_summary(&tool_name, &input), 2000),
-                    cx,
-                ))
+                .child(match edited {
+                    paths if paths.is_empty() => mono_block(
+                        SharedString::from(format!("permission-input-{sid}-{ix}")),
+                        clip(&tool_summary(&tool_name, &input), 2000),
+                        cx,
+                    )
+                    .into_any_element(),
+                    paths => edit::render(session, ix, paths, true, window, cx),
+                })
                 .when_some(reason, |d, r| {
                     d.child(div().text_xs().text_color(theme.muted_foreground).child(
                         SelectableText::new(
@@ -1164,7 +1172,7 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool, cx: &App) 
 }
 
 /// A small icon on a soft accent tile, heading a card.
-pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
+pub(crate) fn icon_tile(icon: impl Into<Icon>, brand: &design::Brand) -> Div {
     div()
         .size(px(24.))
         .flex_shrink_0()
@@ -1173,7 +1181,7 @@ pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
         .justify_center()
         .rounded(px(7.))
         .bg(brand.accent_soft)
-        .child(Icon::new(icon).xsmall().text_color(brand.accent_text))
+        .child(icon.into().xsmall().text_color(brand.accent_text))
 }
 
 /// What a permission card's "Always allow" covers.
@@ -1302,6 +1310,7 @@ pub(crate) mod findings;
 mod gallery;
 pub use gallery::open_image;
 mod container_prep;
+mod edit;
 mod plan;
 mod ticket_summary;
 mod tool;

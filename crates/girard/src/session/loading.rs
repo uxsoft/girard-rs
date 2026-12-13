@@ -162,6 +162,7 @@ impl Session {
         }
         self.text_views.clear();
         self.part_markdown.clear();
+        self.edits.release();
         self.laid_out.clear();
         if !self.transcript_loaded() {
             return;

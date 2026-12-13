@@ -71,6 +71,7 @@ fn previous_conversation<'a>(
                 input,
                 is_error,
                 nested: false,
+                edit: None,
                 ..
             } => {
                 let call = crate::text::excerpt(
@@ -986,6 +987,7 @@ mod tests {
             images: Vec::new(),
             is_error,
             nested,
+            edit: None,
         }
     }
 

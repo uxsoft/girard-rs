@@ -111,6 +111,7 @@ impl Harness for CopilotHarness {
             next_request: 0,
             mcp_keys: unique_keys(&req.mcp_servers),
             mcp_calls: HashMap::new(),
+            edits: HashMap::new(),
             turn_started: None,
             last_text: String::new(),
             in_message: false,
@@ -169,6 +170,8 @@ struct Driver {
     /// The id → `<server>-<tool>` name of each MCP tool call running in
     /// this turn, for its permission request.
     mcp_calls: HashMap<String, String>,
+    /// The input of running edits that came without their diff, by call.
+    edits: HashMap<String, Value>,
     turn_started: Option<Instant>,
     last_text: String,
     in_message: bool,
@@ -194,6 +197,7 @@ mod permissions;
 mod read_only;
 use items::MappedTool;
 use items::current_mode;
+use items::diffs;
 use items::map_tool;
 use items::prompt_blocks;
 use items::server_of;

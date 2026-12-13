@@ -554,6 +554,7 @@ fn test_driver(
         next_request: 0,
         mcp_keys: Vec::new(),
         mcp_calls: HashMap::new(),
+        edits: HashMap::new(),
         turn_started: None,
         last_text: String::new(),
         in_message: false,
@@ -913,4 +914,45 @@ fn any_wording_of_a_refused_effort_counts() {
     assert!(!refused_effort(&open("Model 'm' is not available"), true));
     assert!(!refused_effort("initialize failed: effort", true));
     assert!(!refused_effort("Copilot CLI exited during start-up", true));
+}
+
+/// An edit's ACP diff becomes its input's `changes`, with the call or after.
+#[tokio::test]
+async fn edits_say_what_they_change() {
+    let (mut driver, mut stream, rpc) = silent_driver();
+    let content = json!([{"type": "diff", "path": "/w/a", "oldText": "x", "newText": "y"}]);
+    let changes = json!([{"path": "/w/a", "old_text": "x", "new_text": "y"}]);
+    let call = |id: &str| {
+        json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "kind": "edit",
+            "title": "Edit a", "rawInput": {"path": "/w/a"}, "status": "pending",
+        })
+    };
+    let mut with_diff = call("c1");
+    with_diff["content"] = content.clone();
+    driver.update(&with_diff);
+    let input = drain(&mut stream).into_iter().find_map(|e| match e {
+        Event::Assistant { content, .. } => match content.into_iter().next() {
+            Some(ContentBlock::ToolUse { input, .. }) => Some(input),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(input.unwrap()["changes"], changes);
+
+    driver.update(&call("c2"));
+    driver.update(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed",
+        "content": content,
+    }));
+    let late = drain(&mut stream).into_iter().find_map(|e| match e {
+        Event::ToolInput { tool_use_id, input } => Some((tool_use_id, input)),
+        _ => None,
+    });
+    let (id, input) = late.unwrap();
+    assert_eq!(id, "c2");
+    assert_eq!(input["changes"], changes);
+    assert_eq!(input["file_path"], "/w/a");
+    assert!(driver.edits.is_empty());
+    rpc.kill();
 }

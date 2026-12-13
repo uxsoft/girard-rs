@@ -190,6 +190,11 @@ pub enum Event {
         parent_tool_use_id: Option<String>,
         results: Vec<ToolResult>,
     },
+    /// More of what a tool call already reported does, known only later.
+    ToolInput {
+        tool_use_id: String,
+        input: Value,
+    },
     /// Streaming partial text for the in-flight assistant message.
     TextDelta {
         parent_tool_use_id: Option<String>,

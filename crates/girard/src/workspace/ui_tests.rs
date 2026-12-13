@@ -3536,6 +3536,7 @@ fn image_viewer_preview() {
                         images: vec![screenshot.clone()],
                         is_error: false,
                         nested: false,
+                        edit: None,
                     });
                     record.items.push(store::ChatItem::Assistant {
                         text: format!("Here is the chart:\n\n![Revenue chart](chart.png)\n\nAnd the flow:\n\n{}",
@@ -3689,6 +3690,7 @@ fn find_ui_preview() {
                 images: Vec::new(),
                 is_error: false,
                 nested: false,
+                edit: None,
             },
             ChatItem::Assistant {
                 text: "The **parser** returns early at line 38, so the final `token` is never \
@@ -4263,6 +4265,7 @@ fn todos_ui_preview() {
                 images: Vec::new(),
                 is_error: false,
                 nested: false,
+                edit: None,
             },
         ]);
         let mut parts = None;
@@ -7564,6 +7567,7 @@ fn claude_signals_ui_preview() {
         images: Vec::new(),
         is_error: false,
         nested: false,
+        edit: None,
     };
     let items = vec![
         ChatItem::User {

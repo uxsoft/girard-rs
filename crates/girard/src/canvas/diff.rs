@@ -77,7 +77,7 @@ pub struct FileDiff {
 }
 
 impl FileDiff {
-    fn new(path: String, status: FileStatus) -> Self {
+    pub fn new(path: String, status: FileStatus) -> Self {
         Self {
             path,
             old_path: None,
