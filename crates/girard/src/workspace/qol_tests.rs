@@ -15,7 +15,10 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, Window, px, size,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(super) struct Fixture {
     pub cx: HeadlessAppContext,
@@ -436,6 +439,116 @@ fn qol_turn_files_preview() {
         });
         f.window(|_, _| ());
         f.screenshot(&format!("turn-files-{name}"));
+    }
+}
+
+/// A repository whose branch `work` has two commits over `main`, and an
+/// uncommitted file.
+fn branch_repo(path: &Path) {
+    use crate::git::git;
+    std::fs::create_dir_all(path.join("session")).unwrap();
+    let run = |args: &[&str]| {
+        git(path, args).unwrap();
+    };
+    let commit = |file: &str, text: &str, subject: &str| {
+        std::fs::write(path.join(file), text).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", subject]);
+    };
+    run(&["init", "-q", "-b", "main"]);
+    run(&["config", "user.email", "t@example.com"]);
+    run(&["config", "user.name", "T"]);
+    run(&["config", "commit.gpgsign", "false"]);
+    commit("session/events.rs", OLD_QUEUE, "Base");
+    run(&["checkout", "-q", "-b", "work"]);
+    commit("retry.rs", "pub fn retry() {}\n", "Retry failed turns");
+    let new = OLD_QUEUE.replace("= true;", "= steering\n        || !info.is_error;");
+    commit("session/events.rs", &new, "Pause the queue");
+    std::fs::write(path.join("notes.md"), "# Later\n").unwrap();
+}
+
+/// Makes `session` that of a ticket merging into `main`, in its own folder.
+fn branch_ticket(
+    w: &mut Workspace,
+    project: &store::ProjectRecord,
+    session: &Entity<Session>,
+    cx: &App,
+) {
+    let record = &session.read(cx).record;
+    let setup = store::AgentSetup::default();
+    let mut ticket = Ticket::new(project, "Ticket".into(), "Prompt".into(), setup);
+    ticket.session_id = record.id.clone();
+    ticket.target = Some("main".into());
+    ticket.worktree = record.cwd.clone();
+    w.workflow.tickets.push(ticket);
+}
+
+#[::core::prelude::v1::test]
+fn a_changed_file_opens_where_its_change_is() {
+    let mut f = Fixture::new();
+    let (session, project) = (f.session.clone(), f.project.clone());
+    let path = f.update(|_, _, cx| session.read(cx).record.cwd.clone());
+    branch_repo(&path);
+    f.update(|w, _, cx| {
+        branch_ticket(w, &project, &session, cx);
+    });
+    let mut open = |file: &str| {
+        let full = path.join(file);
+        f.update(|w, window, cx| w.open_change(full, window, cx));
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            f.cx.run_until_parked();
+        }
+        f.update(|w, _, cx| {
+            let (viewer, _) = w.diff_viewers.values().next().unwrap();
+            let scope = w.canvas_scope(cx).unwrap();
+            let tab = w.settings.canvas_tabs[&scope].active_tab().unwrap();
+            (viewer.read(cx).file_paths(), tab.tool)
+        })
+    };
+    use crate::canvas::CanvasTool;
+    assert_eq!(
+        open("notes.md"),
+        (vec!["notes.md".into()], CanvasTool::Diff)
+    );
+    let all = ["notes.md", "retry.rs", "session/events.rs"].map(String::from);
+    assert_eq!(open("retry.rs"), (all.to_vec(), CanvasTool::Diff));
+    std::fs::write(path.join(".git/info/exclude"), "ignored.rs\n").unwrap();
+    std::fs::write(path.join("ignored.rs"), "x").unwrap();
+    assert_eq!(open("ignored.rs").1, CanvasTool::Editor);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_branch_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1240., 700.));
+        let (session, project) = (f.session.clone(), f.project.clone());
+        let path = f.update(|_, _, cx| session.read(cx).record.cwd.clone());
+        branch_repo(&path);
+        f.update(|w, window, cx| {
+            branch_ticket(w, &project, &session, cx);
+            w.settings.sidebar_collapsed = true;
+            w.settings.canvas_width = Some(560.);
+            w.open_change(path.join("retry.rs"), window, cx);
+        });
+        let settle = |f: &mut Fixture| {
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                f.window(|_, _| ());
+            }
+        };
+        settle(&mut f);
+        f.screenshot(&format!("branch-{name}"));
+        f.update(|w, _, cx| {
+            let (viewer, _) = w.diff_viewers.values().next().unwrap();
+            viewer.update(cx, |v, cx| {
+                v.pick_step(1, false, cx);
+                v.pick_step(2, true, cx);
+            });
+        });
+        settle(&mut f);
+        f.screenshot(&format!("branch-commits-{name}"));
     }
 }
 

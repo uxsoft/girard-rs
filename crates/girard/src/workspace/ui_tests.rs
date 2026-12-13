@@ -4017,7 +4017,7 @@ fn diff_preview() {
         let files = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| {
                 let w = workspace.read(cx);
-                let viewer = w.diff_viewers.values().next().expect("a diff is open");
+                let (viewer, _) = w.diff_viewers.values().next().expect("a diff is open");
                 viewer.read(cx).file_paths()
             })
         };

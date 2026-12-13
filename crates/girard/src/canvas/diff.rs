@@ -10,7 +10,7 @@ const MAX_NEW_FILE_BYTES: u64 = 1024 * 1024;
 /// How much of all untracked files together is read, in bytes.
 const MAX_NEW_FILES_BYTES: u64 = 16 * 1024 * 1024;
 /// What `git diff` compares against before the first commit.
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileStatus {
@@ -105,45 +105,59 @@ pub enum Changes {
 /// The uncommitted changes of the checkout `dir` is in. Blocks on git.
 #[cfg(test)]
 pub fn load(dir: &Path) -> Changes {
-    load_in(dir, None)
+    match root(dir, None) {
+        Some(root) => load_scope(root, &Scope::default()),
+        None => Changes::NotARepo,
+    }
 }
 
-/// [`load`], given the checkout's root when a previous load found it, which
-/// spares a Git process on every poll.
-pub fn load_in(dir: &Path, known_root: Option<PathBuf>) -> Changes {
-    let root = match known_root {
-        Some(root) => root,
-        None => match git_stdout(dir, &["rev-parse", "--show-toplevel"]) {
-            Ok(out) => PathBuf::from(String::from_utf8_lossy(&out).trim_end_matches(['\n', '\r'])),
-            Err(_) => return Changes::NotARepo,
-        },
+/// The root of the checkout `dir` is in, unless a previous load found it,
+/// which spares a Git process on every poll.
+pub fn root(dir: &Path, known: Option<PathBuf>) -> Option<PathBuf> {
+    known.or_else(|| {
+        let out = git_stdout(dir, &["rev-parse", "--show-toplevel"]).ok()?;
+        let root = String::from_utf8_lossy(&out);
+        Some(PathBuf::from(root.trim_end_matches(['\n', '\r'])))
+    })
+}
+
+/// What a diff compares.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scope {
+    /// The commit or tree before the changes; HEAD by default.
+    pub from: Option<String>,
+    /// The commit after them; the files as they are now by default.
+    pub to: Option<String>,
+}
+
+/// The changes of `scope` in the checkout at `root`. Blocks on git.
+pub fn load_scope(root: PathBuf, scope: &Scope) -> Changes {
+    let from = match &scope.from {
+        Some(from) => from,
+        None if git_stdout(&root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() => "HEAD",
+        None => EMPTY_TREE,
     };
-    let base = if git_stdout(&root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
-        "HEAD"
-    } else {
-        EMPTY_TREE
-    };
-    let diff = git_stdout(
-        &root,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            base,
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "-M",
-            "--unified=3",
-            "--",
-        ],
-    );
+    let mut args = vec!["-c", "core.quotePath=false", "diff", from];
+    args.extend(scope.to.as_deref());
+    args.extend([
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "-M",
+        "--unified=3",
+        "--",
+    ]);
+    let diff = git_stdout(&root, &args);
     let diff = match diff {
         Ok(out) => out,
         Err(e) => return Changes::Failed(e.to_string()),
     };
+    if scope.to.is_some() {
+        let files = parse(&String::from_utf8_lossy(&diff));
+        return Changes::Files { root, files };
+    }
     let untracked = match git_stdout(&root, &["ls-files", "--others", "--exclude-standard", "-z"]) {
         Ok(out) => out,
         Err(e) => return Changes::Failed(e.to_string()),

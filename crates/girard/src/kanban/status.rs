@@ -29,6 +29,29 @@ pub struct GitStatus {
     target_commit: String,
 }
 
+/// The reference of the branch `project`'s tickets merge into, or of
+/// `branch`, and what it's called: `main`, or `origin/main` as last fetched.
+/// Blocking.
+pub fn target_reference(
+    project: &ProjectRecord,
+    local: bool,
+    branch: &Option<String>,
+) -> Result<(String, String)> {
+    let branch = match branch {
+        Some(branch) => branch.clone(),
+        None => git_workflow::target_for(project, local)?,
+    };
+    Ok(if local {
+        (format!("refs/heads/{branch}"), branch)
+    } else {
+        let remote = &project.remote;
+        (
+            format!("refs/remotes/{remote}/{branch}"),
+            format!("{remote}/{branch}"),
+        )
+    })
+}
+
 /// `ticket`'s status against its target, as last fetched: nothing is
 /// fetched. `previous` spares the conflict check when neither side moved.
 /// Blocking.
@@ -39,19 +62,7 @@ pub fn git_status(
     previous: Option<&GitStatus>,
 ) -> Result<GitStatus> {
     let path = &ticket.worktree;
-    let branch = match &ticket.target {
-        Some(branch) => branch.clone(),
-        None => git_workflow::target_for(project, local)?,
-    };
-    let (reference, target) = if local {
-        (format!("refs/heads/{branch}"), branch)
-    } else {
-        let remote = &project.remote;
-        (
-            format!("refs/remotes/{remote}/{branch}"),
-            format!("{remote}/{branch}"),
-        )
-    };
+    let (reference, target) = target_reference(project, local, &ticket.target)?;
     let target_commit = read(
         path,
         &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],

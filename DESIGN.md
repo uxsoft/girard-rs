@@ -375,6 +375,15 @@ tint, is too faint to tell on from off.
   drawn like the Diff tab's lines, with `⋯` between hunks. At 40 lines it stops: "n more lines"
   and **Show all** while the edit is being asked for, **Open diff** once it's made. A search
   match unfolds it and tints the line.
+- **Diff tab** (QoL canvas, "Whole-branch diff", D). Two rows over the files:
+  - A 42px row of steps that scrolls sideways: "Uncommitted", then the commits from the newest,
+    as 26px chips with 6px corners in `text_xs` 600, joined by 10px hairlines. A picked step is
+    `accent_soft` with `accent_text`, the others `muted`. What the branch merges into closes
+    the row as plain muted text; picking it lights up every step. Without commits the row is
+    gone.
+  - A 34px row: what's picked ("2 commits selected", "Branch vs main"), the files and their
+    `+n −n`, then Collapse all and Refresh at the right.
+  - Each file's header ends in a ghost `⋯` menu.
 - **Turn footer** (QoL canvas, "What this turn changed", D). `text_xs` muted at the left, under
   the reply it ends: a check (or the `danger` alert), time, turns, tokens in and out, and when it
   ended (with the day once that isn't today). A turn that edited files has a wrapping row of

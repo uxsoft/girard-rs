@@ -180,7 +180,7 @@ pub struct Workspace {
     /// The canvas tab the middle button went down on, closed if it comes up
     /// there too.
     canvas_middle_press: Option<String>,
-    diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
+    diff_viewers: HashMap<String, (Entity<crate::canvas::diff_viewer::DiffViewer>, Subscription)>,
     /// File explorers of open Files tabs, by tab id.
     file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
     /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
@@ -865,7 +865,7 @@ impl Workspace {
                         Ok(ctx) => session.update(cx, |s, cx| s.send_queued(&ctx, cx)),
                         Err(err) => window.push_notification(err, cx),
                     },
-                    SessionEvent::OpenChange { path } => this.open_change(path.clone(), cx),
+                    SessionEvent::OpenChange { path } => this.open_change(path.clone(), window, cx),
                     SessionEvent::RetryTurn => this.retry_turn(session, window, cx),
                     SessionEvent::ImplementPlan { item } => match this.spawn_context(session, cx) {
                         Ok(ctx) => session.update(cx, |s, cx| s.implement_plan(*item, &ctx, cx)),

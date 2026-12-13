@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
+pub mod branch;
 pub mod browser;
 pub mod diff;
 pub mod diff_viewer;

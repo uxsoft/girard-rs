@@ -705,7 +705,7 @@ pub mod issues;
 pub mod pulls;
 mod repo;
 mod status;
-pub use status::{GitStatus, git_status};
+pub use status::{GitStatus, git_status, target_reference};
 pub mod sync;
 pub mod trash;
 pub use git_workflow::Destination;

@@ -7,12 +7,13 @@ use std::path::Path;
 use super::*;
 use crate::canvas::{
     self, CanvasTab, CanvasTabs, CanvasTool, ClosedTab, ClosedTabs, Closing,
+    branch::Target,
     browser::{
         Owner,
         hub::HubEvent,
         view::{BrowserView, BrowserViewEvent, Open},
     },
-    diff_viewer::DiffViewer,
+    diff_viewer::{DiffViewer, DiffViewerEvent},
     file_editor::{FileEditor, FileEditorEvent},
     file_explorer::{FileExplorer, FileExplorerEvent},
     findings_panel::{FindingsPanel, FindingsPanelEvent},
@@ -623,6 +624,63 @@ impl Workspace {
     }
 
     /// The explorer of Files tab `id`, showing `dir`.
+    /// The viewer of Diff tab `id`, which shows the checkout at `dir`.
+    fn diff_viewer(
+        &mut self,
+        id: &str,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DiffViewer> {
+        if let Some((viewer, _)) = self.diff_viewers.get(id) {
+            return viewer.clone();
+        }
+        let ticket = self.workflow.tickets.iter().find(|t| t.worktree == dir);
+        let target = ticket.and_then(|ticket| {
+            Some(Target {
+                project: self.project(&ticket.project_id)?.clone(),
+                branch: ticket.target.clone(),
+                base: ticket.base.clone(),
+            })
+        });
+        let viewer = cx.new(|cx| DiffViewer::new(dir, target, cx));
+        let events = cx.subscribe_in(
+            &viewer,
+            window,
+            |this, _, event: &DiffViewerEvent, window, cx| match event {
+                DiffViewerEvent::Open(path) => {
+                    let path = path.clone();
+                    this.update_canvas_tabs(cx, |tabs| {
+                        tabs.open_file(canvas::tool_for_file(&path), path);
+                    });
+                }
+                DiffViewerEvent::Attach(path) => this.attach_to_message(path.clone(), window, cx),
+            },
+        );
+        self.diff_viewers
+            .insert(id.to_string(), (viewer.clone(), events));
+        viewer
+    }
+
+    /// Attaches the file at `path` to the message being written.
+    pub(super) fn attach_to_message(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composing = self.canvas_board().is_none()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|s| !s.read(cx).read_only());
+        if composing {
+            self.add_attachment_paths(vec![path], window, cx);
+        } else {
+            window.push_notification("Open a session to attach files", cx);
+        }
+    }
+
     fn file_explorer(
         &mut self,
         id: &str,
@@ -644,18 +702,7 @@ impl Workspace {
                         tabs.open_file(canvas::tool_for_file(&path), path);
                     });
                 }
-                FileExplorerEvent::Attach(path) => {
-                    let composing = this.canvas_board().is_none()
-                        && this
-                            .active
-                            .as_ref()
-                            .is_some_and(|s| !s.read(cx).read_only());
-                    if composing {
-                        this.add_attachment_paths(vec![path.clone()], window, cx);
-                    } else {
-                        window.push_notification("Open a session to attach files", cx);
-                    }
-                }
+                FileExplorerEvent::Attach(path) => this.attach_to_message(path.clone(), window, cx),
                 FileExplorerEvent::Renamed { from, to } => this.follow_rename(from, to, cx),
             },
         );
@@ -1054,8 +1101,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows the uncommitted changes of the file at `path` in the Diff tab.
-    pub(super) fn open_change(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// Shows the changes of the file at `path` in the Diff tab, or the file
+    /// when it has none.
+    pub(super) fn open_change(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(scope), Some(cwd)) = (self.canvas_scope(cx), self.canvas_cwd(cx)) else {
             return;
         };
@@ -1069,9 +1122,7 @@ impl Workspace {
         };
         tabs.select(&id);
         self.settings.canvas_open = true;
-        self.diff_viewers
-            .entry(id)
-            .or_insert_with(|| cx.new(|cx| DiffViewer::new(cwd, cx)))
+        self.diff_viewer(&id, cwd, window, cx)
             .update(cx, |viewer, cx| viewer.reveal(path, cx));
         self.save_settings();
         cx.notify();
@@ -1176,10 +1227,7 @@ impl Workspace {
             // Diff tabs saved before they had a checkout show the current one.
             (CanvasTool::Diff, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
                 Some(dir) => self
-                    .diff_viewers
-                    .entry(tab.id.clone())
-                    .or_insert_with(|| cx.new(|cx| DiffViewer::new(dir, cx)))
-                    .clone()
+                    .diff_viewer(&tab.id, dir, window, cx)
                     .cached(tool_style())
                     .into_any_element(),
                 None => canvas::placeholder(CanvasTool::Diff, cx),
