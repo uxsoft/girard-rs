@@ -415,7 +415,7 @@ fn ticks_and_keys_jump_between_your_messages() {
     let mut f = Fixture::new();
     long_conversation(&mut f, 1);
     f.window(|_, _| ());
-    assert!(!f.shows("tick-0"), "one message needs no ticks");
+    assert!(!f.shows("ticks"), "one message needs no ticks");
     long_conversation(&mut f, 4);
     let session = f.session.clone();
     let mine: Vec<usize> = f.update(|w, window, cx| {
@@ -443,8 +443,24 @@ fn ticks_and_keys_jump_between_your_messages() {
     assert_eq!(top(&mut f).0, mine[2]);
     f.press("alt-down");
     assert_eq!(top(&mut f).0, mine[3]);
-    let tick = gpui_kit::ElementId::from(("tick", mine[1]));
-    let at = f.window(|window, _| window.find(tick).bounds().center());
+    assert!(f.shows("ticks"));
+    let ticks = f.window(|window, _| window.find("ticks").bounds());
+    let second = ticks.top() + ticks.size.height * (1.5 / mine.len() as f32);
+    let at = gpui_kit::point(ticks.center().x, second);
+    for (position, hovered) in [
+        (at, Some(mine[1])),
+        (gpui_kit::point(gpui_kit::px(1.), second), None),
+    ] {
+        f.window(|window, cx| {
+            let moved = gpui_kit::MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Default::default(),
+            };
+            window.dispatch_event(gpui_kit::PlatformInput::MouseMove(moved), cx);
+        });
+        f.update(|_, _, cx| assert_eq!(session.read(cx).tick_hovered, hovered));
+    }
     click(&mut f, at);
     assert_eq!(top(&mut f).0, mine[1]);
     f.press("alt-down alt-down alt-down alt-down");

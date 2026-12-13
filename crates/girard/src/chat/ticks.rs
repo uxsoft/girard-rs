@@ -4,6 +4,7 @@
 use super::*;
 use crate::design::px;
 use chrono::{DateTime, Utc};
+use std::{cell::Cell, rc::Rc};
 
 /// From one tick to the next. They move closer in a short window.
 const PITCH: f32 = 14.;
@@ -104,49 +105,78 @@ impl Session {
             scroller.logical_scroll_top().item_ix,
             !scroller.is_scrolled_up(),
         );
-        let ticks = shown(mine.len(), current).map(|n| {
-            let Mine { ix, at } = mine[n];
-            let hovered = self.tick_hovered == Some(ix);
-            div()
-                .id(("tick", ix))
-                .relative()
-                .flex_1()
-                .min_h(px(2.))
-                .max_h(px(PITCH))
-                .w(px(18.))
-                .flex()
-                .items_center()
-                .justify_end()
-                .cursor_pointer()
-                .child(
-                    div()
-                        .h(px(2.))
-                        .rounded(px(1.))
-                        .w(px(if n == current || hovered { 14. } else { 8. }))
-                        .bg(match (n == current, hovered) {
-                            (true, _) => accent,
-                            (false, true) => theme.muted_foreground,
-                            (false, false) => theme.muted_foreground.opacity(0.5),
-                        }),
-                )
-                .when(hovered, |d| d.child(self.tick_card(ix, at, &theme)))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if *hovered {
-                        this.tick_hovered = Some(ix);
-                    } else if this.tick_hovered == Some(ix) {
-                        this.tick_hovered = None;
-                    }
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.scroller.update(cx, |s, cx| s.scroll_to_item(ix, cx));
-                }))
-                .map(|d| {
-                    #[cfg(test)]
-                    let d = d.test_support();
-                    d
-                })
+        let shown = shown(mine.len(), current);
+        let count = shown.len();
+        let current = current - shown.start;
+        let mine: Rc<[Mine]> = mine[shown].into();
+        let hovered = mine.iter().position(|m| Some(m.ix) == self.tick_hovered);
+        let (rest, over) = (theme.muted_foreground.opacity(0.5), theme.muted_foreground);
+        // One element for all: each frame of a scroll draws them again.
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let drawn = canvas(
+            {
+                let bounds = bounds.clone();
+                move |at, _, _| bounds.set(at)
+            },
+            move |at, _, window, _| {
+                let pitch = at.size.height / count as f32;
+                for n in 0..count {
+                    let (width, color) = match (n == current, hovered == Some(n)) {
+                        (true, _) => (14., accent),
+                        (false, true) => (14., over),
+                        (false, false) => (8., rest),
+                    };
+                    let size = size(px(width), px(2.));
+                    let origin = point(
+                        at.right() - size.width,
+                        at.top() + pitch * (n as f32 + 0.5) - size.height / 2.,
+                    );
+                    window.paint_quad(fill(Bounds::new(origin, size), color).corner_radii(px(1.)));
+                }
+            },
+        )
+        .size_full();
+        let card = hovered.map(|n| {
+            self.tick_card(mine[n].ix, mine[n].at, &theme)
+                .top(relative((n as f32 + 0.5) / count as f32))
         });
+        // The message of the tick at a point.
+        let mine_at = move |at: Point<Pixels>| {
+            let bounds = bounds.get();
+            let n = (at.y - bounds.top()) / bounds.size.height * count as f32;
+            mine.get(n.max(0.) as usize).copied()
+        };
+        let ticks = div()
+            .id("ticks")
+            .relative()
+            .h(px(PITCH * count as f32))
+            .min_h(px(2. * count as f32))
+            .w(px(18.))
+            .cursor_pointer()
+            .child(drawn)
+            .children(card)
+            .on_mouse_move(cx.listener({
+                let mine_at = mine_at.clone();
+                move |this, event: &MouseMoveEvent, _, cx| {
+                    let over = mine_at(event.position).map(|m| m.ix);
+                    if this.tick_hovered != over {
+                        this.tick_hovered = over;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && this.tick_hovered.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if let Some(Mine { ix, .. }) = mine_at(event.position()) {
+                    this.scroller.update(cx, |s, cx| s.scroll_to_item(ix, cx));
+                }
+            }));
+        #[cfg(test)]
+        let ticks = ticks.test_support();
         Some(
             v_flex()
                 .absolute()
@@ -156,7 +186,7 @@ impl Session {
                 .right(px(14.))
                 .py_12()
                 .justify_center()
-                .children(ticks)
+                .child(ticks)
                 .into_any_element(),
         )
     }
@@ -167,7 +197,7 @@ impl Session {
         ix: usize,
         at: Option<DateTime<Utc>>,
         theme: &gpui_kit::component::Theme,
-    ) -> impl IntoElement + use<> {
+    ) -> Div {
         let text = match self.record.items.get(ix) {
             Some(ChatItem::User {
                 text, attachments, ..
@@ -182,7 +212,7 @@ impl Session {
         v_flex()
             .absolute()
             .right(px(24.))
-            .top(px(-10.))
+            .mt(px(-17.))
             .w(px(230.))
             .px_2p5()
             .py_1p5()
