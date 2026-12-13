@@ -110,6 +110,8 @@ pub struct Workspace {
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
     context_panel: Option<Entity<ContextPanel>>,
+    /// The card over a ticket's composer that follows its code review.
+    review_peek: Option<Entity<kanban_ui::review_link::ReviewPeek>>,
     /// The boards' meter of what the agents use.
     resource_meter: Entity<kanban_ui::resource_meter::ResourceMeter>,
     projects: Vec<ProjectRecord>,
@@ -579,6 +581,7 @@ impl Workspace {
             mcp_revision: 0,
             usage_panels: HashMap::new(),
             context_panel: None,
+            review_peek: None,
             resource_meter,
             projects,
             workflow: kanban_ui::WorkflowState {
