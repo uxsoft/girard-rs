@@ -451,6 +451,26 @@ pub(crate) fn register_workspace_actions(
     });
 }
 
+/// A clicked desktop notification brings its conversation up.
+pub(crate) fn register_notification_clicks(
+    window: AnyWindowHandle,
+    workspace: WeakEntity<workspace::Workspace>,
+    cx: &mut App,
+) {
+    notifications::on_click(cx, move |session_id, cx| {
+        let (workspace, session_id) = (workspace.clone(), session_id.to_string());
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, cx| {
+                    workspace
+                        .update(cx, |w, cx| w.open_notified(&session_id, window, cx))
+                        .ok();
+                })
+                .ok();
+        });
+    });
+}
+
 /// Moving between sessions and to the composer.
 fn register_navigation_actions(
     window: AnyWindowHandle,
@@ -668,6 +688,7 @@ fn main() {
                     register_navigation_actions(window, &workspace, cx);
                     register_palette_action(window, &workspace, cx);
                     register_workspace_actions(window, &workspace, cx);
+                    register_notification_clicks(window, workspace, cx);
                 }
                 Err(err) => {
                     tracing::error!("failed to open window: {err:#}");

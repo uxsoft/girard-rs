@@ -31,6 +31,7 @@ pub fn init(cx: &mut App) {
         ComputerUseEvent::Started { .. } => {
             if let Some(active) = hub.read(cx).active() {
                 notify(
+                    &active.session_id,
                     "Girard is using your computer".into(),
                     format!(
                         "\"{}\" controls {}. Click Stop in Girard to take over.",
@@ -41,10 +42,16 @@ pub fn init(cx: &mut App) {
             }
             open_pill(cx);
         }
-        ComputerUseEvent::Ended { title, reason, .. } => {
+        ComputerUseEvent::Ended {
+            session_id,
+            title,
+            reason,
+        } => {
             notify(
+                session_id,
                 "Girard stopped using your computer".into(),
                 format!("\"{title}\": {}.", reason.label()),
+                cx,
             );
             close_pill(cx);
         }
@@ -53,11 +60,8 @@ pub fn init(cx: &mut App) {
 }
 
 /// A safety notice: shown even while notifications are off or Girard has focus.
-fn notify(title: String, body: String) {
-    #[cfg(not(test))]
-    crate::notifications::show(title, body);
-    #[cfg(test)]
-    let _ = (title, body);
+fn notify(session_id: &str, title: String, body: String, cx: &App) {
+    crate::notifications::show(session_id, title, body, cx);
 }
 
 thread_local! {

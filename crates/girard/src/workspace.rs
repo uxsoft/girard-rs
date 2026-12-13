@@ -882,8 +882,7 @@ impl Workspace {
         if !crate::notifications::preference(cx).wants(alert) {
             return;
         }
-        let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();
-        if in_view && window.is_window_active() {
+        if self.being_watched(session, window) {
             return;
         }
         let s = session.read(cx);
@@ -893,7 +892,7 @@ impl Workspace {
         let items = s.record.items.peek();
         let (title, body) =
             crate::notifications::message(alert, &s.record.title, &*items, s.error());
-        crate::notifications::show(title, body);
+        crate::notifications::show(s.id(), title, body, cx);
     }
 
     /// The desktop notification an agent asked for, unless notifications are
@@ -908,15 +907,33 @@ impl Workspace {
         if !crate::notifications::preference(cx).enabled {
             return;
         }
-        let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();
-        if in_view && window.is_window_active() {
+        if self.being_watched(session, window) {
             return;
         }
         let s = session.read(cx);
         if s.read_only() {
             return;
         }
-        crate::notifications::show(s.record.title.clone(), message.to_string());
+        crate::notifications::show(s.id(), s.record.title.clone(), message.to_string(), cx);
+    }
+
+    /// Whether the user sees `session`'s conversation: it is in view and the
+    /// window has focus.
+    fn being_watched(&self, session: &Entity<Session>, window: &Window) -> bool {
+        self.active.as_ref() == Some(session)
+            && self.settings.active_board.is_none()
+            && self.remote_view.is_none()
+            && window.is_window_active()
+    }
+
+    /// Opens the conversation a clicked desktop notification is about.
+    pub fn open_notified(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Wayland may only mark the window as wanting attention.
+        window.activate_window();
+        // An open dialog stays: closing it could lose what was typed there.
+        if let Some(session) = self.session_by_id(session_id, cx) {
+            self.activate(session, window, cx);
+        }
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
