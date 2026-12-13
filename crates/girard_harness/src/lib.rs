@@ -142,6 +142,10 @@ impl Harness for GirardHarness {
         Some(PLAN.into())
     }
 
+    fn denial_carries_text(&self) -> bool {
+        true
+    }
+
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let Binding::InProcess { provider_id, .. } = req.binding.clone() else {
             bail!("Girard's harness runs inside Girard and needs an in-process binding");

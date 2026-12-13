@@ -4,6 +4,7 @@
 //! [`RemoteSessionView`].
 
 use super::*;
+use crate::design::px;
 use crate::remote::client::conn::ConnStatus;
 use crate::remote::client::dialogs::AddComputerDialog;
 use crate::remote::client::view::RemoteSessionView;

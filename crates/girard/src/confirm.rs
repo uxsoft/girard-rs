@@ -3,6 +3,7 @@
 //! and no title bar; Enter confirms, Esc cancels. A notice is the same alert
 //! with a single OK, for telling why something can't be done.
 
+use crate::design::px;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,

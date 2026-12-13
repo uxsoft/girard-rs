@@ -1,12 +1,13 @@
 use super::*;
+use crate::design::px;
 
 use crate::session::QueuedMessage;
 use gpui_kit::component::input::{InputContent, Position};
 
 /// An unsent message of a session not in view: what its composer held.
 pub(super) struct Draft {
-    content: InputContent,
-    cursor: Position,
+    pub(super) content: InputContent,
+    pub(super) cursor: Position,
     pub(super) attachments: Vec<store::SavedAttachment>,
 }
 
@@ -21,7 +22,7 @@ impl Default for Draft {
 }
 
 impl Draft {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.content.text().trim().is_empty() && self.attachments.is_empty()
     }
 }
@@ -71,6 +72,7 @@ fn previous_conversation<'a>(
                 input,
                 is_error,
                 nested: false,
+                edit: None,
                 ..
             } => {
                 let call = crate::text::excerpt(
@@ -164,14 +166,7 @@ impl Workspace {
         if next == self.composer_owner {
             return;
         }
-        let outgoing = {
-            let c = self.composer.read(cx);
-            Draft {
-                content: c.content(),
-                cursor: c.cursor_position(),
-                attachments: std::mem::take(&mut self.composer_attachments),
-            }
-        };
+        let outgoing = self.composer_draft(cx);
         let incoming = swap_draft(
             &mut self.drafts,
             self.composer_owner.as_deref(),
@@ -191,7 +186,18 @@ impl Workspace {
         self.composer_owner = next;
     }
 
-    /// Drops the draft of a session being removed.
+    /// What the composer holds now.
+    pub(super) fn composer_draft(&self, cx: &App) -> Draft {
+        let c = self.composer.read(cx);
+        Draft {
+            content: c.content(),
+            cursor: c.cursor_position(),
+            attachments: self.composer_attachments.clone(),
+        }
+    }
+
+    /// Drops the draft of a session being removed. The saved one goes with
+    /// the next save, which keeps only those of sessions there are.
     pub(super) fn forget_draft(&mut self, session_id: &str) {
         self.drafts.remove(session_id);
         if self.composer_owner.as_deref() == Some(session_id) {
@@ -501,6 +507,7 @@ impl Workspace {
         &self,
         session: &Entity<Session>,
         queue: &[QueuedMessage],
+        paused: bool,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -585,19 +592,22 @@ impl Workspace {
                     .child(
                         h_flex()
                             .gap_1()
-                            .child(
-                                crate::design::compact_button(SharedString::from(format!(
-                                    "steer-{ix}"
-                                )))
-                                .icon(Icon::new(Lucide::CornerDownRight))
-                                .label("Steer")
-                                .xsmall()
-                                .primary()
-                                .tooltip("Send now, into the running turn")
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| this.steer_queued(ix, window, cx),
-                                )),
-                            )
+                            // A paused queue goes on from the card above it.
+                            .when(!paused, |row| {
+                                row.child(
+                                    crate::design::compact_button(SharedString::from(format!(
+                                        "steer-{ix}"
+                                    )))
+                                    .icon(Icon::new(Lucide::CornerDownRight))
+                                    .label("Steer")
+                                    .xsmall()
+                                    .primary()
+                                    .tooltip("Send now, into the running turn")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.steer_queued(ix, window, cx)
+                                    })),
+                                )
+                            })
                             .child(
                                 crate::design::compact_button(SharedString::from(format!(
                                     "edit-{ix}"
@@ -959,6 +969,7 @@ mod tests {
             text: text.into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         }
     }
 
@@ -978,6 +989,7 @@ mod tests {
             images: Vec::new(),
             is_error,
             nested,
+            edit: None,
         }
     }
 

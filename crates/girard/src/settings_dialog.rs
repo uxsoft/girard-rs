@@ -4,6 +4,7 @@
 //! appearance (theme and accent color), and general preferences
 //! (notifications and the terminal font).
 
+use crate::design::px;
 use std::collections::HashSet;
 
 use agent_core::{HarnessKind, ProviderKind, Route};

@@ -295,7 +295,7 @@ pub fn evaluate_checks(run_pages: &[Value], status: &Value, required: &[String])
 
 /// The description of `ticket`'s pull request.
 pub fn body(ticket: &Ticket, plan: Option<&str>) -> String {
-    let mut out = ticket.prompt.trim().to_string();
+    let mut out = ticket.agent_prompt().trim().to_string();
     if let Some(plan) = plan.map(str::trim).filter(|p| !p.is_empty()) {
         out.push_str("\n\n<details>\n<summary>Approved plan</summary>\n\n");
         out.push_str(plan);

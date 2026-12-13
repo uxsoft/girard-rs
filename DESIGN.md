@@ -52,6 +52,10 @@ session, its cards, pairing and states: https://claude.ai/artifact/MU8R6Gu8cnpza
 MCP servers' protocol and capabilities, and adding a server from its URL, were chosen for MCP
 2026-07-28 (variant B · Capability tabs): https://claude.ai/artifact/KxaQ8jWarU3iH7BWf3F1kE
 
+The 22 small comforts of the QoL pass each have four directions on one canvas, a page per
+feature: https://claude.ai/artifact/6ZvKVAAam1BH3QYVLTnM59. The variants chosen are named where
+the components are described below.
+
 Ollama's local models were chosen from four directions (variant A · Inside the provider row),
 with the states, an agent on a local model in the sandbox, and the architecture:
 https://claude.ai/artifact/5sggGXgHjQa58UWU8Tdj6W
@@ -229,13 +233,14 @@ tint, is too faint to tell on from off.
   - **Rail.**
     - Its header holds the 20px logo, or the expand toggle while the panel is collapsed.
     - Project tiles by name show the project's icon, or their initial without one, then **+** (Open Folder…, Clone from GitHub…, New Project…), a divider and the Automations tile. A collapsed rail starts with a search tile. The list scrolls when it overflows; Theme and Settings stay at the bottom.
-    - Corner badges keep the status shapes: a filled orange dot while working, an orange ring while waiting for you, a danger dot on error. A project's badge counts the sessions it lists, code reviews included, and its automations; the Automations tile counts every automation and the skills sync chat.
+    - Corner badges keep the status shapes: a filled orange dot while working, an orange ring while waiting for you, a danger dot on error, and a filled green dot when something finished since you looked and nothing more urgent shows. A project's badge counts the sessions it lists, code reviews included, and its automations; the Automations tile counts every automation and the skills sync chat.
     - A tile's tooltip says what it's up to ("infra: 1 Review, 1 working"), and right-clicking a project opens its menu.
     - Expanded, choosing a project reopens the session it last showed, or its board, and choosing Automations leaves the main pane alone, since it has no screen of its own.
-    - Collapsed, a click opens a 288px menu beside the tile, and nothing switches until a row is chosen: the name, Kanban and Orchestrator, then Needs you, Working and Idle, each code review indented under its ticket's row, with a submenu for the project's automations. What's on screen is marked with `sidebar.accent.background`, and so is the view another project would reopen, labelled "Last view". The Automations tile lists every automation the same way, by status. Choosing a row keeps the rail collapsed. Cmd/Ctrl+K still switches without a menu: a project reopens its last view and stays collapsed, and Automations opens the panel.
+    - Collapsed, a click opens a 288px menu beside the tile, and nothing switches until a row is chosen: the name, Kanban and Orchestrator, then Needs you, Working, Finished and Idle, each code review indented under its ticket's row, with a submenu for the project's automations. What's on screen is marked with `sidebar.accent.background`, and so is the view another project would reopen, labelled "Last view". The Automations tile lists every automation the same way, by status. Choosing a row keeps the rail collapsed. Cmd/Ctrl+K still switches without a menu: a project reopens its last view and stays collapsed, and Automations opens the panel.
   - **Top rows.** The tree starts with **Home** (LayoutDashboard) and **All Boards** (Kanban), then a rule. All Boards' trailing slot shows a muted count of the tickets waiting for you across projects (waiting, ready or failed), hidden at 0. The rail has an All Boards tile right after Home's.
   - **Panel header.** The name (600), then `⋯` for a project (Open Kanban, Rename, Project settings…, Analytics…, Reveal, Remove project…) or **+** for Automations, then the collapse toggle. Rename happens in place here.
   - **Project panel.** Kanban and Orchestrator, then Needs you (waiting and failed, with an accent count badge), Working and Idle (each by most recent), and a folded Automations row ("n Review" while one waits). Idle Done tickets aren't listed, not even while open; the board's Done column and the command palette reach them. A Done ticket with something going on is listed by its status. A folded row still shows the session that's open. Empty groups disappear, and a session moves between groups as its status changes.
+    - **Finished** sits between Working and Idle: conversations whose turn ended while you looked elsewhere (`SessionRecord::unseen`). Its muted label has **Mark as seen** (compact, ghost) at its right end, its rows a 14px green check in the icon slot, and Idle gets a label only under it. A row leaves when it's opened in the focused window or works again. A folded project shows the check and the count instead; an automation keeps its row in the Automations fold, with the check, listed even while folded. Code reviews, the Home brief, the skills sync and Done tickets don't join: they report elsewhere. Cmd/Ctrl+Shift+J goes to the next conversation that needs you, then the next finished one.
     - A ticket's code review is an indented row right under its ticket, and the ticket is grouped by the more urgent of the two, so a working review lists its idle ticket under Working; a Done ticket is left out only while both are idle. The review is deleted when the ticket reaches Done, keeping only its usage. A review whose ticket session is gone is listed on its own, with its full title. The rail counts a ticket and its review once, by the more urgent status, as the groups do.
   - **Automations panel.** Needs you, Running, Scheduled (soonest first), Paused and Background (skills sync). Each row has a 14px tag of its project. Hovering swaps the trailing slot for Run now and settings; the context menu has Run now, Pause or Resume, Flag and settings.
   - **Search.** A 32px `muted` field under the header filters the panel by title, ignoring case and leaving out idle Done tickets, and marks what it finds with `sidebar.accent` and 600. In a project, This project / All projects sets what it covers, and All projects groups results by project. A hit on a ticket brings its code review along; a review found on its own shows its full title. Esc or changing panel ends it, except that opening a hit from All projects keeps the search going for the next hit. Emptying the field returns the scope to This project. The command palette is the fuzzy search.
@@ -244,7 +249,7 @@ tint, is too faint to tell on from off.
     - A code review's row is indented 12px more and titled **Code review**. It has no delete button, since it goes with its ticket, and its context menu offers Flag, **Open ticket conversation** and **Show on Kanban**. A review left without its ticket is listed under Idle and can be deleted like a session.
     - The trailing slot holds the age, swapped for a delete button on hover. A session waiting for you outside the Needs you group shows a **Review** badge (`accent_soft` / `accent_text`) instead of the age.
     - Group labels are 28px and `text_xs`, muted with their count, except Needs you in `foreground` (600).
-  - **Flags** mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip "Flagged") on session, Orchestrator and automation rows, and in a Kanban card's title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** / **Unflag**, then its own action: Delete for sessions and cards, settings for automations. A card's ⋯ button opens the same menu. A ticket keeps the flag, so it shows on the card and its session alike.
+  - **Flags** mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip "Flagged") on session, Orchestrator and automation rows, and in a Kanban card's title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** / **Unflag**, then a ticket's worktree actions, then its own action: Delete for sessions and cards, settings for automations. A card's ⋯ button opens the same menu. A ticket keeps the flag, so it shows on the card and its session alike.
   - **Footer.** The active model provider's quota card sits above a 64px footer of provider buttons, 32px squares with centered 20px artwork that scroll horizontally and open the provider's full usage. The card minimizes to a chip in the footer.
   - **Keyboard.** Cmd/Ctrl+K lists projects first, the last one in view first and the current one last, so Cmd/Ctrl+K then Enter goes back to the previous project; a project named like the query stays on top of the results. Cmd/Ctrl+{ and } and Cmd+Alt+1–9 (Alt+1–9 outside macOS) walk the rows in the panel. Cmd/Ctrl+1 opens Home and Cmd/Ctrl+2 All Boards.
   - **Panel edges.** The sidebar and canvas share one handle.
@@ -391,6 +396,17 @@ tint, is too faint to tell on from off.
   - The shortcut and the command palette's "Move ticket to …", listed only while the move can
     run, make the same move. The conversation stays in front. A focused terminal or web page
     keeps the shortcut for its own program or page.
+- **Interface size.** 80–150% in steps of 10. Settings › General has a stepper first: minus and plus (ghost,
+  28px) around the size (600, 48px wide) on one `secondary` fill, **Reset** before it once the size isn't
+  100%, and the keys as `key_hint`s in the description. The keys also show a pill: 40px high, centered
+  96px below the top, `background` with a `border`, 11px corners and `shadow_md`; minus, the size, plus, a
+  hairline, and **Reset** with its key. It leaves 1.5s after the last change, and stays under the pointer.
+- **Running app.** The Launch tool in the conversation's toolbar, 28px. At rest a ghost **Run dev**; from
+  the launch on, a segment with the app's port (`:4312`) and a chevron: a Loader on the secondary
+  fill, muted, until the port answers, then a 7px dot and text in success on success at 10%. Its menu
+  opens, shows and copies, then, under a separator, restarts and stops.
+- **Quick ticket bar.** Cmd/Ctrl+N, from anywhere: a 560px dialog without a title or close button, 80px from the top like the command palette. A 16px Plus, the title field and the project picker (compact, secondary; the current project), then under a hairline its keys in `key_hint`s: Enter Backlog, Cmd/Ctrl+Enter To Do, Tab Add a prompt (the ticket form, with the title typed so far), Esc Close. A toast names where it went, with **Open**, and why when To Do refused it. A ticket with only a title sends the title as its prompt.
+- **Board filter.** In the board's toolbar after its tools, past a divider: a 180x28 search field on `sidebar.accent`, then two outlined 28px toggles with counts, **Needs you** (waiting, ready or failed, as All Boards counts) and **Flagged**, in `accent_soft` / `accent_text` while on. Every word typed must be in the title or issue, and the toggles narrow further. Columns then count "1 of 3", and one with nothing left says "Nothing matches here" in a dashed box. Esc clears the text. It lasts with the board until Girard closes. In a toolbar under 1060px (1640px while autopilot shows its ticket at the end) it folds into a ListFilter button, tinted while on, with the same controls in a popover. A card dropped under the last one shown lands right after it, before the hidden ones; Move to top and bottom use the whole column.
 - **Code review card.** While a ticket is in Code Review, its conversation has a card over the
   composer that follows the reviewer, until the findings join the chat. The whole card opens the
   review, as Cmd/Ctrl+Shift+R does; its tooltip carries the key.
@@ -409,17 +425,73 @@ tint, is too faint to tell on from off.
     ticket's title (600), its stage, and **Back to ticket**. It stays once the review is over.
   - In the chat, the findings checklist's header opens the review too, with a chevron at its end.
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
-  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. After the word comes its age in the regular weight (`· 3h`): how long it has waited for you, else how long it has been in its stage, and in Done when it finished (`· 2h ago`, `· yesterday`). Ages refresh every minute. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - Done lists its newest first; a card dragged there keeps its place.
   - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
     mono badge on `background` instead of the minus, reading "Up next" for the first and
     "Queued" after. It offers no move, which stays in `⋯`. The ticket autopilot is on has the
     waiting card's border, `ACCENT` at 55%.
   - At most one step button ends the band, a 24px `design::band_button` (`background` fill, 6px corners, 600), and only when there is something to do now. A waiting ticket offers Open review, or Answer, which opens its conversation. Then come recoveries (retrying a review, merge, setup or deletion, resuming a stopped agent), then the next move: a stuck ticket never offers only to move past what's wrong, even while its recovery is blocked. Moves read `Planning →`. Done offers none, and neither Delete nor Remove anyway, which skips a teardown, is ever the step.
-  - Everything else is in the `⋯` menu (20px, ghost), which right-click also opens: the other workflow actions (a disabled one ends in a muted info icon whose tooltip says why), then Flag and a red **Delete** (Retry deletion… once a deletion failed).
+  - Everything else is in the `⋯` menu (20px, ghost), which right-click also opens: the other workflow actions (a disabled one ends in a muted info icon whose tooltip says why), then Flag, then for a ticket with a worktree Copy branch name, Copy worktree path and an Open in … per installed editor (VS Code, Cursor, Zed), and a red **Delete** (Retry deletion… once a deletion failed).
 - **Question options.** 1px `border` rows. A selected option gets an `ACCENT` border, an
   `accent_soft` fill and an `accent_text` indicator.
+- **Edits** (QoL canvas, "Edit preview", B). Where a permission card or an opened edit row
+  would show the call's input, each file gets a 32px `muted` line: chevron, its path in medium
+  mono (relative to the session's folder), `+n −n`, and "Show change" in muted `text_xs` at the
+  right. It starts folded and unfolds (`motion::reveal`) to the change inside a 1px `border`,
+  drawn like the Diff tab's lines, with `⋯` between hunks. At 40 lines it stops: "n more lines"
+  and **Show all** while the edit is being asked for, **Open diff** once it's made. A search
+  match unfolds it and tints the line.
+- **Diff tab** (QoL canvas, "Whole-branch diff", D). Two rows over the files:
+  - A 42px row of steps that scrolls sideways: "Uncommitted", then the commits from the newest,
+    as 26px chips with 6px corners in `text_xs` 600, joined by 10px hairlines. A picked step is
+    `accent_soft` with `accent_text`, the others `muted`. What the branch merges into closes
+    the row as plain muted text; picking it lights up every step. Without commits the row is
+    gone.
+  - A 34px row: what's picked ("2 commits selected", "Branch vs main"), the files and their
+    `+n −n`, then Collapse all and Refresh at the right.
+  - Each file's header ends in a ghost `⋯` menu.
+- **Turn footer** (QoL canvas, "What this turn changed", D). `text_xs` muted at the left, under
+  the reply it ends: a check (or the `danger` alert), time, turns, tokens in and out, and when it
+  ended (with the day once that isn't today). A turn that edited files has a wrapping row of
+  24px `muted` chips above it, 6px corners: the file's name in mono (with its folder when two
+  share a name) and `+n −n`. Five, then "+n more". A chip opens the file's change in the canvas.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
-  Steer is primary; Edit and Cancel are ghost.
+  Steer is primary; Edit and Cancel are ghost. While they're paused Steer is gone.
+- **Quick open** (QoL canvas, "Quick open", B). The command palette with a 22px `muted` "Files ×"
+  chip before the query: "Files in <project>" leads, everything else that matches follows. Opened
+  with Cmd/Ctrl+K, files come last. In both, what matched of a title is in `accent_text` 600, and
+  a changed file has its Git letter at the right.
+- **Keys on cards** (QoL canvas, "Answer cards by keyboard", A). The first permission, question
+  or plan card waiting shows its keys while the message box is empty: `design::key_hint`, 10.5px
+  mono in a 4px-radius chip after a button's label, `primary_foreground` at 12% on a primary
+  button, `background` on a secondary one, `muted` on a ghost. A question's options show 1 to 9
+  in place of the radio or checkbox.
+- **Deny with a reason** (QoL canvas, "Deny with a reason", A). Deny and Keep planning swap the
+  card's buttons for one 32px row: a focused field, the primary "Deny and tell Claude" ("Tell
+  Claude" on a plan) with its ↵, and a ghost × back to the choices; an xs muted line below says
+  that empty just denies.
+- **Message ticks** (QoL canvas, "Jump between your messages", B). One 8×2px tick per message of
+  yours in the rows' right margin, 14px in and clear of the scrollbar, 14px apart and centred in
+  the height; they close up when there isn't room, and at most 60 show. The current message's is
+  14px and `accent`. Hovering shows a 230px popover card to its left with up to three lines of the
+  message and its time.
+- **File peek** (QoL canvas, "Open file paths in the canvas", C). At rest a path is plain inline
+  code, a link a link, a tool row's path muted mono. Hovering one whose file exists turns it
+  `accent_text` (inline code on `accent_soft`, a tool row's path underlined) and after 350ms
+  shows a 420px popover below it: file icon, mono path, Open, attach, copy, then five lines
+  around the one named, that one on `accent_soft`.
+- **File list for `@`** (QoL canvas, "@ to mention files", B). The slash-command popup, 460px
+  wide: groups under `text_xs` 600 muted headings, "Changed on this branch" first. A row is a
+  muted file icon, the name in 500, its folder in `text_xs` muted, and the Git letter in mono at
+  the right (M in `warning`, A and U in `success`). A picked file is an accent token reading
+  `@name`; its text is the path.
+- **Recovery card** (QoL canvas, "Retry and paused queue", B). A `card` row directly above the
+  queued messages it's about, and only while some wait: what happened (semibold: "The turn
+  failed", "Stopped", "Not sent yet" after a restart), how many wait in muted `text_xs`, then
+  the buttons. **Retry turn** is primary with **Skip and send queue**
+  secondary; without a turn to retry, **Send queue** is the primary. With nothing waiting there
+  is no card: **Retry** (primary) sits at the right of the error notice.
 - **Composer.** Chosen from five directions (variant E, quiet line + setup chip).
   - A `background` box with a 1px `border`, 11px corners and a 6px inset. It holds the
     attachment tray, if any, then one row: Attach (`+`, ghost), the text, which starts at one
@@ -437,7 +509,8 @@ tint, is too faint to tell on from off.
       icon and its label, its description in the tooltip. Chosen Plan is a
       `design::accent_segment`. Planning a ticket disables the switch.
     - A faint key hint at the right, `text_xs`, keys in mono on `muted`: "/ commands · ⇧↵ new
-      line", or "↵ queues it for after this turn" while the agent works on a draft. It truncates
+      line"; while the agent works, "Esc Esc stops", or "↵ queues it · ⌘↵ sends it now" with a
+      draft; and "Press Esc again to stop" for 1.2s after Esc. It truncates
       first; on narrow panes the switch then wraps under the chip.
   - **Plan mode tints the box:** a `brand.accent` border at 55% on `accent_soft` at 35%.
   - Todo progress and queued messages stay as their own rows above the box.
@@ -603,6 +676,9 @@ tint, is too faint to tell on from off.
   (counts rather than prose: "The worktree, with 3 uncommitted files"), "This can't be
   undone." in `danger` only when it can't, and Cancel (ghost) beside the red action. Enter
   confirms, Esc cancels.
+  - **Quit Girard?** asks only when something is at stake, and names it: working agents
+    (loader-circle), tickets being set up or merged (git-merge), files with unsaved edits
+    (file-text). Four of a kind are named, longer lists end in "3 more working agents".
 - **Image viewer.** A lightbox: a black 85% room filling the dialog, the picture centred with
   its name and n / count in white over the top left, and every tool in one `popover` pill at
   the bottom (‹ n/count ›, − % +, actual size, copy, open). Clicking off the picture closes it.
@@ -735,6 +811,11 @@ Three GPUI traits shape this:
 
 ## Alignment and sizing implementation
 
+- Sizes in code are units, pixels at 100% zoom. Import `crate::design::px` in every UI file: it zooms them
+  and hides the toolkit's. Turn a measured `Pixels` into units with `design::units`, and a measured number
+  back into `Pixels` with `gpui_kit::px`. A `const` can't be zoomed, so keep it an `f32`. The themes carry
+  the zoomed font sizes and corners, so rems follow alone. A text view must go through `markdown.rs`, which
+  has it lay out its text again after a zoom. Saved widths are units.
 - `design.rs` owns control, sidebar, content-column, footer, and Kanban dimensions.
   `layout_px` scales fixed layout dimensions by 1.1 onto the 4px grid; never use it for
   hairlines, measured bounds, drag coordinates, or already-relative dimensions.

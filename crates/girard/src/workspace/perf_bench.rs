@@ -507,6 +507,7 @@ fn streaming(scenario: &str, gpu: bool) {
                     content: "test result: ok. ".repeat(2000),
                     images: Vec::new(),
                     is_error: false,
+                    patch: None,
                 }],
             });
             send(Event::MessageStart {

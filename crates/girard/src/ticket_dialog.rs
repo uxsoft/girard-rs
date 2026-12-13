@@ -1,3 +1,4 @@
+use crate::design::px;
 use crate::{
     agent_picker::{self, AgentPicker, CustomPick},
     code_editor::{self, CodeEditor, CodeEditorEvent},
@@ -25,7 +26,8 @@ use std::path::{Path, PathBuf};
 
 const WORDS: titled_doc::Words = titled_doc::Words {
     title: "title",
-    body: "what the agent should do",
+    // A title alone will do: the agent gets that.
+    body: None,
 };
 
 /// A ticket's title and prompt as one Markdown document; a new ticket's
@@ -428,6 +430,7 @@ impl TicketDialog {
     /// discarding unsaved changes.
     pub fn open(view: Entity<Self>, title: &'static str, window: &mut Window, cx: &mut App) {
         let document = view.read(cx).document.clone();
+        let editing = view.read(cx).editing;
         window.open_movable_dialog(cx, title, move |dialog, _, _| {
             let submit = view.clone();
             let cancel = view.clone();
@@ -445,10 +448,11 @@ impl TicketDialog {
                     cancel.update(cx, |dialog, cx| dialog.confirm_close(window, cx))
                 })
         });
-        // A new ticket's title goes right after its "# ". The dialog took focus as
-        // it opened, so this comes after.
+        // A new ticket's title goes right after its "# ", and its prompt under a
+        // title already typed. The dialog took focus as it opened, so this
+        // comes after.
         document.update(cx, |editor, cx| {
-            if editor.text(cx) == titled_doc::START {
+            if !editing {
                 editor.move_to_end(window, cx);
             }
         });

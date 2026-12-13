@@ -169,7 +169,7 @@ impl Session {
         })
     }
 
-    fn steer_running(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn steer_running(&mut self, ix: usize, cx: &mut Context<Self>) {
         let text = self.queue.remove(ix);
         let attachments: Vec<_> = text.attachments.iter().map(|a| a.to_agent()).collect();
         match &self.process {
@@ -178,6 +178,7 @@ impl Session {
                     text: text.text,
                     presentation: text.presentation,
                     attachments: text.attachments,
+                    at: Some(Utc::now()),
                 });
                 self.changed(cx);
                 self.save();
@@ -345,6 +346,7 @@ impl Session {
                 text,
                 presentation,
                 attachments,
+                at: Some(Utc::now()),
             }
         });
         self.begin_turn(start, cx);
@@ -369,6 +371,7 @@ impl Session {
         self._stop_timer = None;
         self.queue_ready = false;
         self.last_error = None;
+        self.turn_end = None;
         self.compacted = false;
     }
 }

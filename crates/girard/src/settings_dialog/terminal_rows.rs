@@ -76,7 +76,7 @@ fn choices(
 }
 
 fn format_size(size: Pixels) -> String {
-    f32::from(size).round().to_string()
+    crate::design::units(size).round().to_string()
 }
 
 /// A size the settings accept, from the size field's text.

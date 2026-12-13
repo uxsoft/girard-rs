@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::px;
 use crate::{
     agent_picker::{self, CustomPick},
     kanban::{self, MergeStep, ReviewStatus, Stage, Ticket, WorkflowFields},
@@ -339,20 +340,19 @@ impl ActivityPresentation {
             .into_any_element()
     }
 
-    /// The card's status band: the mark and word, whose tooltip adds why the
-    /// ticket can't move on (`blocked`), then the card's next `step`.
-    /// A queued ticket (`queue`) shows its place in autopilot's queue. On the
-    /// board, an In progress spinner leaves its place to the board's
-    /// `spinners`; elsewhere it stays still.
+    /// `card`'s status band: the mark, the word and its age, whose tooltip
+    /// adds why the ticket can't move on, then the card's next `step`.
+    /// A queued ticket shows its place in autopilot's queue. On the board, an
+    /// In progress spinner leaves its place to the board's `spinners`;
+    /// elsewhere it stays still.
     fn band(
         &self,
-        id: &str,
-        queue: Option<usize>,
-        blocked: Option<&str>,
+        card: &CardPresentation,
         step: Option<AnyElement>,
         spinners: Option<&board::SpinnerSlots>,
         cx: &App,
     ) -> Div {
+        let (id, queue) = (&card.id, card.queue);
         let theme = cx.theme();
         let (foreground, background) = self.colors(cx);
         let background = if self.activity == TicketActivity::Idle {
@@ -360,7 +360,7 @@ impl ActivityPresentation {
         } else {
             background
         };
-        let tooltip = match blocked.filter(|blocked| *blocked != self.tooltip) {
+        let tooltip = match card.blocked_note() {
             Some(blocked) => format!("{}\n{blocked}", self.tooltip),
             None => self.tooltip.clone(),
         };
@@ -435,6 +435,12 @@ impl ActivityPresentation {
                                 (activity, _) => activity.label(),
                             }),
                     )
+                    .children(card.age.as_ref().map(|age| {
+                        div()
+                            .flex_shrink_0()
+                            .font_normal()
+                            .child(format!("· {age}"))
+                    }))
                     .tooltip(design::multiline_tooltip(tooltip)),
             )
             .children(step.map(|step| div().flex_shrink_0().child(step)))
@@ -779,6 +785,9 @@ impl Workspace {
                 merge_blocked,
                 activity,
             } = self.ticket_state(ticket, sessions, busy);
+            let age = full
+                .then(|| card_age(ticket, activity.activity, session, reviewer))
+                .flatten();
             let working = self.workflow.ticket_operations.contains(&ticket.id);
             let setting_up = self.setup_running(&ticket.id);
             let state = if ticket.deletion_pending {
@@ -815,6 +824,7 @@ impl Workspace {
                         stage: ticket.stage,
                         state: "",
                         activity,
+                        age,
                         error: None,
                         working: false,
                         remote: true,
@@ -896,6 +906,7 @@ impl Workspace {
                     stage: ticket.stage,
                     state,
                     activity,
+                    age,
                     error: ticket.error.clone().or_else(|| {
                         ticket
                             .review
@@ -983,6 +994,31 @@ impl Workspace {
     }
 }
 
+/// The age in a card's band: since what waits for you asked, since it was
+/// done, or else since it entered its stage.
+fn card_age(
+    ticket: &Ticket,
+    activity: TicketActivity,
+    session: Option<&Session>,
+    reviewer: Option<&Session>,
+) -> Option<String> {
+    let asked = (activity == TicketActivity::Waiting)
+        .then(|| {
+            [session, reviewer]
+                .into_iter()
+                .flatten()
+                .find(|s| s.status() == Status::NeedsInput)
+        })
+        .flatten()
+        .map(|s| s.record.updated_at);
+    let since = asked.or_else(|| ticket.entered_stage())?;
+    Some(if ticket.stage == Stage::Done {
+        crate::text::ended_ago(since)
+    } else {
+        crate::text::ago(since)
+    })
+}
+
 /// How much of each card a board model fills in: all of it for a board, or
 /// only what All Boards' chips, menus and drops use.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1023,6 +1059,7 @@ struct TicketState<'a> {
 mod activity_tests;
 pub(super) mod autopilot;
 mod deletion;
+mod filter;
 mod git_status;
 mod navigation;
 mod operations;

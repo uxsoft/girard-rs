@@ -1,6 +1,7 @@
 //! The To-dos tab: the open session's task list, as its agent keeps it with
 //! its own to-do tool (see [`crate::todos`]). Read-only; the agent owns it.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, h_flex, v_flex,

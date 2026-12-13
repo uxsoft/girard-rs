@@ -3,6 +3,7 @@
 //! one (its long parts folded to a line each, the Dockerfile edited in a
 //! window of its own) and its image build's status, log and controls.
 
+use crate::design::px;
 use std::{collections::HashSet, path::PathBuf};
 
 use gpui_kit::component::{

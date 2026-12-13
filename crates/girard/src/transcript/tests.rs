@@ -146,6 +146,7 @@ fn item(rng: &mut Rng, ix: usize) -> ChatItem {
             text,
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         },
         1 => ChatItem::ImplementationRequest { text },
         2 => ChatItem::Assistant {
@@ -192,6 +193,7 @@ fn item(rng: &mut Rng, ix: usize) -> ChatItem {
             model: None,
             harness: None,
             timing: None,
+            files: Vec::new(),
         },
         8 => ChatItem::Tool {
             id: format!("t{ix}"),
@@ -201,6 +203,7 @@ fn item(rng: &mut Rng, ix: usize) -> ChatItem {
             images: Vec::new(),
             is_error: false,
             nested: false,
+            edit: None,
         },
         9 => ChatItem::Thinking { text },
         _ => ChatItem::Notice {
@@ -284,6 +287,7 @@ fn changes_refresh_the_cached_flags() {
         text: "hi".into(),
         presentation: None,
         attachments: Vec::new(),
+        at: None,
     });
     assert!(transcript.flags().has_user);
     assert_eq!(transcript.cancel_pending(), None);
@@ -317,6 +321,7 @@ fn transcripts_keep_the_saved_format() {
             text: "hi".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         },
         ChatItem::Thinking { text: "hm".into() },
     ];

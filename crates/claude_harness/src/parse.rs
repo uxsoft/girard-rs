@@ -9,6 +9,35 @@ fn s(v: &Value) -> Option<String> {
     v.as_str().map(str::to_string)
 }
 
+/// The hunks of a Write over an existing file, from what Claude Code says the
+/// tool did.
+fn overwrite_patch(done: &Value) -> Option<String> {
+    if done["type"] != "update" {
+        return None;
+    }
+    let hunks = done["structuredPatch"].as_array()?;
+    if hunks.is_empty() {
+        let same = done["originalFile"].is_string() && done["originalFile"] == done["content"];
+        return same.then(String::new);
+    }
+    let mut patch = String::new();
+    for hunk in hunks {
+        let number = |key: &str| hunk[key].as_u64();
+        patch.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            number("oldStart")?,
+            number("oldLines")?,
+            number("newStart")?,
+            number("newLines")?
+        ));
+        for line in hunk["lines"].as_array()? {
+            patch.push_str(line.as_str()?);
+            patch.push('\n');
+        }
+    }
+    Some(patch)
+}
+
 fn content_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -182,7 +211,7 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
             })
         }
         "user" => {
-            let results: Vec<ToolResult> = v["message"]["content"]
+            let mut results: Vec<ToolResult> = v["message"]["content"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -192,8 +221,13 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                     content: content_text(&b["content"]),
                     images: content_images(&b["content"]),
                     is_error: b["is_error"].as_bool().unwrap_or(false),
+                    patch: None,
                 })
                 .collect();
+            // It belongs to the message, not to one of its results.
+            if let [result] = &mut results[..] {
+                result.patch = overwrite_patch(&v["tool_use_result"]);
+            }
             if results.is_empty() {
                 Parsed::Ignore
             } else {
@@ -701,5 +735,40 @@ mod tests {
                 text: "Hel".into()
             }
         );
+    }
+
+    /// What Claude Code 2.1 says a Write did, beside the result.
+    #[test]
+    fn a_write_over_a_file_keeps_its_hunks() {
+        let patch = |done: &str| {
+            let line = format!(
+                r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"ok"}}]}},"tool_use_result":{done}}}"#
+            );
+            let Event::ToolResults { mut results, .. } = event(&line) else {
+                panic!()
+            };
+            results.remove(0).patch
+        };
+        assert_eq!(
+            patch(
+                r#"{"type":"update","filePath":"/a","content":"one\n+two\n","structuredPatch":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":2,"lines":[" one","-2","+two"]}],"originalFile":"one\n2\n"}"#
+            )
+            .as_deref(),
+            Some("@@ -1,2 +1,2 @@\n one\n-2\n+two\n")
+        );
+        assert_eq!(
+            patch(r#"{"type":"update","content":"x","structuredPatch":[],"originalFile":"x"}"#)
+                .as_deref(),
+            Some("")
+        );
+        for other in [
+            r#"{"type":"create","content":"x","structuredPatch":[],"originalFile":null}"#,
+            r#"{"type":"update","content":"x","structuredPatch":[],"originalFile":null}"#,
+            r#"{"filePath":"/a","oldString":"a","newString":"b","structuredPatch":[]}"#,
+            r#""Error: refused""#,
+            "null",
+        ] {
+            assert_eq!(patch(other), None, "{other}");
+        }
     }
 }

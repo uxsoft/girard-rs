@@ -1,6 +1,7 @@
 //! Settings › Remote access's dialogs: Pair a device (the QR code, then
 //! approving the device by its code) and Change relay (test, then use).
 
+use crate::design::px;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;

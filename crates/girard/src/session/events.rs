@@ -1,4 +1,5 @@
 use super::*;
+use crate::edit_diff::EditBase;
 
 /// How many ended background tasks are kept for a late `task_notification`.
 const ENDED_KEPT: usize = 16;
@@ -93,6 +94,9 @@ impl Session {
                 ..
             } => {
                 return self.assistant_message(parent_tool_use_id, content, cx);
+            }
+            Event::ToolInput { tool_use_id, input } => {
+                return self.tool_input(&tool_use_id, input, cx);
             }
             Event::ToolResults { results, .. } => {
                 return self.tool_results(results, cx);
@@ -368,8 +372,10 @@ in again; the session restarts to load it."
                         images: Vec::new(),
                         is_error: false,
                         nested,
+                        edit: None,
                     });
                     self.tool_index.insert(id, ix);
+                    self.read_edit_base(ix, cx);
                     if reported {
                         cx.emit(SessionEvent::FindingsReported);
                     }
@@ -393,11 +399,17 @@ in again; the session restarts to load it."
                     input,
                     result,
                     is_error,
+                    edit,
                     ..
                 }) = self.record.items.get_mut(ix)
             {
                 *result = Some(strip_reminders(&r.content));
                 *is_error = r.is_error;
+                let overwrote = r.patch.and_then(EditBase::patch);
+                let edited = overwrote.is_some();
+                if edited {
+                    *edit = overwrote;
+                }
                 let published = (name == crate::chat::artifact::ARTIFACT_TOOL)
                     .then(|| {
                         crate::chat::artifact::artifact_link(input, result.as_deref(), r.is_error)
@@ -410,7 +422,11 @@ in again; the session restarts to load it."
                         first,
                     });
                 }
-                self.touch(ix);
+                if edited {
+                    self.edit_changed(ix, cx);
+                } else {
+                    self.touch(ix);
+                }
                 if !r.images.is_empty() {
                     self.save_tool_images(r.tool_use_id, r.images, cx);
                 }
@@ -531,7 +547,8 @@ in again; the session restarts to load it."
             self.review_permission(item, cx);
             return;
         }
-        self.push(item);
+        let ix = self.push(item);
+        self.read_edit_base(ix, cx);
         self.save();
         if auto_allow {
             // Dev-only: lets scripted UI checks exercise the allow path.
@@ -606,6 +623,7 @@ in again; the session restarts to load it."
         self.turn_start = None;
         self.tool_index.clear();
         self.expanded.clear();
+        self.question_picks.clear();
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.touched = None;
@@ -729,9 +747,18 @@ in again; the session restarts to load it."
                     .or_else(|| self.record.setup.model.clone()),
                 harness: Some(self.process_harness),
                 timing,
+                files: self.turn_files(turn_start),
             });
         }
         self.recover(&info, error_notice, turn_start);
+        // Unless recovery took the next step already.
+        if !self.queue_ready && self.turn_end.is_none() {
+            if info.is_error {
+                self.note_failure(turn_start, error_notice);
+            } else if info.subtype == "interrupted" {
+                self.note_stop();
+            }
+        }
         if self.auth_resend_pending {
             // Signed in again during this turn; a failure gave a new button.
             if info.is_error {
@@ -740,7 +767,10 @@ in again; the session restarts to load it."
                 self.resend_after_sign_in(cx);
             }
         }
-        if !self.queue.is_empty() && self.queue_ready {
+        // Messages from before a restart wait for the user; recovery's own
+        // next step, put ahead of them, doesn't.
+        let held = self.queue_held && self.recovery == recovery::Recovery::Idle;
+        if !self.queue.is_empty() && self.queue_ready && !held {
             cx.emit(SessionEvent::SendQueued);
         }
         if self.restart_after_turn {
@@ -802,6 +832,7 @@ in again; the session restarts to load it."
                 text,
                 presentation,
                 attachments,
+                at: _,
             } => Some((
                 QueuedMessage {
                     text: text.clone(),
@@ -896,6 +927,9 @@ in again; the session restarts to load it."
                 let msg = format!("{label} exited unexpectedly ({how}).\n\n{tail}");
                 self.last_error = Some(msg.clone());
                 self.notice(NoticeKind::Error, msg);
+            }
+            if was_busy {
+                self.note_failure(turn_start, self.record.items.len().checked_sub(1));
             }
         }
         self.killing = false;

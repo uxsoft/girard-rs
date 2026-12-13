@@ -4,6 +4,7 @@
 
 use super::kanban_ui::resource_meter::{AgentSource, ResourceMeter};
 use super::*;
+use crate::design::px;
 use gpui_kit::component::button::Button;
 
 /// How much the header has room for, by the main pane's width.

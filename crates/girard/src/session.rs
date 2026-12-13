@@ -108,6 +108,30 @@ pub enum SessionEvent {
     CommandsChanged,
     /// The turn ended and the next queued message should be sent.
     SendQueued,
+    /// The user asked to see a file's change in the canvas.
+    OpenChange {
+        path: std::path::PathBuf,
+    },
+    /// The user asked to see a file in the canvas.
+    OpenFile {
+        path: std::path::PathBuf,
+        line: Option<u32>,
+    },
+    /// The user asked to attach a file to the next message.
+    AttachFile {
+        path: std::path::PathBuf,
+    },
+    /// The user turned a plan or request down with a message, whose turn is
+    /// over.
+    SendReply {
+        text: String,
+    },
+    /// The field for turning a card down is gone; `focus` was its focus.
+    RefusalEnded {
+        focus: FocusHandle,
+    },
+    /// The user asked to send the message whose turn failed again.
+    RetryTurn,
     TurnFinished,
     /// The user answered an MCP request card. `values` are the secret values
     /// typed into it, held only in memory on their way to the keychain.
@@ -189,6 +213,7 @@ pub enum TicketPhase {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionSummary {
     status: Status,
+    unseen: bool,
     busy: bool,
     title: String,
     updated_at: chrono::DateTime<Utc>,
@@ -201,7 +226,8 @@ pub struct SessionSummary {
     preparing_container: bool,
     read_only: bool,
     deletion_idle: bool,
-    queue: Vec<QueuedMessage>,
+    pub(crate) queue: Vec<QueuedMessage>,
+    paused: Option<Paused>,
     error: Option<String>,
     pending_action: bool,
     plan_ready: bool,
@@ -231,10 +257,12 @@ pub enum Delivery {
     Queued,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueuedMessage {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<ChatPresentation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::store::SavedAttachment>,
 }
 
@@ -329,6 +357,11 @@ pub struct Session {
     /// Messages written while the agent was working, sent one per turn.
     pub queue: Vec<QueuedMessage>,
     queue_ready: bool,
+    /// The queue is from before a restart: it goes out only once the user
+    /// says so.
+    queue_held: bool,
+    /// How the last turn ended, if it failed or was stopped.
+    turn_end: Option<recovery::TurnEnd>,
     /// The turn was interrupted to steer: send the next queued message even
     /// though it ends as interrupted.
     steering: bool,
@@ -370,6 +403,16 @@ pub struct Session {
     stderr_tail: VecDeque<String>,
     /// Indices of expanded transcript disclosures.
     pub expanded: HashSet<usize>,
+    /// The first card waiting for an answer, which the keys answer, and since
+    /// when they could.
+    key_card: Option<(usize, std::time::Instant)>,
+    /// The message box is empty, so the keys answer cards.
+    answers_keys: bool,
+    question_picks: HashMap<usize, cards::QuestionPicks>,
+    /// The message whose tick is under the pointer.
+    pub(crate) tick_hovered: Option<usize>,
+    /// The reason being typed for turning a card down.
+    refusal: Option<refusal::Refusal>,
     /// Rows that just appeared live, or turned into their summary, and when:
     /// they fade in.
     pub(crate) fresh: HashMap<usize, Fresh>,
@@ -391,6 +434,7 @@ pub struct Session {
     /// The Markdown last prepared for rows' text views, with a stamp of the
     /// text it was prepared from.
     part_markdown: HashMap<search::TextKey, (u64, SharedString)>,
+    edits: edits::Edits,
     /// The conversation's Markdown plugins, whose images open in the viewer.
     pub(crate) markdown_extensions: gpui_kit::base::MarkdownExtensions,
     /// Rows the transcript laid out when it last rendered.
@@ -504,6 +548,8 @@ impl Session {
             deletion_detached: false,
             queue: Vec::new(),
             queue_ready: false,
+            queue_held: false,
+            turn_end: None,
             steering: false,
             killing: false,
             got_init: false,
@@ -525,6 +571,11 @@ impl Session {
             open_tools: HashSet::new(),
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
+            key_card: None,
+            answers_keys: true,
+            question_picks: HashMap::new(),
+            tick_hovered: None,
+            refusal: None,
             fresh: HashMap::new(),
             indicator_fresh: None,
             gliding: HashMap::new(),
@@ -532,6 +583,7 @@ impl Session {
             scroller,
             text_views: HashMap::new(),
             part_markdown: HashMap::new(),
+            edits: Default::default(),
             markdown_extensions,
             laid_out: HashSet::new(),
             search: None,
@@ -576,6 +628,7 @@ impl Session {
         let r = &self.record;
         SessionSummary {
             status: self.status(),
+            unseen: r.unseen,
             busy: self.busy,
             title: r.title.clone(),
             updated_at: r.updated_at,
@@ -589,6 +642,7 @@ impl Session {
             read_only: self.read_only(),
             deletion_idle: self.deletion_idle(),
             queue: self.queue.clone(),
+            paused: self.paused(),
             error: self.last_error.clone(),
             pending_action: self.has_pending_action(),
             plan_ready: self.plan_ready(),
@@ -597,6 +651,16 @@ impl Session {
             search_status: self.search_status(),
             todos: self.todos.clone(),
             usage: r.usage.clone(),
+        }
+    }
+
+    /// Marks the conversation as finished out of view, or as seen. Its place
+    /// in lists stays: `updated_at` doesn't change.
+    pub fn set_unseen(&mut self, unseen: bool, cx: &mut Context<Self>) {
+        if self.record.unseen != unseen {
+            self.record.unseen = unseen;
+            self.save();
+            cx.notify();
         }
     }
 
@@ -660,6 +724,103 @@ impl Session {
                 self.last_error = None;
             }
         }
+    }
+
+    /// A done edit with `done` and one asking with `asked`; their rows.
+    #[cfg(test)]
+    pub(crate) fn preview_edits(
+        &mut self,
+        done: &serde_json::Value,
+        asked: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> (usize, usize) {
+        self.record.items.clear();
+        self.push(ChatItem::User {
+            text: "Pause the queue after a failed turn.".into(),
+            presentation: None,
+            attachments: Vec::new(),
+            at: None,
+        });
+        let tool = self.push(ChatItem::Tool {
+            id: "t".into(),
+            name: "Edit".into(),
+            input: done.clone(),
+            result: Some("The file has been updated.".into()),
+            images: Vec::new(),
+            is_error: false,
+            nested: false,
+            edit: None,
+        });
+        let card = self.push(ChatItem::Permission {
+            request_id: "p".into(),
+            tool_name: "Write".into(),
+            input: asked.clone(),
+            reason: None,
+            suggestions: serde_json::Value::Null,
+            mcp_server: None,
+            decision: crate::store::Decision::Pending,
+        });
+        self.read_edit_base(tool, cx);
+        self.changed(cx);
+        (tool, card)
+    }
+
+    /// Adds `item` to the transcript.
+    #[cfg(test)]
+    pub(crate) fn preview_item(&mut self, item: ChatItem, cx: &mut Context<Self>) {
+        self.push(item);
+        self.changed(cx);
+    }
+
+    /// A reply to a turn that changed `files`.
+    #[cfg(test)]
+    pub(crate) fn preview_turn(
+        &mut self,
+        reply: &str,
+        files: &[(&str, usize, usize)],
+        cx: &mut Context<Self>,
+    ) {
+        self.push(ChatItem::Assistant {
+            text: reply.into(),
+            presentation: None,
+        });
+        self.push(ChatItem::Result {
+            is_error: false,
+            duration_ms: 134_000,
+            num_turns: 6,
+            input_tokens: 18_200,
+            output_tokens: 2_100,
+            cached_tokens: 0,
+            at: Some(Utc::now()),
+            model: None,
+            harness: None,
+            timing: None,
+            files: files
+                .iter()
+                .map(|(path, additions, deletions)| store::TurnFile {
+                    path: path.to_string(),
+                    additions: *additions,
+                    deletions: *deletions,
+                })
+                .collect(),
+        });
+        self.changed(cx);
+    }
+
+    /// A turn that failed while `waiting` messages were queued.
+    #[cfg(test)]
+    pub(crate) fn preview_failure(&mut self, waiting: &[&str], cx: &mut Context<Self>) {
+        self.record.items.clear();
+        let start = self.push(ChatItem::User {
+            text: "Keep the queue when a turn fails.".into(),
+            presentation: None,
+            attachments: Vec::new(),
+            at: None,
+        });
+        self.notice(NoticeKind::Error, "API Error: 529 Overloaded".into());
+        self.queue = waiting.iter().map(|text| (*text).into()).collect();
+        self.note_failure(Some(start), Some(start + 1));
+        self.changed(cx);
     }
 
     /// Makes the session report `tasks` running in the background.
@@ -1141,6 +1302,8 @@ impl Session {
         crate::perf::count(crate::perf::Counter::SessionChanged);
         self.change_deferred = false;
         self.clock_turn();
+        self.follow_refusal(cx);
+        self.find_key_card(cx);
         let plan_ui = self.plan_ui_state();
         if plan_ui != self.plan_ui {
             if let Some((ix, _, _)) = self.plan_ui {
@@ -1256,6 +1419,24 @@ fn strip_reminders(s: &str) -> String {
     }
     out.push_str(rest);
     out.trim_end().to_string()
+}
+
+/// The file a tool call is about, and the line it starts at.
+pub fn tool_file(name: &str, input: &Value) -> Option<crate::file_ref::FileRef> {
+    if !matches!(
+        name,
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+    ) {
+        return None;
+    }
+    let path = input.get("file_path").or(input.get("notebook_path"))?;
+    let line = input.get("offset").and_then(Value::as_u64);
+    Some(crate::file_ref::FileRef {
+        path: path.as_str()?.to_string(),
+        line: line
+            .and_then(|line| line.try_into().ok())
+            .filter(|n| *n > 0),
+    })
 }
 
 /// One-line human summary of a tool call's input.
@@ -1376,7 +1557,9 @@ pub fn pretty_json(v: &Value) -> String {
 mod agent_tests;
 pub(crate) mod auto_review;
 mod container;
+pub use cards::{CardKey, QuestionPicks};
 pub use container::ContainerAction;
+mod cards;
 mod cli_notices;
 mod decisions;
 mod events;
@@ -1385,8 +1568,12 @@ mod loading;
 mod progress;
 pub(crate) use progress::tool_parts;
 pub use progress::{Activity, TurnIndicator};
+mod edits;
 mod queue;
+pub use edits::EditSearch;
 mod recovery;
+mod refusal;
+pub use recovery::{Paused, Why};
 mod review;
 mod search;
 pub(crate) use search::{TextPart, part_text};

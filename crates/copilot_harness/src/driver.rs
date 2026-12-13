@@ -214,6 +214,7 @@ impl Driver {
                     self.emit(Event::PermissionCancelled { request_id });
                 }
                 self.mcp_calls.clear();
+                self.edits.clear();
                 self.last_text.clear();
                 self.in_message = false;
                 self.usage_total = Usage::default();
@@ -305,6 +306,7 @@ impl Driver {
         }
         // Nor does a call stopped while it asked get a final update.
         self.mcp_calls.clear();
+        self.edits.clear();
         let info = match r {
             Ok(v) => {
                 let stop = v["stopReason"].as_str().unwrap_or("end_turn");

@@ -3,6 +3,7 @@
 //! editor for the chosen one, and the agent that reviews tickets in Code
 //! Review.
 
+use crate::design::px;
 use std::{collections::BTreeSet, path::PathBuf};
 
 use agent_core::HarnessKind;

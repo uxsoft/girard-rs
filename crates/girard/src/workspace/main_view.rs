@@ -2,7 +2,9 @@ use super::main_header::{
     CRUMB_WIDTH, crumb, crumb_button, crumb_icon, crumb_label, crumb_separator, crumb_title,
     crumbs, tool, tool_divider, toolbar, toolbar_gap,
 };
-use super::*;
+use super::{keys::card_key_of, *};
+use crate::design::px;
+use crate::session::CardKey;
 
 impl Workspace {
     /// Opens the context window breakdown, asking the harness for it fresh.
@@ -446,7 +448,14 @@ impl Workspace {
             .map(|c| self.render_completion(c, &theme, cx));
         let review_link = self.render_review_link(&session, cx);
         let todos = self.render_todos(&session, &theme, window, cx);
-        let queued = self.render_queue(&session, &queue, &theme, window, cx);
+        let paused = session.read(cx).paused();
+        let queued = self.render_queue(&session, &queue, paused.is_some(), &theme, window, cx);
+        let paused = paused.map(|paused| {
+            crate::motion::enter(
+                div().child(self.render_paused(paused, &theme, cx)),
+                "queue-paused-enter",
+            )
+        });
         let has_draft = !self.composer.read(cx).value().trim().is_empty()
             || !self.composer_attachments.is_empty();
         let draft_attachments = self.render_draft_attachments(cx);
@@ -468,6 +477,7 @@ impl Workspace {
                     .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
                     .children(todos)
+                    .children(paused)
                     .children(queued)
                     .child(
                         v_flex()
@@ -509,13 +519,32 @@ impl Workspace {
                                 }
                             }))
                             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                                if !action.shift && this.accept_completion(true, window, cx) {
+                                let key = match action.shift {
+                                    true => CardKey::ShiftEnter,
+                                    false => CardKey::Enter,
+                                };
+                                if !action.shift && this.accept_completion(true, window, cx)
+                                    || !action.secondary && this.card_key(key, window, cx)
+                                {
                                     cx.stop_propagation();
                                 }
                             }))
+                            // Digits are text, not actions.
+                            .capture_key_down(cx.listener(
+                                |this, event: &KeyDownEvent, window, cx| {
+                                    if let Some(key @ CardKey::Digit(_)) = card_key_of(event)
+                                        && this.card_key(key, window, cx)
+                                    {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
                             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                                 if this.completion(cx).is_some() {
-                                    this.completion_dismissed = true;
+                                    match &this.mention {
+                                        Some(m) => this.mention_dismissed = Some(m.range.start),
+                                        None => this.completion_dismissed = true,
+                                    }
                                     cx.stop_propagation();
                                     cx.notify();
                                 }
@@ -614,14 +643,9 @@ impl Workspace {
                             .items_center()
                             .flex_wrap()
                             .children(self.render_pickers(cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .justify_end()
-                                    .children(composer_hint(busy, has_draft, &theme)),
-                            ),
+                            .child(div().flex_1().min_w_0().flex().justify_end().children(
+                                composer_hint(busy, has_draft, self.stop_armed.is_some(), &theme),
+                            )),
                     ),
             );
 
@@ -636,6 +660,20 @@ impl Workspace {
                     cx.propagate();
                 }
             })
+            // After whatever Esc closes first: popups, the search box.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if let Some(key) = card_key_of(event)
+                    && this.card_key(key, window, cx)
+                {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape"
+                    && !event.keystroke.modifiers.modified()
+                    && !event.is_held
+                    && this.escape_pressed(cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .child(band)
             .child(toolbar)
             .children(crate::computer_use::indicator::strip(&s_id, cx))
@@ -680,9 +718,14 @@ impl Workspace {
 }
 
 /// What the keys do in the composer, under it: how to start a command and a
-/// new line, or, while the agent works, that Enter queues the draft. Nothing
-/// while it works and there is no draft: Send is Stop then.
-fn composer_hint(busy: bool, has_draft: bool, theme: &Theme) -> Option<AnyElement> {
+/// new line, or, while the agent works, how to stop it and what Enter does
+/// with the draft. `stop_armed` once Esc was pressed.
+fn composer_hint(
+    busy: bool,
+    has_draft: bool,
+    stop_armed: bool,
+    theme: &Theme,
+) -> Option<AnyElement> {
     let key = |k: &'static str| {
         div()
             .flex_shrink_0()
@@ -692,11 +735,27 @@ fn composer_hint(busy: bool, has_draft: bool, theme: &Theme) -> Option<AnyElemen
             .font_family(theme.mono_font_family.clone())
             .child(k)
     };
+    const NOW: &str = if cfg!(target_os = "macos") {
+        "⌘↵"
+    } else {
+        "Ctrl↵"
+    };
     let parts: Vec<AnyElement> = match (busy, has_draft) {
-        (true, false) => return None,
+        _ if stop_armed => vec![
+            "Press".into_any_element(),
+            key("Esc").into_any_element(),
+            "again to stop".into_any_element(),
+        ],
+        (true, false) => vec![
+            key("Esc").into_any_element(),
+            key("Esc").into_any_element(),
+            "stops".into_any_element(),
+        ],
         (true, true) => vec![
             key("↵").into_any_element(),
-            "queues it for after this turn".into_any_element(),
+            "queues it ·".into_any_element(),
+            key(NOW).into_any_element(),
+            "sends it now".into_any_element(),
         ],
         (false, _) => vec![
             key("/").into_any_element(),

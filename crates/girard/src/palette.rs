@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::canvas::CanvasTool;
+use crate::canvas::diff::FileStatus;
 use crate::session::Status;
 
 /// How many targets the palette remembers.
@@ -49,6 +50,8 @@ pub(crate) enum Target {
     /// projects since the rail does.
     Automations,
     Action(PaletteAction),
+    /// A file of the conversation's folder, by its path below it.
+    File(String),
 }
 
 /// The palette's sections, in the order they are listed.
@@ -58,6 +61,7 @@ pub(crate) enum Kind {
     Session,
     Ticket,
     Project,
+    File,
 }
 
 impl Kind {
@@ -70,6 +74,7 @@ impl Kind {
             Self::Session => "Sessions",
             Self::Ticket => "Tickets",
             Self::Project => "Projects",
+            Self::File => "Files",
         }
     }
 }
@@ -84,6 +89,7 @@ impl Target {
             Self::Home => "home".into(),
             Self::AllBoards => "all-boards".into(),
             Self::Automations => "automations".into(),
+            Self::File(path) => format!("file:{path}"),
             Self::Action(action) => match action {
                 PaletteAction::OpenSettings => "action:open-settings".into(),
                 PaletteAction::NewTicket { project } => format!("action:new-ticket:{project}"),
@@ -109,6 +115,7 @@ impl Target {
     pub(crate) fn kind(&self) -> Kind {
         match self {
             Self::Action(_) => Kind::Action,
+            Self::File(_) => Kind::File,
             Self::Session(_) => Kind::Session,
             Self::Ticket(_) => Kind::Ticket,
             Self::Project(_) | Self::Home | Self::AllBoards | Self::Automations => Kind::Project,
@@ -133,6 +140,8 @@ pub(crate) struct Entry {
     pub icon: Option<PathBuf>,
     /// The sidebar shows it already.
     pub current: bool,
+    /// How Git sees the file.
+    pub git: Option<FileStatus>,
 }
 
 impl Entry {
@@ -146,6 +155,15 @@ impl Entry {
             waiting: 0,
             icon: None,
             current: false,
+            git: None,
+        }
+    }
+
+    pub(crate) fn file(hit: &crate::file_index::Hit) -> Self {
+        let target = Target::File(hit.path.clone());
+        Self {
+            git: hit.status,
+            ..Self::new(target, hit.name(), hit.folder())
         }
     }
 
@@ -164,7 +182,7 @@ impl Entry {
 /// A heading and the indexes of its entries, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Section {
-    pub heading: &'static str,
+    pub heading: String,
     pub entries: Vec<usize>,
 }
 
@@ -242,6 +260,38 @@ pub(crate) fn score(query: &str, text: &str) -> Option<i32> {
     row.into_iter().flatten().max()
 }
 
+/// The parts of `text` that `query` matches, to be marked: all of it in one
+/// piece where it's there, else its characters in order. Empty when `text`
+/// isn't what matched.
+pub(crate) fn marks(query: &str, text: &str) -> Vec<std::ops::Range<usize>> {
+    let query: Vec<char> = query.trim().chars().map(lower).collect();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let text: Vec<(usize, char)> = text.char_indices().collect();
+    let range = |ix: usize| text[ix].0..text[ix].0 + text[ix].1.len_utf8();
+    let whole = text
+        .windows(query.len())
+        .position(|part| part.iter().zip(&query).all(|((_, c), q)| lower(*c) == *q));
+    if let Some(at) = whole {
+        let end = range(at + query.len() - 1).end;
+        return std::iter::once(range(at).start..end).collect();
+    }
+    let mut marks: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut from = 0;
+    for q in query.into_iter().filter(|q| !q.is_whitespace()) {
+        let Some(found) = (from..text.len()).find(|&ix| lower(text[ix].1) == q) else {
+            return Vec::new();
+        };
+        match marks.last_mut() {
+            Some(last) if last.end == range(found).start => last.end = range(found).end,
+            _ => marks.push(range(found)),
+        }
+        from = found + 1;
+    }
+    marks
+}
+
 /// The entry's score for `query`: its title's, or its detail's for less.
 fn entry_score(entry: &Entry, query: &str) -> Option<i32> {
     const DETAIL_PENALTY: i32 = 4;
@@ -290,20 +340,20 @@ pub(crate) fn rank(entries: &[Entry], query: &str, recent: &[String]) -> Vec<Sec
             .collect();
         let mut sections = vec![
             Section {
-                heading: Kind::Project.heading(),
+                heading: Kind::Project.heading().into(),
                 entries: (0..entries.len())
                     .filter(is_project)
                     .take(SECTION_LIMIT)
                     .collect(),
             },
             Section {
-                heading: "Recent",
+                heading: "Recent".into(),
                 entries: recent,
             },
         ];
         for kind in Kind::REST {
             sections.push(Section {
-                heading: kind.heading(),
+                heading: kind.heading().into(),
                 entries: (0..entries.len())
                     .filter(|ix| entries[*ix].target.kind() == kind && !shown.contains(ix))
                     .take(SECTION_LIMIT)
@@ -340,11 +390,11 @@ pub(crate) fn rank(entries: &[Entry], query: &str, recent: &[String]) -> Vec<Sec
     results.truncate(RESULTS_LIMIT);
     let mut sections = vec![
         Section {
-            heading: Kind::Project.heading(),
+            heading: Kind::Project.heading().into(),
             entries: projects,
         },
         Section {
-            heading: "Results",
+            heading: "Results".into(),
             entries: results,
         },
     ];
@@ -408,6 +458,17 @@ mod tests {
     }
 
     #[test]
+    fn marks_what_matched() {
+        let one = |range| Vec::from([range]);
+        assert_eq!(marks("COMP", "girard-composer"), one(7..11));
+        assert_eq!(marks("nt", "New ticket"), [0..1, 4..5]);
+        assert_eq!(marks("ntic", "New ticket"), [0..1, 4..7]);
+        assert_eq!(marks("é", "Café"), one(3..5));
+        assert!(marks("zz", "New ticket").is_empty());
+        assert!(marks(" ", "New ticket").is_empty());
+    }
+
+    #[test]
     fn word_starts_and_runs_beat_scattered_matches() {
         assert!(score("nt", "New ticket") > score("nt", "Open terminal"));
         assert!(score("set", "Open settings") > score("set", "Release notes"));
@@ -436,7 +497,7 @@ mod tests {
             "action:open-settings".into(),
         ];
         let ranked = rank(&entries, "", &recent);
-        let headings: Vec<_> = ranked.iter().map(|s| s.heading).collect();
+        let headings: Vec<_> = ranked.iter().map(|s| s.heading.as_str()).collect();
         // The only ticket is recent, so its section is left out.
         assert_eq!(headings, ["Projects", "Recent", "Actions", "Sessions"]);
         assert_eq!(

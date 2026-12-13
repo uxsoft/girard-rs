@@ -1,5 +1,6 @@
 //! Rendering of transcript rows.
 
+use crate::design::px;
 use gpui_kit::base::{SelectableText, TextView, TextViewState};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::clipboard::Clipboard;
@@ -11,15 +12,17 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
+use crate::edit_diff::display_path;
 use crate::{
-    design, harnesses,
+    design::{self, KeyOn},
+    harnesses,
     image_viewer::ImageKey,
     markdown::{conversation_markdown, markdown_view, plain_text_markdown},
     mcp_card::McpCard,
     question_card::QuestionCard,
     session::{
-        Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_parts,
-        tool_summary,
+        Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_file,
+        tool_parts, tool_summary,
     },
     store::{
         ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SavedAttachment, SavedImage,
@@ -68,6 +71,8 @@ impl Render for Session {
                 .items_center()
                 .justify_center()
                 .gap_3()
+                .px_4()
+                .text_center()
                 .child(crate::assets::app_logo(px(52.)).opacity(0.6))
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
@@ -87,7 +92,8 @@ impl Render for Session {
         // Rows report themselves as the list lays them out.
         self.laid_out.clear();
         let session = cx.entity();
-        MessageScroller::new(
+        let ticks = self.render_ticks(cx);
+        let scroller = MessageScroller::new(
             SharedString::from(format!("scroller-{}", self.record.id)),
             self.scroller.clone(),
             move |ix, window, cx| {
@@ -106,10 +112,15 @@ impl Render for Session {
         .with_jump_button_transition(JUMP_TRANSITION)
         // Room above the first row for the search box floating over it.
         .when(self.is_searching(), |scroller| {
-            scroller.with_list_style(StyleRefinement::default().pt(SEARCH_CLEARANCE))
+            scroller.with_list_style(StyleRefinement::default().pt(px(SEARCH_CLEARANCE)))
         })
-        .size_full()
-        .into_any_element()
+        .size_full();
+        div()
+            .relative()
+            .size_full()
+            .child(scroller)
+            .children(ticks)
+            .into_any_element()
     }
 }
 
@@ -132,7 +143,7 @@ pub(crate) fn jump_button_style(cx: &App) -> StyleRefinement {
 }
 
 /// Height the transcript's search box takes from the top of the transcript.
-const SEARCH_CLEARANCE: Pixels = px(52.);
+const SEARCH_CLEARANCE: f32 = 52.;
 
 /// Largest size a tool's image is shown at; click it for the full picture.
 const THUMBNAIL: Size<f32> = Size {
@@ -447,8 +458,15 @@ fn render_row(
             .then(|| crate::kanban::review::from_report_findings(input))
             .flatten();
         let (server, label) = tool_parts(name);
+        let summary = tool_summary(name, input);
+        let file = tool_file(name, input).filter(|file| file.path == summary);
+        let summary = match &file {
+            Some(file) => display_path(&file.path, &s.record.cwd).to_string(),
+            None => summary,
+        };
         let row = ToolRow {
-            summary: one_line(&tool_summary(name, input), 110),
+            summary: one_line(&summary, 110),
+            file,
             server: server.map(str::to_string),
             name: label.to_string(),
             has_result: result.is_some(),
@@ -564,6 +582,7 @@ fn render_row(
             text,
             presentation,
             attachments,
+            at: _,
         } => {
             let group = SharedString::from(format!("user-{sid}-{ix}"));
             // A message from a paired device says so under it, as the
@@ -620,7 +639,7 @@ fn render_row(
                             .bg(theme.muted)
                             .text_color(theme.foreground)
                             .text_sm()
-                            .child(TextView::new(&view).selectable(true)),
+                            .child(crate::markdown::plain_view(TextView::new(&view))),
                     )
                 })
                 .when(!attachments.is_empty(), |row| {
@@ -745,7 +764,7 @@ fn render_row(
                         .rounded(theme.radius)
                         .bg(theme.muted)
                         .text_sm()
-                        .child(TextView::new(&body).selectable(true))
+                        .child(crate::markdown::plain_view(TextView::new(&body)))
                         .child(
                             h_flex().child(
                                 Clipboard::new(SharedString::from(format!(
@@ -790,7 +809,7 @@ fn render_row(
                     .text_xs()
                     .italic()
                     .text_color(theme.muted_foreground)
-                    .child(TextView::new(&body).selectable(true))
+                    .child(crate::markdown::plain_view(TextView::new(&body)))
                     .into_any_element()
             });
             // The one-line preview comes back once the body has folded away,
@@ -841,18 +860,27 @@ fn render_row(
                     session.update(cx, |s, cx| s.respond_permission(ix, choice, cx));
                 }
             };
+            let edited = session.read(cx).edit_paths(ix);
+            let keys = session.read(cx).shows_keys(ix);
             card(&theme, pending, cx)
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(icon_tile(IconName::SquareTerminal, &brand))
+                        .child(match edited.is_empty() {
+                            true => icon_tile(IconName::SquareTerminal, &brand),
+                            false => icon_tile(gpui_kit::assets::IconName::Pencil, &brand),
+                        })
                         .child(div().font_semibold().child(format!("Allow {tool_name}?"))),
                 )
-                .child(mono_block(
-                    SharedString::from(format!("permission-input-{sid}-{ix}")),
-                    clip(&tool_summary(&tool_name, &input), 2000),
-                    cx,
-                ))
+                .child(match edited {
+                    paths if paths.is_empty() => mono_block(
+                        SharedString::from(format!("permission-input-{sid}-{ix}")),
+                        clip(&tool_summary(&tool_name, &input), 2000),
+                        cx,
+                    )
+                    .into_any_element(),
+                    paths => edit::render(session, ix, paths, true, window, cx),
+                })
                 .when_some(reason, |d, r| {
                     d.child(div().text_xs().text_color(theme.muted_foreground).child(
                         SelectableText::new(
@@ -861,7 +889,9 @@ fn render_row(
                         ),
                     ))
                 })
-                .child(if pending {
+                .child(if let Some(field) = refuse::render(session, ix, cx) {
+                    field
+                } else if pending {
                     h_flex()
                         .gap_2()
                         .flex_wrap()
@@ -870,6 +900,7 @@ fn render_row(
                                 .label("Allow")
                                 .small()
                                 .primary()
+                                .when(keys, |b| b.child(design::key_hint("↵", KeyOn::Accent, cx)))
                                 .on_click(respond(PermissionChoice::Allow)),
                         )
                         .child(
@@ -878,6 +909,7 @@ fn render_row(
                                 .small()
                                 .secondary()
                                 .tooltip(always_tooltip(&tool_name))
+                                .when(keys, |b| b.child(design::key_hint("⇧↵", KeyOn::Filled, cx)))
                                 .on_click(respond(PermissionChoice::AllowAlways)),
                         )
                         .when_some(trust, |d, server| {
@@ -895,7 +927,8 @@ fn render_row(
                                 .label("Deny")
                                 .small()
                                 .ghost()
-                                .on_click(respond(PermissionChoice::Deny)),
+                                .when(keys, |b| b.child(design::key_hint("Esc", KeyOn::Plain, cx)))
+                                .on_click(refuse::start(session, ix)),
                         )
                         .into_any_element()
                 } else {
@@ -970,34 +1003,47 @@ fn render_row(
             num_turns,
             input_tokens,
             output_tokens,
+            at,
+            files,
             ..
-        } => h_flex()
-            .w_full()
-            .justify_center()
-            .gap_1()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
-                Icon::new(if is_error {
-                    IconName::CircleAlert
-                } else {
-                    IconName::CircleCheck
-                })
-                .xsmall()
-                .text_color(if is_error {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
-                }),
-            )
-            .child(format!(
-                "{:.1}s · {} · {} in · {} out",
-                duration_ms as f64 / 1000.0,
-                crate::text::count(num_turns as usize, "turn", "turns"),
-                human_tokens(input_tokens),
-                human_tokens(output_tokens)
-            ))
-            .into_any_element(),
+        } => {
+            let footer = h_flex()
+                .w_full()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    Icon::new(if is_error {
+                        IconName::CircleAlert
+                    } else {
+                        IconName::CircleCheck
+                    })
+                    .xsmall()
+                    .text_color(if is_error {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    }),
+                )
+                .child(format!(
+                    "{:.1}s · {} · {} in · {} out{}",
+                    duration_ms as f64 / 1000.0,
+                    crate::text::count(num_turns as usize, "turn", "turns"),
+                    human_tokens(input_tokens),
+                    human_tokens(output_tokens),
+                    at.map(|at| format!(" · {}", turn_files::finished(at, chrono::Local::now())))
+                        .unwrap_or_default(),
+                ));
+            if files.is_empty() {
+                return footer.into_any_element();
+            }
+            v_flex()
+                .w_full()
+                .gap_2p5()
+                .child(turn_files::render(session, ix, &files, cx))
+                .child(footer)
+                .into_any_element()
+        }
 
         ChatItem::Notice { kind, text, action } => {
             let color = match kind {
@@ -1006,6 +1052,22 @@ fn render_row(
                 NoticeKind::Info => theme.info,
             };
             let actions: Vec<_> = match action {
+                None if session.read(cx).retries_at(ix) => {
+                    let session = session.clone();
+                    vec![
+                        crate::design::compact_button(("notice-retry", ix))
+                            .icon(Icon::new(gpui_kit::assets::IconName::RotateCw))
+                            .label("Retry")
+                            .xsmall()
+                            .primary()
+                            .tooltip("Send the message again")
+                            .on_click(move |_, _, cx| {
+                                session.update(cx, |_, cx| {
+                                    cx.emit(crate::session::SessionEvent::RetryTurn)
+                                });
+                            }),
+                    ]
+                }
                 None => Vec::new(),
                 Some(NoticeAction::McpSignIn { server }) => {
                     let session = session.clone();
@@ -1148,7 +1210,7 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool, cx: &App) 
 }
 
 /// A small icon on a soft accent tile, heading a card.
-pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
+pub(crate) fn icon_tile(icon: impl Into<Icon>, brand: &design::Brand) -> Div {
     div()
         .size(px(24.))
         .flex_shrink_0()
@@ -1157,7 +1219,7 @@ pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
         .justify_center()
         .rounded(px(7.))
         .bg(brand.accent_soft)
-        .child(Icon::new(icon).xsmall().text_color(brand.accent_text))
+        .child(icon.into().xsmall().text_color(brand.accent_text))
 }
 
 /// What a permission card's "Always allow" covers.
@@ -1280,9 +1342,14 @@ pub(crate) mod findings;
 mod gallery;
 pub use gallery::open_image;
 mod container_prep;
+pub(crate) mod edit;
+pub(crate) mod peek;
 mod plan;
+mod refuse;
 mod ticket_summary;
+mod ticks;
 mod tool;
+mod turn_files;
 mod worktree_setup;
 use tool::ToolRow;
 

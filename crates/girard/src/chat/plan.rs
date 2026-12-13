@@ -20,10 +20,11 @@ pub(super) fn render(
     let cwd = s.record.cwd.clone();
     let pending = decision == Decision::Pending;
     let plan = plan_markdown(s, ix, &input);
-    let respond = |mode: Option<String>| {
+    let keys = s.shows_keys(ix);
+    let respond = |mode: String| {
         let session = session.clone();
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            session.update(cx, |s, cx| s.respond_plan(ix, mode.clone(), cx));
+            session.update(cx, |s, cx| s.respond_plan(ix, Some(mode.clone()), cx));
         }
     };
     card(&theme, pending, cx)
@@ -47,7 +48,9 @@ pub(super) fn render(
             &cwd,
             &s.markdown_extensions,
         )))
-        .child(if pending {
+        .child(if let Some(field) = refuse::render(session, ix, cx) {
+            field
+        } else if pending {
             // Most autonomous first; the plan mode itself is what
             // "Keep planning" stays in.
             let plan_mode = harnesses::get(harness).plan_mode();
@@ -68,14 +71,15 @@ pub(super) fn render(
                         .label(format!("Approve · {}", m.label))
                         .small()
                         .map(|b| if i == 0 { b.primary() } else { b.secondary() })
-                        .on_click(respond(Some(m.id)))
+                        .on_click(respond(m.id))
                 }))
                 .child(
                     crate::design::button(("plan-no", ix))
                         .label("Keep planning")
                         .small()
                         .ghost()
-                        .on_click(respond(None)),
+                        .when(keys, |b| b.child(design::key_hint("Esc", KeyOn::Plain, cx)))
+                        .on_click(refuse::start(session, ix)),
                 )
                 .into_any_element()
         } else {

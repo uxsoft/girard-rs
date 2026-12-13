@@ -1,6 +1,7 @@
 //! Retained, virtualized board presentation. Workflow mutations live in Workspace.
 use super::*;
 use crate::agent_picker::{self, AgentPicker, ButtonIcon, CustomPick};
+use crate::design::px;
 use crate::workspace::{
     main_header::{
         MainHeader, Room, crumb, crumb_separator, crumb_title, crumbs, tool, tool_divider, toolbar,
@@ -78,6 +79,8 @@ pub(super) struct CardPresentation {
     pub stage: Stage,
     pub state: &'static str,
     pub activity: ActivityPresentation,
+    /// How long it waits for you, else how long it has been in its stage.
+    pub age: Option<String>,
     pub error: Option<String>,
     pub working: bool,
     /// Another computer runs it: read-only here.
@@ -237,7 +240,7 @@ impl CardPresentation {
 
     /// Why the band offers no step, when a blocked action says why: the
     /// activity's own tooltip doesn't.
-    fn blocked_note(&self) -> Option<String> {
+    pub(super) fn blocked_note(&self) -> Option<String> {
         if self.step().is_some() {
             return None;
         }
@@ -457,14 +460,10 @@ fn card_surface(
         } else {
             theme.border
         })
-        .child(card.activity.band(
-            &card.id,
-            card.queue,
-            card.blocked_note().as_deref(),
-            step_button(card, workspace.clone(), cx),
-            spinners,
-            cx,
-        ))
+        .child(
+            card.activity
+                .band(card, step_button(card, workspace.clone(), cx), spinners, cx),
+        )
         .child(
             v_flex()
                 .gap_2()
@@ -750,10 +749,21 @@ pub(super) fn card_menu(
                     .ok();
             },
         ));
+        // Read as the menu opens: the worktree comes and goes.
+        let checkout = workspace
+            .read_with(cx, |workspace, _| workspace.ticket_checkout(&id))
+            .ok()
+            .flatten();
+        if checkout.is_some() || delete.is_some() {
+            menu = menu.separator();
+        }
+        if let Some(checkout) = checkout {
+            menu = checkout.add_to(menu);
+        }
         let Some((action, disabled, reason)) = delete.clone() else {
             return menu;
         };
-        menu.separator().item(item(
+        menu.item(item(
             action.clone(),
             crate::design::danger_menu_item(
                 delete_item_label(&action),
@@ -1036,6 +1046,8 @@ pub(crate) struct Board {
     remote_branches: Rc<RefCell<Option<RepoBranches>>>,
     /// Cards that just landed in their column, and when: they fade in.
     arrived: HashMap<String, std::time::Instant>,
+    /// What the header's filter leaves of the columns in `model`.
+    pub(super) filter: filter::Filter,
     header: MainHeader,
     /// Where its visible cards want a spinner, and the view that turns them.
     spinner_slots: SpinnerSlots,
@@ -1047,6 +1059,13 @@ pub(crate) struct Board {
 }
 
 impl Board {
+    /// Forgets the cards' heights, after the interface zoomed.
+    pub(in crate::workspace) fn remeasure(&self) {
+        for list in &self.lists {
+            list.remeasure();
+        }
+    }
+
     pub(super) fn new(
         model: BoardModel,
         workspace: WeakEntity<Workspace>,
@@ -1069,6 +1088,7 @@ impl Board {
             drag_generation: 0,
             remote_branches: Rc::default(),
             arrived: HashMap::new(),
+            filter: Default::default(),
             header,
             spinner_slots: spinner_slots.clone(),
             spinners: cx.new(|_| BoardSpinners::new(spinner_slots)),
@@ -1096,16 +1116,36 @@ impl Board {
             .into_any_element()
     }
 
-    pub(super) fn set_model(&mut self, model: BoardModel, cx: &mut Context<Self>) {
+    pub(super) fn set_model(&mut self, mut model: BoardModel, cx: &mut Context<Self>) {
+        let all = std::mem::take(&mut model.columns);
+        if self.filter.all != all {
+            // A new card rises in on its board too.
+            stamp_arrivals(
+                &mut self.arrived,
+                arrivals(&self.filter.all, &all, true),
+                cx,
+            );
+            self.filter.all = all;
+            // The header counts them all.
+            cx.notify();
+        }
+        model.columns = self.filter.visible();
+        self.show(model, cx);
+    }
+
+    /// Shows the columns the filter leaves now.
+    pub(super) fn show_matches(&mut self, cx: &mut Context<Self>) {
+        let model = BoardModel {
+            columns: self.filter.visible(),
+            ..self.model.clone()
+        };
+        self.show(model, cx);
+    }
+
+    fn show(&mut self, model: BoardModel, cx: &mut Context<Self>) {
         if self.model == model {
             return;
         }
-        // A new card rises in on its board too.
-        stamp_arrivals(
-            &mut self.arrived,
-            arrivals(&self.model.columns, &model.columns, true),
-            cx,
-        );
         for (index, cards) in model.columns.iter().enumerate() {
             let previous = &self.model.columns[index];
             if previous == cards {
@@ -1536,7 +1576,7 @@ impl Board {
     }
 
     /// What the board can do, then what autopilot is doing.
-    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let room = self.header.room(cx);
         let autopilot = self.model.autopilot.clone();
         // The ticket autopilot works on takes the labels' place.
@@ -1544,7 +1584,22 @@ impl Board {
             Some(strip) if strip.ticket.is_some() => room >= Room::Wide,
             _ => room.labels(),
         };
+        let working = matches!(&autopilot, Some(strip) if strip.ticket.is_some());
+        let board = cx.weak_entity();
         let row = toolbar(cx)
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        if let Some(board) = board.upgrade() {
+                            Self::fit_filter(&board, bounds.size.width, working, cx);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(self.render_mode(room > Room::Narrow, cx))
             .child(tool_divider(cx))
             .child(self.render_settings(labels, cx))
@@ -1571,6 +1626,8 @@ impl Board {
                     .tooltip("Open folder")
                     .on_click(move |_, _, _| crate::launch::open_url(&path))
             })
+            .child(tool_divider(cx))
+            .child(self.render_filter(window, cx))
             .child(toolbar_gap());
         match autopilot {
             Some(strip) => row.children(self.render_autopilot(&strip, room, cx)),
@@ -1888,7 +1945,7 @@ impl Render for Board {
             self.model.canvas_open,
             cx,
         );
-        let toolbar = self.render_toolbar(cx);
+        let toolbar = self.render_toolbar(window, cx);
         // Sized to its columns so the horizontal scroll container measures their width.
         let mut columns = h_flex()
             .h_full()
@@ -1900,6 +1957,8 @@ impl Render for Board {
         for stage in Stage::ALL {
             let index = stage.index();
             let count = self.model.columns[index].len();
+            let total = self.filter.all[index].len();
+            let filtered = self.filter.active();
             let bounds = self.column_bounds[index].clone();
             let list_bounds = self.list_bounds[index].clone();
             let board = cx.weak_entity();
@@ -1968,12 +2027,13 @@ impl Render for Board {
                             )
                         })
                         .child(div().text_sm().font_semibold().child(stage.label()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(count.to_string()),
-                        ),
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            if filtered && total > 0 {
+                                format!("{count} of {total}")
+                            } else {
+                                count.to_string()
+                            },
+                        )),
                 );
             if backlog {
                 let workspace = self.workspace.clone();
@@ -1985,14 +2045,7 @@ impl Render for Board {
                             .small()
                             .icon(IconName::Plus)
                             .label("New")
-                            .child(
-                                gpui_kit::component::kbd::Kbd::new(
-                                    crate::keystroke(crate::NEW_TICKET_KEY, cx.platform_info().os)
-                                        .unwrap(),
-                                )
-                                .outline(),
-                            )
-                            .tooltip("New ticket")
+                            .tooltip("New ticket with a prompt")
                             .on_click(move |_, window, cx| {
                                 workspace
                                     .update(cx, |workspace, cx| {
@@ -2019,7 +2072,21 @@ impl Render for Board {
                         .absolute()
                         .size_full(),
                 )
-                .when(count == 0, |d| {
+                .when(count == 0 && total > 0, |d| {
+                    d.child(
+                        div()
+                            .p_3()
+                            .text_center()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .rounded(theme.radius_lg)
+                            .border_1()
+                            .border_dashed()
+                            .border_color(theme.input)
+                            .child("Nothing matches here"),
+                    )
+                })
+                .when(total == 0, |d| {
                     d.child(
                         div()
                             .p_3()
@@ -2040,12 +2107,17 @@ impl Render for Board {
                         list(self.lists[index].clone(), move |ix, window, cx| {
                             board
                                 .update(cx, |board, cx| {
-                                    let column = &board.model.columns[index];
-                                    let edges = Edges {
-                                        first: ix == 0,
-                                        last: ix + 1 == column.len(),
+                                    let card = board.model.columns[index][ix].clone();
+                                    // In the whole column, as its menu's moves.
+                                    let all = &board.filter.all[index];
+                                    let is = |other: Option<&Arc<CardPresentation>>| {
+                                        other.is_some_and(|other| other.id == card.id)
                                     };
-                                    board.render_card(column[ix].clone(), edges, window, cx)
+                                    let edges = Edges {
+                                        first: is(all.first()),
+                                        last: is(all.last()),
+                                    };
+                                    board.render_card(card, edges, window, cx)
                                 })
                                 .unwrap_or_else(|_| div().into_any_element())
                         })
@@ -2123,8 +2195,11 @@ impl Render for Board {
                     let target = this.target_at(drag, window.mouse_position());
                     this.clear_drag(cx);
                     if let Some(target) = target.filter(|target| target.blocked.is_none()) {
+                        let shown = &this.model.columns[target.stage.index()];
+                        let before = target.before
+                            .or_else(|| this.filter.landing(target.stage, shown, &drag.card.id));
                         this.workspace.update(cx, |workspace, cx| {
-                            workspace.drop_ticket(drag, target.stage, target.before, window, cx);
+                            workspace.drop_ticket(drag, target.stage, before, window, cx);
                         }).ok();
                     }
                 }))
@@ -2297,6 +2372,9 @@ fn git_row(card_id: &str, git: &crate::kanban::GitStatus, cx: &App) -> Option<St
 }
 
 #[cfg(test)]
+pub(super) use tests::card as test_card;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2354,7 +2432,7 @@ mod tests {
         assert!(git_tooltip(&git).ends_with("is unknown"));
     }
 
-    fn card(id: &str, stage: Stage) -> Arc<CardPresentation> {
+    pub(in super::super) fn card(id: &str, stage: Stage) -> Arc<CardPresentation> {
         Arc::new(CardPresentation {
             id: id.into(),
             title: "Example".into(),
@@ -2365,6 +2443,7 @@ mod tests {
                 activity: TicketActivity::Idle,
                 tooltip: "No work is running".into(),
             },
+            age: None,
             error: None,
             working: false,
             remote: false,

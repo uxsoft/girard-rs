@@ -1,4 +1,5 @@
 use super::flags;
+use crate::design::px;
 
 mod remote_tree;
 use super::*;
@@ -19,6 +20,8 @@ struct AutomationRow {
     /// Whether it is switched on, as opposed to just having no next run.
     enabled: bool,
     flagged: bool,
+    /// Its last run finished unseen.
+    unseen: bool,
 }
 
 impl AutomationRow {
@@ -61,6 +64,8 @@ struct ProjectGroups {
     orchestrator: Option<Entity<Session>>,
     needs_you: Vec<ProjectRow>,
     working: Vec<ProjectRow>,
+    /// Idle ones whose last turn finished unseen.
+    finished: Vec<ProjectRow>,
     idle: Vec<ProjectRow>,
 }
 
@@ -206,6 +211,7 @@ fn tree_rows(groups: &ProjectGroups, cx: &App) -> Vec<ListedRow> {
     orchestrator
         .into_iter()
         .chain(listed(&groups.working))
+        .chain(listed(&groups.finished))
         .chain(listed(&groups.idle))
         .collect()
 }
@@ -218,7 +224,12 @@ fn sessions_summary(groups: &ProjectGroups, cx: &App) -> Summary {
         let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
         row_status(row.session.read(cx).status(), reviewer)
     };
-    summarize(
+    let orchestrator = groups
+        .orchestrator
+        .iter()
+        .filter(|o| finished_unseen(o.read(cx)))
+        .count();
+    let summary = summarize(
         groups
             .orchestrator
             .iter()
@@ -231,7 +242,18 @@ fn sessions_summary(groups: &ProjectGroups, cx: &App) -> Summary {
                     .chain(&groups.idle)
                     .map(status),
             ),
-    )
+    );
+    Summary {
+        finished: groups.finished.len() + orchestrator,
+        ..summary
+    }
+}
+
+/// Whether `session`'s row says it finished out of view.
+pub(super) fn finished_unseen(session: &Session) -> bool {
+    session.record.unseen
+        && session.status() == Status::Idle
+        && session.record.ticket != Some(crate::session::TicketPhase::Done)
 }
 
 /// The groups of a project's sessions.
@@ -239,6 +261,7 @@ fn sessions_summary(groups: &ProjectGroups, cx: &App) -> Summary {
 enum Group {
     NeedsYou,
     Working,
+    Finished,
     Idle,
     Done,
 }
@@ -269,11 +292,12 @@ fn row_status(own: Status, reviewer: Option<Status>) -> Status {
 
 /// Where a session goes, by the more urgent of its own and its code
 /// review's status; a Done ticket is only left out while both are idle.
-fn group_of(own: Status, reviewer: Option<Status>, done: bool) -> Group {
+fn group_of(own: Status, reviewer: Option<Status>, done: bool, unseen: bool) -> Group {
     match row_status(own, reviewer) {
         Status::NeedsInput | Status::Error => Group::NeedsYou,
         Status::Working => Group::Working,
         Status::Idle if done => Group::Done,
+        Status::Idle if unseen => Group::Finished,
         Status::Idle => Group::Idle,
     }
 }
@@ -287,6 +311,8 @@ pub(super) struct Summary {
     pub(super) waiting: usize,
     pub(super) working: usize,
     pub(super) failed: usize,
+    /// How many finished out of view.
+    pub(super) finished: usize,
 }
 
 impl Summary {
@@ -296,6 +322,7 @@ impl Summary {
             (self.waiting, "Review"),
             (self.working, "working"),
             (self.failed, "failed"),
+            (self.finished, "finished"),
         ]
         .into_iter()
         .filter(|(count, _)| *count > 0)
@@ -432,6 +459,7 @@ fn summarize(statuses: impl IntoIterator<Item = Status>) -> Summary {
         waiting: count(Status::NeedsInput),
         working: count(Status::Working),
         failed: count(Status::Error),
+        finished: 0,
     }
 }
 
@@ -660,6 +688,8 @@ fn session_menu_row(
         let status = s.status();
         let icon = if status != Status::Idle {
             status_mark(status, cx)
+        } else if finished_unseen(s) {
+            unseen::finished_mark(cx).into_any_element()
         } else if nested {
             Icon::new(Lucide::CornerDownRight)
                 .size(px(design::ROW_ICON))
@@ -730,6 +760,7 @@ fn automation_menu_row(
         next_run,
         last_run,
         active,
+        unseen,
         ..
     } = row;
     let opened = session.clone();
@@ -738,6 +769,7 @@ fn automation_menu_row(
             .as_ref()
             .map_or(status, |session| session.read(cx).status());
         let icon = match status {
+            Status::Idle if unseen => unseen::finished_mark(cx).into_any_element(),
             Status::Idle => Icon::new(Lucide::CalendarClock)
                 .size(px(design::ROW_ICON))
                 .into_any_element(),
@@ -826,7 +858,7 @@ impl Workspace {
     /// urgent of the two, and its automations.
     pub(super) fn project_summary(&self, project_id: &str, cx: &App) -> Summary {
         let rows = self.project_rows(project_id, cx);
-        let automations = self
+        let automations: Vec<_> = self
             .sessions
             .iter()
             .map(|s| s.read(cx))
@@ -834,26 +866,39 @@ impl Workspace {
                 s.record.project_id.as_deref() == Some(project_id)
                     && s.record.automation_id.is_some()
             })
-            .map(|s| s.status());
-        summarize(
+            .collect();
+        let finished = rows
+            .iter()
+            .map(|row| row.session.read(cx))
+            .chain(automations.iter().copied())
+            .filter(|s| finished_unseen(s))
+            .count();
+        let summary = summarize(
             rows.iter()
                 .map(|row| {
                     let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
                     row_status(row.session.read(cx).status(), reviewer)
                 })
-                .chain(automations),
-        )
+                .chain(automations.iter().map(|s| s.status())),
+        );
+        Summary {
+            finished,
+            ..summary
+        }
     }
 
     /// What every automation and the skills sync chat add up to.
     pub(super) fn automations_summary(&self, cx: &App) -> Summary {
-        summarize(
-            self.sessions
-                .iter()
-                .map(|s| s.read(cx))
-                .filter(|s| s.record.automation_id.is_some() || s.record.skills_sync)
-                .map(|s| s.status()),
-        )
+        let runs: Vec<_> = self
+            .sessions
+            .iter()
+            .map(|s| s.read(cx))
+            .filter(|s| s.record.automation_id.is_some() || s.record.skills_sync)
+            .collect();
+        Summary {
+            finished: runs.iter().filter(|s| finished_unseen(s)).count(),
+            ..summarize(runs.iter().map(|s| s.status()))
+        }
     }
 
     /// The project of what is open: the board shown, or the open session's.
@@ -958,6 +1003,7 @@ impl Workspace {
                     .into_iter()
                     .chain(groups.needs_you)
                     .chain(groups.working)
+                    .chain(groups.finished)
                     .chain(groups.idle)
                     .flat_map(|row| row.search(hit))
                     .collect();
@@ -1235,6 +1281,9 @@ impl Workspace {
                     flagged: session
                         .as_ref()
                         .is_some_and(|s| self.session_flagged(s.read(cx))),
+                    unseen: session
+                        .as_ref()
+                        .is_some_and(|s| finished_unseen(s.read(cx))),
                     session,
                 }
             })
@@ -1381,9 +1430,10 @@ impl Workspace {
                 groups.needs_you.push(row);
                 continue;
             }
-            match group_of(s.status(), reviewer, done) {
+            match group_of(s.status(), reviewer, done, s.record.unseen) {
                 Group::NeedsYou => groups.needs_you.push(row),
                 Group::Working => groups.working.push(row),
+                Group::Finished => groups.finished.push(row),
                 Group::Idle => groups.idle.push(row),
                 Group::Done => {}
             }
@@ -1441,13 +1491,26 @@ impl Workspace {
                 .into_iter()
                 .chain(automations.scheduled)
                 .chain(automations.paused)
-                .filter(|row| unfolded || row.active)
+                .filter(|row| unfolded || row.active || row.unseen)
                 .filter_map(|row| row.session),
         );
         if !skills_sync_waits {
             sessions.extend(skills_sync.filter(|s| unfolded || self.active.as_ref() == Some(s)));
         }
         sessions
+    }
+
+    /// What waits for you, as the top of the sidebar lists it.
+    pub(super) fn needing_you(&self, cx: &App) -> Vec<Entity<Session>> {
+        self.tree(cx)
+            .needs_you(cx)
+            .into_iter()
+            .filter_map(|row| match row {
+                Waiting::Project(_, row) => Some(row.session),
+                Waiting::Automation(row) => row.session,
+                Waiting::SkillsSync(session) => Some(session),
+            })
+            .collect()
     }
 
     /// Moves `delta` sessions down the sidebar (up when negative), wrapping
@@ -1594,6 +1657,17 @@ impl Workspace {
                 Status::Idle => None,
             }
         };
+        let finished = |summary: &Summary| {
+            (summary.finished > 0).then(|| {
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .right(px(3.))
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(theme.success)
+            })
+        };
         let divider = || {
             div()
                 .w(px(design::CONTROL - 8.))
@@ -1717,7 +1791,7 @@ impl Workspace {
                                     .items_center()
                                     .justify_center()
                                     .child(picture)
-                                    .children(badge(summary.status)),
+                                    .children(badge(summary.status).or_else(|| finished(&summary))),
                             )
                             .dropdown_menu_with_anchor(
                                 Anchor::LeftCenter,
@@ -1760,7 +1834,7 @@ impl Workspace {
                             .size(px(18.))
                             .text_color(theme.muted_foreground),
                     )
-                    .children(badge(automations.status)),
+                    .children(badge(automations.status).or_else(|| finished(&automations))),
             )
             .dropdown_menu_with_anchor(Anchor::LeftCenter, self.automations_menu(cx)),
         );
@@ -2105,6 +2179,17 @@ impl Workspace {
             .when(summary.working > 0, |d| {
                 d.child(design::stepped_spinner(brand.accent).size(px(12.)))
             })
+            // Unfolded, they're listed below.
+            .when(summary.finished > 0 && !open, |d| {
+                d.child(
+                    h_flex()
+                        .gap_0p5()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(unseen::finished_mark(cx).size(px(12.)))
+                        .child(summary.finished.to_string()),
+                )
+            })
             .when(waiting > 0, |d| {
                 d.child(review_badge(waiting.to_string(), cx))
             });
@@ -2217,10 +2302,32 @@ impl Workspace {
                     .child("No sessions"),
             );
         }
+        let finished: Vec<_> = groups.finished.iter().map(|r| r.session.clone()).collect();
+        let idle = groups.idle.first().map(|row| row.session.clone());
         for row in &rows {
+            if finished.first() == Some(&row.session) {
+                list = list.child(self.finished_label(finished.clone(), cx));
+            } else if !finished.is_empty() && idle.as_ref() == Some(&row.session) {
+                list = list.child(group_label("Idle", groups.idle.len(), false, cx));
+            }
             list = list.child(self.render_listed_row(row, true, None, theme, cx));
         }
         list
+    }
+
+    /// The heading of what finished unseen in a project.
+    fn finished_label(&self, sessions: Vec<Entity<Session>>, cx: &mut Context<Self>) -> Div {
+        let id = sessions.first().map_or(0, |s| s.entity_id().as_u64());
+        group_label("Finished", sessions.len(), false, cx)
+            .pr_0()
+            .child(div().flex_1())
+            .child(
+                crate::design::compact_button(("mark-seen", id))
+                    .label("Mark as seen")
+                    .ghost()
+                    .text_color(cx.theme().muted_foreground)
+                    .on_click(cx.listener(move |this, _, _, cx| this.mark_seen(&sessions, cx))),
+            )
     }
 
     /// Every automation that isn't waiting for you, and the skills sync chat,
@@ -2308,10 +2415,10 @@ impl Workspace {
         let mut unfolding = Unfolding::new(t);
         for row in rows
             .into_iter()
-            .filter(|row| row.active || unfolding.draws())
+            .filter(|row| row.active || row.unseen || unfolding.draws())
         {
             self.sidebar_spinning |= row.status == Status::Working;
-            let folds = !row.active;
+            let folds = !row.active && !row.unseen;
             let id = SharedString::from(format!("automation-unfold-{}", row.id));
             let row = div()
                 .pl(px(TREE_INDENT))
@@ -2463,6 +2570,12 @@ impl Workspace {
                     false,
                     groups.working.len(),
                     rows(w, &groups.working, true, cx),
+                ),
+                (
+                    "Finished",
+                    false,
+                    groups.finished.len(),
+                    rows(w, &groups.finished, true, cx),
                 ),
                 (
                     "Idle",
@@ -2663,6 +2776,7 @@ impl Workspace {
             last_run,
             enabled,
             flagged,
+            unseen,
         } = row;
         let settings_id = id.clone();
         let run_id = id.clone();
@@ -2707,6 +2821,7 @@ impl Workspace {
                     .flex()
                     .justify_center()
                     .child(match status {
+                        Status::Idle if unseen => unseen::finished_mark(cx).into_any_element(),
                         Status::Idle => Icon::new(Lucide::CalendarClock)
                             .size(px(design::ROW_ICON))
                             .text_color(theme.muted_foreground)
@@ -2960,7 +3075,9 @@ impl Workspace {
         let status = s.status();
         // The accent means "live": a spinner while working, a ring when the
         // session waits for you. Idle sessions show who is behind them.
-        let indicator = (status != Status::Idle).then(|| status_mark(status, cx));
+        let indicator = (status != Status::Idle)
+            .then(|| status_mark(status, cx))
+            .or_else(|| finished_unseen(s).then(|| unseen::finished_mark(cx).into_any_element()));
         let needs_input = badge && status == Status::NeedsInput;
         let id = s.id().to_string();
         let wakeups = self.wakeup_indicator(&id, cx);
@@ -3134,7 +3251,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A project session's context menu: Flag or Unflag, then Delete for
+    /// A project session's context menu: Flag or Unflag, then a ticket's
+    /// worktree (copy its branch or path, open it in an editor), then Delete for
     /// all but the Orchestrator, disabled for `delete_reason`, and Reset for
     /// the Orchestrator, disabled while the project merges. A code review,
     /// which goes with its ticket, leads to the ticket in place of Delete.
@@ -3161,14 +3279,21 @@ impl Workspace {
             let open = self.ticket_session(ticket, cx).is_some();
             (ticket.id.clone(), open, s.record.project_id.clone())
         });
+        let checkout = self.session_checkout(s);
         let this = cx.entity().downgrade();
         let session = session.clone();
         move |menu, _, cx| {
-            let menu = menu.item(flags::flag_menu_item(flagged, toggle.clone()));
+            let menu = menu
+                .item(flags::flag_menu_item(flagged, toggle.clone()))
+                .separator();
+            let menu = match &checkout {
+                Some(checkout) => checkout.add_to(menu),
+                None => menu,
+            };
             if let Some((ticket, open, project)) = &review {
                 let (this, ticket) = (this.clone(), ticket.clone());
                 let board = this.clone();
-                let menu = menu.separator().item(
+                let menu = menu.item(
                     PopupMenuItem::new("Open ticket conversation")
                         .icon(Icon::new(Lucide::MessageSquare))
                         .disabled(!open)
@@ -3192,7 +3317,7 @@ impl Workspace {
             }
             let (this, session) = (this.clone(), session.clone());
             let Some(label) = delete else {
-                return menu.separator().item(
+                return menu.item(
                     PopupMenuItem::new("Reset Orchestrator…")
                         .icon(IconName::RefreshCw)
                         .disabled(merging)
@@ -3204,7 +3329,7 @@ impl Workspace {
                         }),
                 );
             };
-            menu.separator().item(
+            menu.item(
                 crate::design::danger_menu_item(
                     label,
                     delete_reason.is_some(),
@@ -3366,11 +3491,14 @@ mod tests {
             (Error, Some(Working), false, Group::NeedsYou),
         ] {
             assert_eq!(
-                group_of(own, reviewer, done),
+                group_of(own, reviewer, done, false),
                 group,
                 "{own:?} with a {reviewer:?} review, done {done}"
             );
         }
+        assert_eq!(group_of(Idle, None, false, true), Group::Finished);
+        assert_eq!(group_of(Idle, None, true, true), Group::Done);
+        assert_eq!(group_of(Working, None, false, true), Group::Working);
     }
 
     fn row(session: &'static str, reviewer: Option<&'static str>) -> ProjectRow<&'static str> {

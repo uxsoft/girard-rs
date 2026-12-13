@@ -65,12 +65,8 @@ impl SettingFile for NotificationPrefs {
 
 pub fn init(cx: &mut App) {
     cx.set_global(NotificationPrefs::load());
-    #[cfg(target_os = "macos")]
-    if let Some(id) = crate::app_bundle::running_bundle_id()
-        && let Err(err) = notify_rust::set_application(&id)
-    {
-        tracing::warn!("notifications: {err}");
-    }
+    // What desktops show notifications under; macOS takes the bundle's.
+    cx.set_app_identity(crate::APP_ID, "Girard");
 }
 
 pub fn preference(cx: &App) -> NotificationPrefs {
@@ -184,18 +180,21 @@ fn first_line(text: &str) -> Option<String> {
     })
 }
 
-/// Shows a notification without waiting on the system's notification service.
-pub fn show(title: String, body: String) {
-    crate::runtime::rt().spawn_blocking(move || {
-        let result = notify_rust::Notification::new()
-            .appname("Girard")
-            .summary(&title)
-            .body(&body)
-            .show();
-        if let Err(err) = result {
-            tracing::warn!("notification: {err}");
-        }
+/// Shows a notification about session `session_id`; clicking it opens that
+/// conversation (see [`on_click`]). Where desktops can, it replaces the
+/// session's last one.
+pub fn show(session_id: &str, title: String, body: String, cx: &App) {
+    cx.show_system_notification(SystemNotification {
+        tag: session_id.to_string().into(),
+        title: title.into(),
+        body: body.into(),
+        actions: Vec::new(),
     });
+}
+
+/// Runs `open` with the session id of each notification clicked.
+pub fn on_click(cx: &App, open: impl Fn(&str, &mut App) + 'static) {
+    cx.on_system_notification_response(move |response, cx| open(&response.tag, cx));
 }
 
 #[cfg(test)]

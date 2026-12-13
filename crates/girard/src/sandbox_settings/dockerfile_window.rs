@@ -3,12 +3,12 @@
 //! each edit back to it.
 
 use super::*;
+use crate::design::px;
 
 /// The window's size when it opens.
-const SIZE: Size<Pixels> = Size {
-    width: px(960.),
-    height: px(760.),
-};
+fn opening_size() -> Size<Pixels> {
+    size(px(960.), px(760.))
+}
 
 pub(super) struct DockerfileWindow {
     editor: Entity<CodeEditor>,
@@ -25,7 +25,7 @@ pub(super) fn open(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             opener.display(cx).map(|display| display.id()),
-            SIZE,
+            opening_size(),
             cx,
         ))),
         titlebar: Some(TitlebarOptions {

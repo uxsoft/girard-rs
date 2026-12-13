@@ -109,6 +109,9 @@ impl Driver {
                 if mcp {
                     self.mcp_calls.insert(id.clone(), name.clone());
                 }
+                if name == "Edit" && input["changes"].is_null() {
+                    self.edits.insert(id.clone(), input.clone());
+                }
                 self.emit(Event::Assistant {
                     message_id: None,
                     parent_tool_use_id: None,
@@ -119,6 +122,17 @@ impl Driver {
                 }
             }
             "tool_call_update" => {
+                // What an edit changes may only come with its result.
+                if let Some(id) = u["toolCallId"].as_str()
+                    && let Some(changes) = diffs(&u["content"])
+                    && let Some(mut input) = self.edits.remove(id)
+                {
+                    input["changes"] = changes;
+                    self.emit(Event::ToolInput {
+                        tool_use_id: id.to_string(),
+                        input,
+                    });
+                }
                 if matches!(u["status"].as_str(), Some("completed" | "failed")) {
                     self.tool_done(u);
                 }
@@ -186,6 +200,7 @@ impl Driver {
     pub(super) fn tool_done(&mut self, u: &Value) {
         let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
         self.mcp_calls.remove(&id);
+        self.edits.remove(&id);
         let failed = u["status"] == "failed";
         let mut content = tool_content(&u["content"]);
         if content.is_empty() {
@@ -201,6 +216,7 @@ impl Driver {
                 content,
                 images: tool_images(&u["content"]),
                 is_error: failed,
+                patch: None,
             }],
         });
     }

@@ -132,13 +132,6 @@ impl Scanner {
                 if self.user_ns.is_some() && user_namespace(pid) != self.user_ns {
                     return None;
                 }
-                let var = |name: &str| {
-                    p.environ().iter().find_map(|entry| {
-                        let entry = entry.to_str()?;
-                        let value = entry.strip_prefix(name)?.strip_prefix('=')?;
-                        Some(value.to_string()).filter(|v| !v.is_empty())
-                    })
-                };
                 let command = p
                     .cmd()
                     .iter()
@@ -155,8 +148,8 @@ impl Scanner {
                     started: p.start_time(),
                     memory: p.memory(),
                     cpu: p.cpu_usage() / cores,
-                    session: var(SESSION_VAR),
-                    ticket: var(TICKET_VAR),
+                    session: env_var(p, SESSION_VAR),
+                    ticket: env_var(p, TICKET_VAR),
                     girard_child,
                 })
             })
@@ -184,6 +177,14 @@ impl Scanner {
         }
         self.system.cpus().len().max(1)
     }
+}
+
+/// What `process`'s environment sets `name` to; none when that is empty.
+fn env_var(process: &sysinfo::Process, name: &str) -> Option<String> {
+    process.environ().iter().find_map(|entry| {
+        let value = entry.to_str()?.strip_prefix(name)?.strip_prefix('=')?;
+        Some(value.to_string()).filter(|v| !v.is_empty())
+    })
 }
 
 /// The whole computer's use, as [`Scanner::machine`] reads it.
@@ -265,6 +266,39 @@ impl From<&ProcessInfo> for Target {
             pid: p.pid,
             started: p.started,
         }
+    }
+}
+
+/// What session `session` launched on `port`, by the environment a launch
+/// passes down: not what else runs in its terminal. Blocking.
+pub fn launched(session: &str, port: u16) -> Vec<Target> {
+    let mut scanner = Scanner::default();
+    let mut found = scanner.scan();
+    let port = port.to_string();
+    found.retain(|p| {
+        p.session.as_deref() == Some(session)
+            && scanner
+                .system
+                .process(Pid::from_u32(p.pid))
+                .and_then(|p| env_var(p, "PORT"))
+                .as_ref()
+                == Some(&port)
+    });
+    found.iter().map(Into::into).collect()
+}
+
+/// Whether one of `targets` is in process group `group`.
+pub fn any_in_group(targets: &[Target], group: u32) -> bool {
+    #[cfg(unix)]
+    return targets.iter().any(|target| {
+        // SAFETY: only asks the kernel about a pid.
+        let found = unsafe { libc::getpgid(target.pid as libc::pid_t) };
+        u32::try_from(found) == Ok(group)
+    });
+    #[cfg(not(unix))]
+    {
+        let _ = (targets, group);
+        false
     }
 }
 

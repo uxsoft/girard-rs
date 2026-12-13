@@ -2,6 +2,7 @@
 //! settings and issue sync the board's popovers also hold (the rows are
 //! shared), and a summary of its worktree setup.
 
+use crate::design::px;
 use std::{cell::RefCell, time::Duration};
 
 use crate::github::Reachability;

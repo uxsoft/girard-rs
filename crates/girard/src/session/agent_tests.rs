@@ -114,6 +114,8 @@ struct Observed {
     controls: Vec<String>,
     /// The input each allowed permission request went ahead with.
     allowed_inputs: Vec<serde_json::Value>,
+    /// The message each denial carried, and whether it stopped the turn.
+    denials: Vec<(String, bool)>,
     /// The content each answered elicitation carried.
     elicitation_content: Vec<Option<serde_json::Value>>,
     /// The background tasks Stop ended.
@@ -146,7 +148,10 @@ impl AgentProcess for FakeProcess {
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
         let mut observed = self.0.lock().unwrap();
         let kind = match decision {
-            PermissionDecision::Deny { .. } => "deny",
+            PermissionDecision::Deny { message, interrupt } => {
+                observed.denials.push((message, interrupt));
+                "deny"
+            }
             PermissionDecision::Allow { updated_input }
             | PermissionDecision::AllowAlways { updated_input, .. } => {
                 observed.allowed_inputs.push(updated_input);
@@ -799,6 +804,7 @@ fn clearing_a_ticket_session_keeps_its_transcript(cx: &mut TestAppContext) {
         text: "Implement it".into(),
         presentation: None,
         attachments: Vec::new(),
+        at: None,
     });
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
@@ -840,7 +846,7 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
             message_id: None, parent_tool_use_id: Some("parent".into()),
             content: vec![agent_core::ContentBlock::Text("hidden".into()), agent_core::ContentBlock::ToolUse { id: "tool".into(), name: "Read".into(), input: serde_json::json!({"file_path":"file"}) }],
         }, cx);
-        s.handle_event(Event::ToolResults { parent_tool_use_id: Some("parent".into()), results: vec![agent_core::ToolResult { tool_use_id: "tool".into(), content: "contents".into(), images: vec![], is_error: false }] }, cx);
+        s.handle_event(Event::ToolResults { parent_tool_use_id: Some("parent".into()), results: vec![agent_core::ToolResult { tool_use_id: "tool".into(), content: "contents".into(), images: vec![], is_error: false , patch: None}] }, cx);
         assert_eq!(s.record.items.len(), 3);
         assert!(matches!(&s.record.items[2], ChatItem::Tool { nested: true, result: Some(text), .. } if text == "contents"));
     });
@@ -2198,6 +2204,7 @@ fn a_plan_card_shows_the_plan_its_reply_proposed_once(cx: &mut TestAppContext) {
             text: "Revise".into(),
             presentation: None,
             attachments: vec![],
+            at: None,
         });
         s.push(ChatItem::Plan {
             request_id: "later".into(),
@@ -2241,6 +2248,7 @@ fn summary_follows_the_task_list(cx: &mut TestAppContext) {
             content: content.into(),
             images: Vec::new(),
             is_error: false,
+            patch: None,
         }],
     };
     session.update(cx, |s, cx| {
@@ -2433,6 +2441,7 @@ fn turns_record_their_time_split_and_skip_subagent_launchers(cx: &mut TestAppCon
                 content: "ok".into(),
                 images: vec![],
                 is_error: false,
+                patch: None,
             }],
         };
         s.send("Go", &spawn, cx);
@@ -2572,6 +2581,7 @@ fn batched_events_end_as_events_handled_one_by_one(cx: &mut TestAppContext) {
                     content: "ok".into(),
                     images: Vec::new(),
                     is_error: false,
+                    patch: None,
                 }],
             },
             Event::MessageStart {
@@ -2824,6 +2834,124 @@ fn always_allow_and_trusted_servers_answer_without_a_card(cx: &mut TestAppContex
     });
 }
 
+/// What's said while denying or sending a plan back reaches every harness:
+/// inside the denial where it can, else as the next message.
+#[gpui_kit::test]
+fn a_reason_for_a_denial_reaches_the_agent(cx: &mut TestAppContext) {
+    use crate::store::Decision;
+    use agent_core::PermissionRequest;
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let ask = |tool: &str, input: serde_json::Value| {
+        Event::PermissionRequest(PermissionRequest {
+            request_id: tool.into(),
+            tool_name: tool.into(),
+            tool_use_id: None,
+            input,
+            decision_reason: None,
+            blocked_path: None,
+            permission_suggestions: serde_json::Value::Null,
+            mcp_server: None,
+        })
+    };
+    use HarnessKind::*;
+    // The harness, whether it takes messages mid-turn, and whether the
+    // denial carries the reason.
+    for (kind, steers, carries) in [
+        (ClaudeCode, true, true),
+        (Girard, true, true),
+        (Codex, true, false),
+        (CopilotCli, false, false),
+    ] {
+        let observed = Arc::new(Mutex::new(Observed {
+            accepts_steering: steers,
+            ..Default::default()
+        }));
+        let spawn = fake_spawn(kind, &observed);
+        let mut record = SessionRecord::new(&project, AgentSetup::default());
+        record.setup.harness = kind;
+        let session = cx.new(|cx| Session::new(record, cx));
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let sent = replies.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&session, move |_, event, _| {
+                if let SessionEvent::SendReply { text } = event {
+                    sent.lock().unwrap().push(text.clone());
+                }
+            })
+        });
+        let said = |s: &Session| match s.record.items.last() {
+            Some(ChatItem::User { text, .. }) => Some(text.clone()),
+            _ => None,
+        };
+        session.update(cx, |s, cx| {
+            s.send("Go", &spawn, cx);
+            s.handle_event(ask("Bash", json!({ "command": "git push" })), cx);
+            let ix = s.record.items.len() - 1;
+            s.deny_permission(ix, Some("Use a branch".into()), cx);
+            assert!(matches!(
+                s.record.items.get(ix),
+                Some(ChatItem::Permission {
+                    decision: Decision::Denied,
+                    ..
+                })
+            ));
+            let mut seen = observed.lock().unwrap();
+            let (message, interrupt) = seen.denials.pop().unwrap();
+            assert!(!interrupt, "{kind:?}: the turn goes on");
+            assert_eq!(message.contains("Use a branch"), carries, "{kind:?}");
+            let steered = seen.messages.last().unwrap() == "Use a branch";
+            assert_eq!(steered, steers && !carries, "{kind:?}");
+            drop(seen);
+            if steers {
+                assert_eq!(said(s).as_deref(), Some("Use a branch"), "{kind:?}");
+                assert!(s.queue.is_empty());
+            } else {
+                // The turn is stopped, and the reason sent next.
+                assert_eq!(s.queue[0].text, "Use a branch");
+                assert!(s.steering);
+                assert_eq!(observed.lock().unwrap().interrupts, 1);
+                s.queue.clear();
+                s.steering = false;
+            }
+            // A card is answered once.
+            s.deny_permission(ix, Some("Again".into()), cx);
+            assert!(observed.lock().unwrap().denials.is_empty());
+
+            s.handle_event(ask("ExitPlanMode", json!({ "plan": "# Plan" })), cx);
+            let ix = s.record.items.len() - 1;
+            assert!(matches!(
+                s.record.items.get(ix),
+                Some(ChatItem::Plan { .. })
+            ));
+            s.keep_planning(ix, Some("Smaller steps".into()), cx);
+            let (message, interrupt) = observed.lock().unwrap().denials.pop().unwrap();
+            assert_eq!(message.contains("Smaller steps"), carries, "{kind:?}");
+            assert_eq!(interrupt, !carries, "{kind:?}");
+            if carries {
+                assert_eq!(said(s).as_deref(), Some("Smaller steps"));
+            } else {
+                assert_eq!(s.queue[0].text, "Smaller steps");
+                s.queue.clear();
+            }
+
+            // A plan whose turn is over: the feedback starts the next one.
+            s.handle_event(result(false), cx);
+            let ix = s.push(ChatItem::Plan {
+                request_id: "over".into(),
+                input: json!({ "plan": "# Plan" }),
+                decision: Decision::Pending,
+            });
+            s.keep_planning(ix, Some("Start over".into()), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*replies.lock().unwrap(), ["Start over"], "{kind:?}");
+        session.update(cx, |s, cx| s.stop(cx));
+    }
+}
+
 #[gpui_kit::test]
 fn reviewers_run_native_reviews_without_plan_cards(cx: &mut TestAppContext) {
     use agent_core::PermissionRequest;
@@ -2910,6 +3038,7 @@ fn review_findings_come_from_the_latest_attempt(cx: &mut TestAppContext) {
         text: "/code-review high the changes since abc".into(),
         presentation: None,
         attachments: Vec::new(),
+        at: None,
     };
     let report = ChatItem::Tool {
         id: "t1".into(),
@@ -2919,6 +3048,7 @@ fn review_findings_come_from_the_latest_attempt(cx: &mut TestAppContext) {
         images: Vec::new(),
         is_error: false,
         nested: false,
+        edit: None,
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.review_of = Some("ticket".into());
@@ -3000,6 +3130,7 @@ fn claude_signals_reach_the_workspace(cx: &mut TestAppContext) {
             content: content.into(),
             images: Vec::new(),
             is_error,
+            patch: None,
         }],
     };
     let system = |subtype: &str, raw: serde_json::Value| Event::System {
@@ -3867,4 +3998,364 @@ fn turns_report_the_speed_of_their_responses(cx: &mut TestAppContext) {
         ("copilot", 200, true)
     );
     assert_eq!(got[0].first_token_ms, None);
+}
+
+#[gpui_kit::test]
+fn a_failed_turn_can_be_retried_before_the_waiting_messages(cx: &mut TestAppContext) {
+    use super::{Paused, Why};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, observed) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let sent = || observed.lock().unwrap().messages.clone();
+    session.update(cx, |s, cx| {
+        // Nothing waits: the notice offers to retry, not the card.
+        s.send("Fix it", &spawn, cx);
+        s.handle_event(failed_with("API Error: 529 Overloaded"), cx);
+        let notice = s.record.items.len() - 2;
+        assert!(s.retries_at(notice), "{:?}", s.record.items.last());
+        assert_eq!(s.paused(), None);
+        s.retry_turn(&spawn, cx);
+        assert_eq!(sent().iter().filter(|m| *m == "Fix it").count(), 2);
+        assert!(!s.retries_at(notice), "another turn runs");
+
+        // With messages waiting, the card does.
+        s.send("Then test", &spawn, cx);
+        s.handle_event(failed_with("API Error: 529 Overloaded"), cx);
+        let failed = |waiting| {
+            Some(Paused {
+                why: Why::Failed,
+                retry: true,
+                waiting,
+            })
+        };
+        assert_eq!(s.paused(), failed(1));
+        assert!((0..s.record.items.len()).all(|ix| !s.retries_at(ix)));
+        s.retry_turn(&spawn, cx);
+        assert_eq!(sent().last().unwrap(), "Fix it");
+        assert_eq!(s.paused(), None);
+        s.handle_event(result(false), cx);
+        assert!(s.can_continue_queue(), "the queue follows a good retry");
+
+        // Skipping the failed one sends the queue.
+        s.send_queued(&spawn, cx);
+        s.send("And commit", &spawn, cx);
+        s.handle_event(failed_with("API Error: 529 Overloaded"), cx);
+        s.resume_queue(&spawn, cx);
+        assert_eq!(sent().last().unwrap(), "And commit");
+        s.stop(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_stopped_or_restarted_queue_waits_for_the_user(cx: &mut TestAppContext) {
+    use super::{Paused, Why};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, observed) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        let waits = |why, waiting| {
+            Some(Paused {
+                why,
+                retry: false,
+                waiting,
+            })
+        };
+        s.send("Start", &spawn, cx);
+        s.send("Next", &spawn, cx);
+        let mut stopped = result(false);
+        if let Event::Result(info) = &mut stopped {
+            info.subtype = "interrupted".into();
+        }
+        s.handle_event(stopped, cx);
+        assert_eq!(s.paused(), waits(Why::Stopped, 1));
+        s.resume_queue(&spawn, cx);
+        s.handle_event(result(false), cx);
+        assert_eq!(s.paused(), None);
+
+        // From before a restart: another turn doesn't let them out.
+        s.restore_queue(vec!["Old".into(), "Older".into()]);
+        assert_eq!(s.paused(), waits(Why::Restarted, 2));
+        s.send("Something else", &spawn, cx);
+        s.handle_event(result(false), cx);
+        assert_eq!(s.paused(), waits(Why::Restarted, 2));
+        assert_eq!(
+            observed.lock().unwrap().messages.last().unwrap(),
+            "Something else"
+        );
+        s.resume_queue(&spawn, cx);
+        assert_eq!(observed.lock().unwrap().messages.last().unwrap(), "Old");
+        s.stop(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_failure_with_a_way_out_of_its_own_offers_no_retry(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        s.handle_event(offering(&["clear"]), cx);
+        s.send("Fix it", &spawn, cx);
+        s.send("Next", &spawn, cx);
+        s.handle_event(failed_with(TOO_LARGE), cx);
+        assert!(last_notice(s).unwrap().1.is_some());
+        let paused = s.paused().unwrap();
+        assert!(!paused.retry);
+        s.stop(cx);
+    });
+}
+
+/// The change shows as it was asked for, numbered from the file before it,
+/// and a search finds it in the lines shown.
+#[gpui_kit::test]
+fn an_edit_shows_its_change(cx: &mut TestAppContext) {
+    use super::search::TextPart;
+    use agent_core::{ContentBlock, PermissionRequest};
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let cwd = session.read_with(cx, |s, _| s.record.cwd.clone());
+    std::fs::create_dir_all(&cwd).unwrap();
+    let file = cwd.join("a.rs");
+    std::fs::write(&file, "fn a() {\n    old();\n}\n").unwrap();
+    let input = serde_json::json!({"file_path": file,
+        "old_string": "    old();", "new_string": "    fresh();"});
+    let (tool, card) = session.update(cx, |s, cx| {
+        s.send("Fix it", &spawn, cx);
+        s.handle_event(
+            Event::Assistant {
+                message_id: None,
+                parent_tool_use_id: None,
+                content: vec![ContentBlock::ToolUse {
+                    id: "t1".into(),
+                    name: "Edit".into(),
+                    input: input.clone(),
+                }],
+            },
+            cx,
+        );
+        s.handle_event(
+            Event::PermissionRequest(PermissionRequest {
+                request_id: "r1".into(),
+                tool_name: "Edit".into(),
+                tool_use_id: Some("t1".into()),
+                input: input.clone(),
+                decision_reason: None,
+                permission_suggestions: serde_json::Value::Null,
+                mcp_server: None,
+                blocked_path: None,
+            }),
+            cx,
+        );
+        (s.record.items.len() - 2, s.record.items.len() - 1)
+    });
+    cx.run_until_parked();
+    for ix in [tool, card] {
+        session.update(cx, |s, cx| {
+            assert_eq!(s.edit_paths(ix), [file.to_str().unwrap()]);
+            s.edit_preview(ix, cx);
+        });
+        cx.run_until_parked();
+        session.update(cx, |s, cx| {
+            let files = s.edit_preview(ix, cx).expect("made");
+            let lines = &files[0].diff.hunks[0].lines;
+            assert_eq!((lines[0].old, lines[1].new), (Some(2), Some(2)));
+            assert!(!s.edit_open((ix, 0)), "folded until asked for");
+        });
+    }
+    // Once the file changed, a late report of the edit still finds it.
+    std::fs::write(&file, "\nfn a() {\n    fresh();\n}\n").unwrap();
+    session.update(cx, |s, cx| {
+        let input = serde_json::json!({"file_path": file, "changes": [
+            {"path": file, "old_text": "    old();", "new_text": "    fresh();"}]});
+        s.handle_event(
+            Event::ToolInput {
+                tool_use_id: "t1".into(),
+                input,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        assert!(matches!(
+            s.record.items.get(tool),
+            Some(ChatItem::Tool {
+                edit: Some(crate::edit_diff::EditBase::Lines(lines)),
+                ..
+            }) if *lines == [3]
+        ));
+        s.set_search("fresh", false, cx);
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        assert_eq!(s.search_status(), Some((Some(0), 1)));
+        assert!(s.edit_open((tool, 0)), "unfolded to show the match");
+        assert_eq!(s.edit_search(tool).unwrap().current, Some(0));
+        assert!(
+            s.part_markdown(tool, TextPart::ToolInput)
+                .is_some_and(|text| !text.contains("old_text")),
+            "the input isn't searched as JSON"
+        );
+        s.close_search(cx);
+        assert!(!s.edit_open((tool, 0)));
+        s.stop(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_turn_totals_the_files_it_edited(cx: &mut TestAppContext) {
+    use agent_core::{ContentBlock, ToolResult};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let cwd = session.read_with(cx, |s, _| s.record.cwd.clone());
+    let files = |s: &Session| match s.record.items.iter().next_back() {
+        Some(ChatItem::Result { files, .. }) => files
+            .iter()
+            .map(|f| (f.path.clone(), f.additions, f.deletions))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    session.update(cx, |s, cx| {
+        let edit = |s: &mut Session, id: &str, name: &str, input, is_error, cx: &mut _| {
+            s.handle_event(
+                Event::Assistant {
+                    message_id: None,
+                    parent_tool_use_id: None,
+                    content: vec![ContentBlock::ToolUse {
+                        id: id.into(),
+                        name: name.into(),
+                        input,
+                    }],
+                },
+                cx,
+            );
+            s.handle_event(
+                Event::ToolResults {
+                    parent_tool_use_id: None,
+                    results: vec![ToolResult {
+                        tool_use_id: id.into(),
+                        content: "ok".into(),
+                        images: vec![],
+                        is_error, patch: None
+                    }],
+                },
+                cx,
+            );
+        };
+        let change = |path: &std::path::Path| serde_json::json!({"file_path": path, "old_string": "a", "new_string": "b\nc"});
+        s.send("Fix it", &spawn, cx);
+        edit(s, "1", "Edit", change(&cwd.join("src/a.rs")), false, cx);
+        edit(s, "2", "Edit", change(&cwd.join("src/a.rs")), false, cx);
+        edit(s, "3", "Edit", change(&cwd.join("failed.rs")), true, cx);
+        edit(
+            s,
+            "4",
+            "Write",
+            serde_json::json!({"file_path": "/elsewhere/b", "content": "x"}),
+            false,
+            cx,
+        );
+        s.handle_event(result(false), cx);
+        assert_eq!(
+            files(s),
+            [
+                ("src/a.rs".into(), 4, 2),
+                ("/elsewhere/b".to_string(), 1, 0)
+            ]
+        );
+        // The next turn starts over.
+        s.send("Again", &spawn, cx);
+        s.handle_event(result(false), cx);
+        assert_eq!(files(s), []);
+        s.stop(cx);
+    });
+}
+
+/// A harness can write a file before its old text is read: what the harness
+/// says the write changed counts then, at once and for good.
+#[gpui_kit::test]
+fn an_overwrite_shows_its_change_though_it_is_already_made(cx: &mut TestAppContext) {
+    use agent_core::{ContentBlock, ToolResult};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let file = session.read_with(cx, |s, _| s.record.cwd.join("a.txt"));
+    std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+    let write = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+        s.handle_event(
+            Event::Assistant {
+                message_id: None,
+                parent_tool_use_id: None,
+                content: vec![ContentBlock::ToolUse {
+                    id: "w".into(),
+                    name: "Write".into(),
+                    input: serde_json::json!({"file_path": file, "content": "one\ntwo\nthree\n"}),
+                }],
+            },
+            cx,
+        );
+    };
+    let done = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+        s.handle_event(
+            Event::ToolResults {
+                parent_tool_use_id: None,
+                results: vec![ToolResult {
+                    tool_use_id: "w".into(),
+                    content: "ok".into(),
+                    images: vec![],
+                    is_error: false,
+                    patch: Some("@@ -1,3 +1,3 @@\n one\n-2\n+two\n three\n".into()),
+                }],
+            },
+            cx,
+        );
+    };
+    let counts = |s: &Session| match s.record.items.iter().next_back() {
+        Some(ChatItem::Result { files, .. }) => {
+            assert_eq!(files.len(), 1);
+            (files[0].additions, files[0].deletions)
+        }
+        other => panic!("{other:?}"),
+    };
+    let edits = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ChatItem::Tool { edit, .. } => Some(edit.clone()),
+                _ => None,
+            })
+            .next_back()
+            .unwrap()
+    };
+    session.update(cx, |s, cx| {
+        s.send("Fix it", &spawn, cx);
+        write(s, cx);
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        assert_eq!(edits(s), None, "nothing to compare with");
+        done(s, cx);
+        s.handle_event(result(false), cx);
+        assert_eq!(counts(s), (1, 1));
+    });
+    // Read halfway through the write, and only after the result.
+    std::fs::write(&file, "one\n").unwrap();
+    session.update(cx, |s, cx| {
+        s.send("Again", &spawn, cx);
+        write(s, cx);
+        done(s, cx);
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        s.handle_event(result(false), cx);
+        assert_eq!(counts(s), (1, 1));
+        s.stop(cx);
+    });
 }

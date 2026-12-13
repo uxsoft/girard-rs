@@ -229,16 +229,25 @@ fn read(path: &std::path::Path, args: &Value) -> ToolOutput {
     ToolOutput::ok(out)
 }
 
+/// Largest file a write is compared with, in bytes.
+const MAX_COMPARED: u64 = 2 * 1024 * 1024;
+
 fn write(path: &std::path::Path, args: &Value) -> ToolOutput {
     let Some(content) = args["content"].as_str() else {
         return ToolOutput::error("`content` is missing.");
     };
+    // Read while it is still there; Girard shows what the write changed.
+    let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_COMPARED);
+    let old = small.then(|| std::fs::read_to_string(path).ok()).flatten();
     let written = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(path, content));
     match written {
-        Ok(()) => ToolOutput::ok(format!("Wrote {}.", path.display())),
+        Ok(()) => ToolOutput {
+            patch: old.map(|old| agent_core::patch::between(&old, content)),
+            ..ToolOutput::ok(format!("Wrote {}.", path.display()))
+        },
         Err(e) => ToolOutput::error(format!("{} can't be written: {e}", path.display())),
     }
 }
@@ -302,5 +311,20 @@ mod tests {
         let out = edit(&file, &json!({"old_string": "one", "new_string": "1"}));
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\ntwo\ntwo\n");
+    }
+
+    #[test]
+    fn a_write_over_a_file_tells_what_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new/a.txt");
+        let first = write(&file, &json!({"content": "one\ntwo\n"}));
+        assert_eq!(first.patch, None, "a new file");
+        let again = write(&file, &json!({"content": "one\nTWO\n"}));
+        assert_eq!(
+            again.patch.as_deref(),
+            Some("@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n")
+        );
+        let same = write(&file, &json!({"content": "one\nTWO\n"}));
+        assert_eq!(same.patch.as_deref(), Some(""));
     }
 }

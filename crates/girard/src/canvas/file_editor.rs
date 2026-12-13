@@ -1,6 +1,7 @@
 //! The canvas's Editor tool: one text file in the code editor. It follows
 //! the file on disk while shown, and saves only over the version it loaded.
 
+use crate::design::px;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 

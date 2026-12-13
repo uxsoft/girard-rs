@@ -204,6 +204,7 @@ fn copied_selection_has_markdown_and_html(cx: &mut TestAppContext) {
         text: "x * y\nz".into(),
         presentation: None,
         attachments: Vec::new(),
+        at: None,
     });
     record.items.push(ChatItem::Assistant {
         text: "Some **bold** text.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nThe end.".into(),
@@ -475,6 +476,7 @@ fn clicking_a_tool_image_opens_the_conversation_gallery(cx: &mut TestAppContext)
             },
             SavedAttachment::Image(picture("pasted.png")),
         ],
+        at: None,
     });
     record.items.push(ChatItem::Tool {
         id: "t1".into(),
@@ -484,6 +486,7 @@ fn clicking_a_tool_image_opens_the_conversation_gallery(cx: &mut TestAppContext)
         images: vec![picture("first.png"), picture("second.png")],
         is_error: false,
         nested: false,
+        edit: None,
     });
     record.items.push(ChatItem::Assistant {
         text: "Here:\n\n![chart](chart.png)\n\n```mermaid\nflowchart TD\n  A --> B\n```\n".into(),

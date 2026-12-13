@@ -5,9 +5,10 @@ use crate::canvas::terminal::{COPY_KEY, PASTE_KEY};
 use crate::{
     CLOSE_CANVAS_TAB_KEY, CODE_REVIEW_KEY, COMMAND_PALETTE_KEY, FIND_KEY, FIND_NEXT_KEY,
     FIND_PREVIOUS_KEY, FOCUS_COMPOSER_KEY, MOVE_TICKET_KEY, NEW_TICKET_KEY, NEXT_SESSION_ALT_KEY,
-    NEXT_SESSION_KEY, OPEN_ALL_BOARDS_KEY, OPEN_HOME_KEY, OPEN_KANBAN_KEY, OPEN_SESSION_KEYS,
-    OPEN_SETTINGS_KEY, PREVIOUS_SESSION_ALT_KEY, PREVIOUS_SESSION_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
-    TOGGLE_SIDEBAR_KEY,
+    NEXT_SESSION_KEY, NEXT_WAITING_KEY, OPEN_ALL_BOARDS_KEY, OPEN_FILE_KEY, OPEN_HOME_KEY,
+    OPEN_KANBAN_KEY, OPEN_SESSION_KEYS, OPEN_SETTINGS_KEY, PREVIOUS_SESSION_ALT_KEY,
+    PREVIOUS_SESSION_KEY, QUIT_KEY, RESET_ZOOM_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
+    ZOOM_IN_KEY, ZOOM_OUT_KEY,
 };
 
 pub(crate) struct Shortcut {
@@ -25,10 +26,13 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         "General",
         &[
             shortcut(&[COMMAND_PALETTE_KEY], "Open the command palette"),
+            shortcut(&[OPEN_FILE_KEY], "Find a file"),
             shortcut(&[OPEN_SETTINGS_KEY], "Open settings"),
             shortcut(&[QUIT_KEY], "Quit Girard"),
             shortcut(&[TOGGLE_SIDEBAR_KEY], "Collapse or expand the sidebar"),
             shortcut(&[TOGGLE_CANVAS_KEY], "Show or hide the canvas"),
+            shortcut(&[ZOOM_IN_KEY, ZOOM_OUT_KEY], "Larger or smaller interface"),
+            shortcut(&[RESET_ZOOM_KEY], "Interface at its normal size"),
             shortcut(
                 &[CLOSE_CANVAS_TAB_KEY],
                 "Close the canvas's tab, or the canvas once it has none (with focus in it)",
@@ -49,6 +53,10 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
                 &[OPEN_SESSION_KEYS[0], OPEN_SESSION_KEYS[8]],
                 "Open session 1 to 9, top to bottom",
             ),
+            shortcut(
+                &[NEXT_WAITING_KEY],
+                "Next conversation that needs you, then the next finished one",
+            ),
             shortcut(&[FOCUS_COMPOSER_KEY], "Focus the message box"),
         ],
     ),
@@ -58,13 +66,14 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&["up", "down"], "Move the selection"),
             shortcut(&["enter"], "Open or run the selection"),
             shortcut(&["escape"], "Clear the search, then close the palette"),
+            shortcut(&["backspace"], "Search everything, not only files"),
         ],
     ),
     (
         "Projects & Kanban",
         &[
             shortcut(&[OPEN_KANBAN_KEY], "Open the project's Kanban board"),
-            shortcut(&[NEW_TICKET_KEY], "New ticket (on a visible board)"),
+            shortcut(&[NEW_TICKET_KEY], "New ticket, from anywhere"),
             shortcut(
                 &[MOVE_TICKET_KEY],
                 "Move the ticket to its next stage (in its conversation)",
@@ -125,14 +134,27 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         &[
             shortcut(&["enter"], "Send message"),
             shortcut(&["shift-enter"], "New line"),
+            shortcut(&["secondary-enter"], "Send now, into the running turn"),
+            shortcut(&["escape"], "Stop the agent (press it twice)"),
+            shortcut(&["@"], "Name a file in the message"),
+            shortcut(&["alt-up", "alt-down"], "Previous or next message of yours"),
         ],
     ),
     (
-        "Slash commands",
+        "Cards waiting for you, with the message box empty",
+        &[
+            shortcut(&["enter"], "Allow, or submit the answer"),
+            shortcut(&["shift-enter"], "Always allow"),
+            shortcut(&["escape"], "Deny, or keep planning"),
+            shortcut(&["1", "9"], "Pick option 1 to 9"),
+        ],
+    ),
+    (
+        "Slash commands & files",
         &[
             shortcut(&["up", "down"], "Move the selection"),
-            shortcut(&["tab"], "Insert the command"),
-            shortcut(&["enter"], "Run the command"),
+            shortcut(&["tab"], "Insert the command or file"),
+            shortcut(&["enter"], "Run the command, or insert the file"),
             shortcut(&["escape"], "Dismiss the popup"),
         ],
     ),
@@ -208,13 +230,24 @@ mod tests {
     fn search_filters_by_action_group_and_key() {
         assert_eq!(search("").len(), GROUPS.len());
         assert_eq!(actions("SIDEBAR"), ["Collapse or expand the sidebar"]);
-        assert_eq!(actions("composer"), ["Send message", "New line"]);
+        assert_eq!(
+            actions("composer"),
+            [
+                "Send message",
+                "New line",
+                "Send now, into the running turn",
+                "Stop the agent (press it twice)",
+                "Name a file in the message",
+                "Previous or next message of yours",
+            ]
+        );
         assert_eq!(
             actions("shift enter"),
             [
                 "Move the ticket to its next stage (in its conversation)",
                 "Previous match",
                 "New line",
+                "Always allow",
             ]
         );
         assert_eq!(actions("find match"), ["Next match", "Previous match"]);

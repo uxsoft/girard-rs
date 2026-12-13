@@ -17,7 +17,12 @@ pub(super) fn file_change_input(item: &Value) -> Value {
         .filter_map(|c| c["diff"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    json!({"file_path": paths.join(", "), "diff": diff})
+    let files: Vec<Value> = changes
+        .iter()
+        .filter(|c| c["path"].is_string() && c["diff"].is_string())
+        .map(|c| json!({"path": c["path"], "kind": c["kind"], "diff": c["diff"]}))
+        .collect();
+    json!({"file_path": paths.join(", "), "diff": diff, "changes": files})
 }
 
 /// A turn's `input`: the text with any non-image attachments listed by path,

@@ -283,6 +283,7 @@ mod tests {
             model: Some("m".into()),
             harness: None,
             timing: None,
+            files: Vec::new(),
         };
         let mut records = Vec::new();
         let mut tickets = Vec::new();

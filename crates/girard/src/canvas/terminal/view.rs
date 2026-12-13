@@ -1,6 +1,7 @@
 //! The terminal tab: draws the emulator's grid and turns keys, mouse and
 //! clipboard actions into input for the shell.
 
+use crate::design::px;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -22,7 +23,8 @@ use super::font;
 use super::links::{self, Link};
 use super::mouse::{self, MouseAction};
 use super::{
-    CONTEXT, Effect, EventProxy, TerminalCopy, TerminalCore, TerminalPaste, TerminalSize, keys,
+    CONTEXT, Effect, EventProxy, InFront, TerminalCopy, TerminalCore, TerminalPaste, TerminalSize,
+    keys,
 };
 
 /// Line height as a multiple of the font size.
@@ -218,6 +220,28 @@ impl TerminalView {
             Err(_) if self.starting.is_some() => self.pending_command = Some(command.into()),
             Err(_) => {}
         }
+    }
+
+    /// Asks the command in the foreground to end, as Ctrl+C does, or as
+    /// Ctrl+\\ does when `hard`.
+    pub fn interrupt(&self, hard: bool) {
+        if let Ok(core) = &self.core {
+            core.write(if hard { &b"\x1c"[..] } else { &b"\x03"[..] });
+        }
+    }
+
+    /// What input goes to; unknown in a container.
+    pub fn in_front(&self) -> InFront {
+        match &self.core {
+            Ok(core) if !self.containerized() => core.in_front(),
+            _ => InFront::Unknown,
+        }
+    }
+
+    /// Whether the shell runs in a container, whose processes aren't this
+    /// computer's to end.
+    pub fn containerized(&self) -> bool {
+        self._guard.is_some() || self.starting.is_some()
     }
 
     /// Sends `text` to the shell as if typed.
@@ -579,7 +603,7 @@ impl TerminalView {
                     .advance(font_id, style.font_size, 'm')
                     .map(|advance| advance.width)
                     .unwrap_or(style.font_size * 0.6);
-                let cell_height = px((f32::from(style.font_size) * LINE_HEIGHT).round());
+                let cell_height = gpui_kit::px((f32::from(style.font_size) * LINE_HEIGHT).round());
                 let fit =
                     |space: Pixels, cell: Pixels| (f32::from(space) / f32::from(cell)).floor();
                 let layout = Layout {

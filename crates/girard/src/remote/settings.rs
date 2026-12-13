@@ -1,6 +1,7 @@
 //! Settings › Remote access: the switch and the relay's status, Change
 //! relay and Pause, and the paired devices and their activity in two tabs.
 
+use crate::design::px;
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{

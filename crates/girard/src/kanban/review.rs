@@ -123,7 +123,7 @@ fn instructions(ticket: &Ticket, base: &str, untracked: &[String], plan: Option<
         "Review the changes of the Kanban ticket {:?} in {}: `git diff {base}` (committed and uncommitted edits since it branched from its target) plus its untracked files. Besides bugs, report where the changes depart from the ticket's request or approved plan.\n\nTicket request:\n{}\n",
         ticket.title,
         ticket.worktree.display(),
-        ticket.prompt.trim()
+        ticket.agent_prompt().trim()
     );
     if let Some(files) = super::attachments::files_note(ticket) {
         out.push_str(&format!("\n{files}\n"));

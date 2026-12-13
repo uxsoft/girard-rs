@@ -1,6 +1,7 @@
 //! Dialogs that move when their title is dragged, and resize when their
 //! right or bottom edge is, like windows.
 
+use crate::design::px;
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::component::dialog::Dialog;
@@ -11,17 +12,17 @@ use gpui_kit::*;
 const HANDLE_ID: &str = "dialog-drag-handle";
 
 /// How much of the title stays on screen when it is dragged sideways.
-const KEEP: Pixels = px(64.);
+const KEEP: f32 = 64.;
 
 /// The dialog's padding (the component's default; no caller changes it) and
 /// border, between its edges and the title and the grips.
-const INSET: Pixels = px(17.);
+const INSET: Pixels = gpui_kit::px(17.);
 /// How far an edge grip reaches to each side of the edge.
-const GRIP: Pixels = px(4.);
+const GRIP: Pixels = gpui_kit::px(4.);
 /// The smallest a dialog is dragged to.
 const MIN_SIZE: Size<Pixels> = Size {
-    width: px(320.),
-    height: px(160.),
+    width: gpui_kit::px(320.),
+    height: gpui_kit::px(160.),
 };
 
 pub trait MovableDialogExt {
@@ -330,7 +331,7 @@ fn clamp(
     let Some(rest) = rest else {
         return offset;
     };
-    let keep = KEEP.min(rest.size.width);
+    let keep = px(KEEP).min(rest.size.width);
     let within =
         |value: Pixels, low: Pixels, high: Pixels| value.min(high.max(px(0.))).max(low.min(px(0.)));
     point(
@@ -430,7 +431,11 @@ mod tests {
             TITLE_BAR_HEIGHT,
             "the title stays below the title bar"
         );
-        assert_eq!(pinned.right(), KEEP, "part of the title stays on screen");
+        assert_eq!(
+            pinned.right(),
+            px(KEEP),
+            "part of the title stays on screen"
+        );
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
 
         // The spot the dialog left is backdrop again: a press there dismisses.

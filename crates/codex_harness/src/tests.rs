@@ -408,6 +408,7 @@ fn summarizes_file_changes() {
     let input = file_change_input(&item);
     assert_eq!(input["file_path"], "a.rs, b.rs");
     assert_eq!(input["diff"], "-a\n+b\n+c");
+    assert_eq!(input["changes"], item["changes"]);
 }
 
 #[tokio::test]

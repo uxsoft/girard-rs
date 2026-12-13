@@ -26,7 +26,10 @@ mod context_panel;
 mod crash;
 mod design;
 mod disk_usage;
+mod edit_diff;
 mod elicitation_card;
+mod file_index;
+mod file_ref;
 mod form;
 mod girard_tools;
 mod git;
@@ -101,6 +104,7 @@ mod token_usage;
 mod transcript;
 mod usage_panel;
 mod wakeups;
+mod window_state;
 mod workspace;
 mod worktree_setup_dialog;
 
@@ -113,12 +117,16 @@ actions!(
         Quit,
         OpenSettings,
         OpenCommandPalette,
+        OpenFile,
         NewTicket,
         OpenKanban,
         MoveTicketToNextStage,
         ToggleCodeReview,
         ToggleSidebar,
         ToggleCanvas,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
         CloseCanvasTab,
         FindInConversation,
         FindNext,
@@ -126,6 +134,7 @@ actions!(
         NextSession,
         PreviousSession,
         FocusComposer,
+        NextWaiting,
         OpenHome,
         OpenAllBoards,
         OpenSession1,
@@ -204,7 +213,7 @@ pub(crate) const QUIT_KEY: &str = "cmd-q";
 /// Opens the settings dialog.
 pub(crate) const OPEN_SETTINGS_KEY: &str = "cmd-,";
 
-/// Opens the new-ticket dialog on the Kanban board; shown on its button.
+/// Opens the quick ticket bar, from anywhere.
 pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
 /// Opens the Kanban board of the conversation's project (Cmd+Shift+K on
 /// macOS, Ctrl+Shift+K elsewhere).
@@ -217,11 +226,18 @@ pub(crate) const MOVE_TICKET_KEY: &str = "secondary-shift-enter";
 pub(crate) const CODE_REVIEW_KEY: &str = "secondary-shift-r";
 /// Opens the command palette (Cmd+K on macOS, Ctrl+K elsewhere).
 pub(crate) const COMMAND_PALETTE_KEY: &str = "secondary-k";
+/// Opens it to find a file (Cmd+P on macOS, Ctrl+P elsewhere).
+pub(crate) const OPEN_FILE_KEY: &str = "secondary-p";
 
 /// Collapses the sidebar to its icon rail and back (Cmd+B on macOS, Ctrl+B elsewhere).
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
 /// Shows or hides the canvas (Cmd+Shift+B on macOS, Ctrl+Shift+B elsewhere).
 pub(crate) const TOGGLE_CANVAS_KEY: &str = "secondary-shift-b";
+
+/// Interface zoom. A focused terminal or web page doesn't keep these.
+pub(crate) const ZOOM_IN_KEY: &str = "secondary-=";
+pub(crate) const ZOOM_OUT_KEY: &str = "secondary--";
+pub(crate) const RESET_ZOOM_KEY: &str = "secondary-0";
 /// Closes the canvas's current tab, or the canvas once it has none, while
 /// focus is in it (Cmd+W on macOS, Ctrl+W elsewhere).
 pub(crate) const CLOSE_CANVAS_TAB_KEY: &str = "secondary-w";
@@ -265,6 +281,9 @@ pub(crate) const OPEN_SESSION_KEYS: [&str; 9] = if cfg!(target_os = "macos") {
 };
 /// Puts the cursor in the message box.
 pub(crate) const FOCUS_COMPOSER_KEY: &str = "secondary-j";
+
+/// Goes to the next conversation waiting for you, then the next finished one.
+pub(crate) const NEXT_WAITING_KEY: &str = "secondary-shift-j";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
@@ -315,15 +334,26 @@ fn app_menus() -> Vec<Menu> {
             disabled: false,
         },
         Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Actual Size", ResetZoom),
+                MenuItem::action("Zoom In", ZoomIn),
+                MenuItem::action("Zoom Out", ZoomOut),
+            ],
+            disabled: false,
+        },
+        Menu {
             name: "Go".into(),
             items: vec![
                 MenuItem::action("Home", OpenHome),
                 MenuItem::action("All Boards", OpenAllBoards),
                 MenuItem::separator(),
                 MenuItem::action("Command Palette…", OpenCommandPalette),
+                MenuItem::action("Go to File…", OpenFile),
                 MenuItem::separator(),
                 MenuItem::action("Next Session", NextSession),
                 MenuItem::action("Previous Session", PreviousSession),
+                MenuItem::action("Next Waiting or Finished", NextWaiting),
                 MenuItem::separator(),
                 MenuItem::action("Message Box", FocusComposer),
             ],
@@ -367,6 +397,7 @@ pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
     FIND_KEY,
     FIND_NEXT_KEY,
     COMMAND_PALETTE_KEY,
+    OPEN_FILE_KEY,
     NEW_TICKET_KEY,
     FOCUS_COMPOSER_KEY,
     MOVE_TICKET_KEY,
@@ -378,7 +409,6 @@ pub(crate) fn app_bindings(cx: &App) -> Vec<KeyBinding> {
     vec![
         crate::key_binding(cx, QUIT_KEY, Quit, None),
         crate::key_binding(cx, OPEN_SETTINGS_KEY, OpenSettings, None),
-        // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
         crate::key_binding(cx, NEW_TICKET_KEY, NewTicket, None),
         // Only acts in a project conversation.
         crate::key_binding(cx, OPEN_KANBAN_KEY, OpenKanban, None),
@@ -389,8 +419,15 @@ pub(crate) fn app_bindings(cx: &App) -> Vec<KeyBinding> {
         // terminal and web pages keep it too.
         crate::key_binding(cx, CODE_REVIEW_KEY, ToggleCodeReview, None),
         crate::key_binding(cx, COMMAND_PALETTE_KEY, OpenCommandPalette, None),
+        crate::key_binding(cx, OPEN_FILE_KEY, OpenFile, None),
         crate::key_binding(cx, TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
         crate::key_binding(cx, TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+        crate::key_binding(cx, ZOOM_IN_KEY, ZoomIn, None),
+        // Where + has a key of its own, and where it is Shift with =.
+        crate::key_binding(cx, "secondary-+", ZoomIn, None),
+        crate::key_binding(cx, "secondary-shift-=", ZoomIn, None),
+        crate::key_binding(cx, ZOOM_OUT_KEY, ZoomOut, None),
+        crate::key_binding(cx, RESET_ZOOM_KEY, ResetZoom, None),
         crate::key_binding(
             cx,
             CLOSE_CANVAS_TAB_KEY,
@@ -410,6 +447,7 @@ fn navigation_bindings(cx: &App) -> Vec<KeyBinding> {
         crate::key_binding(cx, PREVIOUS_SESSION_ALT_KEY, PreviousSession, None),
         crate::key_binding(cx, NEXT_SESSION_ALT_KEY, NextSession, None),
         crate::key_binding(cx, FOCUS_COMPOSER_KEY, FocusComposer, None),
+        crate::key_binding(cx, NEXT_WAITING_KEY, NextWaiting, None),
         crate::key_binding(cx, OPEN_HOME_KEY, OpenHome, None),
         crate::key_binding(cx, OPEN_ALL_BOARDS_KEY, OpenAllBoards, None),
         crate::key_binding(cx, OPEN_SESSION_KEYS[0], OpenSession1, None),
@@ -436,15 +474,54 @@ pub(crate) fn register_palette_action(
         cx,
         |w, _: &OpenCommandPalette, window, cx| w.toggle_palette(window, cx),
     );
+    on_workspace_action(window, workspace, cx, |w, _: &OpenFile, window, cx| {
+        w.quick_open(window, cx)
+    });
 }
 
-/// The board, a new ticket, moving a ticket on, the settings dialog, and the
-/// sidebar and canvas.
+/// Who is asked before Girard quits: the main window's workspace.
+struct AsksBeforeQuit(AnyWindowHandle, WeakEntity<workspace::Workspace>);
+
+impl Global for AsksBeforeQuit {}
+
+/// Makes [`Quit`] work from the start: it goes through the workspace once
+/// there is one, and quits at once when there is none or it can't be reached.
+pub(crate) fn register_quit(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| {
+        // As in [`on_workspace_action`].
+        cx.defer(|cx| {
+            if !request_quit(cx) {
+                cx.quit();
+            }
+        });
+    });
+}
+
+/// Has the workspace quit, or ask first; false when it can't be reached.
+pub(crate) fn request_quit(cx: &mut App) -> bool {
+    let Some((window, workspace)) = cx
+        .try_global::<AsksBeforeQuit>()
+        .map(|asks| (asks.0, asks.1.clone()))
+    else {
+        return false;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            workspace
+                .update(cx, |w, cx| w.request_quit(window, cx))
+                .is_ok()
+        })
+        .unwrap_or(false)
+}
+
+/// Whom quitting asks, the board, a new ticket, moving a ticket on, the settings dialog,
+/// and the sidebar and canvas.
 pub(crate) fn register_workspace_actions(
     window: AnyWindowHandle,
     workspace: &WeakEntity<workspace::Workspace>,
     cx: &mut App,
 ) {
+    cx.set_global(AsksBeforeQuit(window, workspace.clone()));
     on_workspace_action(window, workspace, cx, |w, _: &NewTicket, window, cx| {
         w.new_ticket(window, cx)
     });
@@ -472,6 +549,35 @@ pub(crate) fn register_workspace_actions(
     on_workspace_action(window, workspace, cx, |w, _: &ToggleCanvas, _, cx| {
         w.toggle_canvas(cx)
     });
+    on_workspace_action(window, workspace, cx, |w, _: &ZoomIn, window, cx| {
+        w.zoom(design::ZoomStep::In, window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ZoomOut, window, cx| {
+        w.zoom(design::ZoomStep::Out, window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ResetZoom, window, cx| {
+        w.zoom(design::ZoomStep::Reset, window, cx)
+    });
+}
+
+/// A clicked desktop notification brings its conversation up.
+pub(crate) fn register_notification_clicks(
+    window: AnyWindowHandle,
+    workspace: WeakEntity<workspace::Workspace>,
+    cx: &mut App,
+) {
+    notifications::on_click(cx, move |session_id, cx| {
+        let (workspace, session_id) = (workspace.clone(), session_id.to_string());
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, cx| {
+                    workspace
+                        .update(cx, |w, cx| w.open_notified(&session_id, window, cx))
+                        .ok();
+                })
+                .ok();
+        });
+    });
 }
 
 /// Moving between sessions and to the composer.
@@ -491,6 +597,9 @@ fn register_navigation_actions(
     );
     on_workspace_action(window, workspace, cx, |w, _: &FocusComposer, window, cx| {
         w.focus_composer(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &NextWaiting, window, cx| {
+        w.next_waiting(window, cx)
     });
     on_workspace_action(window, workspace, cx, |w, _: &OpenHome, _, cx| {
         w.open_home(cx)
@@ -567,7 +676,7 @@ fn main() {
             remote::init(cx);
             perf::mark("gpui_init");
 
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            register_quit(cx);
             cx.bind_keys(app_bindings(cx));
             cx.bind_keys(navigation_bindings(cx));
             // After the app's keys: a context-free binding ties with the
@@ -576,6 +685,7 @@ fn main() {
             canvas::browser::init(cx);
             canvas::browser::hub::remove_forgotten_profiles();
             shell_env::refresh_in_background();
+            launch::find_editors();
             gpui_web::init(
                 gpui_web::RuntimeOptions {
                     root_cache_dir: canvas::browser::cef_dir(),
@@ -608,17 +718,15 @@ fn main() {
             })
             .detach();
 
+            let (window_bounds, display_id) = window_state::restored(cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1240.), px(820.)),
-                    cx,
-                ))),
+                window_bounds: Some(window_bounds),
+                display_id,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Girard".into()),
                     ..Default::default()
                 }),
-                window_min_size: Some(size(px(760.), px(480.))),
+                window_min_size: Some(window_state::MIN_SIZE),
                 app_id: Some(APP_ID.into()),
                 icon: window_icon(),
                 // Transparent where the canvas browser's pages show through
@@ -640,10 +748,17 @@ fn main() {
                     // Closing the main window quits with it still open, so
                     // the workspace's quit work (saving sessions, closing
                     // the browser, marking the quit expected) still runs.
+                    let quitting = workspace.downgrade();
                     window
                         .update(cx, |_, window, cx| {
-                            window.on_window_should_close(cx, |_, cx| {
-                                cx.quit();
+                            window_state::follow(window, cx);
+                            window.on_window_should_close(cx, move |window, cx| {
+                                if quitting
+                                    .update(cx, |w, cx| w.request_quit(window, cx))
+                                    .is_err()
+                                {
+                                    cx.quit();
+                                }
                                 false
                             });
                         })
@@ -687,6 +802,7 @@ fn main() {
                     register_navigation_actions(window, &workspace, cx);
                     register_palette_action(window, &workspace, cx);
                     register_workspace_actions(window, &workspace, cx);
+                    register_notification_clicks(window, workspace, cx);
                 }
                 Err(err) => {
                     tracing::error!("failed to open window: {err:#}");

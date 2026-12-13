@@ -147,6 +147,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edit_ticket_titled(project, ticket, String::new(), window, cx);
+    }
+
+    /// [`Self::edit_ticket`], a new one starting with `title`.
+    pub(in crate::workspace) fn edit_ticket_titled(
+        &mut self,
+        project: &str,
+        ticket: Option<String>,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(error) = &self.workflow.workflow_error {
             window.push_notification(error.clone(), cx);
             return;
@@ -158,12 +170,7 @@ impl Workspace {
         let ticket = ticket
             .and_then(|id| self.workflow.tickets.iter().find(|t| t.id == id).cloned())
             .unwrap_or_else(|| {
-                Ticket::new(
-                    project,
-                    String::new(),
-                    String::new(),
-                    self.new_ticket_defaults(cx),
-                )
+                Ticket::new(project, title, String::new(), self.new_ticket_defaults(cx))
             });
         if ticket.deletion_pending
             || ticket.remote
@@ -216,19 +223,53 @@ impl Workspace {
                     this.settings.last_ticket = Some(ticket.setup.clone());
                     this.save_settings();
                 }
-                if let Some(t) = this.workflow.tickets.iter_mut().find(|t| t.id == ticket.id) {
-                    *t = ticket.clone();
-                } else {
-                    this.workflow.tickets.push(ticket.clone());
-                }
-                this.save_board_order(&ticket.project_id, None, window, cx);
-                this.request_issue_sync(&ticket.project_id, cx);
+                this.show_saved_ticket(ticket, window, cx);
                 window.close_dialog(cx);
-                cx.notify();
             },
         ));
         let title = if editing { "Edit ticket" } else { "New ticket" };
         TicketDialog::open(view, title, window, cx);
+    }
+    /// Puts `ticket`, just saved, on its board.
+    fn show_saved_ticket(&mut self, ticket: Ticket, window: &mut Window, cx: &mut Context<Self>) {
+        let project = ticket.project_id.clone();
+        if let Some(t) = self.workflow.tickets.iter_mut().find(|t| t.id == ticket.id) {
+            *t = ticket;
+        } else {
+            self.workflow.tickets.push(ticket);
+        }
+        self.save_board_order(&project, None, window, cx);
+        self.request_issue_sync(&project, cx);
+        cx.notify();
+    }
+
+    /// Adds a ticket with only a title to `project`'s `stage`, Backlog or To
+    /// Do. Returns its id, and why it stayed in the Backlog if it did; an
+    /// error saving it is shown.
+    pub(in crate::workspace) fn create_ticket(
+        &mut self,
+        project: &str,
+        title: String,
+        stage: Stage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, Option<String>)> {
+        if let Some(error) = &self.workflow.workflow_error {
+            window.push_notification(error.clone(), cx);
+            return None;
+        }
+        let setup = self.new_ticket_defaults(cx);
+        let ticket = Ticket::new(self.project(project)?, title, String::new(), setup);
+        if let Err(error) = ticket.save() {
+            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+            return None;
+        }
+        let id = ticket.id.clone();
+        self.show_saved_ticket(ticket, window, cx);
+        let blocked = (stage != Stage::Backlog)
+            .then(|| self.try_transition(&id, stage, window, cx).err())
+            .flatten();
+        Some((id, blocked))
     }
     /// Gives To Do ticket `id` the agent, or harness and model, its card's
     /// picker chose.
@@ -559,21 +600,6 @@ impl Workspace {
             self.activate(session, window, cx);
         }
     }
-    pub(crate) fn new_ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self
-            .settings
-            .active_board
-            .clone()
-            .filter(|id| self.project(id).is_some())
-        else {
-            return;
-        };
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        self.edit_ticket(&project, None, window, cx);
-    }
-
     /// Shows the Kanban board of the active conversation's project, if it has one.
     pub(crate) fn open_active_kanban(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {

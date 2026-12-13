@@ -134,6 +134,11 @@ pub(super) fn map_tool(call: &Value) -> MappedTool {
     {
         input["file_path"] = json!(path);
     }
+    if name == "Edit"
+        && let Some(changes) = diffs(&call["content"])
+    {
+        input["changes"] = changes;
+    }
     if name == "Grep" && input["pattern"].is_null() {
         input["pattern"] = raw["query"].clone();
     }
@@ -142,6 +147,17 @@ pub(super) fn map_tool(call: &Value) -> MappedTool {
         input,
         mcp,
     }
+}
+
+/// The diffs in a tool call's ACP `content`, as `changes` of its input.
+pub(super) fn diffs(content: &Value) -> Option<Value> {
+    let changes: Vec<Value> = content
+        .as_array()?
+        .iter()
+        .filter(|c| c["type"] == "diff" && c["path"].is_string() && c["newText"].is_string())
+        .map(|c| json!({"path": c["path"], "old_text": c["oldText"], "new_text": c["newText"]}))
+        .collect();
+    (!changes.is_empty()).then(|| Value::Array(changes))
 }
 
 /// A `session/prompt` prompt: the text with non-image attachments (and

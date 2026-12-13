@@ -2,6 +2,7 @@
 //! have running, grouped by ticket and session, with orphans flagged and
 //! buttons to end a process, a group or every orphan. Reloaded while shown.
 
+use crate::design::px;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};

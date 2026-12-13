@@ -3,6 +3,7 @@
 //! typed into masked inputs here and leave only with the user's answer, on
 //! their way to the keychain.
 
+use crate::design::px;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,

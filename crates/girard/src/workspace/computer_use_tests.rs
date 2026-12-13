@@ -256,7 +256,7 @@ fn computer_use_asks_runs_and_stops_on_input_to_girard() {
     f.wait(answer).unwrap();
     let pill: AnyWindowHandle =
         f.cx.open_window(
-            computer_use::indicator::PILL_SIZE,
+            computer_use::indicator::pill_size(),
             computer_use::indicator::pill_view,
         )
         .unwrap()
@@ -409,7 +409,7 @@ fn computer_use_ui_preview() {
         // The pill, in a window of its own, as Girard opens it.
         let pill =
             f.cx.open_window(
-                computer_use::indicator::PILL_SIZE,
+                computer_use::indicator::pill_size(),
                 computer_use::indicator::pill_view,
             )
             .unwrap();

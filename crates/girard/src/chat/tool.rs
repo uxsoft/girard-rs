@@ -1,4 +1,5 @@
 use super::*;
+use crate::file_ref::FileRef;
 
 pub(super) struct ToolRow {
     /// The tool's name, without any MCP prefix.
@@ -7,6 +8,8 @@ pub(super) struct ToolRow {
     pub server: Option<String>,
     /// One line describing the call's input.
     pub summary: String,
+    /// The file `summary` names.
+    pub file: Option<FileRef>,
     pub has_result: bool,
     pub images: Vec<SavedImage>,
     pub is_error: bool,
@@ -25,6 +28,7 @@ pub(super) fn render(
         name,
         server,
         summary,
+        file,
         has_result,
         images,
         is_error,
@@ -52,6 +56,29 @@ pub(super) fn render(
             .xsmall()
             .text_color(theme.success)
             .into_any_element(),
+    };
+    let summary = match file {
+        Some(file) => {
+            let path = peek::PathText {
+                file,
+                cwd: s.record.cwd.clone(),
+                session: session.downgrade(),
+                link: None,
+            };
+            let accent = crate::design::brand(cx).accent_text;
+            let draw = |found: bool, d: Stateful<Div>| {
+                d.max_w_full()
+                    .truncate()
+                    .when(found, |d| d.hover(|d| d.text_color(accent).underline()))
+                    .child(summary)
+            };
+            let id = SharedString::from(format!("tool-path-{ix}"));
+            h_flex()
+                .w_full()
+                .child(path.render(id, draw, window, cx))
+                .into_any_element()
+        }
+        None => summary.into_any_element(),
     };
     v_flex()
         .w_full()
@@ -112,19 +139,25 @@ pub(super) fn render(
             expanded,
             window,
             cx,
-            |_, cx| {
+            |window, cx| {
+                let edited = session.read(cx).edit_paths(ix);
+                let input = if edited.is_empty() {
+                    part_view(session, ix, TextPart::ToolInput, cx).map(|view| {
+                        mono_frame(cx)
+                            .child(crate::markdown::plain_view(TextView::new(&view)))
+                            .into_any_element()
+                    })
+                } else {
+                    Some(edit::render(session, ix, edited, !has_result, window, cx))
+                };
                 v_flex()
                     .gap_1()
                     .pl_2()
-                    .children(
-                        part_view(session, ix, TextPart::ToolInput, cx).map(|view| {
-                            mono_frame(cx).child(TextView::new(&view).selectable(true))
-                        }),
-                    )
+                    .children(input)
                     .children(
                         part_view(session, ix, TextPart::ToolOutput, cx).map(|view| {
                             mono_frame(cx)
-                                .child(TextView::new(&view).selectable(true))
+                                .child(crate::markdown::plain_view(TextView::new(&view)))
                                 .when(is_error, |d| d.text_color(theme.danger))
                         }),
                     )

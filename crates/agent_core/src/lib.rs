@@ -17,6 +17,7 @@ pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
 pub mod models;
+pub mod patch;
 pub mod process_tree;
 pub mod read_only;
 pub mod rpc;
@@ -411,6 +412,12 @@ pub trait Harness: Send + Sync {
     /// request. If not, Girard turns a plan in the reply into a plan card.
     fn proposes_plans(&self) -> bool {
         true
+    }
+
+    /// Whether the agent reads the message of a denial
+    /// ([`PermissionDecision::Deny`]). If not, Girard sends it separately.
+    fn denial_carries_text(&self) -> bool {
+        false
     }
 
     /// Whether the agent asks the user questions through a tool of its own

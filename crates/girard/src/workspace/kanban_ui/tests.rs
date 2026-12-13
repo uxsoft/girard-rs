@@ -1729,6 +1729,7 @@ fn resetting_the_orchestrator_replaces_it_unless_merging() {
                     text: "Hello".into(),
                     presentation: None,
                     attachments: Vec::new(),
+                    at: None,
                 });
                 s.record.harness_session_id = Some("broken".into());
                 store::save_session(&s.record).unwrap();
@@ -1804,6 +1805,7 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
         model: Some("m".into()),
         harness: None,
         timing: None,
+        files: Vec::new(),
     };
     let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
     reviewer.title = "Review: Review me".into();

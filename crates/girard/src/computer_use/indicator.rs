@@ -3,6 +3,7 @@
 //! notifications as it starts and ends. Clicking or typing in any of
 //! Girard's windows stops it.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
@@ -19,10 +20,9 @@ use crate::design;
 struct Pill(Option<AnyWindowHandle>);
 impl Global for Pill {}
 
-pub const PILL_SIZE: Size<Pixels> = Size {
-    width: px(380.),
-    height: px(44.),
-};
+pub fn pill_size() -> Size<Pixels> {
+    size(px(380.), px(44.))
+}
 
 /// Shows the pill and the notifications as sessions start and end.
 pub fn init(cx: &mut App) {
@@ -31,20 +31,28 @@ pub fn init(cx: &mut App) {
         ComputerUseEvent::Started { .. } => {
             if let Some(active) = hub.read(cx).active() {
                 notify(
+                    &active.session_id,
                     "Girard is using your computer".into(),
                     format!(
                         "\"{}\" controls {}. Click Stop in Girard to take over.",
                         active.session_title,
                         active.scope_label()
                     ),
+                    cx,
                 );
             }
             open_pill(cx);
         }
-        ComputerUseEvent::Ended { title, reason, .. } => {
+        ComputerUseEvent::Ended {
+            session_id,
+            title,
+            reason,
+        } => {
             notify(
+                session_id,
                 "Girard stopped using your computer".into(),
                 format!("\"{title}\": {}.", reason.label()),
+                cx,
             );
             close_pill(cx);
         }
@@ -53,11 +61,8 @@ pub fn init(cx: &mut App) {
 }
 
 /// A safety notice: shown even while notifications are off or Girard has focus.
-fn notify(title: String, body: String) {
-    #[cfg(not(test))]
-    crate::notifications::show(title, body);
-    #[cfg(test)]
-    let _ = (title, body);
+fn notify(session_id: &str, title: String, body: String, cx: &App) {
+    crate::notifications::show(session_id, title, body, cx);
 }
 
 thread_local! {
@@ -219,15 +224,15 @@ fn pill_bounds(cx: &App) -> Bounds<Pixels> {
             let screen = display.bounds();
             Bounds {
                 origin: point(
-                    screen.origin.x + (screen.size.width - PILL_SIZE.width) / 2.,
+                    screen.origin.x + (screen.size.width - pill_size().width) / 2.,
                     screen.origin.y + px(12.),
                 ),
-                size: PILL_SIZE,
+                size: pill_size(),
             }
         }
         None => Bounds {
             origin: point(px(0.), px(0.)),
-            size: PILL_SIZE,
+            size: pill_size(),
         },
     }
 }

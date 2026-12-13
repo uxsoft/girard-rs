@@ -333,9 +333,9 @@ impl Workspace {
         });
         if ticket.stage == Stage::Planning && !ticket.initial_sent {
             let prompt = if skipped {
-                format!("{}{SETUP_SKIPPED_NOTE}", ticket.prompt)
+                format!("{}{SETUP_SKIPPED_NOTE}", ticket.agent_prompt())
             } else {
-                ticket.prompt.clone()
+                ticket.agent_prompt().to_owned()
             };
             self.send_initial_prompt(&ticket.id, prompt, session, window, cx);
         }

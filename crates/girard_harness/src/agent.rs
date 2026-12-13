@@ -503,6 +503,7 @@ pub fn shown(call: &ir::ToolCall, out: &ToolOutput) -> ToolResult {
         content: out.text.clone(),
         images: out.images.clone(),
         is_error: out.is_error,
+        patch: out.patch.clone(),
     }
 }
 

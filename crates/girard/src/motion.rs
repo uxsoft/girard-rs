@@ -13,6 +13,7 @@
 //!   scrolls away forgets its keyed state. Things that arrive keep their
 //!   [`Instant`] in the model and use [`arrival`].
 
+use crate::design::px;
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 

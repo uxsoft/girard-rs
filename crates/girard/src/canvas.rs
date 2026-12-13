@@ -5,9 +5,11 @@
 //! show web pages, Terminal tabs run a shell and Processes tabs list what
 //! the project's tickets and sessions have running.
 
+use crate::design::px;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
+pub mod branch;
 pub mod browser;
 pub mod diff;
 pub mod diff_viewer;

@@ -2,6 +2,7 @@
 //! conversation header: how much is used, one bar split by what uses it, the
 //! harness's lists folded, and Compact now and Start fresh.
 
+use crate::design::px;
 use std::collections::HashSet;
 
 use agent_core::{ContextKind, ContextUsage, HarnessKind};

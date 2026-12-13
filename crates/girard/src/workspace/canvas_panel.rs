@@ -1,5 +1,6 @@
 //! The canvas: a collapsible right-hand panel of tool tabs, kept per project.
 
+use crate::design::px;
 use gpui_kit::component::button::Button;
 
 use std::path::Path;
@@ -12,7 +13,7 @@ use crate::canvas::{
         hub::HubEvent,
         view::{BrowserView, BrowserViewEvent, Open},
     },
-    diff_viewer::DiffViewer,
+    diff_viewer::{DiffViewer, DiffViewerEvent},
     file_editor::{FileEditor, FileEditorEvent},
     file_explorer::{FileExplorer, FileExplorerEvent},
     findings_panel::{FindingsPanel, FindingsPanelEvent},
@@ -139,7 +140,7 @@ impl Workspace {
     /// Where a new terminal starts and what a new diff shows: the visible
     /// board's project, else the session's working directory (a ticket's
     /// worktree, the Orchestrator's checkout).
-    fn canvas_cwd(&self, cx: &App) -> Option<PathBuf> {
+    pub(super) fn canvas_cwd(&self, cx: &App) -> Option<PathBuf> {
         if let Some(project) = self.canvas_board().and_then(|id| self.project(id)) {
             return Some(project.path.clone());
         }
@@ -225,7 +226,7 @@ impl Workspace {
 
     /// The saved width, narrowed when the window can't spare it.
     fn canvas_width(&self, window: &Window) -> f32 {
-        let max = self.max_canvas_width(f32::from(window.viewport_size().width));
+        let max = self.max_canvas_width(design::units(window.viewport_size().width));
         self.settings
             .canvas_width
             .unwrap_or(design::CANVAS_WIDTH)
@@ -413,7 +414,7 @@ impl Workspace {
     }
 
     /// Whether tab `id` holds unsaved edits.
-    fn canvas_tab_dirty(&self, id: &str, cx: &App) -> bool {
+    pub(super) fn canvas_tab_dirty(&self, id: &str, cx: &App) -> bool {
         self.file_editors
             .get(id)
             .is_some_and(|editor| editor.read(cx).is_dirty(cx))
@@ -791,6 +792,54 @@ impl Workspace {
     }
 
     /// The explorer of Files tab `id`, showing `dir`.
+    /// The viewer of Diff tab `id`, which shows the checkout at `dir`.
+    fn diff_viewer(
+        &mut self,
+        id: &str,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DiffViewer> {
+        if let Some((viewer, _)) = self.diff_viewers.get(id) {
+            return viewer.clone();
+        }
+        let target = self.merge_target(&dir);
+        let viewer = cx.new(|cx| DiffViewer::new(dir, target, cx));
+        let events = cx.subscribe_in(
+            &viewer,
+            window,
+            |this, _, event: &DiffViewerEvent, window, cx| match event {
+                DiffViewerEvent::Open(path) => {
+                    let path = path.clone();
+                    this.update_canvas_tabs(cx, |tabs| {
+                        tabs.open_file(canvas::tool_for_file(&path), path);
+                    });
+                }
+                DiffViewerEvent::Attach(path) => this.attach_to_message(path.clone(), window, cx),
+            },
+        );
+        self.diff_viewers
+            .insert(id.to_string(), (viewer.clone(), events));
+        viewer
+    }
+
+    /// Attaches the file at `path` to the message being written.
+    pub(super) fn attach_to_message(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composing = self
+            .canvas_session()
+            .is_some_and(|s| !s.read(cx).read_only());
+        if composing {
+            self.add_attachment_paths(vec![path], window, cx);
+        } else {
+            window.push_notification("Open a session to attach files", cx);
+        }
+    }
+
     fn file_explorer(
         &mut self,
         id: &str,
@@ -812,16 +861,7 @@ impl Workspace {
                         tabs.open_file(canvas::tool_for_file(&path), path);
                     });
                 }
-                FileExplorerEvent::Attach(path) => {
-                    let composing = this
-                        .canvas_session()
-                        .is_some_and(|s| !s.read(cx).read_only());
-                    if composing {
-                        this.add_attachment_paths(vec![path.clone()], window, cx);
-                    } else {
-                        window.push_notification("Open a session to attach files", cx);
-                    }
-                }
+                FileExplorerEvent::Attach(path) => this.attach_to_message(path.clone(), window, cx),
                 FileExplorerEvent::Renamed { from, to } => this.follow_rename(from, to, cx),
             },
         );
@@ -1168,7 +1208,7 @@ impl Workspace {
                     window,
                     |this, _, event: &FindingsPanelEvent, window, cx| match event {
                         FindingsPanelEvent::Open { path, line } => {
-                            this.open_finding(path, *line, window, cx)
+                            this.open_file_at(path, *line, window, cx)
                         }
                     },
                 );
@@ -1220,11 +1260,39 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows the changes of the file at `path` in the Diff tab, or the file
+    /// when it has none.
+    pub(super) fn open_change(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cwd) = self.canvas_cwd(cx) else {
+            return;
+        };
+        let scope = self.canvas_scope(cx);
+        let tabs = self.settings.canvas_tabs.entry(scope).or_default();
+        let here = |tab: &&canvas::CanvasTab| {
+            tab.tool == CanvasTool::Diff && tab.path.as_ref().is_none_or(|path| *path == cwd)
+        };
+        let id = match tabs.tabs.iter().find(here) {
+            Some(tab) => tab.id.clone(),
+            None => tabs.add_at(CanvasTool::Diff, cwd.clone()),
+        };
+        tabs.select(&id);
+        self.settings.canvas_open = true;
+        self.diff_viewer(&id, cwd, window, cx)
+            .update(cx, |viewer, cx| viewer.reveal(path, cx));
+        self.save_settings();
+        cx.notify();
+    }
+
     /// Opens a finding's file, relative to the open session's folder, in
     /// the canvas, at 1-based `line` when it opens in the editor.
-    pub(super) fn open_finding(
+    pub(super) fn open_file_at(
         &mut self,
-        path: &str,
+        path: impl AsRef<std::path::Path>,
         line: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1320,10 +1388,7 @@ impl Workspace {
             // Diff tabs saved before they had a checkout show the current one.
             (CanvasTool::Diff, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
                 Some(dir) => self
-                    .diff_viewers
-                    .entry(tab.id.clone())
-                    .or_insert_with(|| cx.new(|cx| DiffViewer::new(dir, cx)))
-                    .clone()
+                    .diff_viewer(&tab.id, dir, window, cx)
                     .cached(tool_style())
                     .into_any_element(),
                 None => canvas::placeholder(CanvasTool::Diff, cx),

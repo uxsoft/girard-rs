@@ -2,6 +2,7 @@
 //! logo in the sidebar footer: the limits first, each with its reset, then
 //! what the plan costs and what its use is worth in a line or two.
 
+use crate::design::px;
 use agent_core::ProviderKind;
 use chrono::Local;
 use gpui_kit::assets::IconName as Lucide;

@@ -2,6 +2,7 @@
 //! Code's `ReportFindings` tool in the open session, filtered by severity or
 //! file, each opening its file at its line.
 
+use crate::design::px;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;

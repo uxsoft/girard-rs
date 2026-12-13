@@ -2,6 +2,7 @@
 //! it is installed, installed into the CLIs picked in its form, updated or
 //! removed, and its Codex hooks approved.
 
+use crate::design::px;
 use std::collections::HashMap;
 
 use agent_core::HarnessKind;

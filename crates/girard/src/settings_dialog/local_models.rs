@@ -2,6 +2,7 @@
 //! installed, with their sizes and a delete each, downloads with their
 //! progress, and ollama.com's library to search and download from.
 
+use crate::design::px;
 use std::collections::HashMap;
 
 use gpui_kit::component::{input::InputState, progress::Progress};

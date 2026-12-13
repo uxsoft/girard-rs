@@ -2,6 +2,7 @@
 //! of each severity, the first few, and a way to see them all in the canvas.
 
 use super::*;
+use crate::design::px;
 use crate::kanban::review::Finding;
 use crate::review_card::severity_tag;
 use crate::session::SessionEvent;

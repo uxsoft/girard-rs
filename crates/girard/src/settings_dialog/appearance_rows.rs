@@ -1,6 +1,7 @@
 //! The Appearance section: the theme as pictures of the app, and the accent,
 //! a preset or any hex color, shown on the controls it colors.
 
+use crate::design::px;
 use gpui_kit::component::progress::Progress;
 
 use super::*;

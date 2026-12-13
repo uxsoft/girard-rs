@@ -4,6 +4,7 @@
 //! One meter serves every view of the main pane. It redraws only when what it
 //! shows changes, since that redraws the view around it.
 
+use crate::design::px;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 

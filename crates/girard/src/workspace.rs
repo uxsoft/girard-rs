@@ -1,5 +1,6 @@
 //! The main window: session sidebar, transcript and composer.
 
+use crate::design::px;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -87,6 +88,8 @@ enum Completion {
     Commands(Vec<SlashCommand>),
     /// Arguments of `/model`, standing in for the harness's model picker.
     Models(Vec<ModelChoice>),
+    /// Files to name in the message, after an `@`.
+    Files(crate::file_index::Hits),
 }
 
 impl Completion {
@@ -94,6 +97,7 @@ impl Completion {
         match self {
             Self::Commands(c) => c.len(),
             Self::Models(m) => m.len(),
+            Self::Files(f) => f.len(),
         }
     }
 }
@@ -150,6 +154,8 @@ pub struct Workspace {
     active: Option<Entity<Session>>,
     /// The search box over the active conversation, while open.
     chat_search: Option<chat_search::ChatSearch>,
+    /// The quick ticket bar, alive while its dialog is open.
+    quick_ticket: Option<WeakEntity<quick_ticket::QuickTicket>>,
     /// The command palette, alive while its dialog is open.
     palette: Option<WeakEntity<command_palette::PaletteView>>,
     /// The cached PNGs of projects' icons, by project id.
@@ -164,11 +170,19 @@ pub struct Workspace {
     composer_owner: Option<String>,
     /// Drafts of the other sessions, by session id.
     drafts: HashMap<String, composer::Draft>,
+    /// Saves the drafts and queues in a moment; see [`drafts`].
+    drafts_save: Option<Task<()>>,
     /// Highlighted row of the slash-command popup.
     completion_ix: usize,
     /// Escape hides the popup until the composer text changes.
     completion_dismissed: bool,
     completion_scroll: ScrollHandle,
+    /// The file name being typed after an `@`; see [`mentions`].
+    mention: Option<mentions::Mention>,
+    /// Where the `@` is whose list Esc closed.
+    mention_dismissed: Option<usize>,
+    file_hits: Option<mentions::FileHits>,
+    _file_search: Option<Task<()>>,
     /// Sessions whose task list above the composer is expanded.
     todos_expanded: HashSet<String>,
     /// Markdown viewers of open canvas tabs, by tab id.
@@ -186,7 +200,7 @@ pub struct Workspace {
     /// lands that nothing there takes, and what's left once the focused tab
     /// goes.
     canvas_focus: FocusHandle,
-    diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
+    diff_viewers: HashMap<String, (Entity<crate::canvas::diff_viewer::DiffViewer>, Subscription)>,
     /// File explorers of open Files tabs, by tab id.
     file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
     /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
@@ -198,10 +212,8 @@ pub struct Workspace {
     /// The `ReportFindings` item Findings tabs show for each session, by
     /// session id, when the user picked one; else its latest.
     findings_items: HashMap<String, usize>,
-    /// The terminal tab each session's Launch button opened, by session id.
-    launch_terminals: HashMap<String, String>,
-    /// The port each session's launch runs its app on, by session id.
-    launch_ports: HashMap<String, u16>,
+    /// What each session's Launch button runs, by session id.
+    launches: HashMap<String, launch_dev::Launch>,
     /// Sessions whose Launch button is still checking for a `dev` task.
     launch_probes: HashSet<String>,
     /// Views of browser tabs drawn so far, by tab id.
@@ -213,6 +225,8 @@ pub struct Workspace {
     peers: Option<crate::local_server::LocalServer>,
     /// What paired devices subscribed to and were last told.
     remote: remote_peer::RemoteState,
+    /// Takes the zoom's pill away again, while it shows.
+    zoom_pill: Option<zoom::ZoomPill>,
     /// A session on another computer, shown in the main pane in place of
     /// the active one.
     remote_view: Option<Entity<crate::remote::client::view::RemoteSessionView>>,
@@ -246,6 +260,10 @@ pub struct Workspace {
     busy_ring: Entity<crate::send_button::BusyRing>,
     /// The session whose conversation was shown last.
     shown_session: Option<EntityId>,
+    /// Runs while a second Esc stops the turn; see [`Self::escape_pressed`].
+    stop_armed: Option<Task<()>>,
+    /// Alive while the question before quitting shows.
+    quit_question: std::rc::Weak<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -304,6 +322,7 @@ impl Workspace {
         let browser_hub = crate::canvas::browser::hub::hub(cx);
         let skill_hub = crate::skills::hub(cx);
         let remote_computers = crate::remote::client::computers(cx);
+        let file_indexes = crate::file_index::hub(cx);
         let mut subs = vec![
             cx.observe(&remote_computers, |this, computers, cx| {
                 // A forgotten computer's session leaves the main pane.
@@ -333,6 +352,7 @@ impl Workspace {
                 crate::crash::record_lost_display(gpui_web::stop_reading_display());
                 crate::crash::mark_quitting();
                 crate::run_marker::clear_running();
+                this.save_drafts(cx);
                 // Harnesses end by themselves at end of input; killed
                 // outright, one can lose a sign-in it was refreshing.
                 for session in &this.sessions {
@@ -366,11 +386,27 @@ impl Workspace {
                 &composer,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter {
+                        shift: false,
+                        secondary: true,
+                        ..
+                    } => this.send_now(window, cx),
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                     InputEvent::Change => this.composer_changed(window, cx),
                     _ => {}
                 },
             ),
+            // Back at the window, the conversation in view is seen.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            cx.observe(&composer, |this, _, cx| {
+                this.follow_mention(cx);
+                this.follow_message_box(cx);
+            }),
+            cx.observe(&file_indexes, |this, _, cx| {
+                if this.mention.is_some() {
+                    this.find_mentioned(cx);
+                }
+            }),
         ];
 
         let agent_hub = crate::agents::hub(cx);
@@ -406,12 +442,14 @@ impl Workspace {
             crate::perf::count(crate::perf::Counter::WorkspaceNotify);
             this.revision += 1;
             this.update_app_badge(cx);
+            this.follow_message_box(cx);
         }));
         subs.push(
             cx.observe_global::<crate::notifications::NotificationPrefs>(|this, cx| {
                 this.update_app_badge(cx)
             }),
         );
+        subs.push(cx.observe_global::<design::Zoom>(|this, cx| this.remeasure(cx)));
 
         let initialization::Restored {
             settings,
@@ -426,6 +464,7 @@ impl Workspace {
             .into_iter()
             .map(|r| cx.new(|cx| Session::new(r, cx)))
             .collect();
+        let drafts = drafts::restore(&sessions, cx);
         drop(sessions_new);
         crate::perf::mark("sessions_new");
         for s in &sessions {
@@ -622,6 +661,7 @@ impl Workspace {
             delete_reasons_revision: None,
             active,
             chat_search: None,
+            quick_ticket: None,
             palette: None,
             project_icons,
             renaming_project: None,
@@ -629,10 +669,15 @@ impl Workspace {
             composer,
             composer_attachments: Vec::new(),
             composer_owner: None,
-            drafts: HashMap::new(),
+            drafts,
+            drafts_save: None,
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
+            mention: None,
+            mention_dismissed: None,
+            file_hits: None,
+            _file_search: None,
             todos_expanded: HashSet::new(),
             markdown_viewers: HashMap::new(),
             file_editors: HashMap::new(),
@@ -646,13 +691,13 @@ impl Workspace {
             processes: HashMap::new(),
             findings_panels: HashMap::new(),
             findings_items: HashMap::new(),
-            launch_terminals: HashMap::new(),
-            launch_ports: HashMap::new(),
+            launches: HashMap::new(),
             launch_probes: HashSet::new(),
             browsers: HashMap::new(),
             browser_targets: HashMap::new(),
             peers,
             remote: Default::default(),
+            zoom_pill: None,
             remote_view: None,
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
@@ -671,6 +716,8 @@ impl Workspace {
             composer_placeholder: COMPOSER_PLACEHOLDER.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
             shown_session: None,
+            stop_armed: None,
+            quit_question: Default::default(),
             _subscriptions: subs,
         };
         this.migrate_home_brief(cx);
@@ -749,13 +796,26 @@ impl Workspace {
                 if this.session_summaries.get(&session.entity_id()) == Some(&summary) {
                     return;
                 }
+                let queued = summary.queue.clone();
                 let before = this.session_summaries.insert(session.entity_id(), summary);
+                if before
+                    .as_ref()
+                    .map_or(!queued.is_empty(), |b| b.queue != queued)
+                {
+                    this.drafts_changed(cx);
+                }
                 this.show_first_todos(before.as_ref(), &session, cx);
                 this.sync_ticket_effort(&session, cx);
                 let status = session.read(cx).status();
                 let previous = std::mem::replace(&mut last_status, status);
                 if let Some(alert) = crate::notifications::alert(previous, status) {
                     this.notify_status(alert, &session, window, cx);
+                    if alert == crate::notifications::Alert::Finished {
+                        this.turn_finished_unseen(&session, window, cx);
+                    }
+                }
+                if status == Status::Working {
+                    session.update(cx, |s, cx| s.set_unseen(false, cx));
                 }
                 cx.notify();
             }),
@@ -866,6 +926,20 @@ impl Workspace {
                         Ok(ctx) => session.update(cx, |s, cx| s.send_queued(&ctx, cx)),
                         Err(err) => window.push_notification(err, cx),
                     },
+                    SessionEvent::OpenChange { path } => this.open_change(path.clone(), window, cx),
+                    SessionEvent::OpenFile { path, line } => {
+                        this.open_file_at(path, *line, window, cx)
+                    }
+                    SessionEvent::AttachFile { path } => {
+                        this.attach_to_message(path.clone(), window, cx)
+                    }
+                    SessionEvent::SendReply { text } => this.send_reply(session, text, window, cx),
+                    SessionEvent::RefusalEnded { focus } => {
+                        if focus.is_focused(window) {
+                            this.focus_composer(window, cx)
+                        }
+                    }
+                    SessionEvent::RetryTurn => this.retry_turn(session, window, cx),
                     SessionEvent::ImplementPlan { item } => match this.spawn_context(session, cx) {
                         Ok(ctx) => session.update(cx, |s, cx| s.implement_plan(*item, &ctx, cx)),
                         Err(err) => window.push_notification(err, cx),
@@ -941,8 +1015,7 @@ impl Workspace {
         if !crate::notifications::preference(cx).wants(alert) {
             return;
         }
-        let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();
-        if in_view && window.is_window_active() {
+        if self.being_watched(session, window) {
             return;
         }
         let s = session.read(cx);
@@ -952,7 +1025,7 @@ impl Workspace {
         let items = s.record.items.peek();
         let (title, body) =
             crate::notifications::message(alert, &s.record.title, &*items, s.error());
-        crate::notifications::show(title, body);
+        crate::notifications::show(s.id(), title, body, cx);
     }
 
     /// The desktop notification an agent asked for, unless notifications are
@@ -967,15 +1040,33 @@ impl Workspace {
         if !crate::notifications::preference(cx).enabled {
             return;
         }
-        let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();
-        if in_view && window.is_window_active() {
+        if self.being_watched(session, window) {
             return;
         }
         let s = session.read(cx);
         if s.read_only() {
             return;
         }
-        crate::notifications::show(s.record.title.clone(), message.to_string());
+        crate::notifications::show(s.id(), s.record.title.clone(), message.to_string(), cx);
+    }
+
+    /// Whether the user sees `session`'s conversation: it is in view and the
+    /// window has focus.
+    fn being_watched(&self, session: &Entity<Session>, window: &Window) -> bool {
+        self.active.as_ref() == Some(session)
+            && self.settings.active_board.is_none()
+            && self.remote_view.is_none()
+            && window.is_window_active()
+    }
+
+    /// Opens the conversation a clicked desktop notification is about.
+    pub fn open_notified(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Wayland may only mark the window as wanting attention.
+        window.activate_window();
+        // An open dialog stays: closing it could lose what was typed there.
+        if let Some(session) = self.session_by_id(session_id, cx) {
+            self.activate(session, window, cx);
+        }
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -1033,6 +1124,7 @@ impl Render for Workspace {
         static FIRST_RENDER: std::sync::Once = std::sync::Once::new();
         FIRST_RENDER.call_once(|| crate::perf::mark("first_render"));
         self.follow_shown_session(cx);
+        self.see_active(window, cx);
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         self.drop_abandoned_panel_drag(cx);
@@ -1052,6 +1144,11 @@ impl Render for Workspace {
                 .size_full()
                 .relative()
                 .text_color(theme.foreground)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if this.jump_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(gpui_web::HoleBackground::new(theme.background)),
         );
         // A chat on a local model waits for Ollama: look for it until it runs.
@@ -1096,7 +1193,12 @@ impl Render for Workspace {
                         |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
                             let pointer = event.event.position.x - event.bounds.left();
                             let y = event.event.position.y - event.bounds.top();
-                            this.resize_sidebar(f32::from(pointer), f32::from(y), window, cx)
+                            this.resize_sidebar(
+                                design::units(pointer),
+                                design::units(y),
+                                window,
+                                cx,
+                            )
                         },
                     ))
                     .on_drop(cx.listener(|this, _: &sidebar::SidebarResize, _, cx| {
@@ -1108,9 +1210,9 @@ impl Render for Workspace {
                             let row = event.bounds.size.width;
                             let y = event.event.position.y - event.bounds.top();
                             this.resize_canvas(
-                                f32::from(width),
-                                f32::from(row),
-                                f32::from(y),
+                                design::units(width),
+                                design::units(row),
+                                design::units(y),
                                 window,
                                 cx,
                             )
@@ -1130,7 +1232,8 @@ impl Render for Workspace {
                     .child(self.render_main(window, cx))
                     .children(self.render_canvas(window, cx))
                     .child(self.sidebar_resize_handle(cx))
-                    .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx))),
+                    .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx)))
+                    .children(self.zoom_pill(cx)),
             ),
         )
     }
@@ -1230,10 +1333,12 @@ mod attachments;
 mod automations;
 mod canvas_panel;
 mod chat_search;
+mod checkout_menu;
 pub(crate) mod disk_tab;
 pub(crate) use chat_search::register_find_actions;
 mod command_palette;
 mod composer;
+mod drafts;
 mod flags;
 #[cfg(all(test, target_os = "linux"))]
 mod harness_live;
@@ -1271,6 +1376,8 @@ mod pickers;
 
 #[cfg(test)]
 mod computer_use_tests;
+mod keys;
+mod mentions;
 mod peer_browser;
 mod peer_computer;
 mod peer_graph;
@@ -1279,12 +1386,19 @@ mod peer_tickets;
 mod peers;
 mod provider_sign_in;
 #[cfg(test)]
+mod qol_tests;
+mod quick_ticket;
+mod quit;
+mod recovery;
+#[cfg(test)]
 mod remote_client_tests;
 mod remote_peer;
 mod remote_push;
 #[cfg(test)]
 mod remote_tests;
+mod unseen;
 mod wakeups;
+mod zoom;
 
 #[cfg(test)]
 mod path_tests {

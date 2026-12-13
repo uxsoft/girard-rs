@@ -1267,6 +1267,7 @@ fn started_sessions_switch_to_an_agent_of_another_harness() {
                     text: "Hi".into(),
                     presentation: None,
                     attachments: Vec::new(),
+                    at: None,
                 }]);
                 let session = cx.new(|cx| Session::new(record, cx));
                 w._subscriptions
@@ -1915,8 +1916,8 @@ fn terminal_preview() {
 
 /// The header's Launch button runs `mise run dev` with a free `PORT` in a
 /// canvas terminal in the session's folder, and opens the app in a browser
-/// tab once it listens; a second click shows that terminal instead of
-/// another.
+/// tab once it listens. Stopping and restarting it keep the terminal and the
+/// port, also when the app ignores Ctrl+C.
 #[test]
 #[ignore = "requires Vulkan and mise; starts a shell"]
 fn launch_dev_runs_in_a_terminal() {
@@ -1935,7 +1936,7 @@ fn launch_dev_runs_in_a_terminal() {
     std::fs::create_dir_all(&checkout).unwrap();
     std::fs::write(
         checkout.join("mise.toml"),
-        "[tasks.dev]\nrun = \"echo launch-$((PORT + 0))-ok; exec python3 -m http.server $PORT\"\n",
+        "[tasks.dev]\nrun = \"echo launch-$((PORT + 0))-ok; trap '' INT; exec python3 -m http.server $PORT\"\n",
     )
     .unwrap();
     let project = store::ProjectRecord::new("Launch".into(), checkout.clone());
@@ -2023,7 +2024,7 @@ fn launch_dev_runs_in_a_terminal() {
                 .next()
                 .map(|t| t.view.read(cx).screen_text())
                 .unwrap_or_default();
-            (text, w.launch_ports.values().next().copied())
+            (text, w.launches.values().next().map(|l| l.port))
         });
         if port.is_some_and(|port| text.contains(&format!("launch-{port}-ok")))
             && !tabs_of(&mut cx, CanvasTool::Browser).is_empty()
@@ -2053,14 +2054,130 @@ fn launch_dev_runs_in_a_terminal() {
             }
         })
     });
+    use crate::workspace::launch_dev::LaunchState;
+    let reach = |cx: &mut HeadlessAppContext, state: LaunchState| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            settle(cx, 5);
+            let (now, on, screen) = cx.update(|cx| {
+                let w = workspace.read(cx);
+                let screen = w.terminals.values().next().unwrap().view.read(cx);
+                let launch = w.launches.values().next().unwrap();
+                (launch.state, launch.port, screen.screen_text())
+            });
+            if now == state {
+                assert_eq!(on, port);
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{now:?}, not {state:?}:\n{screen}"
+            );
+        }
+    };
+    let id = cx.update(|cx| workspace.read(cx).launches.keys().next().unwrap().clone());
+    reach(&mut cx, LaunchState::Up);
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.stop_launch(&id, window, cx))
+    })
+    .unwrap();
+    reach(&mut cx, LaunchState::Down);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     click(&mut cx);
-    settle(&mut cx, 10);
-    assert_eq!(
-        terminal_tabs(&mut cx).len(),
-        1,
-        "a second launch adds no tab"
-    );
+    reach(&mut cx, LaunchState::Up);
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.restart_launch(&id, window, cx))
+    })
+    .unwrap();
+    reach(&mut cx, LaunchState::Starting);
+    reach(&mut cx, LaunchState::Up);
+    assert_eq!(terminal_tabs(&mut cx).len(), 1, "it keeps its terminal");
     assert_eq!(tabs_of(&mut cx, CanvasTool::Browser).len(), 1);
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.stop_launch(&id, window, cx))
+    })
+    .unwrap();
+    reach(&mut cx, LaunchState::Down);
+
+    // Another program gets the port: the stopped app isn't running again.
+    let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    settle(&mut cx, 80);
+    reach(&mut cx, LaunchState::Down);
+    drop(other);
+
+    // The user runs something in the terminal, and something behind it:
+    // launching again leaves both alone and takes a terminal of its own.
+    let first = cx.update(|cx| workspace.read(cx).terminals.keys().next().unwrap().clone());
+    let screen = |cx: &mut HeadlessAppContext, tab: &str| {
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.terminals[tab].view.read(cx).screen_text()
+        })
+    };
+    cx.update(|cx| {
+        workspace.read(cx).terminals[&first]
+            .view
+            .read(cx)
+            .type_text("sh -c 'sleep 8; echo behind-$((2 + 2))' &\rsh -c 'sleep 8; echo tests-$((3 + 4))'\r")
+    });
+    settle(&mut cx, 10);
+    click(&mut cx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let second = loop {
+        settle(&mut cx, 5);
+        let found = cx.update(|cx| {
+            let w = workspace.read(cx);
+            let launch = w.launches.values().next().unwrap();
+            (launch.state == LaunchState::Up).then(|| (launch.tab.clone(), launch.port))
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(std::time::Instant::now() < deadline, "not launched again");
+    };
+    assert_ne!(second.0, first);
+    assert_ne!(second.1, port);
+    assert_eq!(terminal_tabs(&mut cx).len(), 2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        settle(&mut cx, 5);
+        let text = screen(&mut cx, &first);
+        if text.contains("tests-7") && text.contains("behind-4") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{text}");
+    }
+
+    // Stopping an app put in the background ends it, not what runs in front.
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        w.terminals[&second.0].view.read(cx).type_text("\x1a")
+    });
+    settle(&mut cx, 5);
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        w.terminals[&second.0]
+            .view
+            .read(cx)
+            .type_text("bg\rsh -c 'sleep 12; echo tests-$((4 + 5))'\r")
+    });
+    settle(&mut cx, 5);
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.stop_launch(&id, window, cx))
+    })
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        settle(&mut cx, 5);
+        let text = screen(&mut cx, &second.0);
+        if text.contains("tests-9") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{text}");
+    }
+    let state = cx.update(|cx| workspace.read(cx).launches.values().next().unwrap().state);
+    assert_eq!(state, LaunchState::Down);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", second.1)).is_err());
 }
 
 /// A command run in a sandboxed terminal while its container starts runs
@@ -3541,6 +3658,7 @@ fn image_viewer_preview() {
                         images: vec![screenshot.clone()],
                         is_error: false,
                         nested: false,
+                        edit: None,
                     });
                     record.items.push(store::ChatItem::Assistant {
                         text: format!("Here is the chart:\n\n![Revenue chart](chart.png)\n\nAnd the flow:\n\n{}",
@@ -3682,6 +3800,7 @@ fn find_ui_preview() {
                 text: "Why does the parser drop the last token?".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Thinking {
                 text: "The parser loop exits before pushing the final token.".into(),
@@ -3694,6 +3813,7 @@ fn find_ui_preview() {
                 images: Vec::new(),
                 is_error: false,
                 nested: false,
+                edit: None,
             },
             ChatItem::Assistant {
                 text: "The **parser** returns early at line 38, so the final `token` is never \
@@ -3836,6 +3956,7 @@ fn transcript_motion_ui_preview() {
             text: "What does the parser do with a trailing token?".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         },
         ChatItem::Assistant {
             text: "It drops it: the loop exits before the last push.".into(),
@@ -3889,6 +4010,7 @@ fn transcript_motion_ui_preview() {
                     text: "Fix it, and add a test with a trailing token.".into(),
                     presentation: None,
                     attachments: Vec::new(),
+                    at: None,
                 },
                 cx,
             )
@@ -4020,7 +4142,7 @@ fn diff_preview() {
         let files = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| {
                 let w = workspace.read(cx);
-                let viewer = w.diff_viewers.values().next().expect("a diff is open");
+                let (viewer, _) = w.diff_viewers.values().next().expect("a diff is open");
                 viewer.read(cx).file_paths()
             })
         };
@@ -4252,6 +4374,7 @@ fn todos_ui_preview() {
                 text: "Fix the parser and add a test.".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Tool {
                 id: "todo-1".into(),
@@ -4268,6 +4391,7 @@ fn todos_ui_preview() {
                 images: Vec::new(),
                 is_error: false,
                 nested: false,
+                edit: None,
             },
         ]);
         let mut parts = None;
@@ -4894,8 +5018,9 @@ fn app_shortcuts_reach_the_workspace() {
         Some(girard.id.clone())
     );
 
-    // The form it opens files the ticket on that board.
+    // The form behind its bar files the ticket on that board.
     press(&mut cx, crate::NEW_TICKET_KEY);
+    press(&mut cx, "tab");
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("save-ticket").label(), Some("Add ticket"));
@@ -5801,6 +5926,7 @@ fn review_step(name: &str, input: serde_json::Value, done: bool) -> crate::store
         images: Vec::new(),
         is_error: false,
         nested: false,
+        edit: None,
     }
 }
 
@@ -7779,6 +7905,7 @@ fn project_analytics_preview() {
             tool_ms: 60_000,
             waiting_ms: 20_000,
         }),
+        files: Vec::new(),
     };
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         let temp = tempfile::tempdir().unwrap();
@@ -8047,6 +8174,7 @@ fn settings_analytics_preview() {
             tool_ms: 40_000,
             waiting_ms: 0,
         }),
+        files: Vec::new(),
     };
     let write = |path: &std::path::Path, bytes: usize| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -8520,12 +8648,14 @@ fn claude_signals_ui_preview() {
         images: Vec::new(),
         is_error: false,
         nested: false,
+        edit: None,
     };
     let items = vec![
         ChatItem::User {
             text: "/code-review high, then mock up the settings dialog".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         },
         tool(
             "f1",
@@ -8664,7 +8794,7 @@ fn claude_signals_ui_preview() {
         assert!(cx.update(|cx| workspace.read(cx).findings_panels.contains_key(&tab.id)));
         cx.update_window(handle.into(), |_, window, cx| {
             workspace.update(cx, |w, cx| {
-                w.open_finding("src/parse.rs", Some(4), window, cx)
+                w.open_file_at("src/parse.rs", Some(4), window, cx)
             })
         })
         .unwrap();

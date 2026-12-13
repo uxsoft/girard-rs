@@ -42,6 +42,10 @@ impl Harness for ClaudeHarness {
         Some(PermissionMode::Plan.cli_value().into())
     }
 
+    fn denial_carries_text(&self) -> bool {
+        true
+    }
+
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let claude_path = match &req.container {
             Some(_) => HarnessKind::ClaudeCode.spec().binary.into(),

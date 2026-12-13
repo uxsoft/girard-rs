@@ -1,6 +1,7 @@
 //! The card of a ticket worktree's setup: what it runs, its output as it
 //! comes, and Stop, Retry or Continue on the latest one.
 
+use crate::design::px;
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName as Lucide;
 

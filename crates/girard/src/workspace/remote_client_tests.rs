@@ -143,6 +143,7 @@ fn paired(laptop_rendered: bool, arrivals: Vec<ChatItem>) -> Paired {
             text: "Fix the redirect and run the auth tests.".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         }],
     );
     let relay_url = start_relay();
@@ -389,6 +390,7 @@ fn remote_computers_preview() {
             images: Vec::new(),
             is_error: false,
             nested: false,
+            edit: None,
         },
     ];
     let Paired {

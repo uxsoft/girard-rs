@@ -162,6 +162,7 @@ impl Session {
         }
         self.text_views.clear();
         self.part_markdown.clear();
+        self.edits.release();
         self.laid_out.clear();
         if !self.transcript_loaded() {
             return;
@@ -204,6 +205,7 @@ mod tests {
                 text: "Hello".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Assistant {
                 text: "Hi there".into(),

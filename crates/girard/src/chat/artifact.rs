@@ -3,6 +3,7 @@
 //! under the call with a way to open it.
 
 use super::*;
+use crate::design::px;
 use crate::session::SessionEvent;
 use gpui_kit::component::WindowExt as _;
 

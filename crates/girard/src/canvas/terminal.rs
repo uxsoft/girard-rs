@@ -142,6 +142,18 @@ pub struct TerminalCore {
     foreground: Option<Foreground>,
 }
 
+/// What a terminal's input goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub enum InFront {
+    /// The shell at its prompt, or nothing: the shell is gone.
+    Shell,
+    /// A program the shell runs, by its process group.
+    Program(u32),
+    /// It can't be told from outside a container, nor on Windows.
+    Unknown,
+}
+
 /// Tells which process group a PTY's input goes to.
 #[cfg(unix)]
 struct Foreground {
@@ -153,20 +165,17 @@ struct Foreground {
 
 #[cfg(unix)]
 impl Foreground {
-    /// Whether it's a program the shell runs, not the shell at its prompt.
-    fn is_program(&self) -> bool {
+    /// The program the shell runs, unless it is at its prompt.
+    fn program(&self) -> Option<u32> {
         use std::os::fd::AsRawFd as _;
         // SAFETY: the descriptor stays open for as long as `pty` lives.
         let group = unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
         // No group: the shell is gone.
-        let Some(group) = u32::try_from(group).ok().filter(|group| *group > 0) else {
-            return false;
-        };
-        if group == self.child {
-            return false;
-        }
+        let group = u32::try_from(group).ok().filter(|group| *group > 0)?;
         // `login` starts the shell as a process of its own.
-        !(cfg!(target_os = "macos") && parent_of(group) == Some(self.child))
+        let shell = group == self.child
+            || (cfg!(target_os = "macos") && parent_of(group) == Some(self.child));
+        (!shell).then_some(group)
     }
 }
 
@@ -249,11 +258,19 @@ impl TerminalCore {
     /// Whether the shell is running a program: one in the foreground or, all
     /// that shows from inside a container and on Windows, a full-screen one.
     pub fn runs_program(&self) -> bool {
+        matches!(self.in_front(), InFront::Program(_)) || self.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// What input goes to. For a container's shell this is about podman's
+    /// client instead.
+    pub fn in_front(&self) -> InFront {
         #[cfg(unix)]
-        if self.foreground.as_ref().is_some_and(Foreground::is_program) {
-            return true;
+        if let Some(foreground) = &self.foreground {
+            return foreground
+                .program()
+                .map_or(InFront::Shell, InFront::Program);
         }
-        self.mode().contains(TermMode::ALT_SCREEN)
+        InFront::Unknown
     }
 
     /// The title the shell set, if any.

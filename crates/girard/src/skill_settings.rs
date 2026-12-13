@@ -1,6 +1,7 @@
 //! The "Skills" settings tab: the global skills beside an editor for the
 //! chosen one, and the Git remote they sync with.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme,

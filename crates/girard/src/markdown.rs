@@ -42,10 +42,26 @@ pub fn markdown_view(
     rich_view(TextView::new(state), cwd, extensions.clone())
 }
 
+/// A selectable view of `view`'s text, for text shown as it was written.
+pub fn plain_view(view: TextView) -> TextView {
+    view.markdown_extensions(zoomed(MarkdownExtensions::default()))
+        .selectable(true)
+}
+
+/// `extensions`, telling a view to lay its text out again once the interface
+/// zoomed: it keeps laid-out text by its size in rems, which zooming doesn't
+/// change, and lets go of it when it parses again.
+fn zoomed(extensions: MarkdownExtensions) -> MarkdownExtensions {
+    match crate::design::percent() {
+        100 => extensions,
+        percent => extensions.parser_revision(1000 + u64::from(percent)),
+    }
+}
+
 fn rich_view(view: TextView, cwd: &Path, extensions: MarkdownExtensions) -> TextView {
     let images = cwd.to_path_buf();
     let links = cwd.to_path_buf();
-    view.markdown_extensions(extensions)
+    view.markdown_extensions(zoomed(extensions))
         .selectable(true)
         // Copied as Markdown, with HTML beside it (see `crate::rich_copy`).
         .selection_format(SelectionFormat::Source)
@@ -78,7 +94,7 @@ pub fn plain_text_markdown(text: &str) -> String {
         .join("\\\n")
 }
 
-fn is_url(s: &str) -> bool {
+pub(crate) fn is_url(s: &str) -> bool {
     s.split_once(':').is_some_and(|(scheme, rest)| {
         scheme.len() > 1
             && scheme
@@ -239,7 +255,7 @@ fn local_link_path(link: &str, cwd: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(filename))
 }
 
-fn open_link(link: &str, cwd: &Path, cx: &mut App) {
+pub(crate) fn open_link(link: &str, cwd: &Path, cx: &mut App) {
     match local_link_path(link, cwd) {
         Some(path) => crate::launch::open_url(path),
         None => cx.open_url(link),

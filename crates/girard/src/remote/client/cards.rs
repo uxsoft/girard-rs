@@ -3,6 +3,7 @@
 //! cards (`chat::card`, `chat::icon_tile`) without touching the local
 //! transcript's code.
 
+use crate::design::px;
 use std::collections::HashSet;
 
 use gpui_kit::assets::IconName as Lucide;

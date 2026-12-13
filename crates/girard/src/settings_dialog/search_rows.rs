@@ -1,6 +1,7 @@
 //! The Web Search group's settings: which provider searches go to, and the
 //! API key of those that need one.
 
+use crate::design::px;
 use gpui_kit::component::input::{Input, InputState};
 use web_search::Provider;
 

@@ -2,6 +2,7 @@
 //! over the ticket's composer a card that follows the reviewer live, and over
 //! the reviewer's a bar that leads back.
 use super::*;
+use crate::design::px;
 use crate::{
     chat,
     design::{self, SpinnerView},
@@ -670,6 +671,7 @@ mod tests {
             images: Vec::new(),
             is_error: false,
             nested: false,
+            edit: None,
         }
     }
 
@@ -679,6 +681,7 @@ mod tests {
             text: "/code-review".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         };
         let items = vec![
             tool("Bash", json!({"command": "earlier turn"}), true),

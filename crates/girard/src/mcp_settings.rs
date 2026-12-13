@@ -1,6 +1,7 @@
 //! The "MCP servers" settings tab: the servers every harness gets, with a
 //! form to add or edit one.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme,

@@ -1,11 +1,16 @@
 //! The command palette (Cmd/Ctrl+K): jumps to sessions, tickets and projects
 //! and runs actions, found by a fuzzy search.
 
+use crate::design::px;
+use gpui_kit::component::IndexPath;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::input::Backspace;
 use gpui_kit::component::kbd::Kbd;
 
 use super::*;
 use crate::canvas::CanvasTool;
+use crate::file_index::{FileIndexes, Hits};
 use crate::palette::{self, Entry, PaletteAction, Section, Target};
 use crate::session::Status;
 use crate::{
@@ -14,13 +19,38 @@ use crate::{
     TOGGLE_SIDEBAR_KEY,
 };
 
+/// Files listed at most, and typed characters from which they are listed
+/// among everything else.
+const FILES_SHOWN: usize = 50;
+const FILES_FROM: usize = 2;
+
+/// The folder whose files the palette finds.
+struct Folder {
+    dir: PathBuf,
+    project: String,
+    index: Entity<FileIndexes>,
+}
+
 /// The search field over the palette's entries, shown in a dialog.
 pub(super) struct PaletteView {
     state: Entity<CommandState>,
+    input: Entity<InputState>,
+    /// The workspace's entries, then the files found.
     entries: Rc<Vec<Entry>>,
+    /// How many of them are the workspace's.
+    places: usize,
     recent: Vec<String>,
     sections: Rc<Vec<Section>>,
+    folder: Option<Folder>,
+    /// Files lead: the palette was opened to find one.
+    files_first: bool,
+    /// What the listed files were looked up for.
+    found_for: String,
+    /// The query changed: the first row takes the highlight.
+    highlight_first: bool,
+    _search: Option<Task<()>>,
     workspace: WeakEntity<Workspace>,
+    _subscriptions: Vec<Subscription>,
     /// Keeps the listed rows' statuses live while the palette is open.
     _ticker: Task<()>,
 }
@@ -29,17 +59,35 @@ impl PaletteView {
     fn new(
         entries: Vec<Entry>,
         recent: Vec<String>,
+        folder: Option<Folder>,
+        files_first: bool,
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sections = palette::rank(&entries, "", &recent);
-        Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let mut subscriptions = vec![cx.subscribe(&input, |view, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                view.query_changed(cx);
+            }
+        })];
+        if let Some(folder) = &folder {
+            subscriptions.push(cx.observe(&folder.index, |view, _, cx| view.find_files(cx)));
+        }
+        let mut view = Self {
             state: cx.new(|cx| CommandState::new(window, cx)),
+            input,
+            places: entries.len(),
             entries: Rc::new(entries),
             recent,
-            sections: Rc::new(sections),
+            sections: Rc::default(),
+            files_first: files_first && folder.is_some(),
+            folder,
+            found_for: String::new(),
+            highlight_first: false,
+            _search: None,
             workspace,
+            _subscriptions: subscriptions,
             _ticker: cx.spawn(async move |view, cx| {
                 loop {
                     cx.background_executor().timer(design::SPINNER_STEP).await;
@@ -51,7 +99,11 @@ impl PaletteView {
                     }
                 }
             }),
-        }
+        };
+        view.rank(cx);
+        view.find_files(cx);
+        view.set_files_first(view.files_first, window, cx);
+        view
     }
 
     /// How many sessions wait for you behind the entry with `key`.
@@ -61,6 +113,16 @@ impl PaletteView {
             .iter()
             .find(|entry| entry.target.key() == key)
             .map(|entry| entry.waiting)
+    }
+
+    /// What's listed, under its headings.
+    #[cfg(test)]
+    pub(super) fn listed(&self) -> Vec<(String, Vec<String>)> {
+        let title = |ix: &usize| self.entries[*ix].title.clone();
+        self.sections
+            .iter()
+            .map(|s| (s.heading.clone(), s.entries.iter().map(title).collect()))
+            .collect()
     }
 
     /// Brings the listed rows up to date with their sessions, and redraws while
@@ -92,9 +154,165 @@ impl PaletteView {
         }
     }
 
-    fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
-        self.sections = Rc::new(palette::rank(&self.entries, query, &self.recent));
+    fn query(&self, cx: &App) -> String {
+        self.input.read(cx).value().trim().to_string()
+    }
+
+    fn query_changed(&mut self, cx: &mut Context<Self>) {
+        self.rank(cx);
+        self.find_files(cx);
+        // The best match takes the highlight; with nothing listed yet, the
+        // first to come does.
+        self.highlight_first = true;
         cx.notify();
+    }
+
+    fn set_files_first(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_first = on && self.folder.is_some();
+        let placeholder = match self.files_first {
+            true => "Find a file by its name or path…",
+            false => "Switch project, search sessions and actions…",
+        };
+        self.input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+        });
+        self.query_changed(cx);
+    }
+
+    /// Whether files are listed for `query`.
+    fn lists_files(&self, query: &str) -> bool {
+        self.files_first || query.chars().count() >= FILES_FROM
+    }
+
+    /// Looks the query's files up in the background.
+    fn find_files(&mut self, cx: &mut Context<Self>) {
+        let query = self.query(cx);
+        let Some(folder) = self.folder.as_ref().filter(|_| self.lists_files(&query)) else {
+            self._search = None;
+            self.show_files(String::new(), &Hits::default(), cx);
+            return;
+        };
+        let Some(index) = folder.index.read(cx).get(&folder.dir) else {
+            return;
+        };
+        let finding = {
+            let query = query.clone();
+            cx.background_spawn(async move { index.find(&query, FILES_SHOWN) })
+        };
+        self._search = Some(cx.spawn(async move |view, cx| {
+            let hits = finding.await;
+            view.update(cx, |view, cx| view.show_files(query, &hits, cx))
+                .ok();
+        }));
+    }
+
+    fn show_files(&mut self, query: String, hits: &Hits, cx: &mut Context<Self>) {
+        self.found_for = query;
+        let entries = Rc::make_mut(&mut self.entries);
+        entries.truncate(self.places);
+        let files = hits.changed.iter().chain(&hits.others);
+        entries.extend(files.take(FILES_SHOWN).map(Entry::file));
+        self.rank(cx);
+        cx.notify();
+    }
+
+    /// Lists what matches the query.
+    fn rank(&mut self, cx: &App) {
+        let query = self.query(cx);
+        let files = Section {
+            heading: match &self.folder {
+                Some(folder) => format!("Files in {}", folder.project),
+                None => String::new(),
+            },
+            entries: (self.places..self.entries.len()).collect(),
+        };
+        let files = Some(files).filter(|files| !files.entries.is_empty());
+        let places = || palette::rank(&self.entries[..self.places], &query, &self.recent);
+        let sections = match self.files_first {
+            true if query.is_empty() => files.into_iter().collect(),
+            true => files.into_iter().chain(places()).collect(),
+            false => places().into_iter().chain(files).collect(),
+        };
+        self.sections = Rc::new(sections);
+    }
+
+    /// What the row at `ix` stands for. Files still listed for an earlier
+    /// query give way to the best match for this one.
+    fn target_at(&self, ix: IndexPath, cx: &App) -> Option<Target> {
+        let entry = *self.sections.get(ix.section)?.entries.get(ix.row)?;
+        let target = self.entries[entry].target.clone();
+        let query = self.query(cx);
+        if let (Target::File(_), Some(folder)) = (&target, &self.folder)
+            && self.found_for != query
+        {
+            let index = folder.index.read(cx).get(&folder.dir)?;
+            let best = index.find(&query, 1);
+            return Some(Target::File(best.get(0)?.path.clone()));
+        }
+        Some(target)
+    }
+
+    /// Esc clears the query first, and only then leaves the palette.
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).value().is_empty() {
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.query_changed(cx);
+        cx.stop_propagation();
+    }
+
+    /// Backspace in the empty field takes the "Files" chip away.
+    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files_first && self.input.read(cx).value().is_empty() {
+            self.set_files_first(false, window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn search_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let chip = self.files_first.then(|| {
+            h_flex()
+                .h(px(22.))
+                .pl_2()
+                .pr_0p5()
+                .gap_0p5()
+                .rounded(px(6.))
+                .bg(theme.muted)
+                .text_xs()
+                .font_medium()
+                .child("Files")
+                .child(
+                    Button::new("palette-all")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip("Search everything")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.set_files_first(false, window, cx);
+                            view.input.update(cx, |input, cx| input.focus(window, cx));
+                        })),
+                )
+        });
+        div()
+            .flex_none()
+            .px_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                Input::new(&self.input)
+                    .prefix(
+                        h_flex()
+                            .gap_2()
+                            .child(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                            .children(chip),
+                    )
+                    .appearance(false)
+                    .p_0(),
+            )
+            .into_any_element()
     }
 }
 
@@ -106,6 +324,7 @@ fn target_icon(target: &Target) -> Icon {
         Target::Automations => Icon::new(Lucide::CalendarClock),
         Target::Home => Icon::new(Lucide::LayoutDashboard),
         Target::AllBoards => Icon::new(Lucide::Kanban),
+        Target::File(_) => Icon::new(Lucide::File),
         Target::Action(action) => match action {
             PaletteAction::OpenSettings => Icon::new(IconName::Settings),
             PaletteAction::NewTicket { .. } => Icon::new(Lucide::Plus),
@@ -127,13 +346,23 @@ fn target_icon(target: &Target) -> Icon {
 }
 
 /// An entry's row: its picture, or what its session is up to, then title,
-/// detail, how a project is doing and shortcut.
-fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
+/// detail, how a project is doing and shortcut. What `query` matched of the
+/// title is marked.
+fn entry_row(entry: &Entry, query: &str, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let in_panel = matches!(
         entry.target,
         Target::Project(_) | Target::Home | Target::AllBoards | Target::Automations
     );
+    let is_file = matches!(entry.target, Target::File(_));
+    let mark = HighlightStyle {
+        color: Some(design::brand(cx).accent_text),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let marks = palette::marks(query, &entry.title);
+    let title = StyledText::new(entry.title.clone())
+        .with_highlights(marks.into_iter().map(|range| (range, mark)));
     let leading = match &entry.target {
         Target::Project(_) => sidebar::project_picture(
             entry.icon.clone(),
@@ -183,7 +412,8 @@ fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
                 .flex_shrink(1.)
                 .min_w_0()
                 .truncate()
-                .child(entry.title.clone()),
+                .when(is_file, |d| d.font_medium())
+                .child(title),
         )
         .when(!entry.detail.is_empty(), |row| {
             row.child(
@@ -198,6 +428,7 @@ fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
         })
         .child(div().flex_1())
         .children(doing)
+        .children(entry.git.map(|git| completion::git_letter(git, cx.theme())))
         .children(
             entry
                 .keys
@@ -209,18 +440,29 @@ fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
 }
 
 impl Render for PaletteView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.highlight_first) {
+            self.state.update(cx, |state, cx| {
+                if state.matched_count() > 0 {
+                    state.set_selected_index(Some(IndexPath::default()), window, cx);
+                }
+            });
+        }
         let view = cx.entity().downgrade();
-        let (entries, sections, workspace) = (
-            self.entries.clone(),
-            self.sections.clone(),
-            self.workspace.clone(),
-        );
+        let workspace = self.workspace.clone();
+        // Weak: the state keeps it, and the view keeps the state.
+        let field = view.clone();
+        let query: SharedString = self.query(cx).into();
         let mut command = Command::new(&self.state)
+            // The search field is this view's own, for its chip.
+            .searchable(false)
             .filterable(false)
             .bordered(false)
             .max_h(px(420.))
-            .placeholder("Switch project, search sessions and actions…")
+            .header(move |_, _, cx| {
+                let field = field.update(cx, |view, cx| view.search_field(cx));
+                field.unwrap_or_else(|_| Empty.into_any_element())
+            })
             .empty(|_, _, cx| {
                 div()
                     .py_6()
@@ -230,17 +472,9 @@ impl Render for PaletteView {
                     .text_color(cx.theme().muted_foreground)
                     .child("No matches")
             })
-            .on_query(move |query, _, cx| {
-                view.update(cx, |view, cx| view.set_query(query, cx)).ok();
-            })
             .on_confirm(move |ix, window, cx| {
-                let Some(target) = sections
-                    .get(ix.section)
-                    .and_then(|s| s.entries.get(ix.row))
-                    .map(|&entry| entries[entry].target.clone())
-                else {
-                    return;
-                };
+                let target = view.read_with(cx, |view, cx| view.target_at(ix, cx));
+                let Ok(Some(target)) = target else { return };
                 window.close_dialog(cx);
                 workspace
                     .update(cx, |w, cx| w.run_palette_target(target, window, cx))
@@ -248,14 +482,19 @@ impl Render for PaletteView {
             });
         for section in self.sections.iter() {
             let items = section.entries.iter().map(|&ix| {
-                let entry = self.entries[ix].clone();
+                let (entry, query) = (self.entries[ix].clone(), query.clone());
                 CommandItem::new()
                     .label(entry.title.clone())
-                    .child(move |_, cx| entry_row(&entry, cx))
+                    .child(move |_, cx| entry_row(&entry, &query, cx))
             });
-            command = command.group(CommandGroup::new().label(section.heading).items(items));
+            let group = CommandGroup::new().label(section.heading.clone());
+            command = command.group(group.items(items));
         }
-        div().w_full().child(command)
+        div()
+            .w_full()
+            .capture_action(cx.listener(Self::escape))
+            .capture_action(cx.listener(Self::backspace))
+            .child(command)
     }
 }
 
@@ -263,8 +502,25 @@ impl Workspace {
     /// Opens the command palette, or closes it while open. Does nothing over
     /// another dialog.
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.as_ref().is_some_and(|p| p.upgrade().is_some()) {
-            window.close_dialog(cx);
+        self.open_palette(false, window, cx);
+    }
+
+    /// Opens the command palette to find a file, or turns an open one to
+    /// files, or closes it while it finds them.
+    pub(crate) fn quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(true, window, cx);
+    }
+
+    fn open_palette(&mut self, files: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.palette.as_ref().and_then(WeakEntity::upgrade) {
+            let turns = files && {
+                let open = open.read(cx);
+                open.folder.is_some() && !open.files_first
+            };
+            match turns {
+                true => open.update(cx, |view, cx| view.set_files_first(true, window, cx)),
+                false => window.close_dialog(cx),
+            }
             return;
         }
         if window.has_active_dialog(cx) {
@@ -274,11 +530,26 @@ impl Workspace {
             self.palette_entries(cx),
             self.settings.recent_targets.clone(),
         );
+        let folder = self.canvas_cwd(cx).map(|dir| {
+            let index = crate::file_index::hub(cx);
+            let target = self.merge_target(&dir);
+            index.update(cx, |index, cx| index.refresh(&dir, target, cx));
+            let project = match self.palette_project(cx) {
+                Some(project) => project.name.clone(),
+                None => display_path(&dir),
+            };
+            Folder {
+                dir,
+                project,
+                index,
+            }
+        });
         let workspace = cx.entity().downgrade();
-        let view = cx.new(|cx| PaletteView::new(entries, recent, workspace, window, cx));
+        let view =
+            cx.new(|cx| PaletteView::new(entries, recent, folder, files, workspace, window, cx));
         // Only the dialog holds the view: it lives while the palette is open.
         self.palette = Some(view.downgrade());
-        let state = view.read(cx).state.clone();
+        let input = view.read(cx).input.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(600.))
@@ -287,7 +558,7 @@ impl Workspace {
                 .p_1()
                 .child(view.clone())
         });
-        state.update(cx, |state, cx| state.focus(window, cx));
+        input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// The project the palette's "New ticket" goes to: that of the board or
@@ -342,11 +613,7 @@ impl Workspace {
                 "New ticket",
                 project_name(project),
             );
-            entries.push(if self.settings.active_board.is_some() {
-                entry.keys(&[NEW_TICKET_KEY])
-            } else {
-                entry
-            });
+            entries.push(entry.keys(&[NEW_TICKET_KEY]));
         }
         for project in projects.iter().filter(|p| Some(&p.id) != current.as_ref()) {
             entries.push(action(
@@ -546,7 +813,9 @@ impl Workspace {
                 .map_or((Status::Idle, 0), |ticket| of_session(&ticket.session_id)),
             Target::Project(id) => of_summary(self.project_summary(id, cx)),
             Target::Automations => of_summary(self.automations_summary(cx)),
-            Target::Home | Target::AllBoards | Target::Action(_) => (Status::Idle, 0),
+            Target::Home | Target::AllBoards | Target::Action(_) | Target::File(_) => {
+                (Status::Idle, 0)
+            }
         }
     }
 
@@ -557,9 +826,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Target::File(path) = &target {
+            self.open_file_at(path, None, window, cx);
+            return;
+        }
         self.remember_target(target.clone());
         self.save_settings();
         match target {
+            Target::File(_) => {}
             Target::Session(id) => {
                 if let Some(session) = self.session_by_id(&id, cx) {
                     self.activate(session, window, cx);
@@ -574,7 +848,7 @@ impl Workspace {
                 PaletteAction::OpenSettings => self.open_settings(window, cx),
                 PaletteAction::NewTicket { project } => {
                     if self.project(&project).is_some() {
-                        self.edit_ticket(&project, None, window, cx);
+                        self.open_quick_ticket(project, window, cx);
                     }
                 }
                 PaletteAction::NewAutomation => self.open_automation_dialog(None, window, cx),

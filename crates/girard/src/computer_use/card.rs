@@ -1,6 +1,7 @@
 //! The card for an agent's computer use request: which apps, why, and what
 //! approving them grants. Allowing starts or extends the session.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,

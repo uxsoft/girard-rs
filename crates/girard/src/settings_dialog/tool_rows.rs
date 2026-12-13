@@ -1,3 +1,4 @@
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 
 use super::*;

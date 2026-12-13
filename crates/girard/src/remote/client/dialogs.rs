@@ -1,6 +1,7 @@
 //! Add a remote computer: paste the other computer's pairing link, compare
 //! the code it shows, and wait for it to approve this one.
 
+use crate::design::px;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;

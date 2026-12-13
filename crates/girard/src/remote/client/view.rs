@@ -3,6 +3,7 @@
 //! and a text-only composer. Everything it does goes over
 //! [`RemoteComputers::request`].
 
+use crate::design::px;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -63,6 +64,11 @@ pub struct RemoteSessionView {
 }
 
 impl RemoteSessionView {
+    /// Forgets the rows' heights, after the interface zoomed.
+    pub fn remeasure(&self, cx: &mut App) {
+        self.scroller.update(cx, |s, cx| s.remeasure(cx));
+    }
+
     pub fn new(
         host_id: &str,
         session_id: &str,

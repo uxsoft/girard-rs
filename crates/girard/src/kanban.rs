@@ -469,6 +469,23 @@ impl Ticket {
             });
         }
     }
+    /// What its agent is asked to do: the prompt, or the title of a ticket
+    /// added with only that.
+    pub fn agent_prompt(&self) -> &str {
+        if self.prompt.trim().is_empty() {
+            &self.title
+        } else {
+            &self.prompt
+        }
+    }
+    /// When it entered its stage; tickets from before Girard logged stages
+    /// don't say.
+    pub fn entered_stage(&self) -> Option<DateTime<Utc>> {
+        self.stages
+            .last()
+            .filter(|entry| entry.stage == self.stage)
+            .map(|entry| entry.at)
+    }
     pub fn save(&self) -> Result<()> {
         store::write_json(&ticket_path(&self.id), self)
     }
@@ -649,11 +666,20 @@ pub fn remove(id: &str) -> Result<()> {
     }
     Ok(())
 }
+/// How the planning instructions start.
+macro_rules! planning_session {
+    () => {
+        "This is a Kanban planning session."
+    };
+}
+pub const PLANNING_SESSION: &str = planning_session!();
+
 /// The planning instructions, asking questions as `$ask` says.
 macro_rules! plan_instructions {
     ($ask:literal) => {
         concat!(
-            "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. ",
+            planning_session!(),
+            " Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. ",
             $ask,
             " Once all questions are resolved, return the complete final plan inside ",
             crate::plan_text::plan_open!(),
@@ -705,7 +731,7 @@ pub mod issues;
 pub mod pulls;
 mod repo;
 mod status;
-pub use status::{GitStatus, git_status};
+pub use status::{GitStatus, git_status, target_reference};
 pub mod sync;
 pub mod trash;
 pub use git_workflow::Destination;

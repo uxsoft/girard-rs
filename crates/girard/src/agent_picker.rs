@@ -3,6 +3,7 @@
 //! Used by the composer, the ticket form, the ticket cards and, for the code
 //! reviewer, Settings → Agents, which offers agents only.
 
+use crate::design::px;
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use agent_core::{HarnessKind, ModelInfo};

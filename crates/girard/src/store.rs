@@ -70,6 +70,9 @@ pub enum ChatItem {
         presentation: Option<ChatPresentation>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<SavedAttachment>,
+        /// When it was sent (missing in older transcripts).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<DateTime<Utc>>,
     },
     Assistant {
         text: String,
@@ -89,6 +92,9 @@ pub enum ChatItem {
         images: Vec<SavedImage>,
         is_error: bool,
         nested: bool,
+        /// Where an edit landed in its file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<crate::edit_diff::EditBase>,
     },
     Permission {
         request_id: String,
@@ -157,6 +163,10 @@ pub enum ChatItem {
         /// for the user (missing in older transcripts).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timing: Option<TurnTiming>,
+        /// The files the turn's edits changed (missing in older
+        /// transcripts).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<TurnFile>,
     },
     Notice {
         kind: NoticeKind,
@@ -231,6 +241,15 @@ pub enum SetupStatus {
     Skipped,
 }
 
+/// A file a turn's edits changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFile {
+    /// Relative to the session's folder when it's inside.
+    pub path: String,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
 /// A turn's wall-clock time by what it was spent on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnTiming {
@@ -286,6 +305,10 @@ pub struct SessionRecord {
     /// Flagged to come back to; ticket sessions use their ticket's flag instead.
     #[serde(default)]
     pub flagged: bool,
+    /// Its last turn finished while it was out of view, and you haven't
+    /// looked since.
+    #[serde(default)]
+    pub unseen: bool,
     pub id: String,
     pub title: String,
     pub cwd: PathBuf,
@@ -384,6 +407,7 @@ impl SessionRecord {
             project_orchestrator: false,
             workflow_blocked: false,
             flagged: false,
+            unseen: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
             automation_id: None,
@@ -1981,6 +2005,7 @@ mod tests {
                     path: "/r/notes.pdf".into(),
                 },
             ],
+            at: None,
         };
         let saved = serde_json::to_value(&item).unwrap();
         assert_eq!(
@@ -2105,6 +2130,7 @@ mod tests {
             model: None,
             harness: None,
             timing: None,
+            files: Vec::new(),
         };
         let mut copilot = session("/project", None);
         copilot.setup.provider = providers::COPILOT_ID.into();
@@ -2130,6 +2156,7 @@ mod tests {
                 model: Some("gpt-y".into()),
                 harness: Some(HarnessKind::CopilotCli),
                 timing: None,
+                files: Vec::new(),
             },
         ]);
         let mut other = copilot.clone();
@@ -2181,6 +2208,7 @@ mod tests {
             model: Some("gpt-x".into()),
             harness: Some(HarnessKind::Codex),
             timing: None,
+            files: Vec::new(),
         }]);
         let loaded: SessionRecord =
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
@@ -2225,6 +2253,7 @@ mod tests {
                 text: "Plan it".into(),
                 presentation: None,
                 attachments: Vec::new(),
+                at: None,
             },
             ChatItem::Assistant {
                 text: "Here it is.".into(),
@@ -2315,6 +2344,7 @@ mod tests {
             text: "Newer".into(),
             presentation: None,
             attachments: Vec::new(),
+            at: None,
         });
         write_atomic(
             &session_path(&record.id),

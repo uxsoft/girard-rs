@@ -2,6 +2,7 @@
 //! per stage. Its cards are the boards' own, drawn as one-line chips.
 use super::board::{self, Edges, SpinnerSlots};
 use super::*;
+use crate::design::px;
 use crate::workspace::main_header::{
     CRUMB_WIDTH, MainHeader, crumb_button, crumb_icon, crumb_label, crumb_separator, crumb_title,
     crumbs,
@@ -44,7 +45,7 @@ impl LaneStats {
 }
 
 /// Whether a ticket in this state waits for the user.
-fn needs_you(activity: TicketActivity) -> bool {
+pub(super) fn needs_you(activity: TicketActivity) -> bool {
     matches!(
         activity,
         TicketActivity::Waiting | TicketActivity::Ready | TicketActivity::Error
@@ -1374,6 +1375,7 @@ mod tests {
                 activity,
                 tooltip: String::new(),
             },
+            age: None,
             error: None,
             working: activity == TicketActivity::Working,
             remote: false,
