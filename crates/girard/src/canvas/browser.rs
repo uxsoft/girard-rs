@@ -70,6 +70,8 @@ pub fn init(cx: &mut App) {
         crate::key_binding(cx, "shift-tab", NoAction, Some(PAGE_CONTEXT)),
         // Web apps submit with it; the page keeps it from moving the ticket.
         crate::key_binding(cx, crate::MOVE_TICKET_KEY, NoAction, Some(PAGE_CONTEXT)),
+        // Browsers reload without the cache with it.
+        crate::key_binding(cx, crate::CODE_REVIEW_KEY, NoAction, Some(PAGE_CONTEXT)),
     ];
     bindings.extend(
         RELOAD_KEYS

@@ -403,6 +403,7 @@ impl Workspace {
         let completion = self
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
+        let review_link = self.render_review_link(&session, cx);
         let todos = self.render_todos(&session, &theme, window, cx);
         let queued = self.render_queue(&session, &queue, &theme, window, cx);
         let has_draft = !self.composer.read(cx).value().trim().is_empty()
@@ -598,6 +599,15 @@ impl Workspace {
             .children(crate::computer_use::indicator::strip(&s_id, cx))
             .children(ticket_strip.flatten())
             .child(transcript)
+            .children(review_link.map(|link| {
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px_4()
+                    .pt_2()
+                    .child(div().w_full().max_w(px(design::CONTENT_WIDTH)).child(link))
+            }))
             .child(if session.read(cx).read_only() {
                 h_flex()
                     .p_3()

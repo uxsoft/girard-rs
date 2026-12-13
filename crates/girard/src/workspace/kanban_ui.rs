@@ -1031,6 +1031,7 @@ mod overview;
 mod pull_requests;
 pub(super) mod resource_meter;
 mod review;
+pub(super) mod review_link;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 mod ticket_strip;

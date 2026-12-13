@@ -401,7 +401,7 @@ pub(super) fn status_mark(status: Status, cx: &App) -> AnyElement {
     let dot = div().size(px(7.)).rounded_full();
     match status {
         Status::Working => design::stepped_spinner(brand.accent).into_any_element(),
-        Status::NeedsInput => dot.border_1().border_color(brand.accent).into_any_element(),
+        Status::NeedsInput => design::waiting_ring(cx).into_any_element(),
         Status::Error => dot.bg(cx.theme().danger).into_any_element(),
         Status::Idle => dot.into_any_element(),
     }
