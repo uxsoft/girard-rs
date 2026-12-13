@@ -144,6 +144,7 @@ pub struct TerminalCore {
 
 /// What a terminal's input goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub enum InFront {
     /// The shell at its prompt, or nothing: the shell is gone.
     Shell,
