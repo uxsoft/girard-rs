@@ -744,10 +744,21 @@ pub(super) fn card_menu(
                     .ok();
             },
         ));
+        // Read as the menu opens: the worktree comes and goes.
+        let checkout = workspace
+            .read_with(cx, |workspace, _| workspace.ticket_checkout(&id))
+            .ok()
+            .flatten();
+        if checkout.is_some() || delete.is_some() {
+            menu = menu.separator();
+        }
+        if let Some(checkout) = checkout {
+            menu = checkout.add_to(menu);
+        }
         let Some((action, disabled, reason)) = delete.clone() else {
             return menu;
         };
-        menu.separator().item(item(
+        menu.item(item(
             action.clone(),
             crate::design::danger_menu_item(
                 delete_item_label(&action),

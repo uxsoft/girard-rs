@@ -1,0 +1,272 @@
+//! Workspace tests of the small comforts: quitting, drafts, keys, filters.
+//! One fixture opens a whole workspace with a project and a conversation;
+//! the `#[ignore]`d previews write screenshots under `target/qol-ui-test`.
+
+use super::Workspace;
+use crate::{
+    assets::Assets,
+    design,
+    kanban::{Stage, Ticket},
+    session::{Session, Status},
+    store,
+};
+use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, Window, px, size,
+};
+use std::{path::PathBuf, sync::Arc};
+
+pub(super) struct Fixture {
+    pub cx: HeadlessAppContext,
+    pub window: AnyWindowHandle,
+    pub workspace: Entity<Workspace>,
+    /// The active conversation.
+    pub session: Entity<Session>,
+    pub project: store::ProjectRecord,
+    _data: store::TestDataDir,
+    _offline: super::OfflineWorkspaces,
+    _temp: tempfile::TempDir,
+}
+
+impl Fixture {
+    /// A workspace without a renderer, so its tests run by default.
+    pub fn new() -> Self {
+        Self::open(
+            HeadlessAppContext::with_asset_source(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+            ),
+            (1240., 820.),
+        )
+    }
+
+    /// One that draws, for screenshots.
+    pub fn drawing(mode: ThemeMode, window: (f32, f32)) -> Self {
+        let cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        let mut this = Self::open(cx, window);
+        this.cx.update(|cx| Theme::change(mode, None, cx));
+        this
+    }
+
+    fn open(mut cx: HeadlessAppContext, (width, height): (f32, f32)) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let data = store::TestDataDir::new(temp.path().join("data"));
+        let offline = super::OfflineWorkspaces::new();
+        let folder = temp.path().join("girard");
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = store::ProjectRecord::new("Girard".into(), folder);
+        store::save_projects(std::slice::from_ref(&project)).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+        });
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(width), px(height)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                let session = view.update(cx, |w, cx| {
+                    let session = add_session(w, &project, "Fix the login", window, cx);
+                    w.active = Some(session.clone());
+                    w.settings.active_board = None;
+                    session
+                });
+                parts = Some((view.clone(), session));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let (workspace, session) = parts.unwrap();
+        let window: AnyWindowHandle = handle.into();
+        cx.update(|cx| {
+            cx.bind_keys(crate::app_bindings(cx));
+            crate::register_workspace_actions(window, &workspace.downgrade(), cx);
+            crate::register_palette_action(window, &workspace.downgrade(), cx);
+        });
+        cx.run_until_parked();
+        Self {
+            cx,
+            window,
+            workspace,
+            session,
+            project,
+            _data: data,
+            _offline: offline,
+            _temp: temp,
+        }
+    }
+
+    /// Runs `run` on the workspace in its window, then lets work settle.
+    pub fn update<R>(
+        &mut self,
+        run: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> R {
+        let workspace = self.workspace.clone();
+        let result = self
+            .cx
+            .update_window(self.window, |_, window, cx| {
+                workspace.update(cx, |w, cx| run(w, window, cx))
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+        result
+    }
+
+    /// Runs `run` in the window, drawn as it is now.
+    pub fn window<R>(&mut self, run: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let result = self
+            .cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                run(window, cx)
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+        result
+    }
+
+    /// Presses `keys`, separated by spaces, spelled as key bindings are.
+    pub fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.dispatch_keystroke(
+                        crate::keystroke(key, cx.platform_info().os).unwrap(),
+                        cx,
+                    );
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+    }
+
+    pub fn shows(&mut self, id: &'static str) -> bool {
+        self.window(|window, _| window.try_find(id).is_some())
+    }
+
+    /// Writes what the window shows to `target/qol-ui-test/<name>.png`.
+    pub fn screenshot(&mut self, name: &str) {
+        let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/qol-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        self.window(|_, _| ());
+        self.window(|_, _| ());
+        self.cx
+            .capture_screenshot(self.window)
+            .unwrap()
+            .save(output.join(format!("{name}.png")))
+            .unwrap();
+    }
+}
+
+/// Adds an idle conversation of `project` to `w`.
+pub(super) fn add_session(
+    w: &mut Workspace,
+    project: &store::ProjectRecord,
+    title: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Entity<Session> {
+    let mut record = store::SessionRecord::new(project, store::AgentSetup::default());
+    record.title = title.into();
+    let session = cx.new(|cx| Session::new(record, cx));
+    w._subscriptions
+        .extend(Workspace::watch_session(&session, window, cx));
+    w.sessions.push(session.clone());
+    session
+}
+
+/// Adds a started ticket in `stage` with a conversation of its own.
+pub(super) fn add_ticket(
+    w: &mut Workspace,
+    project: &store::ProjectRecord,
+    title: &str,
+    stage: Stage,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Entity<Session> {
+    let session = add_session(w, project, title, window, cx);
+    let mut ticket = Ticket::new(
+        project,
+        title.into(),
+        "Prompt".into(),
+        store::AgentSetup::default(),
+    );
+    ticket.session_id = session.read(cx).id().to_string();
+    ticket.prepared = !stage.is_unstarted();
+    ticket.set_stage(stage);
+    ticket.save().unwrap();
+    session.update(cx, |s, _| s.record.ticket = Some(stage.phase()));
+    w.workflow.tickets.push(ticket);
+    session
+}
+
+#[::core::prelude::v1::test]
+fn quitting_asks_only_when_agents_work() {
+    let mut f = Fixture::new();
+    let asks = |f: &mut Fixture| {
+        f.press("cmd-q");
+        f.window(|window, cx| window.has_active_dialog(cx))
+    };
+    assert!(!asks(&mut f), "nothing to lose");
+    let session = f.session.clone();
+    f.update(|_, _, cx| session.update(cx, |s, _| s.preview_status(Status::Working)));
+    assert!(asks(&mut f));
+    f.window(|window, cx| window.click("confirm-cancel", cx));
+    f.window(|window, cx| assert!(!window.has_active_dialog(cx)));
+    // Cancelled, it asks again; asked twice, it doesn't stack a second one.
+    assert!(asks(&mut f));
+    assert!(f.update(|w, _, _| w.quit_question.upgrade().is_some()));
+    f.press("escape");
+    assert!(f.update(|w, _, _| w.quit_question.upgrade().is_none()));
+}
+
+#[::core::prelude::v1::test]
+fn a_clicked_notification_opens_its_conversation() {
+    let mut f = Fixture::new();
+    let project = f.project.clone();
+    let other = f.update(|w, window, cx| add_session(w, &project, "Other", window, cx));
+    let id = f.update(|w, _, cx| {
+        w.open_board(&project.id, cx);
+        other.read(cx).id().to_string()
+    });
+    f.update(|w, window, cx| w.open_notified(&id, window, cx));
+    f.update(|w, _, _| {
+        assert_eq!(w.active.as_ref(), Some(&other));
+        assert_eq!(w.settings.active_board, None);
+    });
+    // One about a conversation deleted since opens nothing else.
+    f.update(|w, window, cx| w.open_notified("gone", window, cx));
+    f.update(|w, _, _| assert_eq!(w.active.as_ref(), Some(&other)));
+}
+
+#[::core::prelude::v1::test]
+fn only_a_ticket_with_a_worktree_offers_it() {
+    let mut f = Fixture::new();
+    let project = f.project.clone();
+    f.update(|w, window, cx| {
+        let started = add_ticket(w, &project, "Started", Stage::InProgress, window, cx);
+        let done = add_ticket(w, &project, "Done", Stage::Done, window, cx);
+        assert!(w.session_checkout(started.read(cx)).is_some());
+        assert!(w.session_checkout(done.read(cx)).is_none());
+        assert!(
+            w.session_checkout(w.active.clone().unwrap().read(cx))
+                .is_none()
+        );
+    });
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_quit_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1240., 820.));
+        let session = f.session.clone();
+        f.update(|_, _, cx| session.update(cx, |s, _| s.preview_status(Status::Working)));
+        f.press("cmd-q");
+        f.screenshot(&format!("quit-{name}"));
+    }
+}

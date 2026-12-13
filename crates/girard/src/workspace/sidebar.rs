@@ -3134,7 +3134,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A project session's context menu: Flag or Unflag, then Delete for
+    /// A project session's context menu: Flag or Unflag, then a ticket's
+    /// worktree (copy its branch or path, open it in an editor), then Delete for
     /// all but the Orchestrator, disabled for `delete_reason`, and Reset for
     /// the Orchestrator, disabled while the project merges. A code review,
     /// which goes with its ticket, leads to the ticket in place of Delete.
@@ -3161,14 +3162,21 @@ impl Workspace {
             let open = self.ticket_session(ticket, cx).is_some();
             (ticket.id.clone(), open, s.record.project_id.clone())
         });
+        let checkout = self.session_checkout(s);
         let this = cx.entity().downgrade();
         let session = session.clone();
         move |menu, _, cx| {
-            let menu = menu.item(flags::flag_menu_item(flagged, toggle.clone()));
+            let menu = menu
+                .item(flags::flag_menu_item(flagged, toggle.clone()))
+                .separator();
+            let menu = match &checkout {
+                Some(checkout) => checkout.add_to(menu),
+                None => menu,
+            };
             if let Some((ticket, open, project)) = &review {
                 let (this, ticket) = (this.clone(), ticket.clone());
                 let board = this.clone();
-                let menu = menu.separator().item(
+                let menu = menu.item(
                     PopupMenuItem::new("Open ticket conversation")
                         .icon(Icon::new(Lucide::MessageSquare))
                         .disabled(!open)
@@ -3192,7 +3200,7 @@ impl Workspace {
             }
             let (this, session) = (this.clone(), session.clone());
             let Some(label) = delete else {
-                return menu.separator().item(
+                return menu.item(
                     PopupMenuItem::new("Reset Orchestrator…")
                         .icon(IconName::RefreshCw)
                         .disabled(merging)
@@ -3204,7 +3212,7 @@ impl Workspace {
                         }),
                 );
             };
-            menu.separator().item(
+            menu.item(
                 crate::design::danger_menu_item(
                     label,
                     delete_reason.is_some(),

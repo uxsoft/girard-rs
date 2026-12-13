@@ -1188,6 +1188,7 @@ mod attachments;
 mod automations;
 mod canvas_panel;
 mod chat_search;
+mod checkout_menu;
 pub(crate) mod disk_tab;
 pub(crate) use chat_search::register_find_actions;
 mod command_palette;

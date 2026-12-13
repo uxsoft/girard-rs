@@ -418,8 +418,8 @@ pub(crate) fn register_palette_action(
     );
 }
 
-/// The board, a new ticket, moving a ticket on, the settings dialog, and the
-/// sidebar and canvas.
+/// Quitting, the board, a new ticket, moving a ticket on, the settings dialog,
+/// and the sidebar and canvas.
 pub(crate) fn register_workspace_actions(
     window: AnyWindowHandle,
     workspace: &WeakEntity<workspace::Workspace>,
@@ -572,6 +572,7 @@ fn main() {
             canvas::browser::init(cx);
             canvas::browser::hub::remove_forgotten_profiles();
             shell_env::refresh_in_background();
+            launch::find_editors();
             gpui_web::init(
                 gpui_web::RuntimeOptions {
                     root_cache_dir: canvas::browser::cef_dir(),

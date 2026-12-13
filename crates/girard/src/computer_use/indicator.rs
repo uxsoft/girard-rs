@@ -38,6 +38,7 @@ pub fn init(cx: &mut App) {
                         active.session_title,
                         active.scope_label()
                     ),
+                    cx,
                 );
             }
             open_pill(cx);
