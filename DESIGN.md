@@ -35,6 +35,9 @@ band and toolbar), autopilot's place in it from two (1 · Merged, which replaces
 and the canvas's name from four (variant A · Name before the tabs):
 https://claude.ai/artifact/BRZ3WXCEi4y5oNHuZH6tru
 
+Switching between a ticket's conversation and its code review was chosen from four directions
+(variant D · Live peek card): https://claude.ai/artifact/TsPDwgJpPBMMPwikhJ1h9H
+
 Ticket attachments were chosen from four directions (variant A · tray under the description):
 https://claude.ai/artifact/EzYGgPzoPbxHQFvvjSUifR
 
@@ -252,6 +255,11 @@ tint, is too faint to tell on from off.
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in every view's header band;
     Cmd/Ctrl+Shift+B also toggles it.
+  - With focus in the canvas, Cmd/Ctrl+W closes the shown tab as its × does, from a terminal or
+    page too, and hides the canvas once no tab is left. It asks first when a terminal runs a
+    program, which may have a use of its own for the key. Focus stays on the canvas as tabs
+    close, so the key repeats. A click below the tab strip puts it there when the tool takes no
+    focus itself; the tab strip and the resize handle leave it where it is.
   - 420px wide; drag the left edge to resize it from 320px up to nearly the whole window: it
     stops where the conversation or board would get narrower than 400px (`MAIN_MIN_WIDTH`).
     A narrower window narrows a wide canvas to keep that room, down to the canvas's own 320px.
@@ -383,6 +391,23 @@ tint, is too faint to tell on from off.
   - The shortcut and the command palette's "Move ticket to …", listed only while the move can
     run, make the same move. The conversation stays in front. A focused terminal or web page
     keeps the shortcut for its own program or page.
+- **Code review card.** While a ticket is in Code Review, its conversation has a card over the
+  composer that follows the reviewer, until the findings join the chat. The whole card opens the
+  review, as Cmd/Ctrl+Shift+R does; its tooltip carries the key.
+  - Its first line has a mark, the state (600), the reviewer ("Agent · Harness", with Thinking or
+    Writing between steps), the turn's time in mono, and **Open review**, secondary. Under it are
+    the reviewer's last three steps in 22px `text_xs` rows: an icon, the tool (600) and its input
+    in mono, the earlier ones at 70%. What its sub-agents do isn't listed, only the call that
+    runs them.
+  - Marks are the sidebar's: the spinner (a `design::SpinnerView`, so turning it doesn't redraw the
+    card) while it starts or works, the orange ring (`design::waiting_ring`) while it waits for you. Waiting also gives the card the `ACCENT` border, makes the button a primary
+    **Answer**, and ends the steps with what the reviewer asks for.
+  - A failed review has a danger mark, its reason on a line of its own, and a primary
+    **Retry**, disabled with the reason when it can't run. Findings that wait for the ticket's
+    agent to end its turn are counted there too.
+  - The review's own conversation has a 40px bar in the same place, filled and cornered like the card: a chevron, the
+    ticket's title (600), its stage, and **Back to ticket**. It stays once the review is over.
+  - In the chat, the findings checklist's header opens the review too, with a chevron at its end.
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
   - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
   - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
@@ -436,6 +461,9 @@ tint, is too faint to tell on from off.
   - General shows the appearance as three 132×84 pictures of the app (System is half light,
     half dark); the chosen one has a 2px `ACCENT` outline. Notifications have a main switch
     and a checkbox per alert (finishes, needs input, fails), which grey out while it's off.
+    App icon badge has a switch of its own under them, which notifications don't affect; the
+    system draws the badge, so its color and corner aren't Girard's. It is left out where the
+    system has no badges (Windows).
     The terminal font's sample looks like the terminal: a prompt in `accent_text`, then output.
   - Providers is one bordered list with a row per provider: a 28px icon tile, the name, a status
     dot and line (an error below it in `danger`), a chip per harness that can use it (the

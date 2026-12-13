@@ -1744,7 +1744,7 @@ impl Steps {
             let dot = div().size(px(7.)).flex_shrink_0().rounded_full();
             let (mark, suffix) = match self.activity {
                 TicketActivity::Waiting => (
-                    dot.border_1().border_color(brand.accent).into_any_element(),
+                    design::waiting_ring(cx).into_any_element(),
                     " · waiting for you",
                 ),
                 TicketActivity::Error => (dot.bg(theme.danger).into_any_element(), " · needs you"),

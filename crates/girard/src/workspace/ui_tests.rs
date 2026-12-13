@@ -457,6 +457,11 @@ fn workspace_ui_preview() {
                     assert!(!prefs.finished && prefs.needs_input && prefs.enabled);
                     window.click("notify-finished", cx);
                     assert!(crate::notifications::preference(cx).finished);
+                    window.click("app-icon-badge", cx);
+                    let prefs = crate::notifications::preference(cx);
+                    assert!(!prefs.badge && prefs.enabled);
+                    window.click("app-icon-badge", cx);
+                    assert!(crate::notifications::preference(cx).badge);
                 }
                 general.update(cx, |s, cx| {
                     s.preview_appearance();
@@ -4925,10 +4930,11 @@ fn app_shortcuts_reach_the_workspace() {
     assert_eq!(shown(&mut cx, "settings-content"), (false, false));
 }
 
-/// Cmd/Ctrl+Shift+Enter moves the conversation's ticket, except in a focused
-/// terminal or web page, whose programs and pages use it themselves.
+/// Cmd/Ctrl+Shift+Enter moves the conversation's ticket and Cmd/Ctrl+Shift+R
+/// opens its code review, except in a focused terminal or web page, whose
+/// programs and pages use them themselves.
 #[test]
-fn the_terminal_and_web_pages_keep_the_move_key() {
+fn the_terminal_and_web_pages_keep_the_ticket_keys() {
     use crate::canvas::{browser, terminal};
     use gpui_kit::KeyContext;
     let mut cx = HeadlessAppContext::with_asset_source(
@@ -4941,28 +4947,494 @@ fn the_terminal_and_web_pages_keep_the_move_key() {
         cx.bind_keys(crate::app_bindings(cx));
         terminal::init(cx, crate::TERMINAL_APP_KEYS);
         browser::init(cx);
-        let moves = |contexts: &[&str]| {
+        let acts = |key: &str, action: &dyn gpui_kit::Action, contexts: &[&str]| {
             let stack: Vec<KeyContext> = contexts
                 .iter()
                 .map(|c| KeyContext::parse(c).unwrap())
                 .collect();
-            let key = crate::keystroke(crate::MOVE_TICKET_KEY, cx.platform_info().os).unwrap();
+            let key = crate::keystroke(key, cx.platform_info().os).unwrap();
             let (bindings, _) = cx
                 .key_bindings()
                 .borrow()
                 .bindings_for_input(&[key], &stack);
             bindings
                 .first()
-                .is_some_and(|b| b.action().partial_eq(&crate::MoveTicketToNextStage))
+                .is_some_and(|b| b.action().partial_eq(action))
         };
-        assert!(moves(&["Root"]));
-        assert!(moves(&["Root", "Input"]), "from the composer");
-        assert!(!moves(&["Root", browser::CONTEXT, browser::PAGE_CONTEXT]));
-        // Outside macOS the shell gets Ctrl chords; Cmd never reaches it.
-        assert_eq!(
-            moves(&["Root", terminal::CONTEXT]),
-            cfg!(target_os = "macos")
-        );
+        let keys: [(&str, &dyn gpui_kit::Action); 2] = [
+            (crate::MOVE_TICKET_KEY, &crate::MoveTicketToNextStage),
+            (crate::CODE_REVIEW_KEY, &crate::ToggleCodeReview),
+        ];
+        for (key, action) in keys {
+            assert!(acts(key, action, &["Root"]), "{key}");
+            assert!(
+                acts(key, action, &["Root", "Input"]),
+                "{key}: from the composer"
+            );
+            assert!(
+                !acts(
+                    key,
+                    action,
+                    &["Root", browser::CONTEXT, browser::PAGE_CONTEXT]
+                ),
+                "{key}"
+            );
+            // Outside macOS the shell gets Ctrl chords; Cmd never reaches it.
+            assert_eq!(
+                acts(key, action, &["Root", terminal::CONTEXT]),
+                cfg!(target_os = "macos"),
+                "{key}"
+            );
+        }
+    });
+}
+
+/// Opens a terminal tab in `scope`, focused, whose shell skips the user's own
+/// zsh setup: without any, zsh greets new users with programs that ask to
+/// make one. `dir` is where it starts and looks for that setup.
+fn open_test_terminal(
+    w: &mut Workspace,
+    scope: &str,
+    dir: &std::path::Path,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<Workspace>,
+) -> (String, Entity<crate::canvas::terminal::view::TerminalView>) {
+    std::fs::write(dir.join(".zshrc"), "").unwrap();
+    let tabs = w.settings.canvas_tabs.entry(scope.to_string());
+    let id = tabs.or_default().add_terminal(dir.into());
+    let env = vec![("ZDOTDIR".into(), dir.to_string_lossy().into_owned())];
+    let shell = w.terminal_view_with_env(&id, Some(dir), env, cx);
+    window.focus(&gpui_kit::Focusable::focus_handle(&shell, cx), cx);
+    cx.notify();
+    (id, shell)
+}
+
+/// Waits, in the real time its shell runs in, until `done` with `terminal`.
+fn wait_for_terminal(
+    cx: &mut HeadlessAppContext,
+    terminal: &Entity<crate::canvas::terminal::view::TerminalView>,
+    done: impl Fn(&crate::canvas::terminal::view::TerminalView) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !cx.update(|cx| done(terminal.read(cx))) {
+        let screen = cx.update(|cx| terminal.read(cx).screen_text());
+        assert!(std::time::Instant::now() < deadline, "{screen}");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+}
+
+/// Cmd/Ctrl+W closes the canvas's shown tab while focus is in the canvas, a
+/// terminal's included, keeps focus there for the next press and hides the
+/// empty canvas. Needs no renderer, so it runs with the default tests.
+#[test]
+fn the_canvas_closes_its_tab_from_the_keyboard() {
+    use super::canvas_panel::{MenuRow, tab_menu_rows};
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use gpui_kit::{MouseButton, Pixels, Point};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let folder = temp.path().join("girard");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("notes.txt");
+    std::fs::write(&file, "One\n").unwrap();
+    let project = store::ProjectRecord::new("Girard".into(), folder.clone());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::code_editor::init(cx);
+        crate::canvas::terminal::font::init(cx);
+        cx.bind_keys(crate::app_bindings(cx));
+        crate::canvas::terminal::init(cx, crate::TERMINAL_APP_KEYS);
+        crate::canvas::browser::init(cx);
+    });
+    let (mut parts, mut diff, mut editor) = (None, None, None);
+    let handle = cx
+        .open_window(size(px(1600.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                let session = cx.new(|cx| Session::new(record, cx));
+                w._subscriptions
+                    .extend(Workspace::watch_session(&session, window, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_open = true;
+                // Room for every tab in the strip.
+                w.settings.canvas_width = Some(700.);
+                w.settings.canvas_tabs.clear();
+                let tabs = w
+                    .settings
+                    .canvas_tabs
+                    .entry(project.id.clone())
+                    .or_default();
+                tabs.add(CanvasTool::Todos);
+                editor = Some(tabs.open_file(CanvasTool::Editor, file.clone()));
+                diff = Some(tabs.add_at(CanvasTool::Diff, folder.clone()));
+                cx.notify();
+            });
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let (workspace, diff, editor) = (parts.unwrap(), diff.unwrap(), editor.unwrap());
+    let draw = |cx: &mut HeadlessAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let press = |cx: &mut HeadlessAppContext| {
+        draw(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            let key = crate::keystroke(crate::CLOSE_CANVAS_TAB_KEY, cx.platform_info().os);
+            window.dispatch_keystroke(key.unwrap(), cx);
+        })
+        .unwrap();
+        draw(cx);
+    };
+    let click = |cx: &mut HeadlessAppContext, id: String| {
+        draw(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(gpui_kit::ElementId::Name(id.into()), cx)
+        })
+        .unwrap();
+        draw(cx);
+    };
+    let press_at = |cx: &mut HeadlessAppContext, position: Point<Pixels>, button: MouseButton| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let modifiers = gpui_kit::Modifiers::default();
+            for input in [
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+            ] {
+                window.dispatch_event(input, cx);
+            }
+        })
+        .unwrap();
+        draw(cx);
+    };
+    let bounds = |cx: &mut HeadlessAppContext, id: String| {
+        draw(cx);
+        cx.update_window(handle.into(), |_, window, _| {
+            window.find(gpui_kit::ElementId::Name(id.into())).bounds()
+        })
+        .unwrap()
+    };
+    // On the tab itself, beside its ×.
+    let press_tab = |cx: &mut HeadlessAppContext, id: &str, button: MouseButton| {
+        let close = bounds(cx, format!("canvas-close-{id}"));
+        let at = gpui_kit::point(close.left() - px(24.), close.center().y);
+        press_at(cx, at, button);
+    };
+    // Below the tab strip, on what the tab shows.
+    let click_body = |cx: &mut HeadlessAppContext| {
+        let toggle = bounds(cx, "canvas-toggle".into());
+        let at = gpui_kit::point(toggle.left(), toggle.bottom() + px(300.));
+        press_at(cx, at, MouseButton::Left);
+    };
+    let focus_composer = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| w.focus_composer(window, cx))
+        })
+        .unwrap();
+        draw(cx);
+    };
+    let composing = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let composer = workspace.read(cx).composer.clone();
+            gpui_kit::Focusable::focus_handle(&composer, cx).is_focused(window)
+        })
+        .unwrap()
+    };
+    let open_terminal = |cx: &mut HeadlessAppContext| {
+        let (id, shell) = cx
+            .update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    open_test_terminal(w, &project.id, temp.path(), window, cx)
+                })
+            })
+            .unwrap();
+        // At its prompt it runs nothing that closing would ask about.
+        wait_for_terminal(cx, &shell, |t| {
+            !t.screen_text().trim().is_empty() && !t.runs_program()
+        });
+        id
+    };
+    let tools = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let tabs = workspace.read(cx).settings.canvas_tabs.get(&project.id);
+            tabs.map_or(Vec::new(), |t| t.tabs.iter().map(|t| t.tool).collect())
+        })
+    };
+    // Whether focus is in the canvas, and on the canvas itself.
+    let focus = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let canvas = workspace.read(cx).canvas_focus.clone();
+            (
+                canvas.contains_focused(window, cx),
+                canvas.is_focused(window),
+            )
+        })
+        .unwrap()
+    };
+
+    let all = [CanvasTool::Todos, CanvasTool::Editor, CanvasTool::Diff];
+
+    // The message box keeps the key from the canvas.
+    draw(&mut cx);
+    focus_composer(&mut cx);
+    press(&mut cx);
+    assert_eq!(tools(&mut cx), all);
+    assert_eq!(focus(&mut cx), (false, false));
+
+    // A focused shell's tab closes; the canvas keeps focus.
+    open_terminal(&mut cx);
+    draw(&mut cx);
+    assert_eq!(focus(&mut cx), (true, false), "the terminal has focus");
+    press(&mut cx);
+    assert_eq!(tools(&mut cx), all);
+    assert_eq!(focus(&mut cx), (true, true));
+
+    // The tab's menu hands focus back to the shell as it closes it.
+    let terminal = open_terminal(&mut cx);
+    press_tab(&mut cx, &terminal, MouseButton::Right);
+    let rows = cx.update(|cx| {
+        let tabs = &workspace.read(cx).settings.canvas_tabs[&project.id].tabs;
+        tab_menu_rows(tabs.iter().find(|t| t.id == terminal).unwrap())
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let close = rows.iter().position(|row| *row == MenuRow::Close).unwrap();
+        window.within("popup-menu").click(close, cx);
+    })
+    .unwrap();
+    draw(&mut cx);
+    assert_eq!(tools(&mut cx), all);
+    assert_eq!(focus(&mut cx), (true, true));
+
+    // So does switching away from it, and the tab strip takes none from the
+    // message box; what the tab shows does.
+    let terminal = open_terminal(&mut cx);
+    draw(&mut cx);
+    press_tab(&mut cx, &terminal, MouseButton::Left);
+    assert_eq!(focus(&mut cx), (true, false), "still in the shell");
+    press_tab(&mut cx, &diff, MouseButton::Left);
+    assert_eq!(focus(&mut cx), (true, true));
+    click(&mut cx, format!("canvas-close-{terminal}"));
+    focus_composer(&mut cx);
+    press_tab(&mut cx, &editor, MouseButton::Left);
+    press_tab(&mut cx, &diff, MouseButton::Left);
+    let handle_at = bounds(&mut cx, "canvas-resize".into()).center();
+    press_at(&mut cx, handle_at, MouseButton::Left);
+    assert!(composing(&mut cx));
+    click_body(&mut cx);
+    assert_eq!(focus(&mut cx), (true, true));
+    press(&mut cx);
+    assert_eq!(tools(&mut cx), [CanvasTool::Todos, CanvasTool::Editor]);
+
+    // Unsaved edits ask first, with the cursor still in them, and Cancel
+    // leaves focus where it was.
+    press_tab(&mut cx, &editor, MouseButton::Left);
+    cx.update_window(handle.into(), |_, window, cx| {
+        let editor = workspace.read(cx).file_editors[&editor].clone();
+        editor.update(cx, |editor, cx| editor.preview_edit("Two\n", window, cx));
+    })
+    .unwrap();
+    focus_composer(&mut cx);
+    click(&mut cx, format!("canvas-close-{editor}"));
+    click(&mut cx, "file-editor-close-cancel".into());
+    assert!(composing(&mut cx));
+    click_body(&mut cx);
+    assert_eq!(focus(&mut cx), (true, false), "the editor has focus");
+    press(&mut cx);
+    assert_eq!(tools(&mut cx), [CanvasTool::Todos, CanvasTool::Editor]);
+    assert_eq!(focus(&mut cx), (true, false), "asking leaves it there");
+    click(&mut cx, "file-editor-close-discard".into());
+    assert_eq!(tools(&mut cx), [CanvasTool::Todos]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "One\n");
+    assert_eq!(focus(&mut cx), (true, true));
+
+    // With no tab left it hides the canvas, for the message box.
+    let canvas_open =
+        |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).settings.canvas_open);
+    press(&mut cx);
+    assert!(tools(&mut cx).is_empty());
+    assert!(canvas_open(&mut cx));
+    press(&mut cx);
+    assert!(!canvas_open(&mut cx));
+    assert!(composing(&mut cx));
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.reopen_canvas_tab(window, cx));
+    })
+    .unwrap();
+    assert_eq!(tools(&mut cx), [CanvasTool::Todos]);
+
+    // Beside a board there's no message box: focus goes, rather than stay on
+    // what's no longer there.
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.open_board(&project.id, cx);
+            w.toggle_canvas(cx);
+            let canvas = w.canvas_focus.clone();
+            window.focus(&canvas, cx);
+        });
+    })
+    .unwrap();
+    press(&mut cx);
+    assert_eq!(focus(&mut cx), (true, true));
+    press(&mut cx);
+    assert!(!canvas_open(&mut cx));
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert!(window.focused(cx).is_none());
+    })
+    .unwrap();
+}
+
+/// Cmd/Ctrl+W asks before it stops what a terminal runs: the key may have been
+/// meant for the program.
+#[cfg(unix)]
+#[test]
+fn the_close_key_asks_before_stopping_a_program() {
+    use crate::store;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let project = store::ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::terminal::font::init(cx);
+        cx.bind_keys(crate::app_bindings(cx));
+        crate::canvas::terminal::init(cx, crate::TERMINAL_APP_KEYS);
+    });
+    let (mut parts, mut terminal) = (None, None);
+    let handle = cx
+        .open_window(size(px(1100.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                w.settings.active_board = Some(project.id.clone());
+                w.settings.canvas_open = true;
+                w.settings.canvas_tabs.clear();
+                let opened = open_test_terminal(w, &project.id, temp.path(), window, cx);
+                terminal = Some(opened.1);
+            });
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let (workspace, terminal) = (parts.unwrap(), terminal.unwrap());
+    let press = |cx: &mut HeadlessAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let key = crate::keystroke(crate::CLOSE_CANVAS_TAB_KEY, cx.platform_info().os);
+            window.dispatch_keystroke(key.unwrap(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let answer = |cx: &mut HeadlessAppContext, button: &'static str| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.render_frame(cx);
+            window.click(button, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let w = workspace.read(cx);
+            (
+                w.terminals.len(),
+                w.canvas_focus.contains_focused(window, cx),
+                w.canvas_focus.is_focused(window),
+            )
+        })
+        .unwrap()
+    };
+    cx.update(|cx| terminal.update(cx, |t, _| t.run_command("sleep 60")));
+    wait_for_terminal(&mut cx, &terminal, |t| t.runs_program());
+    press(&mut cx);
+    assert_eq!(answer(&mut cx, "confirm-cancel"), (1, true, false));
+    press(&mut cx);
+    assert_eq!(answer(&mut cx, "confirm-ok"), (0, true, true));
+}
+
+/// Cmd/Ctrl+W is the canvas's wherever focus is in it, a terminal or web page
+/// included, and nobody's outside it.
+#[test]
+fn every_canvas_tool_leaves_the_close_key_to_the_canvas() {
+    use crate::canvas::{self, browser, terminal};
+    use gpui_kit::KeyContext;
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::code_editor::init(cx);
+        // In the app's order: the tools after the app's own keys.
+        cx.bind_keys(crate::app_bindings(cx));
+        terminal::init(cx, crate::TERMINAL_APP_KEYS);
+        browser::init(cx);
+        let closes = |contexts: &[&str]| {
+            let stack: Vec<KeyContext> = contexts
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect();
+            let key = crate::keystroke(crate::CLOSE_CANVAS_TAB_KEY, cx.platform_info().os).unwrap();
+            let (bindings, _) = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_input(&[key], &stack);
+            bindings
+                .first()
+                .is_some_and(|b| b.action().partial_eq(&crate::CloseCanvasTab))
+        };
+        let canvas = canvas::CONTEXT;
+        assert!(closes(&["Root", canvas]));
+        assert!(closes(&["Root", canvas, terminal::CONTEXT]));
+        assert!(closes(&[
+            "Root",
+            canvas,
+            browser::CONTEXT,
+            browser::PAGE_CONTEXT
+        ]));
+        assert!(closes(&[
+            "Root",
+            canvas,
+            crate::code_editor::CONTEXT,
+            "Input"
+        ]));
+        assert!(!closes(&["Root", "Input"]), "from the composer");
     });
 }
 
@@ -5282,6 +5754,482 @@ fn the_ticket_strip_moves_its_ticket() {
     assert_eq!(strip(&mut cx), (false, None, None));
     press(&mut cx, crate::MOVE_TICKET_KEY);
     assert_eq!(stage(&mut cx, &backlog.id), Stage::Todo);
+}
+
+/// A ticket in Code Review and its reviewer, saved for a workspace to open:
+/// the ticket and the reviewer's session id.
+fn ticket_under_review(project: &crate::store::ProjectRecord) -> (crate::kanban::Ticket, String) {
+    use crate::kanban::{Review, Stage, Ticket};
+    use crate::store;
+    let setup = store::AgentSetup {
+        agent: None,
+        effort: None,
+        harness: agent_core::HarnessKind::Codex,
+        provider: providers::CHATGPT_ID.into(),
+        model: Some("gpt-5.4".into()),
+        mode: "auto".into(),
+    };
+    let title = "Resume automations after sleep";
+    let mut ticket = Ticket::new(project, title.into(), "Do it".into(), setup.clone());
+    ticket.stage = Stage::CodeReview;
+    ticket.prepared = true;
+    ticket.initial_sent = true;
+    let mut record = store::SessionRecord::new(project, setup.clone());
+    record.id = ticket.session_id.clone();
+    record.title = title.into();
+    record.items.push(store::ChatItem::Assistant {
+        text: "All 38 automation tests pass, including two new ones for missed runs.".into(),
+        presentation: None,
+    });
+    store::save_session(&record).unwrap();
+    let mut reviewer = store::SessionRecord::new(project, setup);
+    reviewer.title = format!("Review: {title}");
+    reviewer.review_of = Some(ticket.id.clone());
+    ticket.review = Some(Review::running(reviewer.id.clone()));
+    store::save_session(&reviewer).unwrap();
+    ticket.save().unwrap();
+    (ticket, reviewer.id)
+}
+
+/// A tool call of the reviewer's, finished or still running.
+fn review_step(name: &str, input: serde_json::Value, done: bool) -> crate::store::ChatItem {
+    crate::store::ChatItem::Tool {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: name.into(),
+        input,
+        result: done.then(String::new),
+        images: Vec::new(),
+        is_error: false,
+        nested: false,
+    }
+}
+
+/// A ticket's conversation and its code review's lead to each other with one
+/// click, or Cmd/Ctrl+Shift+R, until the findings join the ticket's chat,
+/// whose checklist then leads to the review. Needs no renderer, so it runs
+/// with the default tests.
+#[test]
+fn a_ticket_and_its_code_review_open_each_other() {
+    use crate::kanban::{Review, ReviewStatus};
+    use crate::{session::Session, store};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let (ticket, reviewer) = ticket_under_review(&project);
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut parts = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = parts.unwrap();
+    cx.update(|cx| {
+        cx.bind_keys(crate::app_bindings(cx));
+        crate::register_workspace_actions(handle.into(), &workspace.downgrade(), cx);
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let session = w.session_by_id(&ticket.session_id, cx).unwrap();
+            w.activate(session, window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let shown = |cx: &mut HeadlessAppContext, id: &str| {
+        let id = gpui_kit::SharedString::from(id.to_owned());
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    };
+    let click = |cx: &mut HeadlessAppContext, id: &str| {
+        let id = gpui_kit::SharedString::from(id.to_owned());
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let press = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let key = crate::keystroke(crate::CODE_REVIEW_KEY, cx.platform_info().os).unwrap();
+            window.dispatch_keystroke(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let active = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let active = workspace.read(cx).active.as_ref();
+            active.map(|s| s.read(cx).id().to_owned()).unwrap()
+        })
+    };
+    let palette = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let entries = workspace.read(cx).palette_entries(cx);
+            entries
+                .into_iter()
+                .find(|e| {
+                    e.target
+                        == crate::palette::Target::Action(
+                            crate::palette::PaletteAction::ToggleCodeReview,
+                        )
+                })
+                .map(|e| e.title)
+        })
+    };
+
+    // Girard closed during the review, so it failed; without a code review
+    // agent it can't run again, and trying doesn't leave the conversation.
+    assert!(shown(&mut cx, "review-peek-retry"));
+    click(&mut cx, "review-peek-retry");
+    assert_eq!(active(&mut cx), ticket.session_id);
+
+    // At work, it offers no retry, and the whole card opens it.
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+            t.unwrap().review = Some(Review::running(reviewer.clone()));
+            cx.notify();
+        });
+        let session = workspace.read(cx).session_by_id(&reviewer, cx).unwrap();
+        session.update(cx, |s, cx| {
+            let input = serde_json::json!({"command": "git diff master"});
+            s.preview_arrive(review_step("Bash", input, false), cx)
+        });
+    });
+    // `update` leaves its effects for the next window update.
+    cx.update_window(handle.into(), |_, _, _| {}).unwrap();
+    cx.run_until_parked();
+    assert!(!shown(&mut cx, "review-peek-retry"));
+    assert!(!shown(&mut cx, "review-back"));
+    assert_eq!(palette(&mut cx).as_deref(), Some("Open code review"));
+    click(&mut cx, "review-peek");
+    assert_eq!(active(&mut cx), reviewer);
+
+    // Its bar leads back, and has no card of its own.
+    assert!(!shown(&mut cx, "review-peek"));
+    assert_eq!(
+        palette(&mut cx).as_deref(),
+        Some("Open ticket conversation")
+    );
+    click(&mut cx, "review-back");
+    assert_eq!(active(&mut cx), ticket.session_id);
+
+    // So do their buttons, and the key.
+    click(&mut cx, "review-peek-open");
+    assert_eq!(active(&mut cx), reviewer);
+    click(&mut cx, "review-back-open");
+    assert_eq!(active(&mut cx), ticket.session_id);
+    press(&mut cx);
+    assert_eq!(active(&mut cx), reviewer);
+    press(&mut cx);
+    assert_eq!(active(&mut cx), ticket.session_id);
+
+    // Once the findings are in the chat, their card leads there instead.
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+            t.unwrap().review.as_mut().unwrap().status = ReviewStatus::Findings;
+            let session = w.session_by_id(&ticket.session_id, cx).unwrap();
+            session.update(cx, |s, cx| {
+                let finding = store::ReviewItem {
+                    checked: true,
+                    text: "The last page is skipped".into(),
+                    severity: Some("high".into()),
+                };
+                s.add_review_findings("Codex".into(), vec![finding], cx)
+            });
+            cx.notify();
+        })
+    });
+    cx.update_window(handle.into(), |_, _, _| {}).unwrap();
+    cx.run_until_parked();
+    assert!(!shown(&mut cx, "review-peek"));
+    let ix = cx.update(|cx| {
+        let session = workspace.read(cx).session_by_id(&ticket.session_id, cx);
+        session.unwrap().read(cx).pending_review().unwrap()
+    });
+    click(
+        &mut cx,
+        &format!("review-header-{}-{ix}", ticket.session_id),
+    );
+    assert_eq!(active(&mut cx), reviewer);
+    press(&mut cx);
+    assert_eq!(active(&mut cx), ticket.session_id);
+
+    // A ticket that runs elsewhere has neither side here.
+    let remote = |cx: &mut HeadlessAppContext, remote: bool, id: &str| {
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+                t.unwrap().remote = remote;
+                w.active = w.session_by_id(id, cx);
+                cx.notify();
+            })
+        })
+    };
+    for side in [&ticket.session_id, &reviewer] {
+        remote(&mut cx, true, side);
+        assert_eq!(palette(&mut cx), None);
+        assert!(!shown(&mut cx, "review-back"));
+        press(&mut cx);
+        assert_eq!(&active(&mut cx), side);
+    }
+    remote(&mut cx, false, &ticket.session_id);
+
+    // Other conversations have neither, and the key does nothing.
+    let other = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let record = store::SessionRecord::new(&project, store::AgentSetup::default());
+            let id = record.id.clone();
+            let session = cx.new(|cx| Session::new(record, cx));
+            w.sessions.push(session.clone());
+            w.active = Some(session);
+            cx.notify();
+            id
+        })
+    });
+    cx.run_until_parked();
+    assert!(!shown(&mut cx, "review-peek") && !shown(&mut cx, "review-back"));
+    assert_eq!(palette(&mut cx), None);
+    press(&mut cx);
+    assert_eq!(active(&mut cx), other);
+}
+
+/// The review's card is drawn again for what the reviewer does and each
+/// second of its turn, also while it waits for you, but not for each step of
+/// its spinner.
+#[test]
+fn the_review_card_keeps_time_without_redrawing_for_its_spinner() {
+    use crate::{kanban::Review, store};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let (ticket, reviewer) = ticket_under_review(&project);
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut parts = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = parts.unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+            t.unwrap().review = Some(Review::running(reviewer.clone()));
+            w.active = w.session_by_id(&ticket.session_id, cx);
+            w.settings.active_board = None;
+            cx.notify();
+        })
+    });
+    let arrive = |cx: &mut HeadlessAppContext, item: store::ChatItem| {
+        cx.update(|cx| {
+            let session = workspace.read(cx).session_by_id(&reviewer, cx).unwrap();
+            session.update(cx, |s, cx| s.preview_arrive(item, cx));
+        });
+    };
+    // How often the card is drawn over `SECONDS`, a frame every 80ms.
+    const SECONDS: usize = 4;
+    let drawn = |cx: &mut HeadlessAppContext| {
+        let count = |cx: &mut HeadlessAppContext| {
+            // Unlike `render_frame`, keeps what didn't change.
+            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.update(|cx| {
+                let peek = workspace.read(cx).review_peek.clone();
+                peek.unwrap().read(cx).drawn
+            })
+        };
+        // A session drawn lately ticks faster, for its transcript's spinner.
+        cx.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let before = count(cx);
+        for _ in 0..SECONDS * 1000 / 80 {
+            cx.advance_clock(design::SPINNER_STEP);
+            cx.run_until_parked();
+            count(cx);
+        }
+        count(cx) - before
+    };
+    // A frame's worth of slack at either end.
+    let each_second = SECONDS - 1..=SECONDS + 1;
+
+    let diff = serde_json::json!({"command": "git diff master"});
+    arrive(&mut cx, review_step("Bash", diff, false));
+    let running = drawn(&mut cx);
+    arrive(
+        &mut cx,
+        store::ChatItem::Permission {
+            request_id: "1".into(),
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command": "cargo test"}),
+            reason: None,
+            suggestions: serde_json::json!([]),
+            mcp_server: None,
+            decision: store::Decision::Pending,
+        },
+    );
+    let waiting = drawn(&mut cx);
+    assert!(each_second.contains(&waiting), "waiting: {waiting}");
+    assert!(each_second.contains(&running), "running: {running}");
+}
+
+/// The card over a ticket's composer in each state of its code review, and
+/// the bar that leads back, in both appearances and in the narrowest pane.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/review-link-test"]
+fn review_link_preview() {
+    use crate::kanban::{Review, ReviewStatus};
+    use crate::store;
+    let output = design::preview_output("review-link-test");
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let _offline = super::OfflineWorkspaces::new();
+        let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+        store::save_projects(std::slice::from_ref(&project)).unwrap();
+        let (ticket, reviewer) = ticket_under_review(&project);
+        let mut cx = design::preview_cx(mode);
+        for (pane, width) in [("", 1100.), ("-narrow", 700.)] {
+            let mut parts = None;
+            let handle = cx
+                .open_window(size(px(width), px(480.)), |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    view.update(cx, |w, cx| {
+                        w.hub
+                            .update(cx, |h, _| h.seed_usage_preview(providers::CHATGPT_ID))
+                    });
+                    parts = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = parts.unwrap();
+            cx.run_until_parked();
+            let show = |cx: &mut HeadlessAppContext, id: &str| {
+                cx.update(|cx| {
+                    workspace.update(cx, |w, cx| {
+                        w.active = w.session_by_id(id, cx);
+                        w.settings.active_board = None;
+                        cx.notify();
+                    })
+                });
+            };
+            let review = |cx: &mut HeadlessAppContext, change: &dyn Fn(&mut Review)| {
+                cx.update(|cx| {
+                    workspace.update(cx, |w, cx| {
+                        let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+                        change(t.unwrap().review.as_mut().unwrap());
+                        cx.notify();
+                    })
+                })
+            };
+            let works = |cx: &mut HeadlessAppContext, item: store::ChatItem| {
+                cx.update(|cx| {
+                    let session = workspace.read(cx).session_by_id(&reviewer, cx).unwrap();
+                    session.update(cx, |s, cx| s.preview_arrive(item, cx));
+                });
+            };
+            let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("{name}{pane}-{appearance}.png")))
+                    .unwrap();
+            };
+            show(&mut cx, &ticket.session_id);
+            review(&mut cx, &|r| {
+                r.status = ReviewStatus::Failed;
+                r.error = Some("The reviewer did not return its findings".into());
+            });
+            shoot(&mut cx, "failed");
+            review(&mut cx, &|r| *r = Review::running(reviewer.clone()));
+            cx.update(|cx| {
+                workspace.update(cx, |w, cx| {
+                    w.workflow.ticket_operations.insert(ticket.id.clone());
+                    cx.notify();
+                })
+            });
+            shoot(&mut cx, "starting");
+            cx.update(|cx| {
+                workspace.update(cx, |w, cx| {
+                    w.workflow.ticket_operations.remove(&ticket.id);
+                    cx.notify();
+                })
+            });
+            let path = |p: &str| serde_json::json!({ "file_path": p });
+            works(&mut cx, review_step("Read", path("src/scheduler.rs"), true));
+            shoot(&mut cx, "first-step");
+            // The card follows the reviewer by itself.
+            works(&mut cx, review_step("Read", path("src/wakeups.rs"), true));
+            let diff = serde_json::json!({"command": "git diff master...HEAD"});
+            works(&mut cx, review_step("Bash", diff, false));
+            shoot(&mut cx, "running");
+            // Streamed text doesn't change the session's summary, which is
+            // what notifies the workspace.
+            cx.update(|cx| {
+                let session = workspace.read(cx).session_by_id(&reviewer, cx).unwrap();
+                session.update(cx, |s, cx| s.preview_stream("The scheduler", cx));
+            });
+            shoot(&mut cx, "writing");
+            show(&mut cx, &reviewer);
+            shoot(&mut cx, "review");
+            show(&mut cx, &ticket.session_id);
+            works(
+                &mut cx,
+                store::ChatItem::Permission {
+                    request_id: "1".into(),
+                    tool_name: "Bash".into(),
+                    input: serde_json::json!({"command": "cargo test -p girard automations"}),
+                    reason: None,
+                    suggestions: serde_json::json!([]),
+                    mcp_server: None,
+                    decision: store::Decision::Pending,
+                },
+            );
+            shoot(&mut cx, "waiting");
+            review(&mut cx, &|r| {
+                let finding = store::ReviewItem {
+                    checked: true,
+                    text: "The last page is skipped".into(),
+                    severity: None,
+                };
+                r.status = ReviewStatus::Findings;
+                r.held = Some(("Codex".into(), vec![finding; 3]));
+            });
+            shoot(&mut cx, "held");
+        }
+    }
 }
 
 /// Settings → Agents with agents in sandboxes, and Settings → Sandboxes: a

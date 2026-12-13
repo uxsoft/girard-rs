@@ -138,6 +138,46 @@ pub struct TerminalCore {
     notifier: Notifier,
     size: TerminalSize,
     title: Option<String>,
+    #[cfg(unix)]
+    foreground: Option<Foreground>,
+}
+
+/// Tells which process group a PTY's input goes to.
+#[cfg(unix)]
+struct Foreground {
+    /// The PTY's controlling end, beside the event loop's.
+    pty: std::fs::File,
+    /// What the PTY started: the shell, or `login` around it on macOS.
+    child: u32,
+}
+
+#[cfg(unix)]
+impl Foreground {
+    /// Whether it's a program the shell runs, not the shell at its prompt.
+    fn is_program(&self) -> bool {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: the descriptor stays open for as long as `pty` lives.
+        let group = unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
+        // No group: the shell is gone.
+        let Some(group) = u32::try_from(group).ok().filter(|group| *group > 0) else {
+            return false;
+        };
+        if group == self.child {
+            return false;
+        }
+        // `login` starts the shell as a process of its own.
+        !(cfg!(target_os = "macos") && parent_of(group) == Some(self.child))
+    }
+}
+
+/// The parent of process `pid`.
+#[cfg(unix)]
+fn parent_of(pid: u32) -> Option<u32> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), ProcessRefreshKind::new());
+    Some(system.process(pid)?.parent()?.as_u32())
 }
 
 impl TerminalCore {
@@ -167,6 +207,11 @@ impl TerminalCore {
             escape_args: true,
         };
         let pty = tty::new(&options, size.into(), 0)?;
+        #[cfg(unix)]
+        let foreground = pty.file().try_clone().ok().map(|file| Foreground {
+            pty: file,
+            child: pty.child().id(),
+        });
         let config = Config {
             scrolling_history: SCROLLBACK,
             ..Config::default()
@@ -182,6 +227,8 @@ impl TerminalCore {
                 notifier,
                 size,
                 title: None,
+                #[cfg(unix)]
+                foreground,
             },
             rx,
         ))
@@ -197,6 +244,16 @@ impl TerminalCore {
 
     pub fn mode(&self) -> TermMode {
         *self.lock().mode()
+    }
+
+    /// Whether the shell is running a program: one in the foreground or, all
+    /// that shows from inside a container and on Windows, a full-screen one.
+    pub fn runs_program(&self) -> bool {
+        #[cfg(unix)]
+        if self.foreground.as_ref().is_some_and(Foreground::is_program) {
+            return true;
+        }
+        self.mode().contains(TermMode::ALT_SCREEN)
     }
 
     /// The title the shell set, if any.

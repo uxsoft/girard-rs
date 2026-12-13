@@ -853,6 +853,16 @@ fn shimmer_weights(len: usize, phase: f32) -> Vec<f32> {
         .collect()
 }
 
+/// The ring of what waits for the user: it differs from the spinner and the
+/// dots in shape, not just color.
+pub fn waiting_ring(cx: &App) -> Div {
+    div()
+        .size(px(7.))
+        .rounded_full()
+        .border_1()
+        .border_color(brand(cx).accent)
+}
+
 /// A [`stepped_spinner`] in a view of its own, `size` across when given, so
 /// turning it redraws only it and not the view it sits in.
 pub struct SpinnerView {
