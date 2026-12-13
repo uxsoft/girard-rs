@@ -138,6 +138,8 @@ pub struct TerminalCore {
     notifier: Notifier,
     size: TerminalSize,
     title: Option<String>,
+    /// The shell's process (podman's client, in a container).
+    shell_pid: Option<u32>,
 }
 
 impl TerminalCore {
@@ -167,6 +169,10 @@ impl TerminalCore {
             escape_args: true,
         };
         let pty = tty::new(&options, size.into(), 0)?;
+        #[cfg(unix)]
+        let shell_pid = Some(pty.child().id());
+        #[cfg(windows)]
+        let shell_pid = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
         let config = Config {
             scrolling_history: SCROLLBACK,
             ..Config::default()
@@ -182,9 +188,14 @@ impl TerminalCore {
                 notifier,
                 size,
                 title: None,
+                shell_pid,
             },
             rx,
         ))
+    }
+
+    pub fn shell_pid(&self) -> Option<u32> {
+        self.shell_pid
     }
 
     pub fn lock(&self) -> impl std::ops::DerefMut<Target = Term<EventProxy>> + '_ {

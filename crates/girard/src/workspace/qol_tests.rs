@@ -1481,3 +1481,29 @@ fn qol_quick_ticket_preview() {
         f.screenshot(&format!("quick-ticket-form-{name}"));
     }
 }
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan and writes screenshots under target/qol-ui-test; starts a shell"]
+fn qol_launch_preview() {
+    // SAFETY: this ignored test runs alone, before any shell thread starts.
+    unsafe { std::env::set_var("SHELL", "/bin/sh") };
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1240., 620.));
+        let session = f.session.clone();
+        f.update(|w, window, cx| {
+            w.open_launch_terminal(&session, false, window, cx);
+            w.settings.canvas_open = false;
+            let launch = w.launches.values_mut().next().unwrap();
+            launch.port = 4312;
+            cx.notify();
+        });
+        f.screenshot(&format!("launch-starting-{name}"));
+        f.update(|w, _, cx| {
+            let launch = w.launches.values_mut().next().unwrap();
+            launch.state = super::launch_dev::LaunchState::Up;
+            cx.notify();
+        });
+        f.window(|window, cx| window.click("launch-menu", cx));
+        f.screenshot(&format!("launch-up-{name}"));
+    }
+}

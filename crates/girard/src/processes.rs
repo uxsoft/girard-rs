@@ -268,6 +268,22 @@ impl From<&ProcessInfo> for Target {
     }
 }
 
+/// Every process below `ancestor`, itself not included. Blocking.
+pub fn below(ancestor: u32) -> Vec<Target> {
+    let processes = Scanner::default().scan();
+    let mut found: Vec<Target> = Vec::new();
+    let mut next = vec![ancestor];
+    while let Some(parent) = next.pop() {
+        for process in processes.iter().filter(|p| p.parent == Some(parent)) {
+            if found.iter().all(|t| t.pid != process.pid) {
+                found.push(process.into());
+                next.push(process.pid);
+            }
+        }
+    }
+    found
+}
+
 /// Ends `targets` and everything they started: SIGTERM first, children
 /// before their parents, then SIGKILL for whatever is still running after
 /// [`TERM_GRACE`]. Blocking.

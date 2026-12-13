@@ -203,10 +203,8 @@ pub struct Workspace {
     /// The `ReportFindings` item Findings tabs show for each session, by
     /// session id, when the user picked one; else its latest.
     findings_items: HashMap<String, usize>,
-    /// The terminal tab each session's Launch button opened, by session id.
-    launch_terminals: HashMap<String, String>,
-    /// The port each session's launch runs its app on, by session id.
-    launch_ports: HashMap<String, u16>,
+    /// What each session's Launch button runs, by session id.
+    launches: HashMap<String, launch_dev::Launch>,
     /// Sessions whose Launch button is still checking for a `dev` task.
     launch_probes: HashSet<String>,
     /// Views of browser tabs drawn so far, by tab id.
@@ -665,8 +663,7 @@ impl Workspace {
             processes: HashMap::new(),
             findings_panels: HashMap::new(),
             findings_items: HashMap::new(),
-            launch_terminals: HashMap::new(),
-            launch_ports: HashMap::new(),
+            launches: HashMap::new(),
             launch_probes: HashSet::new(),
             browsers: HashMap::new(),
             browser_targets: HashMap::new(),

@@ -214,6 +214,23 @@ impl TerminalView {
         }
     }
 
+    /// Asks the command in the foreground to end, as Ctrl+C does, or as
+    /// Ctrl+\\ does when `hard`.
+    pub fn interrupt(&self, hard: bool) {
+        if let Ok(core) = &self.core {
+            core.write(if hard { &b"\x1c"[..] } else { &b"\x03"[..] });
+        }
+    }
+
+    /// The shell's process on this computer; none in a container, whose
+    /// processes aren't this computer's to end.
+    pub fn shell_pid(&self) -> Option<u32> {
+        match &self.core {
+            Ok(core) if self._guard.is_none() => core.shell_pid(),
+            _ => None,
+        }
+    }
+
     /// Sends `text` to the shell as if typed.
     #[cfg(test)]
     pub fn type_text(&self, text: &str) {

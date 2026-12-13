@@ -359,6 +359,10 @@ tint, is too faint to tell on from off.
   - The shortcut and the command palette's "Move ticket to …", listed only while the move can
     run, make the same move. The conversation stays in front. A focused terminal or web page
     keeps the shortcut for its own program or page.
+- **Running app.** The Launch button in the conversation header, 28px. At rest a ghost Play icon; from
+  the launch on, a segment with the app's port (`:4312`) and a chevron: a Loader on the secondary
+  fill, muted, until the port answers, then a 7px dot and text in success on success at 10%. Its menu
+  opens, shows and copies, then, under a separator, restarts and stops.
 - **Quick ticket bar.** Cmd/Ctrl+N, from anywhere: a 560px dialog without a title or close button, 80px from the top like the command palette. A 16px Plus, the title field and the project picker (compact, secondary; the current project), then under a hairline its keys in `key_hint`s: Enter Backlog, Cmd/Ctrl+Enter To Do, Tab Add a prompt (the ticket form, with the title typed so far), Esc Close. A toast names where it went, with **Open**, and why when To Do refused it. A ticket with only a title sends the title as its prompt.
 - **Board filter.** Right of the crumbs: a 180x28 search field on `sidebar.accent`, then two outlined 28px toggles with counts, **Needs you** (waiting, ready or failed, as All Boards counts) and **Flagged**, in `accent_soft` / `accent_text` while on. Every word typed must be in the title or issue, and the toggles narrow further. Columns then count "1 of 3", and one with nothing left says "Nothing matches here" in a dashed box. Esc clears the text. It lasts with the board until Girard closes. Below 920px of header it folds into a ListFilter button, tinted while on, with the same controls in a popover. A card dropped under the last one shown lands right after it, before the hidden ones; Move to top and bottom use the whole column.
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.

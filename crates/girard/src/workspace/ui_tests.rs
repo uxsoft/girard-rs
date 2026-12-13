@@ -1911,8 +1911,8 @@ fn terminal_preview() {
 
 /// The header's Launch button runs `mise run dev` with a free `PORT` in a
 /// canvas terminal in the session's folder, and opens the app in a browser
-/// tab once it listens; a second click shows that terminal instead of
-/// another.
+/// tab once it listens. Stopping and restarting it keep the terminal and the
+/// port, also when the app ignores Ctrl+C.
 #[test]
 #[ignore = "requires Vulkan and mise; starts a shell"]
 fn launch_dev_runs_in_a_terminal() {
@@ -1931,7 +1931,7 @@ fn launch_dev_runs_in_a_terminal() {
     std::fs::create_dir_all(&checkout).unwrap();
     std::fs::write(
         checkout.join("mise.toml"),
-        "[tasks.dev]\nrun = \"echo launch-$((PORT + 0))-ok; exec python3 -m http.server $PORT\"\n",
+        "[tasks.dev]\nrun = \"echo launch-$((PORT + 0))-ok; trap '' INT; exec python3 -m http.server $PORT\"\n",
     )
     .unwrap();
     let project = store::ProjectRecord::new("Launch".into(), checkout.clone());
@@ -2019,7 +2019,7 @@ fn launch_dev_runs_in_a_terminal() {
                 .next()
                 .map(|t| t.view.read(cx).screen_text())
                 .unwrap_or_default();
-            (text, w.launch_ports.values().next().copied())
+            (text, w.launches.values().next().map(|l| l.port))
         });
         if port.is_some_and(|port| text.contains(&format!("launch-{port}-ok")))
             && !tabs_of(&mut cx, CanvasTool::Browser).is_empty()
@@ -2049,14 +2049,52 @@ fn launch_dev_runs_in_a_terminal() {
             }
         })
     });
+    use crate::workspace::launch_dev::LaunchState;
+    let reach = |cx: &mut HeadlessAppContext, state: LaunchState| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            settle(cx, 5);
+            let (now, screen) = cx.update(|cx| {
+                let w = workspace.read(cx);
+                let screen = w.terminals.values().next().unwrap().view.read(cx);
+                (
+                    w.launches.values().next().unwrap().clone(),
+                    screen.screen_text(),
+                )
+            });
+            if now.state == state {
+                assert_eq!(now.port, port);
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{now:?}, not {state:?}:\n{screen}"
+            );
+        }
+    };
+    let id = cx.update(|cx| workspace.read(cx).launches.keys().next().unwrap().clone());
+    reach(&mut cx, LaunchState::Up);
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.stop_launch(&id, window, cx))
+    })
+    .unwrap();
+    reach(&mut cx, LaunchState::Down);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     click(&mut cx);
-    settle(&mut cx, 10);
-    assert_eq!(
-        terminal_tabs(&mut cx).len(),
-        1,
-        "a second launch adds no tab"
-    );
+    reach(&mut cx, LaunchState::Up);
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.restart_launch(&id, window, cx))
+    })
+    .unwrap();
+    reach(&mut cx, LaunchState::Starting);
+    reach(&mut cx, LaunchState::Up);
+    assert_eq!(terminal_tabs(&mut cx).len(), 1, "it keeps its terminal");
     assert_eq!(tabs_of(&mut cx, CanvasTool::Browser).len(), 1);
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| w.stop_launch(&id, window, cx))
+    })
+    .unwrap();
+    reach(&mut cx, LaunchState::Down);
 }
 
 /// A command run in a sandboxed terminal while its container starts runs
