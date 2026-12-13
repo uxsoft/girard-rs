@@ -125,6 +125,15 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         ],
     ),
     (
+        "Cards waiting for you, with the message box empty",
+        &[
+            shortcut(&["enter"], "Allow, or submit the answer"),
+            shortcut(&["shift-enter"], "Always allow"),
+            shortcut(&["escape"], "Deny, or keep planning"),
+            shortcut(&["1", "9"], "Pick option 1 to 9"),
+        ],
+    ),
+    (
         "Slash commands & files",
         &[
             shortcut(&["up", "down"], "Move the selection"),
@@ -221,6 +230,7 @@ mod tests {
                 "Move the ticket to its next stage (in its conversation)",
                 "Previous match",
                 "New line",
+                "Always allow",
             ]
         );
         assert_eq!(actions("find match"), ["Next match", "Previous match"]);

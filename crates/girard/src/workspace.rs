@@ -385,7 +385,10 @@ impl Workspace {
                     _ => {}
                 },
             ),
-            cx.observe(&composer, |this, _, cx| this.follow_mention(cx)),
+            cx.observe(&composer, |this, _, cx| {
+                this.follow_mention(cx);
+                this.follow_message_box(cx);
+            }),
             cx.observe(&file_indexes, |this, _, cx| {
                 if this.mention.is_some() {
                     this.find_mentioned(cx);
@@ -422,9 +425,10 @@ impl Workspace {
             .detach();
         // Whatever the workspace notifies for may change the board's cards
         // and the deletion checks.
-        subs.push(cx.observe_self(|this, _| {
+        subs.push(cx.observe_self(|this, cx| {
             crate::perf::count(crate::perf::Counter::WorkspaceNotify);
-            this.revision += 1
+            this.revision += 1;
+            this.follow_message_box(cx);
         }));
 
         let initialization::Restored {

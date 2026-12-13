@@ -1,4 +1,5 @@
-use super::*;
+use super::{keys::card_key_of, *};
+use crate::session::CardKey;
 
 impl Workspace {
     /// Opens the context window breakdown, asking the harness for it fresh.
@@ -475,10 +476,26 @@ impl Workspace {
                                 }
                             }))
                             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                                if !action.shift && this.accept_completion(true, window, cx) {
+                                let key = match action.shift {
+                                    true => CardKey::ShiftEnter,
+                                    false => CardKey::Enter,
+                                };
+                                if !action.shift && this.accept_completion(true, window, cx)
+                                    || !action.secondary && this.card_key(key, window, cx)
+                                {
                                     cx.stop_propagation();
                                 }
                             }))
+                            // Digits are text, not actions.
+                            .capture_key_down(cx.listener(
+                                |this, event: &KeyDownEvent, window, cx| {
+                                    if let Some(key @ CardKey::Digit(_)) = card_key_of(event)
+                                        && this.card_key(key, window, cx)
+                                    {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
                             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                                 if this.completion(cx).is_some() {
                                     match &this.mention {
@@ -601,8 +618,12 @@ impl Workspace {
                 }
             })
             // After whatever Esc closes first: popups, the search box.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape"
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if let Some(key) = card_key_of(event)
+                    && this.card_key(key, window, cx)
+                {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape"
                     && !event.keystroke.modifiers.modified()
                     && !event.is_held
                     && this.escape_pressed(cx)

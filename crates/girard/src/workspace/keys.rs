@@ -1,7 +1,8 @@
-//! The keys that stop the agent or send into its running turn.
+//! The keys that stop the agent, send into its running turn or answer its
+//! cards.
 
 use super::*;
-use crate::session::QueuedMessage;
+use crate::session::{CardKey, QueuedMessage};
 use std::time::Duration;
 
 /// How long after one Esc a second one stops the turn.
@@ -62,4 +63,56 @@ impl Workspace {
         cx.notify();
         true
     }
+
+    /// Whether nothing is typed or attached, so the keys answer cards.
+    pub(super) fn follow_message_box(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.active.clone() {
+            let empty =
+                self.composer.read(cx).value().is_empty() && self.composer_attachments.is_empty();
+            session.update(cx, |s, cx| s.set_answers_keys(empty, cx));
+        }
+    }
+
+    /// Answers the waiting card with `key`, unless it's for something else:
+    /// another text field, or a button reached with Tab. Whether it did.
+    pub(super) fn card_key(
+        &mut self,
+        key: CardKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self.active.clone() else {
+            return false;
+        };
+        self.follow_message_box(cx);
+        let typing = self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let presses = matches!(key, CardKey::Enter | CardKey::ShiftEnter)
+            && window.focused(cx).is_some_and(|focus| focus.tab_stop);
+        if !typing && (window.has_focused_input(cx) || presses) {
+            return false;
+        }
+        session.update(cx, |s, cx| s.answer_key(key, cx))
+    }
+}
+
+/// The [`CardKey`] of a key press.
+pub(super) fn card_key_of(event: &KeyDownEvent) -> Option<CardKey> {
+    let Keystroke {
+        key,
+        key_char,
+        modifiers,
+        ..
+    } = &event.keystroke;
+    if event.is_held || modifiers.control || modifiers.alt || modifiers.platform {
+        return None;
+    }
+    match key.as_str() {
+        "enter" if modifiers.shift => return Some(CardKey::ShiftEnter),
+        "enter" => return Some(CardKey::Enter),
+        "escape" if !modifiers.shift => return Some(CardKey::Escape),
+        _ => {}
+    }
+    // What it types: digits need Shift on some layouts, such as Czech.
+    let digit = key_char.as_ref().unwrap_or(key).parse().ok()?;
+    (1..=9).contains(&digit).then_some(CardKey::Digit(digit))
 }

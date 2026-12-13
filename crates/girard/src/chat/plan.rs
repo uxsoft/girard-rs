@@ -20,6 +20,7 @@ pub(super) fn render(
     let cwd = s.record.cwd.clone();
     let pending = decision == Decision::Pending;
     let plan = plan_markdown(s, ix, &input);
+    let keys = s.shows_keys(ix);
     let respond = |mode: Option<String>| {
         let session = session.clone();
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -75,6 +76,7 @@ pub(super) fn render(
                         .label("Keep planning")
                         .small()
                         .ghost()
+                        .when(keys, |b| b.child(design::key_hint("Esc", KeyOn::Plain, cx)))
                         .on_click(respond(None)),
                 )
                 .into_any_element()

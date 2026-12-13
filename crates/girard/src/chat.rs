@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use crate::edit_diff::display_path;
 use crate::{
-    design, harnesses,
+    design::{self, KeyOn},
+    harnesses,
     image_viewer::ImageKey,
     markdown::{conversation_markdown, markdown_view, plain_text_markdown},
     mcp_card::McpCard,
@@ -850,6 +851,7 @@ fn render_row(
                 }
             };
             let edited = session.read(cx).edit_paths(ix);
+            let keys = session.read(cx).shows_keys(ix);
             card(&theme, pending, cx)
                 .child(
                     h_flex()
@@ -886,6 +888,7 @@ fn render_row(
                                 .label("Allow")
                                 .small()
                                 .primary()
+                                .when(keys, |b| b.child(design::key_hint("↵", KeyOn::Accent, cx)))
                                 .on_click(respond(PermissionChoice::Allow)),
                         )
                         .child(
@@ -894,6 +897,7 @@ fn render_row(
                                 .small()
                                 .secondary()
                                 .tooltip(always_tooltip(&tool_name))
+                                .when(keys, |b| b.child(design::key_hint("⇧↵", KeyOn::Filled, cx)))
                                 .on_click(respond(PermissionChoice::AllowAlways)),
                         )
                         .when_some(trust, |d, server| {
@@ -911,6 +915,7 @@ fn render_row(
                                 .label("Deny")
                                 .small()
                                 .ghost()
+                                .when(keys, |b| b.child(design::key_hint("Esc", KeyOn::Plain, cx)))
                                 .on_click(respond(PermissionChoice::Deny)),
                         )
                         .into_any_element()

@@ -67,6 +67,42 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .min_w(px(COMPACT_CONTROL))
 }
 
+/// What a [`key_hint`] sits on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeyOn {
+    /// A primary button.
+    Accent,
+    /// A secondary button.
+    Filled,
+    /// A ghost button, or the card itself.
+    Plain,
+}
+
+/// The key that does what a button does, inside the button.
+pub fn key_hint(key: impl Into<SharedString>, on: KeyOn, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (bg, fg) = match on {
+        KeyOn::Accent => (
+            theme.primary_foreground.opacity(0.12),
+            theme.primary_foreground,
+        ),
+        KeyOn::Filled => (theme.background, theme.muted_foreground),
+        KeyOn::Plain => (theme.muted, theme.muted_foreground),
+    };
+    div()
+        .flex_shrink_0()
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(10.5))
+        .font_medium()
+        .line_height(relative(1.3))
+        .bg(bg)
+        .text_color(fg)
+        .child(key.into())
+}
+
 /// A destructive menu item, such as Delete: a trash icon and `label` in
 /// `danger`, muted like any other item while `disabled`. A `reason` says why
 /// it is disabled, as in [`blocked_menu_row`]. Callers attach the click

@@ -393,6 +393,12 @@ pub struct Session {
     stderr_tail: VecDeque<String>,
     /// Indices of expanded transcript disclosures.
     pub expanded: HashSet<usize>,
+    /// The first card waiting for an answer, which the keys answer, and since
+    /// when they could.
+    key_card: Option<(usize, std::time::Instant)>,
+    /// The message box is empty, so the keys answer cards.
+    answers_keys: bool,
+    question_picks: HashMap<usize, cards::QuestionPicks>,
     /// Rows that just appeared live, or turned into their summary, and when:
     /// they fade in.
     pub(crate) fresh: HashMap<usize, Fresh>,
@@ -551,6 +557,9 @@ impl Session {
             open_tools: HashSet::new(),
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
+            key_card: None,
+            answers_keys: true,
+            question_picks: HashMap::new(),
             fresh: HashMap::new(),
             indicator_fresh: None,
             gliding: HashMap::new(),
@@ -1264,6 +1273,7 @@ impl Session {
         crate::perf::count(crate::perf::Counter::SessionChanged);
         self.change_deferred = false;
         self.clock_turn();
+        self.find_key_card(cx);
         let plan_ui = self.plan_ui_state();
         if plan_ui != self.plan_ui {
             if let Some((ix, _, _)) = self.plan_ui {
@@ -1517,7 +1527,9 @@ pub fn pretty_json(v: &Value) -> String {
 mod agent_tests;
 pub(crate) mod auto_review;
 mod container;
+pub use cards::{CardKey, QuestionPicks};
 pub use container::ContainerAction;
+mod cards;
 mod cli_notices;
 mod decisions;
 mod events;

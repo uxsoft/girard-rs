@@ -19,19 +19,19 @@ use serde_json::Value;
 
 use crate::{
     chat::{card, decided, icon_tile},
-    design,
-    session::Session,
+    design::{self, KeyOn},
+    session::{QuestionPicks, Session},
     store::{ChatItem, Decision},
 };
 
-struct Question {
+pub(crate) struct Question {
     header: String,
     text: String,
-    options: Vec<QuestionOption>,
-    multi: bool,
+    pub(crate) options: Vec<QuestionOption>,
+    pub(crate) multi: bool,
 }
 
-struct QuestionOption {
+pub(crate) struct QuestionOption {
     label: String,
     description: String,
     /// What the option would look like, drawn by the agent.
@@ -39,6 +39,29 @@ struct QuestionOption {
 }
 
 impl Question {
+    /// The questions of an `AskUserQuestion` request's `input`.
+    pub(crate) fn all(input: &Value) -> Vec<Self> {
+        input["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Self::parse)
+            .collect()
+    }
+
+    /// The answer to this, question `q` of its card, if it has one.
+    pub(crate) fn answer(&self, picks: &QuestionPicks, q: usize) -> Option<String> {
+        let mut parts: Vec<&str> = picks.picked[q]
+            .iter()
+            .map(|&o| self.options[o].label.as_str())
+            .collect();
+        let other = picks.other[q].trim();
+        if !other.is_empty() {
+            parts.push(other);
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
     fn parse(v: &Value) -> Self {
         let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
         Self {
@@ -63,6 +86,16 @@ impl Question {
     }
 }
 
+/// The key of Next or Submit, which is in the accent once `enabled`.
+fn submit_key(enabled: bool, cx: &App) -> Div {
+    let on = if enabled {
+        KeyOn::Accent
+    } else {
+        KeyOn::Filled
+    };
+    design::key_hint("↵", on, cx)
+}
+
 /// An option's preview, if it has a non-blank one.
 pub(crate) fn preview(option: &Value) -> Option<String> {
     option["preview"]
@@ -75,10 +108,7 @@ pub struct QuestionCard {
     session: Entity<Session>,
     ix: usize,
     questions: Vec<Question>,
-    step: usize,
-    /// The options picked for each question.
-    picked: Vec<Vec<usize>>,
-    /// The free-text answer for each question.
+    /// The free-text answer for each question, typed.
     other: Vec<Entity<InputState>>,
     /// The option under the pointer, whose preview shows.
     hovered: Option<(usize, usize)>,
@@ -93,109 +123,67 @@ impl QuestionCard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let questions: Vec<Question> = input["questions"]
-            .as_array()
+        let questions = Question::all(input);
+        let other: Vec<Entity<InputState>> = session
+            .read(cx)
+            .question_picks(ix)
+            .other
             .into_iter()
-            .flatten()
-            .map(Question::parse)
-            .collect();
-        let other: Vec<Entity<InputState>> = questions
-            .iter()
-            .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Something else…")))
-            .collect();
-        let subscriptions = other
-            .iter()
-            .enumerate()
-            .map(|(q, state)| {
-                cx.subscribe_in(state, window, move |this, state, event, window, cx| {
-                    match event {
-                        InputEvent::Change => {
-                            // Typing an answer of your own replaces a single
-                            // choice.
-                            if !this.questions[q].multi && !state.read(cx).value().is_empty() {
-                                this.picked[q].clear();
-                            }
-                            cx.notify();
-                        }
-                        InputEvent::PressEnter { .. } => this.advance(window, cx),
-                        _ => {}
-                    }
+            .map(|text| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("Something else…")
+                        .default_value(text)
                 })
             })
             .collect();
+        let mut subscriptions: Vec<Subscription> = other
+            .iter()
+            .enumerate()
+            .map(|(q, state)| {
+                cx.subscribe(state, move |this, state, event, cx| match event {
+                    InputEvent::Change => {
+                        let text = state.read(cx).value().to_string();
+                        let ix = this.ix;
+                        this.session
+                            .update(cx, |s, cx| s.type_answer(ix, q, text, cx));
+                    }
+                    InputEvent::PressEnter { .. } => this.advance(cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        subscriptions.push(
+            cx.observe_in(&session, window, |this, session, window, cx| {
+                // Picking a single choice clears the answer typed.
+                let picks = session.read(cx).question_picks(this.ix);
+                for (input, text) in this.other.iter().zip(picks.other) {
+                    if text.is_empty() && !input.read(cx).value().is_empty() {
+                        input.update(cx, |i, cx| i.set_value("", window, cx));
+                    }
+                }
+            }),
+        );
         Self {
             session,
             ix,
-            picked: vec![Vec::new(); questions.len()],
             questions,
-            step: 0,
             other,
             hovered: None,
             _subscriptions: subscriptions,
         }
     }
 
-    fn other_text(&self, q: usize, cx: &App) -> String {
-        self.other[q].read(cx).value().trim().to_string()
-    }
-
-    /// The answer to question `q`, if it has one.
-    fn answer(&self, q: usize, cx: &App) -> Option<String> {
-        let mut parts: Vec<String> = self.picked[q]
-            .iter()
-            .map(|&o| self.questions[q].options[o].label.clone())
-            .collect();
-        let other = self.other_text(q, cx);
-        if !other.is_empty() {
-            parts.push(other);
-        }
-        (!parts.is_empty()).then(|| parts.join(", "))
-    }
-
-    fn pick(&mut self, q: usize, o: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = &mut self.picked[q];
-        if self.questions[q].multi {
-            match picked.iter().position(|&p| p == o) {
-                Some(at) => {
-                    picked.remove(at);
-                }
-                None => picked.push(o),
-            }
-        } else {
-            *picked = vec![o];
-            self.other[q].update(cx, |i, cx| i.set_value("", window, cx));
-        }
-        cx.notify();
-    }
-
-    /// Next question, or Submit on the last one.
-    fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.answer(self.step, cx).is_none() {
-            return;
-        }
-        if self.step + 1 < self.questions.len() {
-            self.step += 1;
-            cx.notify();
-        } else {
-            self.submit(window, cx);
-        }
-    }
-
-    fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let answers: Option<Vec<String>> = (0..self.questions.len())
-            .map(|q| self.answer(q, cx))
-            .collect();
-        if let Some(answers) = answers {
-            let ix = self.ix;
-            self.session
-                .update(cx, |s, cx| s.submit_answers(ix, answers, cx));
-        }
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        let ix = self.ix;
+        self.session.update(cx, |s, cx| s.advance_question(ix, cx));
     }
 
     fn render_option(
         &self,
         q: usize,
         o: usize,
+        picks: &QuestionPicks,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -206,7 +194,8 @@ impl QuestionCard {
             preview,
         } = &question.options[o];
         let has_preview = preview.is_some();
-        let selected = self.picked[q].contains(&o);
+        let selected = picks.picked[q].contains(&o);
+        let keyed = o < 9 && self.session.read(cx).shows_keys(self.ix);
         let brand = design::brand(cx);
         let indicator = match (question.multi, selected) {
             (true, true) => Lucide::SquareCheck,
@@ -227,16 +216,21 @@ impl QuestionCard {
             .when(selected, |d| d.bg(brand.accent_soft))
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(theme.muted)))
-            .child(
-                Icon::new(indicator)
+            .child(match keyed {
+                true => div()
+                    .mt_0p5()
+                    .child(design::key_hint((o + 1).to_string(), KeyOn::Plain, cx))
+                    .into_any_element(),
+                false => Icon::new(indicator)
                     .small()
                     .mt_0p5()
                     .text_color(if selected {
                         brand.accent_text
                     } else {
                         theme.muted_foreground
-                    }),
-            )
+                    })
+                    .into_any_element(),
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -261,19 +255,22 @@ impl QuestionCard {
                     cx.notify();
                 }))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.pick(q, o, window, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let ix = this.ix;
+                this.session.update(cx, |s, cx| s.pick_answer(ix, q, o, cx));
+            }))
     }
 
     /// The option of question `q` whose preview shows: the one under the
     /// pointer, else the last one picked, else the first with a preview.
-    fn previewed(&self, q: usize) -> Option<usize> {
+    fn previewed(&self, q: usize, picks: &QuestionPicks) -> Option<usize> {
         let options = &self.questions[q].options;
         let has = |o: &usize| options.get(*o).is_some_and(|o| o.preview.is_some());
         self.hovered
             .filter(|(hq, _)| *hq == q)
             .map(|(_, o)| o)
             .filter(has)
-            .or_else(|| self.picked[q].iter().rev().copied().find(has))
+            .or_else(|| picks.picked[q].iter().rev().copied().find(has))
             .or_else(|| (0..options.len()).find(has))
     }
 
@@ -376,15 +373,24 @@ impl Render for QuestionCard {
                 ));
         }
 
-        let q = self.step.min(self.questions.len() - 1);
+        let picks = self.session.read(cx).question_picks(self.ix);
+        let keys = self.session.read(cx).shows_keys(self.ix);
+        let q = picks.step.min(self.questions.len() - 1);
         let question = &self.questions[q];
         let total = self.questions.len();
         let last = q + 1 == total;
-        let answered = self.answer(q, cx).is_some();
-        let all_answered = (0..total).all(|q| self.answer(q, cx).is_some());
+        let answered = question.answer(&picks, q).is_some();
+        let all_answered = self
+            .questions
+            .iter()
+            .enumerate()
+            .all(|(q, question)| question.answer(&picks, q).is_some());
         let mut options = Vec::new();
         for o in 0..question.options.len() {
-            options.push(self.render_option(q, o, &theme, cx).into_any_element());
+            options.push(
+                self.render_option(q, o, &picks, &theme, cx)
+                    .into_any_element(),
+            );
         }
         let options = v_flex().gap_1().children(options).child(
             Input::new(&self.other[q])
@@ -392,7 +398,10 @@ impl Render for QuestionCard {
                 .h(px(crate::design::CONTROL)),
         );
         // Side by side when there's room; the pane wraps below otherwise.
-        let choices = match self.previewed(q).filter(|_| question.has_previews()) {
+        let choices = match self
+            .previewed(q, &picks)
+            .filter(|_| question.has_previews())
+        {
             Some(o) => h_flex()
                 .w_full()
                 .flex_wrap()
@@ -453,8 +462,8 @@ impl Render for QuestionCard {
                                 .small()
                                 .ghost()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.step = this.step.saturating_sub(1);
-                                    cx.notify();
+                                    let ix = this.ix;
+                                    this.session.update(cx, |s, cx| s.question_back(ix, cx));
                                 })),
                         )
                     })
@@ -464,7 +473,8 @@ impl Render for QuestionCard {
                             .small()
                             .primary()
                             .disabled(!all_answered)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                            .when(keys, |b| b.child(submit_key(all_answered, cx)))
+                            .on_click(cx.listener(|this, _, _, cx| this.advance(cx)))
                     } else {
                         crate::design::button("question-next")
                             .label("Next")
@@ -472,7 +482,8 @@ impl Render for QuestionCard {
                             .small()
                             .primary()
                             .disabled(!answered)
-                            .on_click(cx.listener(|this, _, window, cx| this.advance(window, cx)))
+                            .when(keys, |b| b.child(submit_key(answered, cx)))
+                            .on_click(cx.listener(|this, _, _, cx| this.advance(cx)))
                     }),
             )
     }

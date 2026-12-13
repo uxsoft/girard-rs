@@ -395,6 +395,11 @@ tint, is too faint to tell on from off.
   chip before the query: "Files in <project>" leads, everything else that matches follows. Opened
   with Cmd/Ctrl+K, files come last. In both, what matched of a title is in `accent_text` 600, and
   a changed file has its Git letter at the right.
+- **Keys on cards** (QoL canvas, "Answer cards by keyboard", A). The first permission, question
+  or plan card waiting shows its keys while the message box is empty: `design::key_hint`, 10.5px
+  mono in a 4px-radius chip after a button's label, `primary_foreground` at 12% on a primary
+  button, `background` on a secondary one, `muted` on a ghost. A question's options show 1 to 9
+  in place of the radio or checkbox.
 - **File peek** (QoL canvas, "Open file paths in the canvas", C). At rest a path is plain inline
   code, a link a link, a tool row's path muted mono. Hovering one whose file exists turns it
   `accent_text` (inline code on `accent_soft`, a tool row's path underlined) and after 350ms

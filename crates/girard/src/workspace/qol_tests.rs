@@ -346,6 +346,166 @@ fn the_send_now_key_steers_the_running_turn() {
     });
 }
 
+/// A pending request to run `command`.
+fn permission(command: &str) -> crate::store::ChatItem {
+    crate::store::ChatItem::Permission {
+        request_id: command.into(),
+        tool_name: "Bash".into(),
+        input: serde_json::json!({ "command": command }),
+        reason: None,
+        suggestions: serde_json::Value::Null,
+        mcp_server: None,
+        decision: crate::store::Decision::Pending,
+    }
+}
+
+fn question(questions: serde_json::Value) -> crate::store::ChatItem {
+    crate::store::ChatItem::Question {
+        request_id: "question".into(),
+        answers: vec![None; questions.as_array().unwrap().len()],
+        input: serde_json::json!({ "questions": questions }),
+        decision: crate::store::Decision::Pending,
+    }
+}
+
+/// Past the time keys are ignored once a card shows them.
+fn past_key_guard(f: &mut Fixture) {
+    f.window(|_, _| ());
+    f.cx.advance_clock(std::time::Duration::from_millis(600));
+}
+
+#[::core::prelude::v1::test]
+fn keys_answer_the_first_permission_card() {
+    use crate::store::{ChatItem, Decision};
+    let mut f = Fixture::new();
+    let session = f.session.clone();
+    let start = f.update(|w, window, cx| {
+        session.update(cx, |s, cx| {
+            s.preview_status(Status::Working);
+            for command in ["one", "two", "three", "four"] {
+                s.preview_item(permission(command), cx);
+            }
+        });
+        w.focus_composer(window, cx);
+        session.read(cx).record.items.len() - 4
+    });
+    let decisions = |f: &mut Fixture| {
+        f.update(|_, _, cx| {
+            let items = session.read(cx).record.items.iter().skip(start);
+            items
+                .filter_map(|item| match item {
+                    ChatItem::Permission { decision, .. } => Some(*decision),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    use Decision::{Allowed, AllowedAlways, Denied, Pending};
+    f.window(|_, _| ());
+    f.press("enter");
+    assert_eq!(
+        decisions(&mut f),
+        [Pending; 4],
+        "too soon to be meant for it"
+    );
+
+    past_key_guard(&mut f);
+    f.press("enter enter");
+    assert_eq!(
+        decisions(&mut f),
+        [Allowed, Pending, Pending, Pending],
+        "the next card waits again"
+    );
+    past_key_guard(&mut f);
+    f.press("shift-enter");
+    past_key_guard(&mut f);
+    f.update(|w, window, cx| w.composer.update(cx, |c, cx| c.insert("No", window, cx)));
+    past_key_guard(&mut f);
+    f.press("escape");
+    assert_eq!(
+        decisions(&mut f),
+        [Allowed, AllowedAlways, Pending, Pending],
+        "the keys are the message's"
+    );
+    f.update(|w, window, cx| w.composer.update(cx, |c, cx| c.set_value("", window, cx)));
+    past_key_guard(&mut f);
+    f.press("escape");
+    assert_eq!(decisions(&mut f), [Allowed, AllowedAlways, Denied, Pending]);
+    assert!(session_busy(&mut f), "Esc was the card's");
+    assert!(f.update(|w, _, _| w.stop_armed.is_none()));
+}
+
+#[::core::prelude::v1::test]
+fn keys_answer_a_question_card() {
+    use crate::store::ChatItem;
+    let mut f = Fixture::new();
+    let session = f.session.clone();
+    f.update(|w, window, cx| {
+        let options = serde_json::json!([{ "label": "Header" }, { "label": "Strip" }]);
+        let item = question(serde_json::json!([
+            { "question": "Where?", "options": options },
+            { "question": "Which?", "options": options, "multiSelect": true },
+        ]));
+        session.update(cx, |s, cx| s.preview_item(item, cx));
+        w.focus_composer(window, cx);
+    });
+    past_key_guard(&mut f);
+    f.press("enter");
+    let picks = |f: &mut Fixture| {
+        f.update(|_, _, cx| {
+            let s = session.read(cx);
+            s.question_picks(s.record.items.len() - 1)
+        })
+    };
+    assert_eq!(picks(&mut f).step, 0, "not answered yet");
+    f.press("1 2");
+    assert_eq!(picks(&mut f).picked[0], [1], "one of them");
+    f.press("enter 2 1 enter");
+    let answers = f.update(|_, _, cx| match session.read(cx).record.items.last() {
+        Some(ChatItem::Question { answers, .. }) => answers.clone(),
+        _ => Vec::new(),
+    });
+    assert_eq!(
+        answers,
+        [Some("Strip".to_string()), Some("Strip, Header".to_string())]
+    );
+    assert_eq!(f.update(|w, _, cx| w.composer.read(cx).value()), "");
+    // With nothing to pick, a digit is the start of a message.
+    f.press("3");
+    assert_eq!(f.update(|w, _, cx| w.composer.read(cx).value()), "3");
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_card_keys_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1000., 640.));
+        let session = f.session.clone();
+        f.update(|_, _, cx| {
+            session.update(cx, |s, cx| {
+                s.preview_item(permission("git push --force-with-lease"), cx)
+            })
+        });
+        f.screenshot(&format!("keys-permission-{name}"));
+        let item = question(serde_json::json!([{
+            "question": "Where should the filter go?",
+            "options": [
+                { "label": "Header", "description": "next to the board's name" },
+                { "label": "Strip below it", "description": "always visible" },
+            ],
+        }]));
+        f.update(|w, window, cx| {
+            session.update(cx, |s, cx| s.preview_item(item, cx));
+            w.focus_composer(window, cx);
+        });
+        past_key_guard(&mut f);
+        f.press("enter");
+        past_key_guard(&mut f);
+        f.press("1");
+        f.screenshot(&format!("keys-question-{name}"));
+    }
+}
+
 fn session_busy(f: &mut Fixture) -> bool {
     let session = f.session.clone();
     f.update(|_, _, cx| session.read(cx).is_busy())

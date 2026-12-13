@@ -612,6 +612,7 @@ in again; the session restarts to load it."
         self.turn_start = None;
         self.tool_index.clear();
         self.expanded.clear();
+        self.question_picks.clear();
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.touched = None;

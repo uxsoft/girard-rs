@@ -536,6 +536,7 @@ judgment."
     }
 
     pub(super) fn after_decision(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.question_picks.remove(&ix);
         // The card gives way to its summary, which fades in.
         self.fresh.insert(
             ix,
