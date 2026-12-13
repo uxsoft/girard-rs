@@ -391,6 +391,10 @@ tint, is too faint to tell on from off.
   share a name) and `+n −n`. Five, then "+n more". A chip opens the file's change in the canvas.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
   Steer is primary; Edit and Cancel are ghost. While they're paused Steer is gone.
+- **Quick open** (QoL canvas, "Quick open", B). The command palette with a 22px `muted` "Files ×"
+  chip before the query: "Files in <project>" leads, everything else that matches follows. Opened
+  with Cmd/Ctrl+K, files come last. In both, what matched of a title is in `accent_text` 600, and
+  a changed file has its Git letter at the right.
 - **File list for `@`** (QoL canvas, "@ to mention files", B). The slash-command popup, 460px
   wide: groups under `text_xs` 600 muted headings, "Changed on this branch" first. A row is a
   muted file icon, the name in 500, its folder in `text_xs` muted, and the Git letter in mono at

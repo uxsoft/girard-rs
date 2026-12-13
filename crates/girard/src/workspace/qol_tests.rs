@@ -577,6 +577,104 @@ fn an_at_sign_names_a_file_in_the_message() {
     assert!(f.update(|w, _, cx| w.completion(cx).is_none()));
 }
 
+/// What the open palette lists.
+fn palette_listed(f: &mut Fixture) -> Vec<(String, Vec<String>)> {
+    f.update(|w, _, cx| {
+        let palette = w.palette.as_ref().and_then(|p| p.upgrade());
+        palette.map_or_else(Vec::new, |p| p.read(cx).listed())
+    })
+}
+
+#[::core::prelude::v1::test]
+fn the_palette_finds_files() {
+    let mut f = Fixture::new();
+    let (session, project) = (f.session.clone(), f.project.clone());
+    let path = f.update(|_, _, cx| session.read(cx).record.cwd.clone());
+    branch_repo(&path);
+    std::fs::write(path.join("retry_later.md"), "x\n").unwrap();
+    f.update(|w, window, cx| {
+        branch_ticket(w, &project, &session, cx);
+        add_session(w, &project, "Retry the build", window, cx);
+    });
+    let files = || "Files in Girard".to_string();
+
+    // Straight to files: those changed lead before anything is typed.
+    f.press(crate::OPEN_FILE_KEY);
+    settle_files(&mut f);
+    let listed = palette_listed(&mut f);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0, files());
+    assert_eq!(listed[0].1.len(), 4);
+    f.press("r e t r y");
+    settle_files(&mut f);
+    let listed = palette_listed(&mut f);
+    assert_eq!(
+        listed[0],
+        (files(), vec!["retry.rs".into(), "retry_later.md".into()])
+    );
+    assert_eq!(listed[1].1, ["Retry the build"]);
+
+    // Esc clears the query, Backspace then takes the chip away.
+    f.press("escape backspace");
+    settle_files(&mut f);
+    assert_eq!(palette_listed(&mut f)[0].0, "Projects");
+    // Among everything else, files come last, from two characters on.
+    f.press("r");
+    settle_files(&mut f);
+    assert!(palette_listed(&mut f).iter().all(|(h, _)| *h != files()));
+    f.press("e t r y");
+    settle_files(&mut f);
+    let listed = palette_listed(&mut f);
+    assert_eq!(listed[0].0, "Results");
+    assert_eq!(listed.last().unwrap().0, files());
+
+    // The key turns an open palette to files, and Enter opens the best one,
+    // though its list isn't in yet.
+    f.press(crate::OPEN_FILE_KEY);
+    settle_files(&mut f);
+    f.press("_ l enter");
+    f.update(|w, _, cx| {
+        assert!(palette_closed(w));
+        let scope = w.canvas_scope(cx).unwrap();
+        let tab = w.settings.canvas_tabs[&scope].active_tab().unwrap();
+        assert_eq!(tab.path.as_deref(), Some(&*path.join("retry_later.md")));
+        assert!(w.settings.recent_targets.is_empty());
+    });
+}
+
+fn palette_closed(w: &Workspace) -> bool {
+    w.palette.as_ref().is_none_or(|p| p.upgrade().is_none())
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_quick_open_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1000., 640.));
+        let (session, project) = (f.session.clone(), f.project.clone());
+        let path = f.update(|_, _, cx| session.read(cx).record.cwd.clone());
+        branch_repo(&path);
+        for file in ["session/retries.md", "session/entry.rs"] {
+            std::fs::write(path.join(file), "x\n").unwrap();
+        }
+        f.update(|w, window, cx| {
+            branch_ticket(w, &project, &session, cx);
+            add_session(w, &project, "Retry the build", window, cx);
+        });
+        f.press(crate::OPEN_FILE_KEY);
+        settle_files(&mut f);
+        f.screenshot(&format!("quick-open-empty-{name}"));
+        f.press("r e t r");
+        settle_files(&mut f);
+        f.screenshot(&format!("quick-open-{name}"));
+        f.press(crate::COMMAND_PALETTE_KEY);
+        f.press(crate::COMMAND_PALETTE_KEY);
+        f.press("r e t r");
+        settle_files(&mut f);
+        f.screenshot(&format!("palette-files-{name}"));
+    }
+}
+
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
 fn qol_mention_preview() {

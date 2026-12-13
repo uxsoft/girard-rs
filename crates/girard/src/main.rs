@@ -115,6 +115,7 @@ actions!(
         Quit,
         OpenSettings,
         OpenCommandPalette,
+        OpenFile,
         NewTicket,
         OpenKanban,
         MoveTicketToNextStage,
@@ -214,6 +215,8 @@ pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-shift-k";
 pub(crate) const MOVE_TICKET_KEY: &str = "secondary-shift-enter";
 /// Opens the command palette (Cmd+K on macOS, Ctrl+K elsewhere).
 pub(crate) const COMMAND_PALETTE_KEY: &str = "secondary-k";
+/// Opens it to find a file (Cmd+P on macOS, Ctrl+P elsewhere).
+pub(crate) const OPEN_FILE_KEY: &str = "secondary-p";
 
 /// Collapses the sidebar to its icon rail and back (Cmd+B on macOS, Ctrl+B elsewhere).
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
@@ -315,6 +318,7 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action("All Boards", OpenAllBoards),
                 MenuItem::separator(),
                 MenuItem::action("Command Palette…", OpenCommandPalette),
+                MenuItem::action("Go to File…", OpenFile),
                 MenuItem::separator(),
                 MenuItem::action("Next Session", NextSession),
                 MenuItem::action("Previous Session", PreviousSession),
@@ -359,6 +363,7 @@ pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
     FIND_KEY,
     FIND_NEXT_KEY,
     COMMAND_PALETTE_KEY,
+    OPEN_FILE_KEY,
     NEW_TICKET_KEY,
     FOCUS_COMPOSER_KEY,
     MOVE_TICKET_KEY,
@@ -377,6 +382,7 @@ pub(crate) fn app_bindings(cx: &App) -> Vec<KeyBinding> {
         // keep it (`TERMINAL_APP_KEYS`, `canvas::browser::init`).
         crate::key_binding(cx, MOVE_TICKET_KEY, MoveTicketToNextStage, None),
         crate::key_binding(cx, COMMAND_PALETTE_KEY, OpenCommandPalette, None),
+        crate::key_binding(cx, OPEN_FILE_KEY, OpenFile, None),
         crate::key_binding(cx, TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
         crate::key_binding(cx, TOGGLE_CANVAS_KEY, ToggleCanvas, None),
         crate::key_binding(cx, FIND_KEY, FindInConversation, None),
@@ -418,6 +424,9 @@ pub(crate) fn register_palette_action(
         cx,
         |w, _: &OpenCommandPalette, window, cx| w.toggle_palette(window, cx),
     );
+    on_workspace_action(window, workspace, cx, |w, _: &OpenFile, window, cx| {
+        w.quick_open(window, cx)
+    });
 }
 
 /// Quitting, the board, a new ticket, moving a ticket on, the settings dialog,

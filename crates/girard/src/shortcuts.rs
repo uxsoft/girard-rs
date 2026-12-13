@@ -5,8 +5,9 @@ use crate::canvas::terminal::{COPY_KEY, PASTE_KEY};
 use crate::{
     COMMAND_PALETTE_KEY, FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, FOCUS_COMPOSER_KEY,
     MOVE_TICKET_KEY, NEW_TICKET_KEY, NEXT_SESSION_ALT_KEY, NEXT_SESSION_KEY, OPEN_ALL_BOARDS_KEY,
-    OPEN_HOME_KEY, OPEN_KANBAN_KEY, OPEN_SESSION_KEYS, OPEN_SETTINGS_KEY, PREVIOUS_SESSION_ALT_KEY,
-    PREVIOUS_SESSION_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
+    OPEN_FILE_KEY, OPEN_HOME_KEY, OPEN_KANBAN_KEY, OPEN_SESSION_KEYS, OPEN_SETTINGS_KEY,
+    PREVIOUS_SESSION_ALT_KEY, PREVIOUS_SESSION_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
+    TOGGLE_SIDEBAR_KEY,
 };
 
 pub(crate) struct Shortcut {
@@ -24,6 +25,7 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         "General",
         &[
             shortcut(&[COMMAND_PALETTE_KEY], "Open the command palette"),
+            shortcut(&[OPEN_FILE_KEY], "Find a file"),
             shortcut(&[OPEN_SETTINGS_KEY], "Open settings"),
             shortcut(&[QUIT_KEY], "Quit Girard"),
             shortcut(&[TOGGLE_SIDEBAR_KEY], "Collapse or expand the sidebar"),
@@ -53,6 +55,7 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&["up", "down"], "Move the selection"),
             shortcut(&["enter"], "Open or run the selection"),
             shortcut(&["escape"], "Clear the search, then close the palette"),
+            shortcut(&["backspace"], "Search everything, not only files"),
         ],
     ),
     (

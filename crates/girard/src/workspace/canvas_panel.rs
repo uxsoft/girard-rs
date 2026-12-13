@@ -112,7 +112,7 @@ impl Workspace {
     /// Where a new terminal starts and what a new diff shows: the visible
     /// board's project, else the session's working directory (a ticket's
     /// worktree, the Orchestrator's checkout).
-    fn canvas_cwd(&self, cx: &App) -> Option<PathBuf> {
+    pub(super) fn canvas_cwd(&self, cx: &App) -> Option<PathBuf> {
         if let Some(project) = self
             .settings
             .active_board
@@ -1041,7 +1041,7 @@ impl Workspace {
                     window,
                     |this, _, event: &FindingsPanelEvent, window, cx| match event {
                         FindingsPanelEvent::Open { path, line } => {
-                            this.open_finding(path, *line, window, cx)
+                            this.open_file_at(path, *line, window, cx)
                         }
                     },
                 );
@@ -1122,7 +1122,7 @@ impl Workspace {
 
     /// Opens a finding's file, relative to the open session's folder, in
     /// the canvas, at 1-based `line` when it opens in the editor.
-    pub(super) fn open_finding(
+    pub(super) fn open_file_at(
         &mut self,
         path: &str,
         line: Option<u32>,

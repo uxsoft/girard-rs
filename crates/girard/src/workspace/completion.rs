@@ -1,4 +1,5 @@
 use super::*;
+use crate::canvas::diff::FileStatus;
 
 impl Workspace {
     /// Girard's commands plus the active session's harness commands (or the
@@ -345,7 +346,6 @@ fn file_row(
     selected: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
-    use crate::canvas::diff::FileStatus;
     h_flex()
         .id(id)
         .w_full()
@@ -378,20 +378,23 @@ fn file_row(
                 .text_color(theme.muted_foreground)
                 .child(hit.folder().to_string()),
         )
-        .children(hit.status.map(|status| {
-            let color = match status {
-                FileStatus::Added | FileStatus::Untracked => theme.success,
-                FileStatus::Deleted => theme.danger,
-                _ => theme.warning,
-            };
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .font_medium()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(color)
-                .child(status.letter())
-        }))
+        .children(hit.status.map(|status| git_letter(status, theme)))
+}
+
+/// A file's Git status, as `git status` abbreviates it.
+pub(super) fn git_letter(status: FileStatus, theme: &Theme) -> Div {
+    let color = match status {
+        FileStatus::Added | FileStatus::Untracked => theme.success,
+        FileStatus::Deleted | FileStatus::Conflicted => theme.danger,
+        FileStatus::Renamed | FileStatus::Modified => theme.warning,
+    };
+    div()
+        .flex_shrink_0()
+        .text_xs()
+        .font_medium()
+        .font_family(theme.mono_font_family.clone())
+        .text_color(color)
+        .child(status.letter())
 }
 
 impl Completion {
