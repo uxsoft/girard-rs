@@ -144,7 +144,7 @@ pub(super) fn render(
                 let input = if edited.is_empty() {
                     part_view(session, ix, TextPart::ToolInput, cx).map(|view| {
                         mono_frame(cx)
-                            .child(TextView::new(&view).selectable(true))
+                            .child(crate::markdown::plain_view(TextView::new(&view)))
                             .into_any_element()
                     })
                 } else {
@@ -157,7 +157,7 @@ pub(super) fn render(
                     .children(
                         part_view(session, ix, TextPart::ToolOutput, cx).map(|view| {
                             mono_frame(cx)
-                                .child(TextView::new(&view).selectable(true))
+                                .child(crate::markdown::plain_view(TextView::new(&view)))
                                 .when(is_error, |d| d.text_color(theme.danger))
                         }),
                     )

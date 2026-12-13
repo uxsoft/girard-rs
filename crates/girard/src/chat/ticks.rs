@@ -2,6 +2,7 @@
 //! one, click to go to it.
 
 use super::*;
+use crate::design::px;
 use chrono::{DateTime, Utc};
 
 /// From one tick to the next. They move closer in a short window.

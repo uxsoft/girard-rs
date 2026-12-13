@@ -2,6 +2,7 @@
 //! reason.
 
 use super::*;
+use crate::design::px;
 use gpui_kit::component::input::Input;
 
 /// Deny and Keep planning: opens the field.

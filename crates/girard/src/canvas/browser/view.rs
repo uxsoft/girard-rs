@@ -1,6 +1,7 @@
 //! The browser tab: a URL bar over the page, with the page's dialogs and
 //! context menu drawn by Girard, and the page's DevTools docked under it.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,

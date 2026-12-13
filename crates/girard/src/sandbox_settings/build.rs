@@ -1,6 +1,7 @@
 //! A sandbox's image build: its status, Build, Rebuild and Cancel, and the
 //! build's log.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::spinner::Spinner;
 

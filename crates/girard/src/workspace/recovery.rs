@@ -2,6 +2,7 @@
 //! on.
 
 use super::*;
+use crate::design::px;
 use crate::session::{Paused, Why};
 
 /// What the card says: what happened, then what waits for it.

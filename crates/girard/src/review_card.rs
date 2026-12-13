@@ -2,6 +2,7 @@
 //! with a checkbox and editable text, and nothing sent to the ticket's agent
 //! until Send.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{

@@ -1,6 +1,7 @@
 //! The command palette (Cmd/Ctrl+K): jumps to sessions, tickets and projects
 //! and runs actions, found by a fuzzy search.
 
+use crate::design::px;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};

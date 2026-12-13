@@ -1,6 +1,7 @@
 //! The Harnesses section: which coding agent can use which provider, and
 //! how, as a table of harnesses against providers.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 

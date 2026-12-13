@@ -7,7 +7,8 @@ use crate::{
     FIND_PREVIOUS_KEY, FOCUS_COMPOSER_KEY, MOVE_TICKET_KEY, NEW_TICKET_KEY, NEXT_SESSION_ALT_KEY,
     NEXT_SESSION_KEY, NEXT_WAITING_KEY, OPEN_ALL_BOARDS_KEY, OPEN_FILE_KEY, OPEN_HOME_KEY,
     OPEN_KANBAN_KEY, OPEN_SESSION_KEYS, OPEN_SETTINGS_KEY, PREVIOUS_SESSION_ALT_KEY,
-    PREVIOUS_SESSION_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
+    PREVIOUS_SESSION_KEY, QUIT_KEY, RESET_ZOOM_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
+    ZOOM_IN_KEY, ZOOM_OUT_KEY,
 };
 
 pub(crate) struct Shortcut {
@@ -30,6 +31,8 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&[QUIT_KEY], "Quit Girard"),
             shortcut(&[TOGGLE_SIDEBAR_KEY], "Collapse or expand the sidebar"),
             shortcut(&[TOGGLE_CANVAS_KEY], "Show or hide the canvas"),
+            shortcut(&[ZOOM_IN_KEY, ZOOM_OUT_KEY], "Larger or smaller interface"),
+            shortcut(&[RESET_ZOOM_KEY], "Interface at its normal size"),
             shortcut(
                 &[CLOSE_CANVAS_TAB_KEY],
                 "Close the canvas's tab, or the canvas once it has none (with focus in it)",

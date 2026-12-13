@@ -1,5 +1,6 @@
 //! The main window: session sidebar, transcript and composer.
 
+use crate::design::px;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -222,6 +223,8 @@ pub struct Workspace {
     peers: Option<crate::local_server::LocalServer>,
     /// What paired devices subscribed to and were last told.
     remote: remote_peer::RemoteState,
+    /// Takes the zoom's pill away again, while it shows.
+    zoom_pill: Option<Task<()>>,
     /// A session on another computer, shown in the main pane in place of
     /// the active one.
     remote_view: Option<Entity<crate::remote::client::view::RemoteSessionView>>,
@@ -444,6 +447,7 @@ impl Workspace {
                 this.update_app_badge(cx)
             }),
         );
+        subs.push(cx.observe_global::<design::Zoom>(|this, cx| this.remeasure(cx)));
 
         let initialization::Restored {
             settings,
@@ -683,6 +687,7 @@ impl Workspace {
             browser_targets: HashMap::new(),
             peers,
             remote: Default::default(),
+            zoom_pill: None,
             remote_view: None,
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
@@ -1178,7 +1183,12 @@ impl Render for Workspace {
                         |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
                             let pointer = event.event.position.x - event.bounds.left();
                             let y = event.event.position.y - event.bounds.top();
-                            this.resize_sidebar(f32::from(pointer), f32::from(y), window, cx)
+                            this.resize_sidebar(
+                                design::units(pointer),
+                                design::units(y),
+                                window,
+                                cx,
+                            )
                         },
                     ))
                     .on_drop(cx.listener(|this, _: &sidebar::SidebarResize, _, cx| {
@@ -1190,9 +1200,9 @@ impl Render for Workspace {
                             let row = event.bounds.size.width;
                             let y = event.event.position.y - event.bounds.top();
                             this.resize_canvas(
-                                f32::from(width),
-                                f32::from(row),
-                                f32::from(y),
+                                design::units(width),
+                                design::units(row),
+                                design::units(y),
                                 window,
                                 cx,
                             )
@@ -1212,7 +1222,8 @@ impl Render for Workspace {
                     .child(self.render_main(window, cx))
                     .children(self.render_canvas(window, cx))
                     .child(self.sidebar_resize_handle(cx))
-                    .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx))),
+                    .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx)))
+                    .children(self.zoom_pill(cx)),
             ),
         )
     }
@@ -1374,6 +1385,7 @@ mod remote_push;
 mod remote_tests;
 mod unseen;
 mod wakeups;
+mod zoom;
 
 #[cfg(test)]
 mod path_tests {

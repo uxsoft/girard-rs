@@ -5,6 +5,7 @@
 //! show web pages, Terminal tabs run a shell and Processes tabs list what
 //! the project's tickets and sessions have running.
 
+use crate::design::px;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 

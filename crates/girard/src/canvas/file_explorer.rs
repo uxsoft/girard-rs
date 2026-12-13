@@ -3,6 +3,7 @@
 //! a file opens it in a canvas tab; the context menu creates, renames and
 //! trashes files. Names are typed in place, in the row (F2 renames).
 
+use crate::design::px;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};

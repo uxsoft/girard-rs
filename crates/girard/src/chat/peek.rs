@@ -1,6 +1,7 @@
 //! A file named in a reply or a tool row. Hovering its path shows the lines
 //! it points at, with what can be done with the file; a click opens it.
 
+use crate::design::px;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;

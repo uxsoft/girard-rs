@@ -2,6 +2,7 @@
 //! over the ticket's composer a card that follows the reviewer live, and over
 //! the reviewer's a bar that leads back.
 use super::*;
+use crate::design::px;
 use crate::{
     chat,
     design::{self, SpinnerView},

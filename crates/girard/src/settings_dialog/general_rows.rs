@@ -1,8 +1,8 @@
-//! The General section: which notifications to send, the app icon's badge,
-//! and the terminal font.
+//! The General section: the interface's size, which notifications to send,
+//! the app icon's badge, and the terminal font.
 
 use super::*;
-use crate::design;
+use crate::design::{self, KeyOn, ZoomStep, key_hint, px};
 use crate::notifications::{self, Alert};
 
 const ALERTS: [(&str, Alert, &str); 3] = [
@@ -70,10 +70,86 @@ impl SettingsDialog {
 
         v_flex()
             .gap_6()
+            .child(Self::interface_size(theme, cx))
             .child(notifications)
             .children(badge)
             .child(self.render_terminal_font(theme, cx))
             .into_any_element()
+    }
+
+    fn interface_size(theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let percent = design::zoom(cx).percent();
+        let os = cx.platform_info().os;
+        let key = |key: &'static str| {
+            let label = match os {
+                OperatingSystem::Mac => format!("⌘{key}"),
+                _ => format!("Ctrl {key}"),
+            };
+            key_hint(label, KeyOn::Plain, cx)
+        };
+        let step = |id: &'static str, label: &'static str, step: ZoomStep| {
+            design::compact_button(id)
+                .small()
+                .ghost()
+                .tooltip(label)
+                .accessibility_label(label)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    design::zoom_by(step, window, cx);
+                    cx.notify();
+                }))
+        };
+        let stepper = h_flex()
+            .rounded(theme.radius)
+            .bg(theme.secondary)
+            .child(
+                step("interface-smaller", "Smaller", ZoomStep::Out)
+                    .icon(IconName::Minus)
+                    .disabled(percent <= design::MIN_ZOOM),
+            )
+            .child(
+                div()
+                    .w(px(48.))
+                    .text_center()
+                    .text_sm()
+                    .font_semibold()
+                    .child(format!("{percent}%")),
+            )
+            .child(
+                step("interface-larger", "Larger", ZoomStep::In)
+                    .icon(IconName::Plus)
+                    .disabled(percent >= design::MAX_ZOOM),
+            );
+        h_flex()
+            .justify_between()
+            .gap_4()
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .gap_1()
+                    .child(div().text_sm().font_medium().child("Interface size"))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(div().mr_1().child("Text, icons and spacing."))
+                            .child(key("+"))
+                            .child(key("−"))
+                            .child(key("0")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .when(percent != 100, |row| {
+                        row.child(
+                            step("interface-reset", "Back to 100%", ZoomStep::Reset).label("Reset"),
+                        )
+                    })
+                    .child(stepper),
+            )
     }
 
     /// A block's heading with its switch, which has `set` change the

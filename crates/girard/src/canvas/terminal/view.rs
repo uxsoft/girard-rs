@@ -1,6 +1,7 @@
 //! The terminal tab: draws the emulator's grid and turns keys, mouse and
 //! clipboard actions into input for the shell.
 
+use crate::design::px;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -596,7 +597,7 @@ impl TerminalView {
                     .advance(font_id, style.font_size, 'm')
                     .map(|advance| advance.width)
                     .unwrap_or(style.font_size * 0.6);
-                let cell_height = px((f32::from(style.font_size) * LINE_HEIGHT).round());
+                let cell_height = gpui_kit::px((f32::from(style.font_size) * LINE_HEIGHT).round());
                 let fit =
                     |space: Pixels, cell: Pixels| (f32::from(space) / f32::from(cell)).floor();
                 let layout = Layout {

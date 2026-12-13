@@ -5,6 +5,7 @@
 //! board, and redraws only when what it shows changes, since that redraws
 //! the board around it.
 
+use crate::design::px;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 

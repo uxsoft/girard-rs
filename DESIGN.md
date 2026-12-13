@@ -367,6 +367,11 @@ tint, is too faint to tell on from off.
   - The shortcut and the command palette's "Move ticket to …", listed only while the move can
     run, make the same move. The conversation stays in front. A focused terminal or web page
     keeps the shortcut for its own program or page.
+- **Interface size.** 80–150% in steps of 10. Settings › General has a stepper first: minus and plus (ghost,
+  28px) around the size (600, 48px wide) on one `secondary` fill, **Reset** before it once the size isn't
+  100%, and the keys as `key_hint`s in the description. The keys also show a pill: 40px high, centered
+  96px below the top, `background` with a `border`, 11px corners and `shadow_md`; minus, the size, plus, a
+  hairline, and **Reset** with its key. It leaves 1.5s after the last change, and stays under the pointer.
 - **Running app.** The Launch button in the conversation header, 28px. At rest a ghost Play icon; from
   the launch on, a segment with the app's port (`:4312`) and a chevron: a Loader on the secondary
   fill, muted, until the port answers, then a 7px dot and text in success on success at 10%. Its menu
@@ -777,6 +782,11 @@ Three GPUI traits shape this:
 
 ## Alignment and sizing implementation
 
+- Sizes in code are units, pixels at 100% zoom. Import `crate::design::px` in every UI file: it zooms them
+  and hides the toolkit's. Turn a measured `Pixels` into units with `design::units`, and a measured number
+  back into `Pixels` with `gpui_kit::px`. A `const` can't be zoomed, so keep it an `f32`. The themes carry
+  the zoomed font sizes and corners, so rems follow alone. A text view must go through `markdown.rs`, which
+  has it lay out its text again after a zoom. Saved widths are units.
 - `design.rs` owns control, sidebar, content-column, footer, and Kanban dimensions.
   `layout_px` scales fixed layout dimensions by 1.1 onto the 4px grid; never use it for
   hairlines, measured bounds, drag coordinates, or already-relative dimensions.

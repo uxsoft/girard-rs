@@ -2,6 +2,7 @@
 //! side by side in three columns, from the brief the Home brief agent
 //! publishes.
 
+use crate::design::px;
 use chrono::{DateTime, Local, Utc};
 
 use super::home_setup::HomeSetup;

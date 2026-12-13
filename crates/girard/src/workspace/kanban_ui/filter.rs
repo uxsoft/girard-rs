@@ -2,6 +2,7 @@
 //! memory with the board.
 
 use super::{board::Board, overview::needs_you, *};
+use crate::design::px;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;

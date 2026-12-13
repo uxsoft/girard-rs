@@ -1,3 +1,4 @@
+use crate::design::px;
 use crate::{
     agent_picker::{self, AgentPicker, CustomPick},
     code_editor::{self, CodeEditor, CodeEditorEvent},

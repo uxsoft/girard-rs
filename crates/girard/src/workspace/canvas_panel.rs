@@ -1,5 +1,6 @@
 //! The canvas: a collapsible right-hand panel of tool tabs, kept per project.
 
+use crate::design::px;
 use gpui_kit::component::button::Button;
 
 use std::path::Path;
@@ -133,7 +134,7 @@ impl Workspace {
 
     /// The saved width, narrowed when the window can't spare it.
     fn canvas_width(&self, window: &Window) -> f32 {
-        let max = self.max_canvas_width(f32::from(window.viewport_size().width));
+        let max = self.max_canvas_width(design::units(window.viewport_size().width));
         self.settings
             .canvas_width
             .unwrap_or(design::CANVAS_WIDTH)

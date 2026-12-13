@@ -2,6 +2,7 @@
 //! panning and previous/next through the whole conversation. Its tools sit
 //! in one pill at the bottom; clicking outside the picture closes it.
 
+use crate::design::px;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -193,10 +194,10 @@ impl ImageViewer {
         let (w, h) = (natural.width * scale, natural.height * scale);
         Some(Bounds::new(
             point(
-                px((stage.width - w) / 2. + f32::from(self.pan.x)),
-                px((stage.height - h) / 2. + f32::from(self.pan.y)),
+                gpui_kit::px((stage.width - w) / 2. + f32::from(self.pan.x)),
+                gpui_kit::px((stage.height - h) / 2. + f32::from(self.pan.y)),
             ),
-            size(px(w), px(h)),
+            size(gpui_kit::px(w), gpui_kit::px(h)),
         ))
     }
 
@@ -678,7 +679,7 @@ pub fn clamp_pan(
 ) -> Point<Pixels> {
     let axis = |pan: Pixels, image: f32, stage: f32| {
         let room = ((image - stage) / 2.).max(0.);
-        px(f32::from(pan).clamp(-room, room))
+        gpui_kit::px(f32::from(pan).clamp(-room, room))
     };
     point(
         axis(pan.x, natural.width * scale, stage.width),

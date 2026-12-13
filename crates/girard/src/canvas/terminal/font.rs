@@ -1,6 +1,7 @@
 //! The terminal's font: a family and size picked in Settings → General, each
 //! following the theme's monospace font until set.
 
+use crate::design::px;
 use std::sync::OnceLock;
 
 use gpui_kit::component::ActiveTheme as _;

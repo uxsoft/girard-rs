@@ -2,6 +2,7 @@
 //! small form built from the JSON schema it sent, or a page to complete in
 //! the browser. Nothing goes back until Submit, Decline or Cancel.
 
+use crate::design::px;
 use agent_core::{ElicitationAction, ElicitationRequest};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::SelectableText;

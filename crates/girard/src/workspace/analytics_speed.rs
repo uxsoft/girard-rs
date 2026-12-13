@@ -1,6 +1,7 @@
 //! Settings › Analytics › Speed: each provider's models' writing speed and
 //! first-token wait, as a daily median line per model above a ranked table.
 
+use crate::design::px;
 use gpui_kit::component::tooltip::Tooltip;
 
 use super::analytics_dialog::muted;

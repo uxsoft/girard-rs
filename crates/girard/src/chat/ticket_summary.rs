@@ -1,6 +1,7 @@
 //! The card closing a finished ticket's conversation: what the ticket cost
 //! at public API prices, and where the agent's time went.
 
+use crate::design::px;
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};

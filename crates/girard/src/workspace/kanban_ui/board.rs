@@ -1,6 +1,7 @@
 //! Retained, virtualized board presentation. Workflow mutations live in Workspace.
 use super::*;
 use crate::agent_picker::{self, AgentPicker, ButtonIcon, CustomPick};
+use crate::design::px;
 use crate::workspace::canvas_panel::canvas_toggle_button;
 use std::{
     cell::{Cell, RefCell},
@@ -1052,6 +1053,13 @@ pub(crate) struct Board {
 }
 
 impl Board {
+    /// Forgets the cards' heights, after the interface zoomed.
+    pub(in crate::workspace) fn remeasure(&self) {
+        for list in &self.lists {
+            list.remeasure();
+        }
+    }
+
     pub(super) fn new(
         model: BoardModel,
         workspace: WeakEntity<Workspace>,

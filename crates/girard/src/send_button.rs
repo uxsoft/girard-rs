@@ -1,5 +1,6 @@
 //! The composer's aligned send / queue / stop button.
 
+use crate::design::px;
 use std::rc::Rc;
 use std::time::Duration;
 

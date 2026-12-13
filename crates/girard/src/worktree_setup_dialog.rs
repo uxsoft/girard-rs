@@ -3,6 +3,7 @@
 //! checkout, the setup script run in them, and the teardown script run
 //! before they go. Each is a code editor.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _,

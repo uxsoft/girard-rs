@@ -2,6 +2,7 @@
 //! per stage. Its cards are the boards' own, drawn as one-line chips.
 use super::board::{self, Edges, SpinnerSlots};
 use super::*;
+use crate::design::px;
 use crate::workspace::canvas_panel::canvas_toggle_button;
 use std::{
     cell::{Cell, RefCell},

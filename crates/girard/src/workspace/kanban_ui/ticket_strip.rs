@@ -1,6 +1,7 @@
 //! The strip under a ticket conversation's header: where the ticket is in its
 //! workflow, and its next move, so it moves on without going to the board.
 use super::*;
+use crate::design::px;
 
 /// The step the strip marks current: none before work starts, and past the
 /// last once the ticket is done.

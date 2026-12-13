@@ -1,6 +1,7 @@
 //! The grab band along a side panel's inner edge, and how its drags land.
 
 use super::*;
+use crate::design::px;
 
 /// How far the grab band reaches either side of its line, as the handle lays
 /// itself out when it straddles a boundary.

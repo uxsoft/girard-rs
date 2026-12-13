@@ -1,6 +1,7 @@
 //! The card of a session's container being prepared: the image build's
 //! output as it comes, and Stop, Retry or Cancel on the latest one.
 
+use crate::design::px;
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName as Lucide;
 

@@ -5,6 +5,7 @@
 //! is none. While the app runs, the button is its port, with a menu to open,
 //! restart and stop it.
 
+use crate::design::px;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};

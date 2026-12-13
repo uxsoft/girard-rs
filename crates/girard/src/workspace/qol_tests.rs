@@ -48,7 +48,8 @@ impl Fixture {
         )
     }
 
-    /// One that draws, for screenshots.
+    /// One that draws, for screenshots, zoomed to `GIRARD_PREVIEW_ZOOM`
+    /// percent when that is set.
     pub fn drawing(mode: ThemeMode, window: (f32, f32)) -> Self {
         let cx = HeadlessAppContext::with_platform(
             Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
@@ -57,6 +58,20 @@ impl Fixture {
         );
         let mut this = Self::open(cx, window);
         this.cx.update(|cx| Theme::change(mode, None, cx));
+        if let Some(percent) = preview_zoom() {
+            use crate::design::{self, ZoomStep};
+            this.update(|_, window, cx| {
+                design::zoom_by(ZoomStep::Reset, window, cx);
+                let step = if percent > 100 {
+                    ZoomStep::In
+                } else {
+                    ZoomStep::Out
+                };
+                while design::percent() != percent {
+                    design::zoom_by(step, window, cx);
+                }
+            });
+        }
         this
     }
 
@@ -166,9 +181,19 @@ impl Fixture {
         self.cx
             .capture_screenshot(self.window)
             .unwrap()
-            .save(output.join(format!("{name}.png")))
+            .save(output.join(match preview_zoom() {
+                Some(percent) => format!("{name}-{percent}.png"),
+                None => format!("{name}.png"),
+            }))
             .unwrap();
     }
+}
+
+/// What `GIRARD_PREVIEW_ZOOM` asks for.
+fn preview_zoom() -> Option<u32> {
+    let percent = std::env::var("GIRARD_PREVIEW_ZOOM").ok()?.parse().ok()?;
+    use crate::design::{MAX_ZOOM, MIN_ZOOM};
+    ((MIN_ZOOM..=MAX_ZOOM).contains(&percent) && percent % 10 == 0).then_some(percent)
 }
 
 /// Adds an idle conversation of `project` to `w`.
@@ -1505,5 +1530,73 @@ fn qol_launch_preview() {
         });
         f.window(|window, cx| window.click("launch-menu", cx));
         f.screenshot(&format!("launch-up-{name}"));
+    }
+}
+
+/// Settings and the keys zoom everything, saved panel widths included, and
+/// back; the pill shows for a moment.
+#[::core::prelude::v1::test]
+fn zoom_keys_scale_the_interface_and_show_a_pill() {
+    use crate::design;
+    let mut f = Fixture::new();
+    long_conversation(&mut f, 9);
+    let sidebar = |f: &mut Fixture| {
+        f.window(|window, _| f32::from(window.find("sidebar-resize").bounds().center().x))
+    };
+    let before = sidebar(&mut f);
+    f.press(crate::ZOOM_IN_KEY);
+    f.press(crate::ZOOM_IN_KEY);
+    assert_eq!(f.update(|_, _, cx| design::zoom(cx).percent()), 120);
+    assert!(f.shows("zoom-pill-reset"));
+    let zoomed = sidebar(&mut f);
+    assert!((zoomed / before - 1.2).abs() < 0.02, "{before} → {zoomed}");
+    assert_eq!(f.update(|w, _, _| w.settings.sidebar_width), None);
+    // Dragging the edge saves the width it has at 100%.
+    f.update(|w, window, cx| {
+        w.resize_sidebar(design::units(gpui_kit::px(480.)), 10., window, cx);
+        w.finish_sidebar_drag(cx);
+    });
+    let saved = f.update(|w, _, _| w.settings.sidebar_width).unwrap();
+    assert!((saved - 400.).abs() < 0.1, "{saved}");
+
+    f.cx.advance_clock(std::time::Duration::from_secs(2));
+    f.cx.run_until_parked();
+    assert!(!f.shows("zoom-pill-reset"));
+    f.press(crate::RESET_ZOOM_KEY);
+    f.press(crate::ZOOM_OUT_KEY);
+    assert_eq!(f.update(|_, _, cx| design::zoom(cx).percent()), 90);
+    f.press(crate::RESET_ZOOM_KEY);
+    assert_eq!(f.update(|_, _, cx| design::zoom(cx).percent()), 100);
+}
+
+/// The main views while zooming. `GIRARD_PREVIEW_ZOOM` zooms the other
+/// previews.
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_zoom_preview() {
+    use crate::design::{self, ZoomStep};
+    for (percent, steps, mode) in [
+        (80, (ZoomStep::Out, 2), ThemeMode::Light),
+        (100, (ZoomStep::In, 0), ThemeMode::Light),
+        (120, (ZoomStep::In, 2), ThemeMode::Dark),
+        (150, (ZoomStep::In, 5), ThemeMode::Light),
+    ] {
+        let mut f = Fixture::drawing(mode, (1600., 900.));
+        f.update(|_, window, cx| design::zoom_by(ZoomStep::Reset, window, cx));
+        long_conversation(&mut f, 9);
+        f.update(|w, window, cx| {
+            for _ in 0..steps.1 {
+                w.zoom(steps.0, window, cx);
+            }
+        });
+        f.screenshot(&format!("zoom-chat-{percent}"));
+        f.update(|w, window, cx| {
+            crate::settings_dialog::nav::open_at(8, cx);
+            w.open_settings(window, cx)
+        });
+        f.screenshot(&format!("zoom-settings-{percent}"));
+        f.press("escape");
+        board(&mut f);
+        f.screenshot(&format!("zoom-board-{percent}"));
     }
 }

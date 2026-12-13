@@ -1,6 +1,7 @@
 //! The quick ticket bar (Cmd/Ctrl+N): one line adds a ticket from anywhere.
 
 use super::*;
+use crate::design::px;
 use crate::design::{KeyOn, key_hint};
 use crate::kanban::Stage;
 use gpui_kit::component::{

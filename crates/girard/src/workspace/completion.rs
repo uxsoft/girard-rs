@@ -1,5 +1,6 @@
 use super::*;
 use crate::canvas::diff::FileStatus;
+use crate::design::px;
 
 impl Workspace {
     /// Girard's commands plus the active session's harness commands (or the

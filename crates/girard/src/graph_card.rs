@@ -3,6 +3,7 @@
 //! approves. Kept in the transcript as an MCP request item whose request
 //! is marked `graph`.
 
+use crate::design::px;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{

@@ -2,6 +2,7 @@
 //! LaTeX math, both rendered to SVG off the main thread while parsing, and
 //! in a conversation, images and diagrams that open in the image viewer.
 
+use crate::design::px;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher as _};
@@ -280,7 +281,7 @@ fn fitted_image(
     let scale = width.get().map_or(1., |w| (w / svg.width).min(1.));
     let measure = canvas(
         move |bounds, window, _| {
-            let measured = f32::from(bounds.size.width);
+            let measured = crate::design::units(bounds.size.width);
             if width.get() != Some(measured) {
                 width.set(Some(measured));
                 window.refresh();
@@ -777,8 +778,8 @@ impl MarkdownPlugin for MathBlockPlugin {
                 h_flex().min_w_full().justify_center().child(
                     img(ImageSource::Image(formula.image(cx.theme().foreground)))
                         .flex_shrink_0()
-                        .w(px(formula.width * em))
-                        .h(px((formula.height + formula.depth) * em)),
+                        .w(gpui_kit::px(formula.width * em))
+                        .h(gpui_kit::px((formula.height + formula.depth) * em)),
                 ),
             )
             .into_any_element()
@@ -833,10 +834,10 @@ impl MarkdownPlugin for MathInlinePlugin {
             InlineElement::new(
                 img(ImageSource::Image(image))
                     .flex_shrink_0()
-                    .w(px(formula.width * em))
-                    .h(px((formula.height + formula.depth) * em)),
+                    .w(gpui_kit::px(formula.width * em))
+                    .h(gpui_kit::px((formula.height + formula.depth) * em)),
             )
-            .with_baseline(px(formula.height * em)),
+            .with_baseline(gpui_kit::px(formula.height * em)),
         )
     }
 }

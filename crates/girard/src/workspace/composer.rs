@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::px;
 
 use crate::session::QueuedMessage;
 use gpui_kit::component::input::{InputContent, Position};

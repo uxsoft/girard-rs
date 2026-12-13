@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::px;
 use crate::store::{AgentSetup, ProjectRecord, SessionRecord, TestDataDir};
 use gpui_kit::{
     HeadlessAppContext,

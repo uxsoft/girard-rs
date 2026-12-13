@@ -2,6 +2,7 @@
 //! cleanups for what nothing needs any more: finished tickets, orphaned
 //! worktrees and agent logs, and old chats.
 
+use crate::design::px;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;

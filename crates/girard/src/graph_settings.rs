@@ -3,6 +3,7 @@
 //! and permissions, IDs and sign-in), then who is signed in and which
 //! areas agents may use.
 
+use crate::design::px;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
     button::ButtonVariants as _,

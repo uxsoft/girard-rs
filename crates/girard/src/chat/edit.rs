@@ -1,6 +1,7 @@
 //! An edit's files on a permission card or in an opened tool row: a line
 //! each with what it adds and removes, which unfolds to the change.
 
+use crate::design::px;
 use std::rc::Rc;
 
 use super::*;

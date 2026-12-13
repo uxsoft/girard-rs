@@ -15,6 +15,11 @@ use gpui_kit::*;
 
 use crate::store::SettingFile;
 
+mod zoom;
+pub use zoom::{
+    MAX as MAX_ZOOM, MIN as MIN_ZOOM, Step as ZoomStep, Zoom, percent, px, units, zoom, zoom_by,
+};
+
 // Fixed dimensions complement the theme's 15.4px rem. Relative spacing and
 // typography already inherit the 10% increase; never scale them again.
 pub const CONTROL: f32 = 32.;
@@ -307,6 +312,7 @@ pub fn init(cx: &mut App) {
     let accent = Accent::load();
     cx.set_global(accent);
     cx.set_global(AccentPalette::new(accent.color));
+    zoom::init(cx);
     install_themes(accent.color, cx);
     cx.set_global(Appearance::load());
     apply(None, cx);
@@ -319,7 +325,7 @@ pub fn init(cx: &mut App) {
 /// Makes Girard's themes in `color` the light and dark themes; the next
 /// [`apply`] shows them.
 fn install_themes(color: u32, cx: &mut App) {
-    let set = match serde_json::from_str::<ThemeSet>(&themes_json(color)) {
+    let set = match themes_json(color).and_then(serde_json::from_value::<ThemeSet>) {
         Ok(set) => set,
         Err(err) => {
             tracing::error!("Girard themes: {err:#}");
@@ -341,8 +347,12 @@ fn install_themes(color: u32, cx: &mut App) {
 pub fn set_accent(color: u32, window: &mut Window, cx: &mut App) {
     Accent { color }.save(window, cx);
     cx.set_global(AccentPalette::new(color));
-    install_themes(color, cx);
-    // Reloads the mode showing, in the new colors.
+    reload_themes(window, cx);
+}
+
+/// Makes the themes again and shows the one for the mode in use.
+fn reload_themes(window: &mut Window, cx: &mut App) {
+    install_themes(accent(cx).color, cx);
     let mode = cx.theme().mode;
     Theme::change(mode, Some(window), cx);
 }
@@ -742,19 +752,15 @@ fn theme_colors(s: &Shades) -> Vec<(&'static str, String)> {
     colors
 }
 
-/// Girard's themes in `color`: each accent-following key of each theme set
-/// from that appearance's [`Shades`].
-fn themes_json(color: u32) -> std::borrow::Cow<'static, str> {
+/// Girard's themes in `color` and the zoom in use: the default accent keeps
+/// its hand-picked shades, another sets each accent-following key of each
+/// theme from that appearance's [`Shades`].
+fn themes_json(color: u32) -> serde_json::Result<serde_json::Value> {
+    let mut set: serde_json::Value = serde_json::from_str(THEMES)?;
+    zoom::scale_themes(&mut set);
     if color == ACCENT {
-        return THEMES.into();
+        return Ok(set);
     }
-    let mut set: serde_json::Value = match serde_json::from_str(THEMES) {
-        Ok(set) => set,
-        Err(err) => {
-            tracing::error!("Girard themes: {err:#}");
-            return THEMES.into();
-        }
-    };
     for theme in set["themes"].as_array_mut().into_iter().flatten() {
         let dark = theme["mode"] == "dark";
         let Some(colors) = theme["colors"].as_object_mut() else {
@@ -764,7 +770,7 @@ fn themes_json(color: u32) -> std::borrow::Cow<'static, str> {
             colors.insert(key.to_string(), value.into());
         }
     }
-    set.to_string().into()
+    Ok(set)
 }
 
 /// Blue for work in progress, so accent "needs you" states stand out; green
@@ -1087,10 +1093,6 @@ mod tests {
                 dark: ORANGE_DARK
             }
         );
-        assert!(matches!(
-            super::themes_json(ACCENT),
-            std::borrow::Cow::Borrowed(_)
-        ));
         // The constants are the theme's own shades.
         let set: serde_json::Value = serde_json::from_str(super::THEMES).unwrap();
         for theme in set["themes"].as_array().unwrap() {
@@ -1169,8 +1171,7 @@ mod tests {
             })
             .map(|c| format!("#{c:06x}"))
             .collect();
-        let json = super::themes_json(0x30A46C);
-        let recolored: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let recolored = super::themes_json(0x30A46C).unwrap();
         for theme in recolored["themes"].as_array().unwrap() {
             for (key, value) in theme["colors"].as_object().unwrap() {
                 let value = value.as_str().unwrap_or_default().to_lowercase();
@@ -1184,7 +1185,7 @@ mod tests {
                 );
             }
         }
-        let set: gpui_kit::component::ThemeSet = serde_json::from_str(&json).unwrap();
+        let set: gpui_kit::component::ThemeSet = serde_json::from_value(recolored).unwrap();
         assert_eq!(set.themes.len(), 2);
     }
 

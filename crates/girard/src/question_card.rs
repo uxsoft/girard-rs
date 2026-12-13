@@ -3,6 +3,7 @@
 //! sent until Submit. Options with a `preview` (a mockup the agent drew for
 //! them) show it in a pane beside the list.
 
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{

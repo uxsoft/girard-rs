@@ -2,6 +2,7 @@
 //! branch's commits, file by file with syntax highlighting, reloaded while
 //! it is shown.
 
+use crate::design::px;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -884,7 +885,7 @@ fn rows(prepared: &Prepared, collapsed: &HashSet<String>) -> (Vec<Row>, Option<u
 
 /// The width of a column of line numbers with up to `digits` digits.
 pub fn gutter_width(digits: usize, theme: &Theme) -> Pixels {
-    px(digits as f32 * f32::from(theme.mono_font_size) * 0.62 + 12.)
+    px(digits as f32 * crate::design::units(theme.mono_font_size) * 0.62 + 12.)
 }
 
 /// A line of a diff: its numbers in both files (none without a `gutter`),

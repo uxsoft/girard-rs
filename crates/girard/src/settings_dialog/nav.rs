@@ -2,6 +2,7 @@
 //! them by what they hold, and a badge where a section needs you.
 
 use super::*;
+use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 
 pub(super) struct Section {
@@ -55,7 +56,7 @@ pub(super) const SECTIONS: [Section; 15] = [
     Section {
         label: "General",
         icon: Lucide::SlidersHorizontal,
-        keywords: "notifications alerts terminal font",
+        keywords: "interface size zoom scale larger smaller notifications alerts terminal font",
     },
     Section {
         label: "Shortcuts",

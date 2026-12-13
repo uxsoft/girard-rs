@@ -1,5 +1,6 @@
 //! Rendering of transcript rows.
 
+use crate::design::px;
 use gpui_kit::base::{SelectableText, TextView, TextViewState};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::clipboard::Clipboard;
@@ -109,7 +110,7 @@ impl Render for Session {
         .with_jump_button_transition(JUMP_TRANSITION)
         // Room above the first row for the search box floating over it.
         .when(self.is_searching(), |scroller| {
-            scroller.with_list_style(StyleRefinement::default().pt(SEARCH_CLEARANCE))
+            scroller.with_list_style(StyleRefinement::default().pt(px(SEARCH_CLEARANCE)))
         })
         .size_full();
         div()
@@ -140,7 +141,7 @@ pub(crate) fn jump_button_style(cx: &App) -> StyleRefinement {
 }
 
 /// Height the transcript's search box takes from the top of the transcript.
-const SEARCH_CLEARANCE: Pixels = px(52.);
+const SEARCH_CLEARANCE: f32 = 52.;
 
 /// Largest size a tool's image is shown at; click it for the full picture.
 const THUMBNAIL: Size<f32> = Size {
@@ -636,7 +637,7 @@ fn render_row(
                             .bg(theme.muted)
                             .text_color(theme.foreground)
                             .text_sm()
-                            .child(TextView::new(&view).selectable(true)),
+                            .child(crate::markdown::plain_view(TextView::new(&view))),
                     )
                 })
                 .when(!attachments.is_empty(), |row| {
@@ -761,7 +762,7 @@ fn render_row(
                         .rounded(theme.radius)
                         .bg(theme.muted)
                         .text_sm()
-                        .child(TextView::new(&body).selectable(true))
+                        .child(crate::markdown::plain_view(TextView::new(&body)))
                         .child(
                             h_flex().child(
                                 Clipboard::new(SharedString::from(format!(
@@ -806,7 +807,7 @@ fn render_row(
                     .text_xs()
                     .italic()
                     .text_color(theme.muted_foreground)
-                    .child(TextView::new(&body).selectable(true))
+                    .child(crate::markdown::plain_view(TextView::new(&body)))
                     .into_any_element()
             });
             // The one-line preview comes back once the body has folded away,

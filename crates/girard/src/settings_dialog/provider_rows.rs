@@ -1,3 +1,4 @@
+use crate::design::px;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
 use providers::ollama::OllamaStatus;

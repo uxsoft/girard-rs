@@ -124,6 +124,9 @@ actions!(
         ToggleCodeReview,
         ToggleSidebar,
         ToggleCanvas,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
         CloseCanvasTab,
         FindInConversation,
         FindNext,
@@ -230,6 +233,11 @@ pub(crate) const OPEN_FILE_KEY: &str = "secondary-p";
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
 /// Shows or hides the canvas (Cmd+Shift+B on macOS, Ctrl+Shift+B elsewhere).
 pub(crate) const TOGGLE_CANVAS_KEY: &str = "secondary-shift-b";
+
+/// Interface zoom. A focused terminal or web page doesn't keep these.
+pub(crate) const ZOOM_IN_KEY: &str = "secondary-=";
+pub(crate) const ZOOM_OUT_KEY: &str = "secondary--";
+pub(crate) const RESET_ZOOM_KEY: &str = "secondary-0";
 /// Closes the canvas's current tab, or the canvas once it has none, while
 /// focus is in it (Cmd+W on macOS, Ctrl+W elsewhere).
 pub(crate) const CLOSE_CANVAS_TAB_KEY: &str = "secondary-w";
@@ -326,6 +334,15 @@ fn app_menus() -> Vec<Menu> {
             disabled: false,
         },
         Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Actual Size", ResetZoom),
+                MenuItem::action("Zoom In", ZoomIn),
+                MenuItem::action("Zoom Out", ZoomOut),
+            ],
+            disabled: false,
+        },
+        Menu {
             name: "Go".into(),
             items: vec![
                 MenuItem::action("Home", OpenHome),
@@ -405,6 +422,12 @@ pub(crate) fn app_bindings(cx: &App) -> Vec<KeyBinding> {
         crate::key_binding(cx, OPEN_FILE_KEY, OpenFile, None),
         crate::key_binding(cx, TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
         crate::key_binding(cx, TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+        crate::key_binding(cx, ZOOM_IN_KEY, ZoomIn, None),
+        // Where + has a key of its own, and where it is Shift with =.
+        crate::key_binding(cx, "secondary-+", ZoomIn, None),
+        crate::key_binding(cx, "secondary-shift-=", ZoomIn, None),
+        crate::key_binding(cx, ZOOM_OUT_KEY, ZoomOut, None),
+        crate::key_binding(cx, RESET_ZOOM_KEY, ResetZoom, None),
         crate::key_binding(
             cx,
             CLOSE_CANVAS_TAB_KEY,
@@ -492,6 +515,15 @@ pub(crate) fn register_workspace_actions(
     });
     on_workspace_action(window, workspace, cx, |w, _: &ToggleCanvas, _, cx| {
         w.toggle_canvas(cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ZoomIn, window, cx| {
+        w.zoom(design::ZoomStep::In, window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ZoomOut, window, cx| {
+        w.zoom(design::ZoomStep::Out, window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ResetZoom, window, cx| {
+        w.zoom(design::ZoomStep::Reset, window, cx)
     });
 }
 

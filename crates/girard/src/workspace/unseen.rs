@@ -1,6 +1,7 @@
 //! Conversations that finished while you looked elsewhere.
 
 use super::*;
+use crate::design::px;
 
 impl Workspace {
     /// Whether `session` finishing unseen is worth listing: not a code

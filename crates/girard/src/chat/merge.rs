@@ -78,11 +78,10 @@ pub(super) fn merge_message(
                     .text_sm()
                     .when(!body.is_empty(), |details| {
                         details.child(if instructions {
-                            TextView::markdown(
+                            crate::markdown::plain_view(TextView::markdown(
                                 SharedString::from(format!("merge-text-{sid}-{ix}")),
                                 plain_text_markdown(body),
-                            )
-                            .selectable(true)
+                            ))
                             .into_any_element()
                         } else {
                             conversation_markdown(
