@@ -394,10 +394,16 @@ impl Workspace {
             .detach();
         // Whatever the workspace notifies for may change the board's cards
         // and the deletion checks.
-        subs.push(cx.observe_self(|this, _| {
+        subs.push(cx.observe_self(|this, cx| {
             crate::perf::count(crate::perf::Counter::WorkspaceNotify);
-            this.revision += 1
+            this.revision += 1;
+            this.update_app_badge(cx);
         }));
+        subs.push(
+            cx.observe_global::<crate::notifications::NotificationPrefs>(|this, cx| {
+                this.update_app_badge(cx)
+            }),
+        );
 
         let initialization::Restored {
             settings,
@@ -865,6 +871,44 @@ impl Workspace {
                 session.update(cx, |s, cx| s.configuration_changed(cx));
             }
         }
+    }
+
+    /// Puts how many sessions need you on the app's icon, or nothing while
+    /// the setting is off.
+    fn update_app_badge(&self, cx: &mut Context<Self>) {
+        if !crate::app_badge::SUPPORTED {
+            return;
+        }
+        let count = match crate::notifications::preference(cx).badge {
+            true => self.needs_you_count(cx),
+            false => 0,
+        };
+        crate::app_badge::set(count, cx);
+    }
+
+    /// How many sessions wait for you or failed, a ticket and its code review
+    /// once. It goes by the sessions themselves, not by what the sidebar
+    /// lists, and runs whenever the workspace notifies: one pass over them,
+    /// looking tickets up only for reviews that need you.
+    fn needs_you_count(&self, cx: &App) -> usize {
+        let needs_you = |session: &Session| {
+            matches!(
+                session.status(),
+                crate::session::Status::NeedsInput | crate::session::Status::Error
+            )
+        };
+        self.sessions
+            .iter()
+            .map(|session| session.read(cx))
+            .filter(|session| needs_you(session))
+            .filter(|session| {
+                // Counted with its ticket when that needs you too.
+                !self
+                    .review_ticket(&session.record)
+                    .and_then(|ticket| self.session_by_id(&ticket.session_id, cx))
+                    .is_some_and(|ticket| needs_you(ticket.read(cx)))
+            })
+            .count()
     }
 
     /// A desktop notification for `alert`, unless the session is in view in

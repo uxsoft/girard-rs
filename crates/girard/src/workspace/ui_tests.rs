@@ -457,6 +457,11 @@ fn workspace_ui_preview() {
                     assert!(!prefs.finished && prefs.needs_input && prefs.enabled);
                     window.click("notify-finished", cx);
                     assert!(crate::notifications::preference(cx).finished);
+                    window.click("app-icon-badge", cx);
+                    let prefs = crate::notifications::preference(cx);
+                    assert!(!prefs.badge && prefs.enabled);
+                    window.click("app-icon-badge", cx);
+                    assert!(crate::notifications::preference(cx).badge);
                 }
                 general.update(cx, |s, cx| {
                     s.preview_appearance();

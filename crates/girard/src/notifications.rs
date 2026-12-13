@@ -17,6 +17,9 @@ pub struct NotificationPrefs {
     pub finished: bool,
     pub needs_input: bool,
     pub failed: bool,
+    /// The number of sessions that need you on the app's icon, whether or not
+    /// notifications are `enabled`.
+    pub badge: bool,
 }
 
 impl Default for NotificationPrefs {
@@ -26,6 +29,7 @@ impl Default for NotificationPrefs {
             finished: true,
             needs_input: true,
             failed: true,
+            badge: true,
         }
     }
 }
@@ -208,12 +212,14 @@ mod tests {
         // Settings saved before per-alert choices keep every alert on.
         let saved: NotificationPrefs = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert!(saved.wants(Alert::Finished) && saved.wants(Alert::Failed));
+        assert!(saved.badge, "the app icon's badge is on until turned off");
         let mut prefs = NotificationPrefs::default();
         *prefs.event_mut(Alert::Finished) = false;
         assert!(!prefs.wants(Alert::Finished));
         assert!(prefs.wants(Alert::NeedsInput));
         prefs.enabled = false;
         assert!(!prefs.wants(Alert::NeedsInput));
+        assert!(prefs.badge, "the badge doesn't follow notifications");
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod agent_settings;
 mod agents;
 mod allow_list;
 mod app_analytics;
+mod app_badge;
 mod app_bundle;
 mod archive;
 mod assets;
