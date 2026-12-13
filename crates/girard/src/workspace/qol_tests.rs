@@ -35,12 +35,16 @@ pub(super) struct Fixture {
 impl Fixture {
     /// A workspace without a renderer, so its tests run by default.
     pub fn new() -> Self {
+        Self::sized((1240., 820.))
+    }
+
+    pub fn sized(window: (f32, f32)) -> Self {
         Self::open(
             HeadlessAppContext::with_asset_source(
                 Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
                 Arc::new(Assets),
             ),
-            (1240., 820.),
+            window,
         )
     }
 
@@ -1331,5 +1335,78 @@ fn qol_board_ages_preview() {
         let mut f = Fixture::drawing(mode, (2300., 620.));
         board(&mut f);
         f.screenshot(&format!("board-ages-{name}"));
+    }
+}
+
+/// The titles the shown board lists, with each column's count.
+fn board_titles(f: &mut Fixture) -> Vec<String> {
+    f.window(|_, _| ());
+    f.update(|w, _, cx| {
+        let board = w.workflow.board_views.values().next().unwrap();
+        board.read(cx).shown()
+    })
+}
+
+#[::core::prelude::v1::test]
+fn the_board_filters_by_text_and_toggles() {
+    let mut f = Fixture::sized((1500., 620.));
+    board(&mut f);
+    f.update(|w, _, cx| {
+        w.workflow.tickets[1].flagged = true;
+        cx.notify();
+    });
+    assert_eq!(board_titles(&mut f).len(), 7);
+
+    f.window(|window, cx| window.click("board-filter-flagged", cx));
+    assert_eq!(board_titles(&mut f), ["Keyboard shortcuts for the board"]);
+    f.window(|window, cx| window.click("board-filter-flagged", cx));
+
+    f.window(|window, cx| window.click("board-filter-text", cx));
+    f.press("t h e space b o a r d");
+    assert_eq!(
+        board_titles(&mut f),
+        ["Search the board", "Keyboard shortcuts for the board"]
+    );
+    // Both have to hold.
+    f.window(|window, cx| window.click("board-filter-needs-you", cx));
+    assert!(board_titles(&mut f).is_empty());
+    f.window(|window, cx| window.click("board-filter-text", cx));
+    f.press("escape");
+    let waiting = board_titles(&mut f);
+    assert!(waiting.contains(&"Quick open for project files".into()));
+    assert!(!waiting.contains(&"Deploy the relay".into()));
+    f.window(|window, cx| window.click("board-filter-needs-you", cx));
+    assert_eq!(board_titles(&mut f).len(), 7);
+
+    // A narrow header folds it into a button.
+    assert!(!f.shows("board-filter-open"));
+    let mut f = Fixture::sized((1100., 620.));
+    board(&mut f);
+    assert!(f.shows("board-filter-open") && !f.shows("board-filter-text"));
+    f.window(|window, cx| window.click("board-filter-open", cx));
+    f.window(|window, cx| window.click("board-filter-needs-you", cx));
+    assert_eq!(board_titles(&mut f).len(), 3);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_board_filter_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1500., 620.));
+        board(&mut f);
+        f.update(|w, _, cx| {
+            w.workflow.tickets[4].flagged = true;
+            cx.notify();
+        });
+        f.window(|window, cx| window.click("board-filter-text", cx));
+        f.press("t h e");
+        f.screenshot(&format!("board-filter-{name}"));
+        f.window(|window, cx| window.click("board-filter-needs-you", cx));
+        f.screenshot(&format!("board-filter-needs-you-{name}"));
+        let mut f = Fixture::drawing(mode, (1000., 620.));
+        board(&mut f);
+        f.window(|window, cx| window.click("board-filter-open", cx));
+        f.window(|window, cx| window.click("board-filter-needs-you", cx));
+        f.screenshot(&format!("board-filter-folded-{name}"));
     }
 }

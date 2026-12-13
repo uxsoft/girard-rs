@@ -1058,6 +1058,7 @@ struct TicketState<'a> {
 mod activity_tests;
 pub(super) mod autopilot;
 mod deletion;
+mod filter;
 mod git_status;
 mod navigation;
 mod operations;

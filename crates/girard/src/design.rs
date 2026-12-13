@@ -218,7 +218,7 @@ pub fn accent_segment(id: impl Into<ElementId>, cx: &App) -> Button {
     segment_in(id, brand.accent_text, brand.accent_soft, true, cx)
 }
 
-fn segment_in(
+pub fn segment_in(
     id: impl Into<ElementId>,
     foreground: Hsla,
     fill: Hsla,

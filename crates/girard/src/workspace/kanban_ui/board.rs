@@ -1041,6 +1041,8 @@ pub(crate) struct Board {
     arrived: HashMap<String, std::time::Instant>,
     /// What the agents use, shared by every board.
     meter: Entity<resource_meter::ResourceMeter>,
+    /// What the header's filter leaves of the columns in `model`.
+    pub(super) filter: filter::Filter,
     /// Where its visible cards want a spinner, and the view that turns them.
     spinner_slots: SpinnerSlots,
     spinners: Entity<BoardSpinners>,
@@ -1072,6 +1074,7 @@ impl Board {
             remote_branches: Rc::default(),
             arrived: HashMap::new(),
             meter,
+            filter: Default::default(),
             spinner_slots: spinner_slots.clone(),
             spinners: cx.new(|_| BoardSpinners::new(spinner_slots)),
             #[cfg(test)]
@@ -1097,16 +1100,36 @@ impl Board {
             .into_any_element()
     }
 
-    pub(super) fn set_model(&mut self, model: BoardModel, cx: &mut Context<Self>) {
+    pub(super) fn set_model(&mut self, mut model: BoardModel, cx: &mut Context<Self>) {
+        let all = std::mem::take(&mut model.columns);
+        if self.filter.all != all {
+            // A new card rises in on its board too.
+            stamp_arrivals(
+                &mut self.arrived,
+                arrivals(&self.filter.all, &all, true),
+                cx,
+            );
+            self.filter.all = all;
+            // The header counts them all.
+            cx.notify();
+        }
+        model.columns = self.filter.visible();
+        self.show(model, cx);
+    }
+
+    /// Shows the columns the filter leaves now.
+    pub(super) fn show_matches(&mut self, cx: &mut Context<Self>) {
+        let model = BoardModel {
+            columns: self.filter.visible(),
+            ..self.model.clone()
+        };
+        self.show(model, cx);
+    }
+
+    fn show(&mut self, model: BoardModel, cx: &mut Context<Self>) {
         if self.model == model {
             return;
         }
-        // A new card rises in on its board too.
-        stamp_arrivals(
-            &mut self.arrived,
-            arrivals(&self.model.columns, &model.columns, true),
-            cx,
-        );
         for (index, cards) in model.columns.iter().enumerate() {
             let previous = &self.model.columns[index];
             if previous == cards {
@@ -1747,7 +1770,6 @@ impl Render for Board {
         let theme = cx.theme().clone();
         // The project, then the board, as the session header's crumbs.
         let crumbs = h_flex()
-            .flex_1()
             .min_w(px(120.))
             .gap_1()
             .text_sm()
@@ -1788,10 +1810,22 @@ impl Render for Board {
             .relative()
             .child({
                 // The meter shows as much as the header has room for.
-                let meter = self.meter.clone();
+                let (meter, board) = (self.meter.clone(), cx.weak_entity());
                 canvas(
                     move |bounds, _, cx| {
-                        meter.update(cx, |meter, cx| meter.fit(bounds.size.width, cx));
+                        let width = bounds.size.width;
+                        let folded = board
+                            .update(cx, |board, cx| {
+                                board.fit_filter(width, cx);
+                                board.filter.folded()
+                            })
+                            .unwrap_or(true);
+                        let taken = if folded {
+                            filter::FOLDED_WIDTH
+                        } else {
+                            filter::FILTER_WIDTH
+                        };
+                        meter.update(cx, |meter, cx| meter.fit(width - px(taken), cx));
                     },
                     |_, _, _, _| {},
                 )
@@ -1799,6 +1833,8 @@ impl Render for Board {
                 .size_full()
             })
             .child(crumbs)
+            .child(self.render_filter(window, cx))
+            .child(div().flex_1())
             .child(self.meter.clone())
             .child(self.render_mode(cx))
             .child(
@@ -1843,6 +1879,8 @@ impl Render for Board {
         for stage in Stage::ALL {
             let index = stage.index();
             let count = self.model.columns[index].len();
+            let total = self.filter.all[index].len();
+            let filtered = self.filter.active();
             let bounds = self.column_bounds[index].clone();
             let list_bounds = self.list_bounds[index].clone();
             let board = cx.weak_entity();
@@ -1911,12 +1949,13 @@ impl Render for Board {
                             )
                         })
                         .child(div().text_sm().font_semibold().child(stage.label()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(count.to_string()),
-                        ),
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            if filtered && total > 0 {
+                                format!("{count} of {total}")
+                            } else {
+                                count.to_string()
+                            },
+                        )),
                 );
             if backlog {
                 let workspace = self.workspace.clone();
@@ -1962,7 +2001,21 @@ impl Render for Board {
                         .absolute()
                         .size_full(),
                 )
-                .when(count == 0, |d| {
+                .when(count == 0 && total > 0, |d| {
+                    d.child(
+                        div()
+                            .p_3()
+                            .text_center()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .rounded(theme.radius_lg)
+                            .border_1()
+                            .border_dashed()
+                            .border_color(theme.input)
+                            .child("Nothing matches here"),
+                    )
+                })
+                .when(total == 0, |d| {
                     d.child(
                         div()
                             .p_3()
@@ -1983,12 +2036,17 @@ impl Render for Board {
                         list(self.lists[index].clone(), move |ix, window, cx| {
                             board
                                 .update(cx, |board, cx| {
-                                    let column = &board.model.columns[index];
-                                    let edges = Edges {
-                                        first: ix == 0,
-                                        last: ix + 1 == column.len(),
+                                    let card = board.model.columns[index][ix].clone();
+                                    // In the whole column, as its menu's moves.
+                                    let all = &board.filter.all[index];
+                                    let is = |other: Option<&Arc<CardPresentation>>| {
+                                        other.is_some_and(|other| other.id == card.id)
                                     };
-                                    board.render_card(column[ix].clone(), edges, window, cx)
+                                    let edges = Edges {
+                                        first: is(all.first()),
+                                        last: is(all.last()),
+                                    };
+                                    board.render_card(card, edges, window, cx)
                                 })
                                 .unwrap_or_else(|_| div().into_any_element())
                         })
@@ -2066,8 +2124,11 @@ impl Render for Board {
                     let target = this.target_at(drag, window.mouse_position());
                     this.clear_drag(cx);
                     if let Some(target) = target.filter(|target| target.blocked.is_none()) {
+                        let shown = &this.model.columns[target.stage.index()];
+                        let before = target.before
+                            .or_else(|| this.filter.landing(target.stage, shown, &drag.card.id));
                         this.workspace.update(cx, |workspace, cx| {
-                            workspace.drop_ticket(drag, target.stage, target.before, window, cx);
+                            workspace.drop_ticket(drag, target.stage, before, window, cx);
                         }).ok();
                     }
                 }))
@@ -2240,6 +2301,9 @@ fn git_row(card_id: &str, git: &crate::kanban::GitStatus, cx: &App) -> Option<St
 }
 
 #[cfg(test)]
+pub(super) use tests::card as test_card;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2287,7 +2351,7 @@ mod tests {
         assert!(git_tooltip(&git).ends_with("is unknown"));
     }
 
-    fn card(id: &str, stage: Stage) -> Arc<CardPresentation> {
+    pub(in super::super) fn card(id: &str, stage: Stage) -> Arc<CardPresentation> {
         Arc::new(CardPresentation {
             id: id.into(),
             title: "Example".into(),

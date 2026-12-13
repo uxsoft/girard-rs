@@ -41,7 +41,7 @@ impl LaneStats {
 }
 
 /// Whether a ticket in this state waits for the user.
-fn needs_you(activity: TicketActivity) -> bool {
+pub(super) fn needs_you(activity: TicketActivity) -> bool {
     matches!(
         activity,
         TicketActivity::Waiting | TicketActivity::Ready | TicketActivity::Error
