@@ -368,7 +368,7 @@ impl Workspace {
                 "Automation",
             ));
         }
-        let scoped = self.canvas_scope(cx).is_some();
+        let tools = super::canvas_panel::canvas_tools(&self.canvas_scope(cx));
         for (tool, title) in [
             (CanvasTool::Terminal, "Open terminal"),
             (CanvasTool::Browser, "Open browser"),
@@ -376,8 +376,7 @@ impl Workspace {
             (CanvasTool::Diff, "Open diff"),
             (CanvasTool::Processes, "Open processes"),
         ] {
-            // A terminal opens in the home folder outside any scope.
-            if scoped || tool == CanvasTool::Terminal {
+            if tools.contains(&tool) {
                 entries.push(action(PaletteAction::OpenCanvasTool(tool), title));
             }
         }

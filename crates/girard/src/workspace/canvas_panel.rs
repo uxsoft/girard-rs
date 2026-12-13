@@ -19,6 +19,7 @@ use crate::canvas::{
     markdown_viewer::MarkdownViewer,
     terminal::view::{TerminalEvent, TerminalView},
 };
+use crate::kanban::Ticket;
 use crate::session::SessionSummary;
 use crate::store::SessionRecord;
 
@@ -91,6 +92,9 @@ pub(super) fn canvas_toggle_button(open: bool) -> Button {
         .tooltip_with_action(label, &crate::ToggleCanvas, None)
 }
 
+/// The widest the name ahead of the canvas's tabs gets.
+const CANVAS_PLACE_WIDTH: f32 = 120.;
+
 /// Whose canvas tabs a session's tools open in: its project's, else its own.
 pub(super) fn session_canvas_scope(record: &SessionRecord) -> String {
     match &record.project_id {
@@ -99,29 +103,117 @@ pub(super) fn session_canvas_scope(record: &SessionRecord) -> String {
     }
 }
 
+/// The canvas of views that belong to no project or chat: Home, All Boards
+/// and sessions on other computers. It has only what needs neither.
+pub(super) const SHARED_SCOPE: &str = "shared";
+
+/// What a canvas belongs to, as the chip ahead of its tabs says it.
+struct CanvasPlace {
+    picture: AnyElement,
+    name: SharedString,
+    folder: Option<PathBuf>,
+}
+
 impl Workspace {
     /// Whose tabs the canvas shows: the visible board's or session's project,
-    /// else the session itself.
-    pub(super) fn canvas_scope(&self, cx: &App) -> Option<String> {
+    /// else the session itself, else [`SHARED_SCOPE`].
+    pub(super) fn canvas_scope(&self, cx: &App) -> String {
         if let Some(id) = self.canvas_board() {
-            return Some(id.clone());
+            return id.clone();
         }
-        Some(session_canvas_scope(&self.active.as_ref()?.read(cx).record))
+        self.canvas_session()
+            .map(|session| session_canvas_scope(&session.read(cx).record))
+            .unwrap_or_else(|| SHARED_SCOPE.into())
+    }
+
+    /// The session on screen beside the canvas. The one open before stays
+    /// active behind a session on another computer.
+    fn canvas_session(&self) -> Option<&Entity<Session>> {
+        let elsewhere = self.remote_view.is_some()
+            || self.settings.home.open
+            || self.settings.all_boards.open
+            || self.canvas_board().is_some();
+        self.active.as_ref().filter(|_| !elsewhere)
     }
 
     /// Where a new terminal starts and what a new diff shows: the visible
     /// board's project, else the session's working directory (a ticket's
     /// worktree, the Orchestrator's checkout).
     fn canvas_cwd(&self, cx: &App) -> Option<PathBuf> {
-        if let Some(project) = self
-            .settings
-            .active_board
-            .as_ref()
-            .and_then(|id| self.project(id))
-        {
+        if let Some(project) = self.canvas_board().and_then(|id| self.project(id)) {
             return Some(project.path.clone());
         }
-        Some(self.active.as_ref()?.read(cx).record.cwd.clone())
+        Some(self.canvas_session()?.read(cx).record.cwd.clone())
+    }
+
+    /// What the canvas of `scope` belongs to.
+    fn canvas_place(&self, scope: &str, cx: &App) -> CanvasPlace {
+        if let Some(project) = self.project(scope) {
+            return CanvasPlace {
+                picture: sidebar::project_picture(
+                    self.project_icon(&project.id),
+                    &project.name,
+                    design::ROW_ICON,
+                    px(3.),
+                    cx,
+                ),
+                name: project.name.clone().into(),
+                folder: Some(project.path.clone()),
+            };
+        }
+        match self.canvas_session() {
+            Some(session) if scope != SHARED_SCOPE => {
+                let record = &session.read(cx).record;
+                // An automation's own folder is named by its id.
+                let (picture, name) = if record.automation_id.is_some() {
+                    (Lucide::CalendarClock, record.title.clone())
+                } else {
+                    (Lucide::Folder, crate::store::folder_name(&record.cwd))
+                };
+                CanvasPlace {
+                    picture: main_header::crumb_icon(picture),
+                    name: name.into(),
+                    folder: Some(record.cwd.clone()),
+                }
+            }
+            _ => CanvasPlace {
+                picture: main_header::crumb_icon(Lucide::Monitor),
+                name: "This computer".into(),
+                folder: dirs::home_dir(),
+            },
+        }
+    }
+
+    /// The chip ahead of the canvas's tabs, which opens the folder they
+    /// belong to.
+    fn canvas_place_chip(&self, scope: &str, cx: &App) -> Button {
+        let CanvasPlace {
+            picture,
+            name,
+            folder,
+        } = self.canvas_place(scope, cx);
+        let tooltip = match &folder {
+            Some(folder) => format!("{name}\n{}\nClick to open the folder", folder.display()),
+            None => name.to_string(),
+        };
+        let label = format!("Canvas of {name}");
+        // The canvas's own name, so not muted as a way back is.
+        let place = main_header::crumb_label(Some(picture), name, CANVAS_PLACE_WIDTH, cx)
+            .text_color(cx.theme().secondary_foreground);
+        main_header::crumb_button("canvas-place", place)
+            .accessibility_label(label)
+            .tooltip(tooltip)
+            .when_some(folder, |chip, folder| {
+                chip.on_click(move |_, _, _| crate::launch::open_url(&folder))
+            })
+    }
+
+    /// The ticket whose worktree `tab` works in.
+    pub(super) fn tab_ticket(&self, tab: &CanvasTab) -> Option<&Ticket> {
+        let path = tab.path.as_ref()?;
+        self.workflow.tickets.iter().find(|ticket| {
+            !ticket.worktree.as_os_str().is_empty() && path.starts_with(&ticket.worktree)
+        })
     }
 
     /// The widest the canvas gets in a row `row` px wide, beside the sidebar
@@ -206,9 +298,8 @@ impl Workspace {
 
     /// Changes the tabs of the current scope; empty scopes are forgotten.
     fn update_canvas_tabs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut CanvasTabs)) {
-        if let Some(scope) = self.canvas_scope(cx) {
-            self.update_canvas_tabs_in(&scope, cx, f);
-        }
+        let scope = self.canvas_scope(cx);
+        self.update_canvas_tabs_in(&scope, cx, f);
     }
 
     /// Changes the tabs of `scope`; empty scopes are forgotten.
@@ -251,9 +342,7 @@ impl Workspace {
             return;
         }
         if tool == CanvasTool::Browser {
-            let Some(scope) = self.canvas_scope(cx) else {
-                return;
-            };
+            let scope = self.canvas_scope(cx);
             let mut id = None;
             self.update_canvas_tabs(cx, |tabs| {
                 id = Some(tabs.add_browser("about:blank".into(), None, true))
@@ -283,9 +372,7 @@ impl Workspace {
         };
         // A session whose agent runs in a container gets its shell there.
         let owner = self
-            .active
-            .as_ref()
-            .filter(|_| self.canvas_board().is_none())
+            .canvas_session()
             .filter(|session| self.session_container(session, cx).is_some())
             .map(|session| session.read(cx).record.id.clone());
         let mut id = None;
@@ -344,8 +431,9 @@ impl Workspace {
             return;
         }
         let Some(id) = self
-            .canvas_scope(cx)
-            .and_then(|scope| self.settings.canvas_tabs.get(&scope))
+            .settings
+            .canvas_tabs
+            .get(&self.canvas_scope(cx))
             .and_then(|tabs| Some(tabs.active_tab()?.id.clone()))
         else {
             self.toggle_canvas(cx);
@@ -494,9 +582,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(scope) = self.canvas_scope(cx) else {
-            return;
-        };
+        let scope = self.canvas_scope(cx);
         let Some(tabs) = self.settings.canvas_tabs.get(&scope) else {
             return;
         };
@@ -555,8 +641,9 @@ impl Workspace {
     /// terminal whose session's container is gone isn't copied.
     fn duplicate_canvas_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let original = self
-            .canvas_scope(cx)
-            .and_then(|scope| self.settings.canvas_tabs.get(&scope))
+            .settings
+            .canvas_tabs
+            .get(&self.canvas_scope(cx))
             .and_then(|tabs| tabs.tabs.iter().find(|tab| tab.id == id));
         if original.is_some_and(|tab| self.terminal_container_gone(tab, cx)) {
             window.push_notification(CONTAINER_GONE, cx);
@@ -575,8 +662,8 @@ impl Workspace {
 
     /// Whether the current scope has a closed tab to reopen.
     fn can_reopen_canvas_tab(&self, cx: &App) -> bool {
-        self.canvas_scope(cx)
-            .and_then(|scope| self.closed_canvas_tabs.get(&scope))
+        self.closed_canvas_tabs
+            .get(&self.canvas_scope(cx))
             .is_some_and(|closed| !closed.is_empty())
     }
 
@@ -584,9 +671,7 @@ impl Workspace {
     /// [`CanvasTabs::restore`]). A terminal gets a new shell that takes
     /// focus, unless its session's container is gone.
     pub(super) fn reopen_canvas_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scope) = self.canvas_scope(cx) else {
-            return;
-        };
+        let scope = self.canvas_scope(cx);
         let Some(closed) = self
             .closed_canvas_tabs
             .get_mut(&scope)
@@ -728,11 +813,9 @@ impl Workspace {
                     });
                 }
                 FileExplorerEvent::Attach(path) => {
-                    let composing = this.canvas_board().is_none()
-                        && this
-                            .active
-                            .as_ref()
-                            .is_some_and(|s| !s.read(cx).read_only());
+                    let composing = this
+                        .canvas_session()
+                        .is_some_and(|s| !s.read(cx).read_only());
                     if composing {
                         this.add_attachment_paths(vec![path.clone()], window, cx);
                     } else {
@@ -919,7 +1002,7 @@ impl Workspace {
             .or_default()
             .add_browser(url, owner, true);
         self.browser_targets.insert(id, (scope.clone(), page));
-        if self.canvas_scope(cx).as_deref() == Some(scope.as_str()) {
+        if self.canvas_scope(cx) == scope {
             self.settings.canvas_open = true;
         }
         self.save_settings();
@@ -962,7 +1045,7 @@ impl Workspace {
             .entry(scope.clone())
             .or_default()
             .open_file(canvas::tool_for_file(&path), path);
-        let visible = self.canvas_scope(cx).as_deref() == Some(scope.as_str());
+        let visible = self.canvas_scope(cx) == scope;
         if visible {
             self.settings.canvas_open = true;
         }
@@ -1043,7 +1126,7 @@ impl Workspace {
             if let Some(tabs) = self.settings.canvas_tabs.get_mut(&scope) {
                 tabs.select(&tab);
             }
-            if self.canvas_scope(cx).as_deref() == Some(scope.as_str()) {
+            if self.canvas_scope(cx) == scope {
                 self.settings.canvas_open = true;
             }
             self.save_settings();
@@ -1130,7 +1213,7 @@ impl Workspace {
                 tabs.add(CanvasTool::Findings);
             }
         }
-        if self.canvas_scope(cx).as_deref() == Some(scope.as_str()) {
+        if self.canvas_scope(cx) == scope {
             self.settings.canvas_open = true;
         }
         self.save_settings();
@@ -1146,9 +1229,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(scope), Some(cwd)) = (self.canvas_scope(cx), self.canvas_cwd(cx)) else {
+        let Some(cwd) = self.canvas_cwd(cx) else {
             return;
         };
+        let scope = self.canvas_scope(cx);
         let path = cwd.join(path);
         let tool = canvas::tool_for_file(&path);
         let id = self
@@ -1251,38 +1335,30 @@ impl Workspace {
                     .into_any_element(),
                 None => canvas::placeholder(CanvasTool::Files, cx),
             },
-            (CanvasTool::Todos, _) => match self.active.as_ref() {
-                Some(session) if self.canvas_board().is_none() => {
+            (CanvasTool::Todos, _) => match self.canvas_session() {
+                Some(session) => {
                     let s = session.read(cx);
                     canvas::todo_panel::render(s.todos.as_deref(), s.is_busy(), &s.record.title, cx)
                 }
-                _ => canvas::placeholder(CanvasTool::Todos, cx),
+                None => canvas::placeholder(CanvasTool::Todos, cx),
             },
-            (CanvasTool::Findings, _) => match self.active.clone() {
-                Some(session) if self.canvas_board().is_none() => {
-                    self.findings_panel(&tab.id, &session, window, cx)
-                }
-                _ => canvas::placeholder(CanvasTool::Findings, cx),
+            (CanvasTool::Findings, _) => match self.canvas_session().cloned() {
+                Some(session) => self.findings_panel(&tab.id, &session, window, cx),
+                None => canvas::placeholder(CanvasTool::Findings, cx),
             },
             (CanvasTool::Terminal, cwd) => self
                 .terminal_view(&tab.id, cwd.as_deref(), cx)
                 .cached(tool_style())
                 .into_any_element(),
-            (CanvasTool::Processes, _) => match self.canvas_scope(cx) {
-                Some(scope) => self
-                    .processes_view(&tab.id, &scope, cx)
-                    .cached(tool_style())
-                    .into_any_element(),
-                None => canvas::placeholder(CanvasTool::Processes, cx),
-            },
+            (CanvasTool::Processes, _) => self
+                .processes_view(&tab.id, &self.canvas_scope(cx), cx)
+                .cached(tool_style())
+                .into_any_element(),
             // Not cached: the page under the window follows the view's
             // bounds, which it reports as it paints.
-            (CanvasTool::Browser, _) => match self.canvas_scope(cx) {
-                Some(scope) => self
-                    .browser_view(&tab.id, &scope, window, cx)
-                    .into_any_element(),
-                None => canvas::placeholder(CanvasTool::Browser, cx),
-            },
+            (CanvasTool::Browser, _) => self
+                .browser_view(&tab.id, &self.canvas_scope(cx), window, cx)
+                .into_any_element(),
             (tool, _) => canvas::placeholder(*tool, cx),
         }
     }
@@ -1309,8 +1385,9 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_canvas(cx)))
     }
 
-    fn add_tab_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn add_tab_button(&self, scope: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
+        let tools = canvas_tools(scope);
         crate::design::compact_button("canvas-add-tab")
             .icon(Lucide::Plus)
             .small()
@@ -1318,7 +1395,7 @@ impl Workspace {
             .accessibility_label("Add tab")
             .tooltip("Add tab")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                fill_menu(menu, add_menu_rows(), |row| match row {
+                fill_menu(menu, add_menu_rows(tools), |row| match row {
                     MenuRow::Add(tool) => {
                         let workspace = workspace.clone();
                         PopupMenuItem::new(tool.label()).icon(tool.icon()).on_click(
@@ -1348,10 +1425,7 @@ impl Workspace {
                 return menu;
             };
             let this = entity.read(cx);
-            let Some(tabs) = this
-                .canvas_scope(cx)
-                .and_then(|scope| this.settings.canvas_tabs.get(&scope))
-            else {
+            let Some(tabs) = this.settings.canvas_tabs.get(&this.canvas_scope(cx)) else {
                 return menu;
             };
             let Some(ix) = tabs.tabs.iter().position(|tab| tab.id == id) else {
@@ -1433,7 +1507,7 @@ impl Workspace {
         if !open && t <= 0. {
             return None;
         }
-        let scope = self.canvas_scope(cx)?;
+        let scope = self.canvas_scope(cx);
         let theme = cx.theme().clone();
         let tabs = self
             .settings
@@ -1443,14 +1517,24 @@ impl Workspace {
             .unwrap_or_default();
         let active = tabs.active_tab().cloned();
 
-        // The canvas's stretch of the header band: pill tabs, the add menu,
-        // and at the far end the button hiding the canvas.
+        // The canvas's stretch of the header band: whose it is, pill tabs, the
+        // add menu, and at the far end the button hiding the canvas.
         let mut strip = h_flex()
             .id("canvas-tabs")
             .flex_shrink(1.)
             .min_w_0()
             .gap_1()
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .track_scroll(&self.canvas_tabs_scroll);
+        // A tab just opened or switched to is in sight.
+        if self.canvas_tab_shown.as_ref().map(|(id, _)| id) != active.as_ref().map(|tab| &tab.id)
+            && let Some(ix) = tabs
+                .tabs
+                .iter()
+                .position(|tab| Some(&tab.id) == active.as_ref().map(|a| &a.id))
+        {
+            self.canvas_tabs_scroll.scroll_to_item(ix);
+        }
         for tab in &tabs.tabs {
             let id = tab.id.clone();
             let selected = active.as_ref().is_some_and(|a| a.id == tab.id);
@@ -1470,6 +1554,7 @@ impl Workspace {
             };
             let dirty = self.canvas_tab_dirty(&tab.id, cx);
             let contained = tab.tool == CanvasTool::Terminal && tab.owner.is_some();
+            let ticket = self.tab_ticket(tab).map(|ticket| ticket.title.clone());
             let label = h_flex()
                 .gap_1p5()
                 .child(tab.tool.icon().small())
@@ -1479,6 +1564,15 @@ impl Workspace {
                         .truncate()
                         .child(title.unwrap_or_else(|| tab.label())),
                 )
+                .when(ticket.is_some(), |label| {
+                    label.child(
+                        div()
+                            .id(SharedString::from(format!("canvas-tab-worktree-{id}")))
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(Lucide::GitBranch).xsmall())
+                            .test_support(),
+                    )
+                })
                 .when(contained, |label| {
                     label.child(
                         div()
@@ -1510,7 +1604,11 @@ impl Workspace {
                 .path
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned())
-                .or_else(|| tab.url.clone().filter(|url| url != "about:blank"));
+                .or_else(|| tab.url.clone().filter(|url| url != "about:blank"))
+                .map(|tip| match &ticket {
+                    Some(title) => format!("{tip}\nIn the worktree of “{title}”"),
+                    None => tip,
+                });
             let label = match tip {
                 Some(path) => {
                     let path = SharedString::from(path);
@@ -1625,8 +1723,10 @@ impl Workspace {
         let header = design::header_bar(cx)
             .px_2()
             .gap_1()
+            .child(self.canvas_place_chip(&scope, cx))
+            .child(main_header::tool_divider(cx))
             .child(strip)
-            .child(self.add_tab_button(cx))
+            .child(self.add_tab_button(&scope, cx))
             .child(div().flex_1())
             .child(self.canvas_toggle(cx));
 
@@ -1644,37 +1744,36 @@ impl Workspace {
             let born = self.canvas_tab_shown.as_ref()?.1?;
             crate::motion::surface_fade(born, theme.background, window, cx)
         });
-        let body =
-            match active {
-                Some(tab) => self.canvas_body(&tab, window, cx),
-                None => v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("No tabs open"),
-                    )
-                    .child(h_flex().flex_wrap().justify_center().gap_2().children(
-                        CanvasTool::ALL.map(|tool| {
-                            crate::design::button(SharedString::from(format!(
-                                "canvas-empty-{}",
-                                tool.label()
-                            )))
-                            .icon(tool.icon())
-                            .label(tool.label())
-                            .small()
-                            .secondary()
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| this.add_canvas_tab(tool, window, cx),
-                            ))
-                        }),
-                    ))
-                    .into_any_element(),
-            };
+        let body = match active {
+            Some(tab) => self.canvas_body(&tab, window, cx),
+            None => v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("No tabs open"),
+                )
+                .child(h_flex().flex_wrap().justify_center().gap_2().children(
+                    canvas_tools(&scope).iter().copied().map(|tool| {
+                        crate::design::button(SharedString::from(format!(
+                            "canvas-empty-{}",
+                            tool.label()
+                        )))
+                        .icon(tool.icon())
+                        .label(tool.label())
+                        .small()
+                        .secondary()
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.add_canvas_tab(tool, window, cx),
+                        ))
+                    }),
+                ))
+                .into_any_element(),
+        };
 
         // The canvas slides in and out at its own width, clipped, so its
         // tools don't rewrap on the way.
@@ -1732,6 +1831,16 @@ impl Workspace {
 const CONTAINER_GONE: &str =
     "The terminal's session container is gone; open a new terminal instead";
 
+/// The tools new tabs of `scope` may have: the shared canvas has no folder,
+/// to-dos or processes of its own.
+pub(super) fn canvas_tools(scope: &str) -> &'static [CanvasTool] {
+    if scope == SHARED_SCOPE {
+        &[CanvasTool::Browser, CanvasTool::Terminal]
+    } else {
+        &CanvasTool::ALL
+    }
+}
+
 /// A row of the add menu or of a tab's menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuRow {
@@ -1747,10 +1856,11 @@ pub(super) enum MenuRow {
     Separator,
 }
 
-/// The add menu's rows, in order.
-pub(super) fn add_menu_rows() -> Vec<MenuRow> {
-    CanvasTool::ALL
-        .into_iter()
+/// The add menu's rows for `tools`, in order.
+pub(super) fn add_menu_rows(tools: &[CanvasTool]) -> Vec<MenuRow> {
+    tools
+        .iter()
+        .copied()
         .map(MenuRow::Add)
         .chain([MenuRow::Separator, MenuRow::Reopen])
         .collect()

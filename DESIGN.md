@@ -30,6 +30,11 @@ https://claude.ai/artifact/SPwEfz9iVaedLUvmhoX1nY
 The ticket strip in a conversation was chosen from header options (variant D · stage strip):
 https://claude.ai/artifact/H5oLYj2Ss9dMuecMfCULD9
 
+The main pane's header, the same in every view, was chosen from four variants (variant B · Title
+band and toolbar), autopilot's place in it from two (1 · Merged, which replaces the strip above)
+and the canvas's name from four (variant A · Name before the tabs):
+https://claude.ai/artifact/BRZ3WXCEi4y5oNHuZH6tru
+
 Switching between a ticket's conversation and its code review was chosen from four directions
 (variant D · Live peek card): https://claude.ai/artifact/TsPDwgJpPBMMPwikhJ1h9H
 
@@ -248,7 +253,7 @@ tint, is too faint to tell on from off.
     - The sidebar resizes between 276px and 536px, and double-clicking the edge restores the default. Past the snap point the panel holds its minimum width at 35% opacity, the line follows the pointer and the readout says "Release to collapse"; it only collapses on release, sliding to the rail. The rail's edge drags open too. The canvas does the same with "Release to hide". Collapsing, expanding, showing and hiding slide (see Motion). Widths persist.
 - **Canvas.**
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
-    toggle (panel-right icon) is the last button in the session and Kanban headers;
+    toggle (panel-right icon) is the last button in every view's header band;
     Cmd/Ctrl+Shift+B also toggles it.
   - With focus in the canvas, Cmd/Ctrl+W closes the shown tab as its × does, from a terminal or
     page too, and hides the canvas once no tab is left. It asks first when a terminal runs a
@@ -260,35 +265,62 @@ tint, is too faint to tell on from off.
     A narrower window narrows a wide canvas to keep that room, down to the canvas's own 320px.
     Dragging below half the minimum hides it completely, and double-clicking the edge restores
     420px. Open state and width persist.
-  - Tabs belong to the project (or to the agent outside one) and persist. Pill tabs (28px, 7px
+  - A ghost chip ahead of the tabs names what they belong to, with an 18px `border` divider after
+    it: the project's picture and name; an automation's calendar mark and name, or the folder's,
+    outside a project; or a monitor and "This computer". The name truncates at 120px. Its tooltip
+    has the folder, which a click opens.
+  - Home, All Boards and sessions on other computers share one canvas, "This computer". It offers
+    only Browser and Terminal, since it has no project, and its terminals start in the home folder.
+  - Tabs belong to the project (or to the agent outside one) and persist. The strip scrolls to keep
+    the shown one in sight. Pill tabs (28px, 7px
     corners) show the tool icon and label; the shown one is filled `background` and keeps its ×,
     the rest are muted and show their × on hover. **+** follows the tabs and opens a menu of tools,
-    and the same tool can be open more than once. With no tabs, the body offers a button per tool.
+    and the same tool can be open more than once. A tab working in a ticket's worktree has a small
+    muted `git-branch` after its label, and its tooltip adds the ticket's title. With no tabs, the body offers a button per tool.
   - Files is a tree of 24px rows indented 12px per level: chevron, Lucide folder or file icon,
     the name in `text_sm`, and a trailing git status letter in the diff colours (success for
     new, warning for modified, danger for conflicts). Folders with changes inside get a warning
     dot with a tooltip; ignored entries are muted. Selection and hover follow the sidebar rows.
-- **Header band.** The sidebar, session or board, and canvas headers form one 44px band on
+- **Header band.** The sidebar, main and canvas headers form one 44px band on
   `sidebar.background` with one hairline under it; every column starts from
   `design::header_bar`, so their lines always meet. One line each, no wrapping: titles truncate.
-  - Board and session titles are breadcrumbs: the project (muted, 500, its icon when set), a
-    chevron, then the board's or session's name (600). The session's project crumb opens the
-    board, and its title's tooltip gives the full working folder.
+  - The main pane's is the same in every view (`main_header::MainHeader::band`), 8px in from the
+    sides: crumbs, status, the resource meter, and the canvas toggle while the canvas is closed
+    (an open canvas has it in its own header). What a view can do is in the toolbar under it.
+  - Crumbs are muted (500, a 16px picture first) with chevrons between them, and the last is the
+    view's own name (600): project › session, project › Kanban, Home › All Boards, computer ›
+    project › session, "Automations" › automation, or just Home (with the date) and Girard (no
+    session). A crumb is a button only when it opens something: a session's project opens its
+    board, and Home opens Home. A session's tooltip gives its full working folder.
   - A ticket's activity badge, or outside tickets a non-idle status word with the sidebar's
-    mark, follows the title. The ticket's moves are in the ticket strip under the band.
-  - Actions are 28px ghost buttons (`design::compact_button`) at the right; the canvas toggle
-    ends the main header while the canvas is closed and the canvas's own header while open.
-  - The board's Manual | Autopilot segmented choice leads its actions, followed by an 18px
-    `border` divider.
-  - Before it, the board's resource meter: one ghost button with the count of agents working
-    in every project (an `accent_soft` badge, gray at 0), then CPU and RAM as 44×6px bars with
-    the agents' use in mono. A bar's orange is the agents' share of the computer, its gray
-    everything else (`muted.foreground` at 45%), its `border` track what's free. Its popover
-    repeats the bars with a legend, then lists working agents and the idle ones still running
-    (62% opacity), each with CPU and memory bars relative to the busiest; a row opens its
-    conversation. It samples every 2s while shown, and podman reports sandboxed sessions. A
-    narrow header drops the bars (a board under 920px) and then the numbers (under 640px).
-  - With no session, an empty stretch of the band keeps it unbroken.
+    mark, follows the title, then "*device* is watching" while a paired device follows it.
+  - The resource meter is this computer's, also beside a session on another one: one ghost
+    button with the count of agents working in every project (an `accent_soft` badge, gray at 0),
+    then CPU and RAM as 44×6px bars with the agents' use in mono. A bar's orange is the agents'
+    share of the computer, its gray everything else (`muted.foreground` at 45%), its `border`
+    track what's free. Its popover repeats the bars with a legend, then lists working agents and
+    the idle ones still running (62% opacity), each with CPU and memory bars relative to the
+    busiest; a row opens its conversation. Open Processes shows where the canvas has that tab. It
+    samples every 2s, or every 10s behind other windows. Without an agent running it reads only the
+    computer's CPU and memory, scanning no processes; podman is asked only for sandboxed sessions.
+- **Toolbar.** A 40px row (`design::TOOLBAR_HEIGHT`) on `background` with a hairline under it, under
+  the band. Tools are 28px ghost buttons with an icon and a label (`main_header::tool`) at the
+  left, with an 18px `border` divider between groups; facts and the next step are at the right.
+  - Session: Find, Context, Run dev, Folder, then the tokens and cost. An automation's starts with
+    Run now and Settings. A ticket's goes on with its steps and moves (see Ticket steps).
+  - Kanban: Manual | Autopilot, the merge target, Worktree setup, the issue sync, Folder, then
+    autopilot's ticket.
+  - Home: Refresh, then when the brief was written and comes next. A session on another computer:
+    only its harness and model. All Boards has its stage header there instead, and the pane
+    without a session has no toolbar: its buttons are in the middle of the page.
+- **Narrow panes.** What fits follows the main pane's width (`main_header::Room`).
+  - Under 1240px, the tools of a ticket, and of a board whose autopilot has one, are icons with
+    tooltips, and a ticket's usage moves to the Context button's tooltip. A read-only session has no such
+    button, so its usage stays.
+  - Under 920px, all tools are icons, the meter drops its bars, and a ticket shows only its current
+    step, with all of them on hover.
+  - Under 640px, the meter shows only the count, a session's project only its picture, Manual |
+    Autopilot are icons, and autopilot's ticket loses its title.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
 - **Tool rows.** Borderless 7px-radius rows: status icon, tool name (600), and a mono
@@ -333,26 +365,23 @@ tint, is too faint to tell on from off.
     follows the board's rules within its lane, landing before the chip under the pointer (a 2px
     accent line marks the place, the cell goes `accent_soft`). A drop on another lane is refused
     with the board's notice.
-- **Autopilot strip.** While a board is on autopilot, a 44px strip on `background` with a
-  hairline under it sits under the header band: a 24px `accent_soft` tile with a Bot icon in
-  `accent_text`, "Autopilot" (600), a muted dot and the ticket's title (500, truncated at 280px),
-  then the steps Plan, Implement, Review, Fix n findings, Merge, Done joined by 18px lines.
-  - Done steps get a `success` check.
+- **Autopilot's ticket.** While a board is on autopilot, its toolbar ends with the ticket it works on:
+  a 24px `accent_soft` tile with a Bot icon in `accent_text`, the title (500, truncated at 280px),
+  the current step and **Open conversation**, secondary, or primary while the ticket waits for you
+  or is stuck on an error.
   - The current step is a 24px `accent_soft` chip in `accent_text` (600) with a still loader. While
     the ticket waits for you, the chip has the orange ring and "· waiting for you"; on an error, a
-    danger dot and "· needs you".
-  - Later steps are muted.
-  - At the right: "n queued in To Do" (`text_xs`, muted) and **Open conversation**, secondary,
-    or primary while the ticket waits for you or is stuck on an error.
+    danger dot and "· needs you". A pane under 920px leaves out the words.
+  - Hovering the step shows all of them, Plan, Implement, Review, Fix n findings, Merge, Done,
+    joined by 18px lines, over "n queued in To Do". Done steps get a `success` check, later ones
+    are muted.
   - The ticket is autopilot's focus: the most finished one started, the rightmost column's top
     card.
   - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
-- **Ticket strip.** A ticket's own conversation (not its code review's) has a 40px strip
-  (`design::TICKET_STRIP_HEIGHT`) on `background` with a hairline under it, under the header
-  band, so the ticket moves on without the board.
-  - At the left are autopilot's steps, drawn the same way: Plan, Implement, Review, Fix n
-    findings, Merge, Done. Before work starts every step is muted; a Done ticket checks them all.
-    A plan ready for approval shows as waiting for you.
+- **Ticket steps.** A ticket's own conversation (not its code review's) has its steps and moves in
+  the toolbar, after the tools, so the ticket moves on without the board.
+  - The steps are autopilot's, drawn the same way, all in one line. Before work starts every step
+    is muted; a Done ticket checks them all. A plan ready for approval shows as waiting for you.
   - At the right is the next move, a 28px button reading `Code Review →`. It is primary while
     the ticket is Ready and secondary otherwise, and its tooltip carries Cmd/Ctrl+Shift+Enter.
     Before it, a ghost button skips ahead where the card's menu can: Skip to Merging from In
@@ -713,7 +742,7 @@ Three GPUI traits shape this:
   Use the app button constructors, which set explicit heights and minimum widths.
 - Footer artwork is a centered child with zero button padding so component icon presets
   cannot override its 20px size. Every icon-only control keeps its tooltip.
-- The board header's issue sync button shows its state in the cloud's shape, with no dot over
+- The board toolbar's issue sync button shows its state in the cloud's shape, with no dot over
   it: `cloud-check` in `success` when synced, `cloud-alert` in `danger` when the last sync
   failed, a muted `cloud-sync` while one runs, and a muted `cloud-off` when the sync is off.
 - Kanban columns are 272px wide, with equal-height headers and reserved action rows so

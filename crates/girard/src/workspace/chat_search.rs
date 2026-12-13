@@ -3,6 +3,7 @@
 use gpui_kit::component::Selectable as _;
 
 use super::*;
+use gpui_kit::component::button::Button;
 
 /// Routes the find actions to `workspace`, open in `window`.
 pub(crate) fn register_find_actions(
@@ -188,17 +189,13 @@ impl Workspace {
         }
     }
 
-    /// The header button that opens the search box.
-    pub(super) fn chat_search_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        crate::design::compact_button("find-in-conversation")
-            .icon(Lucide::Search)
-            .small()
-            .ghost()
+    /// The toolbar button that opens the search box.
+    pub(super) fn chat_search_button(&self, labels: bool, cx: &mut Context<Self>) -> Button {
+        main_header::tool("find-in-conversation", Lucide::Search, "Find", labels)
             .selected(self.chat_search.is_some())
             .accessibility_label("Find in conversation")
             .tooltip_with_action("Find in conversation", &crate::FindInConversation, None)
             .on_click(cx.listener(|this, _, window, cx| this.open_chat_search(window, cx)))
-            .into_any_element()
     }
 
     /// The open search box, floated over the transcript's top right.
