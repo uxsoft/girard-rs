@@ -178,8 +178,9 @@ pub struct Workspace {
     /// The canvas tab the middle button went down on, closed if it comes up
     /// there too.
     canvas_middle_press: Option<String>,
-    /// Focus on the canvas itself: where a click lands that nothing in it
-    /// takes, and what's left once the focused tab closes.
+    /// Focus on what the canvas shows: where a click below the tab strip
+    /// lands that nothing there takes, and what's left once the focused tab
+    /// goes.
     canvas_focus: FocusHandle,
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
     /// File explorers of open Files tabs, by tab id.

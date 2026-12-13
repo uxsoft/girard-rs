@@ -25,7 +25,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, v_flex};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-/// The key context of the canvas, its tab strip included.
+/// The key context of what the canvas shows, below its tab strip.
 pub const CONTEXT: &str = "Canvas";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

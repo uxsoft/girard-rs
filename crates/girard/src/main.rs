@@ -355,7 +355,8 @@ fn on_workspace_action<A: Action + Clone>(
 
 /// The app's Ctrl chords a focused terminal lets through to its program
 /// outside macOS: shells and TUIs use them. Not [`CLOSE_CANVAS_TAB_KEY`]: it
-/// closes a terminal's tab like any other.
+/// closes a terminal's tab like any other, asking first when a program runs
+/// in it.
 pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
     TOGGLE_SIDEBAR_KEY,
     FIND_KEY,
