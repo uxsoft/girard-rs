@@ -114,6 +114,8 @@ struct Observed {
     controls: Vec<String>,
     /// The input each allowed permission request went ahead with.
     allowed_inputs: Vec<serde_json::Value>,
+    /// The message each denial carried, and whether it stopped the turn.
+    denials: Vec<(String, bool)>,
     /// The content each answered elicitation carried.
     elicitation_content: Vec<Option<serde_json::Value>>,
     /// The background tasks Stop ended.
@@ -146,7 +148,10 @@ impl AgentProcess for FakeProcess {
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
         let mut observed = self.0.lock().unwrap();
         let kind = match decision {
-            PermissionDecision::Deny { .. } => "deny",
+            PermissionDecision::Deny { message, interrupt } => {
+                observed.denials.push((message, interrupt));
+                "deny"
+            }
             PermissionDecision::Allow { updated_input }
             | PermissionDecision::AllowAlways { updated_input, .. } => {
                 observed.allowed_inputs.push(updated_input);
@@ -2822,6 +2827,124 @@ fn always_allow_and_trusted_servers_answer_without_a_card(cx: &mut TestAppContex
         );
         s.stop(cx);
     });
+}
+
+/// What's said while denying or sending a plan back reaches every harness:
+/// inside the denial where it can, else as the next message.
+#[gpui_kit::test]
+fn a_reason_for_a_denial_reaches_the_agent(cx: &mut TestAppContext) {
+    use crate::store::Decision;
+    use agent_core::PermissionRequest;
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let ask = |tool: &str, input: serde_json::Value| {
+        Event::PermissionRequest(PermissionRequest {
+            request_id: tool.into(),
+            tool_name: tool.into(),
+            tool_use_id: None,
+            input,
+            decision_reason: None,
+            blocked_path: None,
+            permission_suggestions: serde_json::Value::Null,
+            mcp_server: None,
+        })
+    };
+    use HarnessKind::*;
+    // The harness, whether it takes messages mid-turn, and whether the
+    // denial carries the reason.
+    for (kind, steers, carries) in [
+        (ClaudeCode, true, true),
+        (Girard, true, true),
+        (Codex, true, false),
+        (CopilotCli, false, false),
+    ] {
+        let observed = Arc::new(Mutex::new(Observed {
+            accepts_steering: steers,
+            ..Default::default()
+        }));
+        let spawn = fake_spawn(kind, &observed);
+        let mut record = SessionRecord::new(&project, AgentSetup::default());
+        record.setup.harness = kind;
+        let session = cx.new(|cx| Session::new(record, cx));
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let sent = replies.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&session, move |_, event, _| {
+                if let SessionEvent::SendReply { text } = event {
+                    sent.lock().unwrap().push(text.clone());
+                }
+            })
+        });
+        let said = |s: &Session| match s.record.items.last() {
+            Some(ChatItem::User { text, .. }) => Some(text.clone()),
+            _ => None,
+        };
+        session.update(cx, |s, cx| {
+            s.send("Go", &spawn, cx);
+            s.handle_event(ask("Bash", json!({ "command": "git push" })), cx);
+            let ix = s.record.items.len() - 1;
+            s.deny_permission(ix, Some("Use a branch".into()), cx);
+            assert!(matches!(
+                s.record.items.get(ix),
+                Some(ChatItem::Permission {
+                    decision: Decision::Denied,
+                    ..
+                })
+            ));
+            let mut seen = observed.lock().unwrap();
+            let (message, interrupt) = seen.denials.pop().unwrap();
+            assert!(!interrupt, "{kind:?}: the turn goes on");
+            assert_eq!(message.contains("Use a branch"), carries, "{kind:?}");
+            let steered = seen.messages.last().unwrap() == "Use a branch";
+            assert_eq!(steered, steers && !carries, "{kind:?}");
+            drop(seen);
+            if steers {
+                assert_eq!(said(s).as_deref(), Some("Use a branch"), "{kind:?}");
+                assert!(s.queue.is_empty());
+            } else {
+                // The turn is stopped, and the reason sent next.
+                assert_eq!(s.queue[0].text, "Use a branch");
+                assert!(s.steering);
+                assert_eq!(observed.lock().unwrap().interrupts, 1);
+                s.queue.clear();
+                s.steering = false;
+            }
+            // A card is answered once.
+            s.deny_permission(ix, Some("Again".into()), cx);
+            assert!(observed.lock().unwrap().denials.is_empty());
+
+            s.handle_event(ask("ExitPlanMode", json!({ "plan": "# Plan" })), cx);
+            let ix = s.record.items.len() - 1;
+            assert!(matches!(
+                s.record.items.get(ix),
+                Some(ChatItem::Plan { .. })
+            ));
+            s.keep_planning(ix, Some("Smaller steps".into()), cx);
+            let (message, interrupt) = observed.lock().unwrap().denials.pop().unwrap();
+            assert_eq!(message.contains("Smaller steps"), carries, "{kind:?}");
+            assert_eq!(interrupt, !carries, "{kind:?}");
+            if carries {
+                assert_eq!(said(s).as_deref(), Some("Smaller steps"));
+            } else {
+                assert_eq!(s.queue[0].text, "Smaller steps");
+                s.queue.clear();
+            }
+
+            // A plan whose turn is over: the feedback starts the next one.
+            s.handle_event(result(false), cx);
+            let ix = s.push(ChatItem::Plan {
+                request_id: "over".into(),
+                input: json!({ "plan": "# Plan" }),
+                decision: Decision::Pending,
+            });
+            s.keep_planning(ix, Some("Start over".into()), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*replies.lock().unwrap(), ["Start over"], "{kind:?}");
+        session.update(cx, |s, cx| s.stop(cx));
+    }
 }
 
 #[gpui_kit::test]

@@ -430,7 +430,14 @@ fn keys_answer_the_first_permission_card() {
     f.update(|w, window, cx| w.composer.update(cx, |c, cx| c.set_value("", window, cx)));
     past_key_guard(&mut f);
     f.press("escape");
+    assert_eq!(decisions(&mut f)[2], Pending, "it asks for a reason first");
+    f.press("N o escape");
+    assert_eq!(decisions(&mut f)[2], Pending, "back to the choices");
+    f.press("escape escape");
     assert_eq!(decisions(&mut f), [Allowed, AllowedAlways, Denied, Pending]);
+    // Typing goes to the message again, not to the field that's gone.
+    f.press("a");
+    assert_eq!(f.update(|w, _, cx| w.composer.read(cx).value()), "a");
     assert!(session_busy(&mut f), "Esc was the card's");
     assert!(f.update(|w, _, _| w.stop_armed.is_none()));
 }
@@ -487,6 +494,17 @@ fn qol_card_keys_preview() {
             })
         });
         f.screenshot(&format!("keys-permission-{name}"));
+        f.update(|_, window, cx| {
+            session.update(cx, |s, cx| {
+                let ix = s.record.items.len() - 1;
+                s.start_refusal(ix, window, cx);
+                let input = s.refusal_input(ix).unwrap().clone();
+                let why = "Use a new branch, don't force-push";
+                input.update(cx, |input, cx| input.set_value(why, window, cx));
+            })
+        });
+        f.screenshot(&format!("deny-{name}"));
+        f.update(|_, _, cx| session.update(cx, |s, cx| s.cancel_refusal(cx)));
         let item = question(serde_json::json!([{
             "question": "Where should the filter go?",
             "options": [

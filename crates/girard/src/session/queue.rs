@@ -169,7 +169,7 @@ impl Session {
         })
     }
 
-    fn steer_running(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn steer_running(&mut self, ix: usize, cx: &mut Context<Self>) {
         let text = self.queue.remove(ix);
         let attachments: Vec<_> = text.attachments.iter().map(|a| a.to_agent()).collect();
         match &self.process {

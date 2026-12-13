@@ -79,13 +79,26 @@ impl Session {
     }
 
     /// Answers the waiting card with `key`. Whether the key was the card's.
-    pub fn answer_key(&mut self, key: CardKey, cx: &mut Context<Self>) -> bool {
+    pub fn answer_key(
+        &mut self,
+        key: CardKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some((ix, since)) = self.key_card.filter(|_| self.answers_keys) else {
             return false;
         };
         if crate::motion::now(cx).saturating_duration_since(since) < KEY_GUARD {
             // A digit is more likely the start of a message.
             return !matches!(key, CardKey::Digit(_));
+        }
+        if self.refusal_input(ix).is_some() {
+            match key {
+                CardKey::Enter => self.refuse(cx),
+                CardKey::Escape => self.escape_refusal(cx),
+                _ => return false,
+            }
+            return true;
         }
         match (self.record.items.get(ix), key) {
             (Some(ChatItem::Permission { .. }), CardKey::Enter) => {
@@ -94,10 +107,9 @@ impl Session {
             (Some(ChatItem::Permission { .. }), CardKey::ShiftEnter) => {
                 self.respond_permission(ix, PermissionChoice::AllowAlways, cx)
             }
-            (Some(ChatItem::Permission { .. }), CardKey::Escape) => {
-                self.respond_permission(ix, PermissionChoice::Deny, cx)
+            (Some(ChatItem::Permission { .. } | ChatItem::Plan { .. }), CardKey::Escape) => {
+                self.start_refusal(ix, window, cx)
             }
-            (Some(ChatItem::Plan { .. }), CardKey::Escape) => self.respond_plan(ix, None, cx),
             (Some(ChatItem::Question { .. }), CardKey::Enter) => self.advance_question(ix, cx),
             (Some(ChatItem::Question { .. }), CardKey::Digit(n)) => {
                 let q = self.question_picks(ix).step;

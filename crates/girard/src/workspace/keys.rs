@@ -64,6 +64,24 @@ impl Workspace {
         true
     }
 
+    /// Sends what you told the agent while turning down its plan.
+    pub(super) fn send_reply(
+        &mut self,
+        session: &Entity<Session>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sent = self.spawn_context(session, cx).and_then(|ctx| {
+            session.update(cx, |s, cx| {
+                s.as_yours(cx, |s, cx| s.deliver(text.into(), Some(&ctx), cx))
+            })
+        });
+        if let Err(err) = sent {
+            window.push_notification(err, cx);
+        }
+    }
+
     /// Whether nothing is typed or attached, so the keys answer cards.
     pub(super) fn follow_message_box(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = self.active.clone() {
@@ -91,7 +109,7 @@ impl Workspace {
         if !typing && (window.has_focused_input(cx) || presses) {
             return false;
         }
-        session.update(cx, |s, cx| s.answer_key(key, cx))
+        session.update(cx, |s, cx| s.answer_key(key, window, cx))
     }
 }
 

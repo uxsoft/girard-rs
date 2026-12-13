@@ -896,6 +896,12 @@ impl Workspace {
                     SessionEvent::AttachFile { path } => {
                         this.attach_to_message(path.clone(), window, cx)
                     }
+                    SessionEvent::SendReply { text } => this.send_reply(session, text, window, cx),
+                    SessionEvent::RefusalEnded { focus } => {
+                        if focus.is_focused(window) {
+                            this.focus_composer(window, cx)
+                        }
+                    }
                     SessionEvent::RetryTurn => this.retry_turn(session, window, cx),
                     SessionEvent::ImplementPlan { item } => match this.spawn_context(session, cx) {
                         Ok(ctx) => session.update(cx, |s, cx| s.implement_plan(*item, &ctx, cx)),

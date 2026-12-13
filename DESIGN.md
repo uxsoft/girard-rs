@@ -400,6 +400,10 @@ tint, is too faint to tell on from off.
   mono in a 4px-radius chip after a button's label, `primary_foreground` at 12% on a primary
   button, `background` on a secondary one, `muted` on a ghost. A question's options show 1 to 9
   in place of the radio or checkbox.
+- **Deny with a reason** (QoL canvas, "Deny with a reason", A). Deny and Keep planning swap the
+  card's buttons for one 32px row: a focused field, the primary "Deny and tell Claude" ("Tell
+  Claude" on a plan) with its ↵, and a ghost × back to the choices; an xs muted line below says
+  that empty just denies.
 - **File peek** (QoL canvas, "Open file paths in the canvas", C). At rest a path is plain inline
   code, a link a link, a tool row's path muted mono. Hovering one whose file exists turns it
   `accent_text` (inline code on `accent_soft`, a tool row's path underlined) and after 350ms

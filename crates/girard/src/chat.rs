@@ -879,7 +879,9 @@ fn render_row(
                         ),
                     ))
                 })
-                .child(if pending {
+                .child(if let Some(field) = refuse::render(session, ix, cx) {
+                    field
+                } else if pending {
                     h_flex()
                         .gap_2()
                         .flex_wrap()
@@ -916,7 +918,7 @@ fn render_row(
                                 .small()
                                 .ghost()
                                 .when(keys, |b| b.child(design::key_hint("Esc", KeyOn::Plain, cx)))
-                                .on_click(respond(PermissionChoice::Deny)),
+                                .on_click(refuse::start(session, ix)),
                         )
                         .into_any_element()
                 } else {
@@ -1339,6 +1341,7 @@ mod container_prep;
 pub(crate) mod edit;
 pub(crate) mod peek;
 mod plan;
+mod refuse;
 mod ticket_summary;
 mod tool;
 mod turn_files;

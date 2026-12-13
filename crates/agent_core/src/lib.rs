@@ -413,6 +413,12 @@ pub trait Harness: Send + Sync {
         true
     }
 
+    /// Whether the agent reads the message of a denial
+    /// ([`PermissionDecision::Deny`]). If not, Girard sends it separately.
+    fn denial_carries_text(&self) -> bool {
+        false
+    }
+
     /// Whether the agent asks the user questions through a tool of its own
     /// (an `AskUserQuestion` permission request). If not, sessions get
     /// Girard's `ask_user` tool.

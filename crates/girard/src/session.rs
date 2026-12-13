@@ -121,6 +121,15 @@ pub enum SessionEvent {
     AttachFile {
         path: std::path::PathBuf,
     },
+    /// The user turned a plan or request down with a message, whose turn is
+    /// over.
+    SendReply {
+        text: String,
+    },
+    /// The field for turning a card down is gone; `focus` was its focus.
+    RefusalEnded {
+        focus: FocusHandle,
+    },
     /// The user asked to send the message whose turn failed again.
     RetryTurn,
     TurnFinished,
@@ -399,6 +408,8 @@ pub struct Session {
     /// The message box is empty, so the keys answer cards.
     answers_keys: bool,
     question_picks: HashMap<usize, cards::QuestionPicks>,
+    /// The reason being typed for turning a card down.
+    refusal: Option<refusal::Refusal>,
     /// Rows that just appeared live, or turned into their summary, and when:
     /// they fade in.
     pub(crate) fresh: HashMap<usize, Fresh>,
@@ -560,6 +571,7 @@ impl Session {
             key_card: None,
             answers_keys: true,
             question_picks: HashMap::new(),
+            refusal: None,
             fresh: HashMap::new(),
             indicator_fresh: None,
             gliding: HashMap::new(),
@@ -1273,6 +1285,7 @@ impl Session {
         crate::perf::count(crate::perf::Counter::SessionChanged);
         self.change_deferred = false;
         self.clock_turn();
+        self.follow_refusal(cx);
         self.find_key_card(cx);
         let plan_ui = self.plan_ui_state();
         if plan_ui != self.plan_ui {
@@ -1542,6 +1555,7 @@ mod edits;
 mod queue;
 pub use edits::EditSearch;
 mod recovery;
+mod refusal;
 pub use recovery::{Paused, Why};
 mod review;
 mod search;
