@@ -481,7 +481,10 @@ impl Workspace {
                             }))
                             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                                 if this.completion(cx).is_some() {
-                                    this.completion_dismissed = true;
+                                    match &this.mention {
+                                        Some(m) => this.mention_dismissed = Some(m.range.start),
+                                        None => this.completion_dismissed = true,
+                                    }
                                     cx.stop_propagation();
                                     cx.notify();
                                 }

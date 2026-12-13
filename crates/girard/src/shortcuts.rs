@@ -118,14 +118,15 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&["shift-enter"], "New line"),
             shortcut(&["secondary-enter"], "Send now, into the running turn"),
             shortcut(&["escape"], "Stop the agent (press it twice)"),
+            shortcut(&["@"], "Name a file in the message"),
         ],
     ),
     (
-        "Slash commands",
+        "Slash commands & files",
         &[
             shortcut(&["up", "down"], "Move the selection"),
-            shortcut(&["tab"], "Insert the command"),
-            shortcut(&["enter"], "Run the command"),
+            shortcut(&["tab"], "Insert the command or file"),
+            shortcut(&["enter"], "Run the command, or insert the file"),
             shortcut(&["escape"], "Dismiss the popup"),
         ],
     ),
@@ -208,6 +209,7 @@ mod tests {
                 "New line",
                 "Send now, into the running turn",
                 "Stop the agent (press it twice)",
+                "Name a file in the message",
             ]
         );
         assert_eq!(

@@ -24,6 +24,9 @@ impl Workspace {
         if self.completion_dismissed || self.active.is_none() {
             return None;
         }
+        if let Some(hits) = self.mentioned().filter(|hits| hits.len() > 0) {
+            return Some(Completion::Files(hits));
+        }
         let text = self.composer.read(cx).value();
         let completion = match commands::query(&text)? {
             Query::Command(query) => {
@@ -59,6 +62,7 @@ impl Workspace {
         self.completion_ix = 0;
         self.completion_dismissed = false;
         self.completion_scroll.scroll_to_item(0);
+        self.follow_mention(cx);
         let (text, has_tokens) = {
             let c = self.composer.read(cx);
             (c.value(), !c.tokens().is_empty())
@@ -100,12 +104,14 @@ impl Workspace {
     }
 
     pub(super) fn move_completion(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
-        let Some(len) = self.completion(cx).map(|c| c.len()) else {
+        let Some(completion) = self.completion(cx) else {
             return false;
         };
+        let len = completion.len();
         self.completion_ix =
             (self.completion_ix as isize + delta).rem_euclid(len as isize) as usize;
-        self.completion_scroll.scroll_to_item(self.completion_ix);
+        let row = completion.row(self.completion_ix);
+        self.completion_scroll.scroll_to_item(row);
         cx.notify();
         true
     }
@@ -123,6 +129,7 @@ impl Workspace {
         };
         let ix = self.completion_ix.min(completion.len() - 1);
         match completion {
+            Completion::Files(_) => self.insert_mention(ix, window, cx),
             Completion::Commands(commands) => {
                 let name = commands[ix].name.clone();
                 // A bare `/model` opens the model list, like Claude Code's picker.
@@ -172,6 +179,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.completion_ix.min(completion.len() - 1);
+        if let Completion::Files(hits) = &completion {
+            return self.render_files(hits, selected, theme, cx);
+        }
         let mono = theme.mono_font_family.clone();
         let accent_text = design::brand(cx).accent_text;
         let muted = |text: String| {
@@ -203,14 +213,61 @@ impl Workspace {
                     )
                 })
                 .collect(),
+            Completion::Files(_) => Vec::new(),
         };
         let is_commands = matches!(completion, Completion::Commands(_));
-        let popup = div()
+        let popup =
+            self.completion_popup(theme)
+                .right_0()
+                .children(
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(i, (title, hint, detail))| {
+                            h_flex()
+                                .id(("completion", i))
+                                .w_full()
+                                .h(px(design::CONTROL))
+                                .gap_3()
+                                .px_2()
+                                .rounded(theme.radius)
+                                .cursor_pointer()
+                                .when(i == selected, |d| {
+                                    d.bg(theme.accent).text_color(theme.accent_foreground)
+                                })
+                                .when(i != selected, |d| {
+                                    d.hover(|d| d.bg(theme.accent.opacity(0.5)))
+                                })
+                                .child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .when(is_commands, |d| {
+                                                    d.font_family(mono.clone())
+                                                        .text_color(accent_text)
+                                                })
+                                                .child(title),
+                                        )
+                                        .when(!hint.is_empty(), |d| d.child(muted(hint))),
+                                )
+                                .child(div().flex_1().min_w_0().child(muted(detail)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.completion_ix = i;
+                                    this.accept_completion(false, window, cx);
+                                }))
+                        }),
+                );
+        crate::motion::enter(popup, "slash-completion-enter").into_any_element()
+    }
+
+    /// The box the suggestions show in, above the composer.
+    fn completion_popup(&self, theme: &Theme) -> Stateful<Div> {
+        div()
             .id("slash-completion")
             .absolute()
             .bottom_full()
             .left_0()
-            .right_0()
             .mb_1()
             .max_h(px(8. * design::CONTROL + 12.))
             .overflow_y_scroll()
@@ -223,44 +280,130 @@ impl Workspace {
             .text_color(theme.popover_foreground)
             .shadow_md()
             .text_sm()
-            .children(
-                rows.into_iter()
-                    .enumerate()
-                    .map(|(i, (title, hint, detail))| {
-                        h_flex()
-                            .id(("completion", i))
-                            .w_full()
-                            .h(px(design::CONTROL))
-                            .gap_3()
-                            .px_2()
-                            .rounded(theme.radius)
-                            .cursor_pointer()
-                            .when(i == selected, |d| {
-                                d.bg(theme.accent).text_color(theme.accent_foreground)
-                            })
-                            .when(i != selected, |d| {
-                                d.hover(|d| d.bg(theme.accent.opacity(0.5)))
-                            })
-                            .child(
-                                h_flex()
-                                    .flex_shrink_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .when(is_commands, |d| {
-                                                d.font_family(mono.clone()).text_color(accent_text)
-                                            })
-                                            .child(title),
-                                    )
-                                    .when(!hint.is_empty(), |d| d.child(muted(hint))),
-                            )
-                            .child(div().flex_1().min_w_0().child(muted(detail)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.completion_ix = i;
-                                this.accept_completion(false, window, cx);
-                            }))
-                    }),
+    }
+
+    /// The files for a mention: those changed first, with their Git letter.
+    fn render_files(
+        &self,
+        hits: &crate::file_index::Hits,
+        selected: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on_branch = self
+            .active
+            .as_ref()
+            .is_some_and(|s| self.merge_target(&s.read(cx).record.cwd).is_some());
+        let changed = match on_branch {
+            true => "Changed on this branch",
+            false => "Changed",
+        };
+        let groups = [
+            (changed, 0, &hits.changed),
+            ("Files", hits.changed.len(), &hits.others),
+        ];
+        let mut rows = Vec::new();
+        for (heading, first, files) in groups {
+            if files.is_empty() {
+                continue;
+            }
+            rows.push(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .pb_0p5()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(heading)
+                    .into_any_element(),
             );
-        crate::motion::enter(popup, "slash-completion-enter").into_any_element()
+            for (n, hit) in files.iter().enumerate() {
+                let ix = first + n;
+                rows.push(
+                    file_row(("completion", ix), hit, ix == selected, theme)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.insert_mention(ix, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let popup = self
+            .completion_popup(theme)
+            .w(px(460.))
+            .max_w_full()
+            .children(rows);
+        crate::motion::enter(popup, "file-completion-enter").into_any_element()
+    }
+}
+
+/// A file in a list to pick from: its name, its folder and its Git letter.
+fn file_row(
+    id: impl Into<ElementId>,
+    hit: &crate::file_index::Hit,
+    selected: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    use crate::canvas::diff::FileStatus;
+    h_flex()
+        .id(id)
+        .w_full()
+        .h(px(design::CONTROL))
+        .gap_2()
+        .px_2()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .map(|d| match selected {
+            true => d.bg(theme.accent).text_color(theme.accent_foreground),
+            false => d.hover(|d| d.bg(theme.accent.opacity(0.5))),
+        })
+        .child(
+            Icon::new(Lucide::File)
+                .xsmall()
+                .text_color(theme.muted_foreground),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_medium()
+                .child(hit.name().to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(hit.folder().to_string()),
+        )
+        .children(hit.status.map(|status| {
+            let color = match status {
+                FileStatus::Added | FileStatus::Untracked => theme.success,
+                FileStatus::Deleted => theme.danger,
+                _ => theme.warning,
+            };
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .font_medium()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(color)
+                .child(status.letter())
+        }))
+}
+
+impl Completion {
+    /// Which child of the popup suggestion `ix` is: files sit under
+    /// headings.
+    fn row(&self, ix: usize) -> usize {
+        let Self::Files(hits) = self else { return ix };
+        match hits.changed.len() {
+            // The first one brings its heading along.
+            _ if ix == 0 => 0,
+            changed if changed > 0 && ix >= changed => ix + 2,
+            _ => ix + 1,
+        }
     }
 }

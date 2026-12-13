@@ -87,6 +87,8 @@ enum Completion {
     Commands(Vec<SlashCommand>),
     /// Arguments of `/model`, standing in for the harness's model picker.
     Models(Vec<ModelChoice>),
+    /// Files to name in the message, after an `@`.
+    Files(crate::file_index::Hits),
 }
 
 impl Completion {
@@ -94,6 +96,7 @@ impl Completion {
         match self {
             Self::Commands(c) => c.len(),
             Self::Models(m) => m.len(),
+            Self::Files(f) => f.len(),
         }
     }
 }
@@ -167,6 +170,12 @@ pub struct Workspace {
     /// Escape hides the popup until the composer text changes.
     completion_dismissed: bool,
     completion_scroll: ScrollHandle,
+    /// The file name being typed after an `@`; see [`mentions`].
+    mention: Option<mentions::Mention>,
+    /// Where the `@` is whose list Esc closed.
+    mention_dismissed: Option<usize>,
+    file_hits: Option<mentions::FileHits>,
+    _file_search: Option<Task<()>>,
     /// Sessions whose task list above the composer is expanded.
     todos_expanded: HashSet<String>,
     /// Markdown viewers of open canvas tabs, by tab id.
@@ -302,6 +311,7 @@ impl Workspace {
         let browser_hub = crate::canvas::browser::hub::hub(cx);
         let skill_hub = crate::skills::hub(cx);
         let remote_computers = crate::remote::client::computers(cx);
+        let file_indexes = crate::file_index::hub(cx);
         let mut subs = vec![
             cx.observe(&remote_computers, |this, computers, cx| {
                 // A forgotten computer's session leaves the main pane.
@@ -375,6 +385,12 @@ impl Workspace {
                     _ => {}
                 },
             ),
+            cx.observe(&composer, |this, _, cx| this.follow_mention(cx)),
+            cx.observe(&file_indexes, |this, _, cx| {
+                if this.mention.is_some() {
+                    this.find_mentioned(cx);
+                }
+            }),
         ];
 
         let agent_hub = crate::agents::hub(cx);
@@ -624,6 +640,10 @@ impl Workspace {
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
+            mention: None,
+            mention_dismissed: None,
+            file_hits: None,
+            _file_search: None,
             todos_expanded: HashSet::new(),
             markdown_viewers: HashMap::new(),
             file_editors: HashMap::new(),
@@ -1251,6 +1271,7 @@ mod pickers;
 #[cfg(test)]
 mod computer_use_tests;
 mod keys;
+mod mentions;
 mod peer_browser;
 mod peer_computer;
 mod peer_graph;

@@ -27,6 +27,7 @@ mod design;
 mod disk_usage;
 mod edit_diff;
 mod elicitation_card;
+mod file_index;
 mod form;
 mod girard_tools;
 mod git;

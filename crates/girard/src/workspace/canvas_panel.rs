@@ -7,7 +7,6 @@ use std::path::Path;
 use super::*;
 use crate::canvas::{
     self, CanvasTab, CanvasTabs, CanvasTool, ClosedTab, ClosedTabs, Closing,
-    branch::Target,
     browser::{
         Owner,
         hub::HubEvent,
@@ -635,14 +634,7 @@ impl Workspace {
         if let Some((viewer, _)) = self.diff_viewers.get(id) {
             return viewer.clone();
         }
-        let ticket = self.workflow.tickets.iter().find(|t| t.worktree == dir);
-        let target = ticket.and_then(|ticket| {
-            Some(Target {
-                project: self.project(&ticket.project_id)?.clone(),
-                branch: ticket.target.clone(),
-                base: ticket.base.clone(),
-            })
-        });
+        let target = self.merge_target(&dir);
         let viewer = cx.new(|cx| DiffViewer::new(dir, target, cx));
         let events = cx.subscribe_in(
             &viewer,

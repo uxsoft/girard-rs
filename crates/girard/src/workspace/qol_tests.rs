@@ -518,6 +518,94 @@ fn a_changed_file_opens_where_its_change_is() {
     assert_eq!(open("ignored.rs").1, CanvasTool::Editor);
 }
 
+/// Waits for the files of the conversation's folder to be listed and found.
+fn settle_files(f: &mut Fixture) {
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        f.window(|_, _| ());
+    }
+}
+
+#[::core::prelude::v1::test]
+fn an_at_sign_names_a_file_in_the_message() {
+    let mut f = Fixture::new();
+    let (session, project) = (f.session.clone(), f.project.clone());
+    let path = f.update(|_, _, cx| session.read(cx).record.cwd.clone());
+    branch_repo(&path);
+    let write = |f: &mut Fixture, text: &str| {
+        let text = text.to_string();
+        f.update(|w, window, cx| {
+            w.focus_composer(window, cx);
+            w.composer.update(cx, |c, cx| {
+                c.set_value("", window, cx);
+                c.insert(text, window, cx);
+            });
+        });
+        settle_files(f);
+    };
+    let text = |f: &mut Fixture| f.update(|w, _, cx| w.composer.read(cx).value().to_string());
+    f.update(|w, _, cx| branch_ticket(w, &project, &session, cx));
+
+    write(&mut f, "Look at @");
+    let found = f.update(|w, _, _| w.mentioned().unwrap());
+    let changed: Vec<&str> = found.changed.iter().map(|hit| hit.path.as_str()).collect();
+    assert_eq!(changed, ["notes.md", "retry.rs", "session/events.rs"]);
+    assert!(found.others.is_empty());
+
+    // Enter puts it in and doesn't send.
+    write(&mut f, "Look at @even");
+    f.press("enter");
+    assert_eq!(text(&mut f), "Look at session/events.rs ");
+    f.update(|w, _, cx| {
+        let tokens = w.composer.read(cx).tokens().len();
+        assert_eq!(tokens, 1);
+        assert!(w.completion(cx).is_none());
+    });
+
+    // Esc closes the list for this one, and typing on leaves it closed.
+    write(&mut f, "And @ret");
+    f.press("escape");
+    assert!(f.update(|w, _, cx| w.completion(cx).is_none()));
+    f.update(|w, window, cx| w.composer.update(cx, |c, cx| c.insert("r", window, cx)));
+    settle_files(&mut f);
+    assert!(f.update(|w, _, cx| w.completion(cx).is_none()));
+
+    // Moving the cursor out of the name closes it too, and back in opens it.
+    write(&mut f, "@retry");
+    assert!(f.update(|w, _, cx| w.completion(cx).is_some()));
+    f.press("home");
+    assert!(f.update(|w, _, cx| w.completion(cx).is_none()));
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
+fn qol_mention_preview() {
+    for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut f = Fixture::drawing(mode, (1000., 640.));
+        let (session, project) = (f.session.clone(), f.project.clone());
+        let path = f.update(|_, _, cx| session.read(cx).record.cwd.clone());
+        std::fs::create_dir_all(path.join("session")).unwrap();
+        for file in ["search.rs", "seen.rs", "edits.rs", "queue.rs"] {
+            std::fs::write(path.join("session").join(file), "x\n").unwrap();
+        }
+        branch_repo(&path);
+        f.update(|w, window, cx| {
+            branch_ticket(w, &project, &session, cx);
+            w.focus_composer(window, cx);
+            w.composer
+                .update(cx, |c, cx| c.insert("Look at @retry", window, cx));
+        });
+        settle_files(&mut f);
+        f.press("enter");
+        f.update(|w, window, cx| {
+            w.composer
+                .update(cx, |c, cx| c.insert("and @se", window, cx));
+        });
+        settle_files(&mut f);
+        f.screenshot(&format!("mention-{name}"));
+    }
+}
+
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan; writes screenshots under target/qol-ui-test"]
 fn qol_branch_preview() {

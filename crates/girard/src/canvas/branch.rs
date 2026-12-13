@@ -132,26 +132,38 @@ fn line(out: &[u8]) -> String {
     String::from_utf8_lossy(out).trim().to_string()
 }
 
+/// The commit `reference` names in the checkout at `root`.
+fn commit(root: &Path, reference: &str) -> Option<String> {
+    let reference = format!("{reference}^{{commit}}");
+    git_stdout(root, &["rev-parse", "--verify", "-q", &reference])
+        .ok()
+        .map(|out| line(&out))
+}
+
+/// The commit `target` is at, as last fetched, and what it's called.
+fn find_target(root: &Path, target: &Target) -> Option<(String, String)> {
+    let local = crate::kanban::local(&target.project);
+    let named = crate::kanban::target_reference(&target.project, local, &target.branch).ok();
+    match named.and_then(|(reference, name)| Some((commit(root, &reference)?, name))) {
+        Some(found) => Some(found),
+        None => Some((target.base.clone()?, "start".to_string())),
+    }
+}
+
+/// Where the branch checked out at `root` forked from `target`. Blocks on git.
+pub fn fork(root: &Path, target: &Target) -> Option<String> {
+    let (commit, _) = find_target(root, target)?;
+    let fork = git_stdout(root, &["merge-base", &commit, "HEAD"]).ok()?;
+    Some(line(&fork))
+}
+
 /// Reads `root`'s commits, or keeps `previous` when neither side moved.
 /// Nothing is fetched. Blocks on git.
 fn trail(root: &Path, target: Option<&Target>, previous: Option<&Trail>) -> Trail {
-    let commit = |reference: &str| {
-        let reference = format!("{reference}^{{commit}}");
-        git_stdout(root, &["rev-parse", "--verify", "-q", &reference])
-            .ok()
-            .map(|out| line(&out))
-    };
-    let Some(head) = commit("HEAD") else {
+    let Some(head) = commit(root, "HEAD") else {
         return Trail::default();
     };
-    let found = target.and_then(|target| {
-        let local = crate::kanban::local(&target.project);
-        let named = crate::kanban::target_reference(&target.project, local, &target.branch).ok();
-        match named.and_then(|(reference, name)| Some((commit(&reference)?, name))) {
-            Some(found) => Some(found),
-            None => Some((target.base.clone()?, "start".to_string())),
-        }
-    });
+    let found = target.and_then(|target| find_target(root, target));
     let heads = (
         head,
         found.as_ref().map(|f| f.0.clone()).unwrap_or_default(),

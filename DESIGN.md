@@ -391,6 +391,11 @@ tint, is too faint to tell on from off.
   share a name) and `+n −n`. Five, then "+n more". A chip opens the file's change in the canvas.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
   Steer is primary; Edit and Cancel are ghost. While they're paused Steer is gone.
+- **File list for `@`** (QoL canvas, "@ to mention files", B). The slash-command popup, 460px
+  wide: groups under `text_xs` 600 muted headings, "Changed on this branch" first. A row is a
+  muted file icon, the name in 500, its folder in `text_xs` muted, and the Git letter in mono at
+  the right (M in `warning`, A and U in `success`). A picked file is an accent token reading
+  `@name`; its text is the path.
 - **Recovery card** (QoL canvas, "Retry and paused queue", B). A `card` row directly above the
   queued messages it's about, and only while some wait: what happened (semibold: "The turn
   failed", "Stopped", "Not sent yet" after a restart), how many wait in muted `text_xs`, then

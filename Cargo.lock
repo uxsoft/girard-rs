@@ -3916,6 +3916,7 @@ dependencies = [
  "gpui-fast-wgpu",
  "gpui-kit",
  "gpui_web",
+ "ignore",
  "image",
  "imagesize 0.13.0",
  "latex-rust",
