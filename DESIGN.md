@@ -363,9 +363,10 @@ tint, is too faint to tell on from off.
   - Its first line has a mark, the state (600), the reviewer ("Agent · Harness", with Thinking or
     Writing between steps), the turn's time in mono, and **Open review**, secondary. Under it are
     the reviewer's last three steps in 22px `text_xs` rows: an icon, the tool (600) and its input
-    in mono, the earlier ones at 70%.
-  - Marks follow the sidebar's shapes: the spinner while it starts or works, the orange ring while
-    it waits for you. Waiting also gives the card the `ACCENT` border, makes the button a primary
+    in mono, the earlier ones at 70%. What its sub-agents do isn't listed, only the call that
+    runs them.
+  - Marks are the sidebar's: the spinner (a `design::SpinnerView`, so turning it doesn't redraw the
+    card) while it starts or works, the orange ring (`design::waiting_ring`) while it waits for you. Waiting also gives the card the `ACCENT` border, makes the button a primary
     **Answer**, and ends the steps with what the reviewer asks for.
   - A failed review has a danger mark, its reason on a line of its own, and a primary
     **Retry**, disabled with the reason when it can't run. Findings that wait for the ticket's

@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     chat,
-    design::{self, SpinTicker},
+    design::{self, SpinnerView},
     kanban::Review,
     session::{Activity, tool_parts, tool_summary},
     store::{ChatItem, Decision},
@@ -30,10 +30,21 @@ pub(super) enum ReviewState {
 }
 
 impl ReviewState {
+    /// Whether `ticket` has a state at all, which its reviewer doesn't
+    /// change.
+    fn exists(ticket: &Ticket) -> bool {
+        ticket.stage == Stage::CodeReview
+            && !ticket.remote
+            && !ticket.deletion_pending
+            && ticket.review.as_ref().is_some_and(|r| {
+                matches!(r.status, ReviewStatus::Running | ReviewStatus::Failed) || r.held.is_some()
+            })
+    }
+
     /// `operation` is whether one runs on the ticket, such as collecting its
     /// changes for the reviewer.
-    pub(super) fn of(ticket: &Ticket, reviewer: Option<&Session>, operation: bool) -> Option<Self> {
-        if ticket.stage != Stage::CodeReview || ticket.remote || ticket.deletion_pending {
+    fn of(ticket: &Ticket, reviewer: Option<&Session>, operation: bool) -> Option<Self> {
+        if !Self::exists(ticket) {
             return None;
         }
         let Review {
@@ -108,8 +119,9 @@ impl Step {
     }
 }
 
-/// The last [`STEPS`] things the reviewer did this turn, oldest first. What
-/// it waits for comes last, in place of the call it asks about.
+/// The last [`STEPS`] things the reviewer did this turn, oldest first,
+/// without what its sub-agents did. What it waits for comes last, in place of
+/// the call it asks about.
 fn latest_steps<'a>(items: impl DoubleEndedIterator<Item = &'a ChatItem>) -> Vec<Step> {
     let mut steps = Vec::new();
     let mut asked = None;
@@ -147,6 +159,7 @@ fn latest_steps<'a>(items: impl DoubleEndedIterator<Item = &'a ChatItem>) -> Vec
                 name,
                 input,
                 result,
+                nested: false,
                 ..
             } => {
                 let step = Step::tool(name, input);
@@ -165,11 +178,17 @@ fn latest_steps<'a>(items: impl DoubleEndedIterator<Item = &'a ChatItem>) -> Vec
 }
 
 /// The card over a ticket's composer while its code review is under way. A
-/// view of its own, so following the reviewer redraws only it.
+/// view of its own, which reads the reviewer so the workspace needn't. The
+/// turn clock of the reviewer's session draws it again every second, also
+/// while it waits for you, which moves the time.
 pub(in crate::workspace) struct ReviewPeek {
     workspace: WeakEntity<Workspace>,
     ticket: String,
-    ticker: SpinTicker,
+    /// Turns without drawing the card again.
+    spinner: Entity<SpinnerView>,
+    /// How often it was drawn.
+    #[cfg(test)]
+    pub(in crate::workspace) drawn: usize,
 }
 
 impl ReviewPeek {
@@ -182,27 +201,30 @@ impl ReviewPeek {
 
 impl Render for ReviewPeek {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
         // Read through the app on every drawing, so a change to the ticket
         // or its reviewer redraws this.
         let shown = self.workspace.upgrade().and_then(|workspace| {
             let w = workspace.read(cx);
             let ticket = w.workflow.tickets.iter().find(|t| t.id == self.ticket)?;
-            let state = w.review_state(ticket, cx)?;
+            let operation = w.workflow.ticket_operations.contains(&ticket.id);
+            let reviewer = w.reviewer_session(ticket, cx);
+            let state = ReviewState::of(ticket, reviewer.as_ref().map(|s| s.read(cx)), operation)?;
             let retry = matches!(state, ReviewState::Failed(_)).then(|| {
-                if w.workflow.ticket_operations.contains(&ticket.id) {
+                if operation {
                     Some("Wait for the ticket operation to finish")
                 } else {
                     w.review_block_reason(cx)
                 }
             });
-            Some((state, w.reviewer_session(ticket, cx), retry))
+            Some((state, reviewer, retry))
         });
         let Some((state, reviewer, retry)) = shown else {
-            self.ticker.spin(false, cx);
             return div().into_any_element();
         };
-        let spinning = matches!(state, ReviewState::Starting | ReviewState::Running);
-        self.ticker.spin(spinning, cx);
 
         let theme = cx.theme().clone();
         let brand = design::brand(cx);
@@ -244,19 +266,17 @@ impl Render for ReviewPeek {
             _ => Vec::new(),
         };
         let elapsed = turn
-            .filter(|_| spinning || waiting)
+            .filter(|_| {
+                matches!(
+                    state,
+                    ReviewState::Starting | ReviewState::Running | ReviewState::Waiting
+                )
+            })
             .map(|t| format_elapsed(t.elapsed));
 
         let mark = match &state {
-            ReviewState::Starting | ReviewState::Running => {
-                design::stepped_spinner(brand.accent).into_any_element()
-            }
-            ReviewState::Waiting => div()
-                .size(px(7.))
-                .rounded_full()
-                .border_1()
-                .border_color(brand.accent)
-                .into_any_element(),
+            ReviewState::Starting | ReviewState::Running => self.spinner.clone().into_any_element(),
+            ReviewState::Waiting => design::waiting_ring(cx).into_any_element(),
             ReviewState::Failed(_) => Icon::new(Lucide::CircleAlert)
                 .xsmall()
                 .text_color(theme.danger)
@@ -414,16 +434,6 @@ impl OtherSide {
 }
 
 impl Workspace {
-    pub(super) fn review_state(&self, ticket: &Ticket, cx: &App) -> Option<ReviewState> {
-        ReviewState::of(
-            ticket,
-            self.reviewer_session(ticket, cx)
-                .as_ref()
-                .map(|s| s.read(cx)),
-            self.workflow.ticket_operations.contains(&ticket.id),
-        )
-    }
-
     /// What leads from `session` to the other conversation of its ticket,
     /// over its composer: the code review's card, or the way back from it.
     pub(in crate::workspace) fn render_review_link(
@@ -432,7 +442,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let record = &session.read(cx).record;
-        if let Some(ticket) = self.review_ticket(record) {
+        if let Some(ticket) = self.review_ticket(record).filter(|t| !t.remote) {
             return self
                 .ticket_session(ticket, cx)
                 .is_some()
@@ -443,16 +453,21 @@ impl Workspace {
             .tickets
             .iter()
             .find(|t| t.session_id == record.id)?;
-        self.review_state(ticket, cx)?;
+        // The card reads the reviewer itself.
+        if !ReviewState::exists(ticket) {
+            return None;
+        }
         let id = ticket.id.clone();
         let peek = match &self.review_peek {
             Some(peek) if peek.read(cx).ticket == id => peek.clone(),
             _ => {
                 let workspace = cx.weak_entity();
-                let peek = cx.new(|_| ReviewPeek {
+                let peek = cx.new(|cx| ReviewPeek {
                     workspace,
                     ticket: id,
-                    ticker: SpinTicker::default(),
+                    spinner: cx.new(|_| SpinnerView::new(None)),
+                    #[cfg(test)]
+                    drawn: 0,
                 });
                 self.review_peek = Some(peek.clone());
                 peek
@@ -531,7 +546,8 @@ impl Workspace {
     }
 
     /// Where the shortcut leads from the conversation on screen, if it is a
-    /// ticket's or its code review's and the other one exists.
+    /// ticket's or its code review's and the other one exists. A ticket that
+    /// runs elsewhere has neither here.
     pub(in crate::workspace) fn other_side(&self, cx: &App) -> Option<OtherSide> {
         if self.settings.active_board.is_some()
             || self.settings.home.open
@@ -541,7 +557,7 @@ impl Workspace {
             return None;
         }
         let record = &self.active.as_ref()?.read(cx).record;
-        if let Some(ticket) = self.review_ticket(record) {
+        if let Some(ticket) = self.review_ticket(record).filter(|t| !t.remote) {
             self.ticket_session(ticket, cx)?;
             return Some(OtherSide::Ticket(ticket.id.clone()));
         }
@@ -549,7 +565,7 @@ impl Workspace {
             .workflow
             .tickets
             .iter()
-            .find(|t| t.session_id == record.id)?;
+            .find(|t| t.session_id == record.id && !t.remote)?;
         self.reviewer_session(ticket, cx)?;
         Some(OtherSide::Review(ticket.id.clone()))
     }
@@ -698,6 +714,18 @@ mod tests {
         let shown = names(&asking);
         assert_eq!(shown[0], "Read b.rs");
         assert_eq!(shown[2], "Wants to use Bash cargo test");
+
+        // What a sub-agent does is its own; the call that runs it counts.
+        let mut delegating = items[..3].to_vec();
+        delegating.push(tool("Task", json!({"description": "Check"}), false));
+        for file in ["c.rs", "d.rs", "e.rs"] {
+            let mut step = tool("Read", json!({ "file_path": file }), true);
+            if let ChatItem::Tool { nested, .. } = &mut step {
+                *nested = true;
+            }
+            delegating.push(step);
+        }
+        assert_eq!(names(&delegating), ["Read a.rs", "Task Check"]);
 
         // Only this turn's steps count.
         assert!(names(&[items[0].clone(), user()]).is_empty());

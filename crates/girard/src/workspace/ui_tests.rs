@@ -5522,6 +5522,26 @@ fn a_ticket_and_its_code_review_open_each_other() {
     press(&mut cx);
     assert_eq!(active(&mut cx), ticket.session_id);
 
+    // A ticket that runs elsewhere has neither side here.
+    let remote = |cx: &mut HeadlessAppContext, remote: bool, id: &str| {
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+                t.unwrap().remote = remote;
+                w.active = w.session_by_id(id, cx);
+                cx.notify();
+            })
+        })
+    };
+    for side in [&ticket.session_id, &reviewer] {
+        remote(&mut cx, true, side);
+        assert_eq!(palette(&mut cx), None);
+        assert!(!shown(&mut cx, "review-back"));
+        press(&mut cx);
+        assert_eq!(&active(&mut cx), side);
+    }
+    remote(&mut cx, false, &ticket.session_id);
+
     // Other conversations have neither, and the key does nothing.
     let other = cx.update(|cx| {
         workspace.update(cx, |w, cx| {
@@ -5539,6 +5559,97 @@ fn a_ticket_and_its_code_review_open_each_other() {
     assert_eq!(palette(&mut cx), None);
     press(&mut cx);
     assert_eq!(active(&mut cx), other);
+}
+
+/// The review's card is drawn again for what the reviewer does and each
+/// second of its turn, also while it waits for you, but not for each step of
+/// its spinner.
+#[test]
+fn the_review_card_keeps_time_without_redrawing_for_its_spinner() {
+    use crate::{kanban::Review, store};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let (ticket, reviewer) = ticket_under_review(&project);
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut parts = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = parts.unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+            t.unwrap().review = Some(Review::running(reviewer.clone()));
+            w.active = w.session_by_id(&ticket.session_id, cx);
+            w.settings.active_board = None;
+            cx.notify();
+        })
+    });
+    let arrive = |cx: &mut HeadlessAppContext, item: store::ChatItem| {
+        cx.update(|cx| {
+            let session = workspace.read(cx).session_by_id(&reviewer, cx).unwrap();
+            session.update(cx, |s, cx| s.preview_arrive(item, cx));
+        });
+    };
+    // How often the card is drawn over `SECONDS`, a frame every 80ms.
+    const SECONDS: usize = 4;
+    let drawn = |cx: &mut HeadlessAppContext| {
+        let count = |cx: &mut HeadlessAppContext| {
+            // Unlike `render_frame`, keeps what didn't change.
+            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.update(|cx| {
+                let peek = workspace.read(cx).review_peek.clone();
+                peek.unwrap().read(cx).drawn
+            })
+        };
+        // A session drawn lately ticks faster, for its transcript's spinner.
+        cx.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let before = count(cx);
+        for _ in 0..SECONDS * 1000 / 80 {
+            cx.advance_clock(design::SPINNER_STEP);
+            cx.run_until_parked();
+            count(cx);
+        }
+        count(cx) - before
+    };
+    // A frame's worth of slack at either end.
+    let each_second = SECONDS - 1..=SECONDS + 1;
+
+    let diff = serde_json::json!({"command": "git diff master"});
+    arrive(&mut cx, review_step("Bash", diff, false));
+    let running = drawn(&mut cx);
+    arrive(
+        &mut cx,
+        store::ChatItem::Permission {
+            request_id: "1".into(),
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command": "cargo test"}),
+            reason: None,
+            suggestions: serde_json::json!([]),
+            mcp_server: None,
+            decision: store::Decision::Pending,
+        },
+    );
+    let waiting = drawn(&mut cx);
+    assert!(each_second.contains(&waiting), "waiting: {waiting}");
+    assert!(each_second.contains(&running), "running: {running}");
 }
 
 /// The card over a ticket's composer in each state of its code review, and
@@ -5628,12 +5739,13 @@ fn review_link_preview() {
             let path = |p: &str| serde_json::json!({ "file_path": p });
             works(&mut cx, review_step("Read", path("src/scheduler.rs"), true));
             shoot(&mut cx, "first-step");
-            // The card follows the reviewer, which the workspace doesn't.
+            // The card follows the reviewer by itself.
             works(&mut cx, review_step("Read", path("src/wakeups.rs"), true));
             let diff = serde_json::json!({"command": "git diff master...HEAD"});
             works(&mut cx, review_step("Bash", diff, false));
             shoot(&mut cx, "running");
-            // Streamed text doesn't redraw the workspace, only the card.
+            // Streamed text doesn't change the session's summary, which is
+            // what notifies the workspace.
             cx.update(|cx| {
                 let session = workspace.read(cx).session_by_id(&reviewer, cx).unwrap();
                 session.update(cx, |s, cx| s.preview_stream("The scheduler", cx));
