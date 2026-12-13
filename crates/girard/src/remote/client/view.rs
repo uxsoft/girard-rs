@@ -24,6 +24,10 @@ use remote_protocol::rpc::{
 use super::conn::ConnStatus;
 use super::{Change, RemoteComputers, RemoteTranscript};
 use crate::design;
+use crate::workspace::main_header::{
+    self, MainHeader, Room, crumb, crumb_icon, crumb_separator, crumb_title, crumbs, toolbar,
+    toolbar_gap, toolbar_note,
+};
 
 /// What a card being filled in holds until it is sent.
 #[derive(Default)]
@@ -53,6 +57,9 @@ pub struct RemoteSessionView {
     sending: bool,
     /// A message that didn't go out, back to the composer.
     restore: Option<String>,
+    header: MainHeader,
+    /// The canvas is shown, for the header's toggle; the workspace sets it.
+    pub canvas_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -65,6 +72,7 @@ impl RemoteSessionView {
     pub fn new(
         host_id: &str,
         session_id: &str,
+        header: MainHeader,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -101,6 +109,8 @@ impl RemoteSessionView {
             error: None,
             sending: false,
             restore: None,
+            header,
+            canvas_open: false,
             _subscriptions: subscriptions,
         }
     }
@@ -664,7 +674,7 @@ impl RemoteSessionView {
         let status = summary.as_ref().and_then(|s| match s.status {
             SessionStatus::Working => Some(("Working", div().bg(brand.accent))),
             SessionStatus::NeedsInput => {
-                Some(("Needs you", div().border_1().border_color(brand.accent)))
+                Some(("Needs input", div().border_1().border_color(brand.accent)))
             }
             SessionStatus::Error => Some(("Error", div().bg(theme.danger))),
             _ => None,
@@ -676,65 +686,30 @@ impl RemoteSessionView {
             ),
             None => crate::remote::client::harness_label(&s.harness).to_string(),
         });
-        let crumb = |text: String| {
-            div()
-                .flex_shrink_0()
-                .px_1p5()
-                .font_medium()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        let chevron = || {
-            Icon::new(Lucide::ChevronRight)
-                .xsmall()
-                .text_color(theme.muted_foreground)
-        };
-        design::header_bar(cx)
-            .pl_3()
-            .pr_3()
+        let room = self.header.room(cx);
+        let band = self.header.band(
+            crumbs()
+                .id("remote-session-crumbs")
+                .child(crumb(Some(crumb_icon(Lucide::Monitor)), name, cx))
+                .child(crumb_separator(cx))
+                // The project gives its room to the session's name.
+                .when_some(project.filter(|_| room > Room::Narrow), |d, project| {
+                    d.child(crumb(None, project, cx)).child(crumb_separator(cx))
+                })
+                .child(crumb_title(title).id("remote-session-title"))
+                .children(status.map(|(label, mark)| main_header::status(label, mark, cx))),
+            self.canvas_open,
+            cx,
+        );
+        v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .child(band)
             .child(
-                h_flex()
-                    .id("remote-session-crumbs")
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .text_sm()
-                    .child(
-                        Icon::new(Lucide::Monitor)
-                            .small()
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(crumb(name))
-                    .child(chevron())
-                    .when_some(project, |d, project| {
-                        d.child(crumb(project)).child(chevron())
-                    })
-                    .child(
-                        div()
-                            .id("remote-session-title")
-                            .min_w_0()
-                            .px_1p5()
-                            .font_semibold()
-                            .truncate()
-                            .child(title),
-                    )
-                    .children(status.map(|(label, dot)| {
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap_1p5()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(dot.size(px(7.)).rounded_full())
-                            .child(label)
-                    })),
+                toolbar(cx)
+                    .child(toolbar_gap())
+                    .children(engine.map(|engine| toolbar_note(engine, cx))),
             )
-            .children(engine.map(|engine| {
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(engine)
-            }))
             .into_any_element()
     }
 

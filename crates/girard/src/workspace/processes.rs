@@ -83,7 +83,7 @@ impl Workspace {
         Some(ctx)
     }
 
-    /// Every project's sessions with a process, for the boards' resource
+    /// Every project's sessions with a process, for the header's resource
     /// meter.
     pub(super) fn resource_agents(&self, cx: &App) -> Vec<AgentRef> {
         let agents = crate::agents::try_hub(cx);

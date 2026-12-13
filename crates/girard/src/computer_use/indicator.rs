@@ -320,7 +320,7 @@ pub fn strip_view(scope: &str, since: &str, cx: &App) -> Div {
     let brand = design::brand(cx);
     h_flex()
         .w_full()
-        .h(px(design::TICKET_STRIP_HEIGHT))
+        .h(px(design::TOOLBAR_HEIGHT))
         .flex_shrink_0()
         .px_3()
         .gap_2()

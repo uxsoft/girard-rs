@@ -1,25 +1,27 @@
+use super::main_header::{
+    CRUMB_WIDTH, crumb, crumb_button, crumb_icon, crumb_label, crumb_separator, crumb_title,
+    crumbs, tool, tool_divider, toolbar, toolbar_gap,
+};
 use super::{keys::card_key_of, *};
 use crate::design::px;
 use crate::session::CardKey;
 
 impl Workspace {
     /// Opens the context window breakdown, asking the harness for it fresh.
+    /// Its tooltip has `usage` too, for a toolbar without room for that.
     fn render_context_button(
-        &mut self,
-        session: &Entity<Session>,
-        cx: &mut Context<Self>,
+        panel: Entity<ContextPanel>,
+        usage: Option<&crate::token_usage::UsageLine>,
+        labels: bool,
+        cx: &App,
     ) -> AnyElement {
-        let panel = match &self.context_panel {
-            Some(panel) if panel.read(cx).session() == session => panel.clone(),
-            _ => {
-                let panel = cx.new(|cx| ContextPanel::new(session.clone(), cx));
-                self.context_panel = Some(panel.clone());
-                panel
-            }
+        let session = panel.read(cx).session().clone();
+        let tooltip = match usage {
+            Some(usage) => format!("Context window\n\n{}\n{}", usage.text, usage.tooltip),
+            None => "Context window".into(),
         };
-        let session = session.clone();
         Popover::new("context-window")
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::TopLeft)
             .w(crate::design::layout_px(360.))
             .on_open_change(move |open, _, cx| {
                 if *open {
@@ -27,18 +29,31 @@ impl Workspace {
                 }
             })
             .trigger(
-                crate::design::compact_button("context")
-                    .icon(Lucide::ChartPie)
-                    .small()
-                    .ghost()
+                tool("context", Lucide::ChartPie, "Context", labels)
                     .accessibility_label("Context window usage")
-                    .tooltip("Context window"),
+                    .tooltip(tooltip),
             )
             .content(move |_, _, _| panel.clone())
             .into_any_element()
     }
 
-    /// The session's token use for the header; a ticket's sessions also
+    /// What the Context button of `session` opens, made on first use.
+    fn context_panel(
+        &mut self,
+        session: &Entity<Session>,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextPanel> {
+        match &self.context_panel {
+            Some(panel) if panel.read(cx).session() == session => panel.clone(),
+            _ => {
+                let panel = cx.new(|cx| ContextPanel::new(session.clone(), cx));
+                self.context_panel = Some(panel.clone());
+                panel
+            }
+        }
+    }
+
+    /// The session's token use for the toolbar; a ticket's sessions also
     /// give their ticket's total in the tooltip.
     fn session_usage_line(&self, s: &Session) -> Option<crate::token_usage::UsageLine> {
         let prices = providers::api_cost::loaded_prices();
@@ -59,12 +74,33 @@ impl Workspace {
         Some(line)
     }
 
+    /// Keeps the header's meter going, and its popover offering the
+    /// Processes tab only beside a canvas that has one.
+    fn show_meter(&mut self, cx: &mut Context<Self>) {
+        let processes =
+            Some(self.canvas_scope(cx)).filter(|scope| scope != canvas_panel::SHARED_SCOPE);
+        // Only updated for a change, or every draw would ask for another.
+        let meter = self.header.meter();
+        if !meter.read(cx).shows(processes.as_deref()) {
+            meter.update(cx, |meter, cx| meter.show(processes, cx));
+        }
+    }
+
     pub(super) fn render_main(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.show_meter(cx);
         if let Some(view) = &self.remote_view {
+            // Handed over, as it can't read the workspace drawing it.
+            let canvas_open = self.settings.canvas_open;
+            if view.read(cx).canvas_open != canvas_open {
+                view.update(cx, |view, cx| {
+                    view.canvas_open = canvas_open;
+                    cx.notify();
+                });
+            }
             return v_flex()
                 .flex_1()
                 .min_w_0()
@@ -75,9 +111,6 @@ impl Workspace {
         let board = self.settings.active_board.clone().filter(|id| {
             self.project(id).is_some() && !self.settings.home.open && !self.settings.all_boards.open
         });
-        // The boards' meter samples only while one shows.
-        self.resource_meter
-            .update(cx, |meter, cx| meter.show(board.as_deref(), cx));
         if let Some(id) = board {
             self.workflow.overview_hidden = true;
             return self.render_board(&id, cx);
@@ -152,21 +185,55 @@ impl Workspace {
                             ),
                     )
                 });
-            // An empty stretch of the header band keeps it unbroken.
             return v_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(design::header_bar(cx))
+                .child(self.header.band(
+                    crumbs().child(crumb_title("Girard")),
+                    self.settings.canvas_open,
+                    cx,
+                ))
                 .child(empty)
                 .into_any_element();
         };
 
-        let context_button =
-            (!session.read(cx).read_only()).then(|| self.render_context_button(&session, cx));
-        let launch_button =
-            (!session.read(cx).read_only()).then(|| self.launch_button(&session, cx));
-        let search_button = self.chat_search_button(cx);
+        let room = self.header.room(cx);
+        let usage = self.session_usage_line(session.read(cx));
+        let writable = !session.read(cx).read_only();
+        let context_panel = writable.then(|| self.context_panel(&session, cx));
+        let ticket = self
+            .workflow
+            .tickets
+            .iter()
+            .find(|ticket| ticket.session_id == session.read(cx).id());
+        // One run elsewhere has no steps or moves here.
+        let in_ticket = ticket.is_some_and(|ticket| !ticket.remote);
+        // A ticket's steps and moves come first: its tools lose their labels
+        // sooner, and its usage may only be in the Context button's tooltip.
+        let wide = room == main_header::Room::Wide;
+        let labels = if in_ticket { wide } else { room.labels() };
+        let context_usage = usage.as_ref().filter(|_| in_ticket);
+        let usage_label = usage
+            .as_ref()
+            // A read-only session has no Context button to say it instead.
+            .filter(|_| !in_ticket || wide || !writable)
+            .map(|line| {
+                let label = if labels && !in_ticket {
+                    line.label("session-usage", cx)
+                } else {
+                    line.compact_label("session-usage", cx)
+                };
+                div()
+                    .min_w_0()
+                    .px_1()
+                    .child(label.test_support())
+                    .into_any_element()
+            });
+        let context_button = context_panel
+            .map(|panel| Self::render_context_button(panel, context_usage, labels, cx));
+        let launch_button = writable.then(|| self.launch_button(&session, labels, cx));
+        let search_button = self.chat_search_button(labels, cx);
         let search_box = self.render_chat_search(&session, cx);
         let s = session.read(cx);
         let busy = s.is_busy();
@@ -186,9 +253,6 @@ impl Workspace {
             .and_then(|id| self.project(id))
             .map(|p| (p.id.clone(), p.name.clone(), self.project_icon(&p.id)));
         let full_path = cwd.display().to_string();
-        let usage = self
-            .session_usage_line(s)
-            .map(|line| line.label("session-usage", cx));
         // Paired devices following this conversation.
         let watchers = self.remote_watchers(s.id());
         let watching = match watchers.as_slice() {
@@ -212,16 +276,15 @@ impl Workspace {
                 .child(label)
         });
         let project_id = s.record.project_id.clone();
-        let ticket = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|ticket| ticket.session_id == s.id());
-        // Its activity after the title, and where it is and its next move
-        // under the header.
-        let (ticket_badge, ticket_strip) = ticket
-            .map(|ticket| self.render_ticket_header(ticket, cx))
-            .unzip();
+        // A ticket's activity after the title, and where it is and its next move in
+        // the toolbar, which otherwise ends with the usage.
+        let (ticket_badge, toolbar_end) = match ticket {
+            Some(ticket) => {
+                let (badge, end) = self.render_ticket_header(ticket, usage_label, room, cx);
+                (Some(badge), end)
+            }
+            None => (None, usage_label),
+        };
         let brand = design::brand(cx);
         // Idle says nothing; the rest pair their word with the sidebar's
         // shapes: a dot while working, a ring while waiting, red on error.
@@ -273,50 +336,38 @@ impl Workspace {
 
         // The project crumb opens its board; the title's tooltip has the
         // folder the session works in.
-        let crumbs = h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .text_sm()
-            .when_some(project, |d, (id, name, icon)| {
-                d.child(
-                    crate::design::compact_button("session-project")
-                        .ghost()
-                        .small()
-                        .flex_shrink_0()
-                        .px_1p5()
-                        .child(
-                            h_flex()
-                                .gap_1p5()
-                                .font_medium()
-                                .text_color(theme.muted_foreground)
-                                .when_some(icon, |d, icon| {
-                                    d.child(
-                                        img(icon)
-                                            .size(px(crate::design::ROW_ICON))
-                                            .flex_shrink_0()
-                                            .rounded(px(3.)),
-                                    )
-                                })
-                                .child(name),
-                        )
-                        .tooltip("Open Kanban")
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx))),
-                )
-                .child(
-                    Icon::new(Lucide::ChevronRight)
-                        .xsmall()
-                        .text_color(theme.muted_foreground),
-                )
-            })
+        let place = match project {
+            Some((id, name, icon)) => {
+                let picture = sidebar::project_picture(icon, &name, design::ROW_ICON, px(3.), cx);
+                // The picture alone stands for the project in a narrow pane.
+                let shown = if room == main_header::Room::Narrow {
+                    String::new()
+                } else {
+                    name.clone()
+                };
+                let label = crumb_label(Some(picture), shown, CRUMB_WIDTH, cx);
+                crumb_button("session-project", label)
+                    .accessibility_label(name.clone())
+                    .tooltip(format!("Open {name}'s Kanban"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx)))
+                    .into_any_element()
+            }
+            None if automation_id.is_some() => {
+                crumb(Some(crumb_icon(Lucide::CalendarClock)), "Automations", cx).into_any_element()
+            }
+            None => crumb(
+                Some(crumb_icon(Lucide::Folder)),
+                crate::store::folder_name(&cwd),
+                cx,
+            )
+            .into_any_element(),
+        };
+        let crumbs = crumbs()
+            .child(place)
+            .child(crumb_separator(cx))
             .child(
-                div()
+                crumb_title(title)
                     .id("session-location")
-                    .min_w_0()
-                    .px_1p5()
-                    .font_semibold()
-                    .truncate()
-                    .child(title)
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(full_path.clone())
                             .build(window, cx)
@@ -325,55 +376,45 @@ impl Workspace {
             .when(ticket.is_none(), |d| d.children(status_badge))
             .when_some(ticket_badge, |d, badge| {
                 d.child(div().flex_shrink_0().child(badge))
-            });
-
-        let header = design::header_bar(cx)
-            .pl_2()
-            .pr_2()
-            .child(crumbs)
-            .children(usage.map(|usage| div().flex_shrink_0().px_1().child(usage)))
-            .children(watching)
+            })
+            .children(watching);
+        let band = self.header.band(crumbs, self.settings.canvas_open, cx);
+        let toolbar = toolbar(cx)
             .when_some(automation_id, |d, id| {
                 let run_id = id.clone();
                 d.child(
-                    crate::design::compact_button("automation-run")
-                        .icon(Lucide::Play)
-                        .small()
-                        .ghost()
+                    tool("automation-run", Lucide::Play, "Run now", labels)
                         .disabled(busy)
-                        .tooltip("Run now")
+                        .tooltip("Run the automation now")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run_automation_now(&run_id, window, cx)
                         })),
                 )
                 .child(
-                    crate::design::compact_button("automation-config")
-                        .icon(IconName::Settings)
-                        .small()
-                        .ghost()
+                    tool("automation-config", IconName::Settings, "Settings", labels)
                         .tooltip("Automation settings")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_automation_dialog(Some(id.clone()), window, cx)
                         })),
                 )
+                .child(tool_divider(cx))
             })
             .child(search_button)
             .children(context_button)
             .children(launch_button)
             .child(
-                crate::design::compact_button("reveal")
-                    .icon(IconName::FolderOpen)
-                    .small()
-                    .ghost()
+                tool("reveal", IconName::FolderOpen, "Folder", labels)
                     .tooltip("Open folder")
                     .on_click(move |_, _, _| {
                         crate::launch::open_url(&cwd);
                     }),
             )
-            // An open canvas has its own button to hide it.
-            .when(!self.settings.canvas_open, |header| {
-                header.child(self.canvas_toggle(cx))
-            });
+            .child(if in_ticket {
+                tool_divider(cx)
+            } else {
+                toolbar_gap()
+            })
+            .children(toolbar_end);
 
         let verbatim = {
             let session = session.clone();
@@ -633,9 +674,9 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
-            .child(header)
+            .child(band)
+            .child(toolbar)
             .children(crate::computer_use::indicator::strip(&s_id, cx))
-            .children(ticket_strip.flatten())
             .child(transcript)
             .children(review_link.map(|link| {
                 div()

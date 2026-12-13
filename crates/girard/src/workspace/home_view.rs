@@ -242,47 +242,48 @@ impl Workspace {
             }),
             (None, Some(_)) => Some("No brief yet".into()),
         };
-        let header = design::header_bar(cx)
-            .px_4()
-            .gap_3()
-            .child(div().text_sm().font_semibold().child("Home"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(today),
-            )
-            .child(div().flex_1())
-            .when_some(status, |d, status| {
-                d.child(
+        let header = self.header.band(
+            main_header::crumbs()
+                .child(main_header::crumb_title("Home"))
+                .child(
                     div()
+                        .flex_shrink_0()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(status),
-                )
-            })
-            .when(set_up.is_some(), |d| {
-                let button = crate::design::compact_button("home-refresh");
+                        .child(today),
+                ),
+            self.settings.canvas_open,
+            cx,
+        );
+        // Nothing to refresh before Home is set up.
+        let toolbar = set_up.is_some().then(|| {
+            let labels = self.header.room(cx).labels();
+            let refresh = if running {
                 // A spinner view turns without redrawing the workspace.
-                let button = if running {
-                    button.accessibility_label("Writing…").child(
+                design::compact_button("home-refresh")
+                    .small()
+                    .ghost()
+                    .accessibility_label("Writing…")
+                    .child(
                         h_flex()
                             .gap_1()
                             .items_center()
                             .child(self.home_spinner.clone())
                             .child("Writing…"),
                     )
-                } else {
-                    button.icon(Icon::new(Lucide::RefreshCw)).label("Refresh")
-                };
-                d.child(
-                    button
-                        .xsmall()
-                        .ghost()
+            } else {
+                main_header::tool("home-refresh", Lucide::RefreshCw, "Refresh", labels)
+            };
+            main_header::toolbar(cx)
+                .child(
+                    refresh
+                        .tooltip("Write the brief again")
                         .disabled(running)
                         .on_click(cx.listener(|this, _, _, cx| this.refresh_home_now(cx))),
                 )
-            });
+                .child(main_header::toolbar_gap())
+                .children(status.map(|status| main_header::toolbar_note(status, cx)))
+        });
         let body = if set_up.is_none() {
             self.render_home_setup(&theme, cx)
         } else {
@@ -305,6 +306,7 @@ impl Workspace {
             .h_full()
             .bg(theme.background)
             .child(header)
+            .children(toolbar)
             .children(self.render_home_banner(brief.as_ref(), now, &theme, cx))
             .child(body)
             .into_any_element()

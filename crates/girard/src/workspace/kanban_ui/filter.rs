@@ -7,12 +7,11 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 
-/// The narrowest header with room for the filter; narrower ones fold it.
-const UNFOLDED_WIDTH: f32 = 920.;
-/// What the unfolded filter leaves less for the resource meter.
-pub(super) const FILTER_WIDTH: f32 = 390.;
-/// And the button it folds into.
-pub(super) const FOLDED_WIDTH: f32 = 40.;
+/// The narrowest toolbar with room for the filter beside the board's tools;
+/// narrower ones fold it.
+const UNFOLDED_WIDTH: f32 = 1060.;
+/// The same while autopilot shows the ticket it works on at the end.
+const UNFOLDED_AUTOPILOT_WIDTH: f32 = 1640.;
 
 #[derive(Default)]
 pub(super) struct Filter {
@@ -22,7 +21,7 @@ pub(super) struct Filter {
     query: Query,
     /// Every column, as the board without a filter lists it.
     pub(super) all: [Vec<Arc<CardPresentation>>; Stage::ALL.len()],
-    /// The header has no room for it.
+    /// The toolbar has no room for it.
     folded: bool,
 }
 
@@ -53,10 +52,6 @@ impl Query {
 impl Filter {
     pub(super) fn active(&self) -> bool {
         !self.query.is_empty()
-    }
-
-    pub(super) fn folded(&self) -> bool {
-        self.folded
     }
 
     /// The columns with only what matches.
@@ -105,12 +100,20 @@ impl Board {
         self.set_query(query, cx);
     }
 
-    /// Folds the filter away in a header too narrow for it.
-    pub(super) fn fit_filter(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        let folded = width < px(UNFOLDED_WIDTH);
-        if self.filter.folded != folded {
-            self.filter.folded = folded;
-            cx.notify();
+    /// Folds the filter away in a toolbar too narrow for it. Only updates
+    /// `this` for a change: an update alone has the board drawn again.
+    pub(super) fn fit_filter(this: &Entity<Self>, width: Pixels, autopilot: bool, cx: &mut App) {
+        let needed = if autopilot {
+            UNFOLDED_AUTOPILOT_WIDTH
+        } else {
+            UNFOLDED_WIDTH
+        };
+        let folded = width < px(needed);
+        if this.read(cx).filter.folded != folded {
+            this.update(cx, |this, cx| {
+                this.filter.folded = folded;
+                cx.notify();
+            });
         }
     }
 
@@ -135,7 +138,7 @@ impl Board {
         self.set_text(String::new(), cx);
     }
 
-    /// The filter in the header, or the button it folds into.
+    /// The filter in the toolbar, or the button it folds into.
     pub(super) fn render_filter(
         &mut self,
         window: &mut Window,

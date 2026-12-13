@@ -804,7 +804,7 @@ fn a_changed_file_opens_where_its_change_is() {
         }
         f.update(|w, _, cx| {
             let (viewer, _) = w.diff_viewers.values().next().unwrap();
-            let scope = w.canvas_scope(cx).unwrap();
+            let scope = w.canvas_scope(cx);
             let tab = w.settings.canvas_tabs[&scope].active_tab().unwrap();
             (viewer.read(cx).file_paths(), tab.tool)
         })
@@ -938,7 +938,7 @@ fn the_palette_finds_files() {
     f.press("_ l enter");
     f.update(|w, _, cx| {
         assert!(palette_closed(w));
-        let scope = w.canvas_scope(cx).unwrap();
+        let scope = w.canvas_scope(cx);
         let tab = w.settings.canvas_tabs[&scope].active_tab().unwrap();
         assert_eq!(tab.path.as_deref(), Some(&*path.join("retry_later.md")));
         assert!(w.settings.recent_targets.is_empty());
@@ -1052,7 +1052,7 @@ fn paths_in_replies_show_and_open_their_file() {
     let path = show_files(&mut f);
     let opened = |f: &mut Fixture| {
         f.update(|w, _, cx| {
-            let scope = w.canvas_scope(cx).unwrap();
+            let scope = w.canvas_scope(cx);
             let tabs = w.settings.canvas_tabs.get(&scope);
             tabs.and_then(|tabs| tabs.active_tab()?.path.clone())
         })
@@ -1418,7 +1418,7 @@ fn the_board_filters_by_text_and_toggles() {
 fn qol_board_filter_preview() {
     for (name, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         // Wide enough for the field at any GIRARD_PREVIEW_ZOOM.
-        let mut f = Fixture::drawing(mode, (2000., 620.));
+        let mut f = Fixture::drawing(mode, (2200., 620.));
         board(&mut f);
         f.update(|w, _, cx| {
             w.workflow.tickets[4].flagged = true;
