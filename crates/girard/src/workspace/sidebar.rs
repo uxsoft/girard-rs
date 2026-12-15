@@ -145,6 +145,15 @@ fn listed<S: Clone>(rows: &[ProjectRow<S>]) -> impl Iterator<Item = ListedRow<S>
     rows.iter().flat_map(ProjectRow::listed)
 }
 
+/// Where the tree draws a session's row: in the Needs you list on top, or
+/// below it, under a project, among the automations or in a search. What
+/// waits for you is drawn in both while its project is unfolded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowPlace {
+    Top,
+    Below,
+}
+
 /// A row of the Needs you list at the top of the tree.
 enum Waiting {
     /// A session of the project, by id, with its code review nested.
@@ -197,19 +206,16 @@ impl Tree {
     }
 }
 
-/// The rows an unfolded project lists under its own: what waits for you is
-/// listed at the top already.
-fn tree_rows(groups: &ProjectGroups, cx: &App) -> Vec<ListedRow> {
-    let orchestrator = groups
-        .orchestrator
-        .clone()
-        .filter(|o| !listed_on_top(o, cx))
-        .map(|session| ListedRow {
-            session,
-            nested: false,
-        });
+/// The rows an unfolded project lists under its own: all of its sessions,
+/// what waits for you included, though the top of the tree lists that too.
+fn tree_rows(groups: &ProjectGroups) -> Vec<ListedRow> {
+    let orchestrator = groups.orchestrator.clone().map(|session| ListedRow {
+        session,
+        nested: false,
+    });
     orchestrator
         .into_iter()
+        .chain(listed(&groups.needs_you))
         .chain(listed(&groups.working))
         .chain(listed(&groups.finished))
         .chain(listed(&groups.idle))
@@ -633,7 +639,10 @@ fn menu_row(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
+    // From no width of its own: the menu item's wrapper would otherwise grow
+    // to the whole title, past the menu's edge, rather than cut it short.
     h_flex()
+        .w_0()
         .flex_1()
         .min_w_0()
         .gap_2()
@@ -723,6 +732,7 @@ fn session_menu_row(
             crate::text::ago(s.record.updated_at).into_any_element()
         };
         let flag = flagged.then(|| flags::flag_mark(format!("menu-flag-{}", s.id()), cx));
+        let id = SharedString::from(format!("rail-menu-session-{}", s.id()));
         let row = menu_row(
             icon,
             title.map_or_else(|| s.record.title.clone(), str::to_string),
@@ -737,6 +747,8 @@ fn session_menu_row(
             (true, RowMark::None) => row.pl(px(NESTED_INDENT)),
             (true, _) => row.pl(px(6. + NESTED_INDENT)),
         }
+        .id(id)
+        .test_support()
     })
     .on_click(move |_, window, cx| {
         workspace
@@ -754,6 +766,7 @@ fn automation_menu_row(
 ) -> PopupMenuItem {
     const TAG: f32 = 14.;
     let AutomationRow {
+        id,
         session,
         name,
         status,
@@ -763,6 +776,7 @@ fn automation_menu_row(
         unseen,
         ..
     } = row;
+    let row_id = SharedString::from(format!("rail-menu-automation-{id}"));
     let opened = session.clone();
     PopupMenuItem::element(move |_, cx| {
         let status = session
@@ -802,6 +816,8 @@ fn automation_menu_row(
             },
             cx,
         )
+        .id(row_id.clone())
+        .test_support()
     })
     .disabled(opened.is_none())
     .on_click(move |_, window, cx| {
@@ -1441,43 +1457,46 @@ impl Workspace {
         groups
     }
 
-    /// Every session the tree lists, top to bottom, which is what keyboard
-    /// navigation steps through.
-    pub(super) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
+    /// Every row of a session the tree draws, top to bottom, with where it
+    /// is: what waits for you is drawn on top and again under its unfolded
+    /// project. Keyboard navigation steps through these rows.
+    pub(super) fn sidebar_rows(&self, cx: &App) -> Vec<(Entity<Session>, RowPlace)> {
+        let below = |session| (session, RowPlace::Below);
         let query = self.sidebar_query(cx);
         if !query.is_empty() {
-            let mut sessions: Vec<_> = self
+            let mut rows: Vec<_> = self
                 .sidebar_search_results(&query, cx)
                 .into_iter()
                 .flat_map(|(_, rows)| rows)
-                .map(|row| row.session)
+                .map(|row| below(row.session))
                 .collect();
-            sessions.extend(
+            rows.extend(
                 self.automation_groups(None, cx)
                     .into_rows()
-                    .filter_map(|row| row.session),
+                    .filter_map(|row| row.session)
+                    .map(below),
             );
-            sessions.extend(self.listed_skills_sync(cx));
-            return sessions;
+            rows.extend(self.listed_skills_sync(cx).map(below));
+            return rows;
         }
         let tree = self.tree(cx);
-        let mut sessions = Vec::new();
+        let mut rows = Vec::new();
         let mut skills_sync_waits = false;
         for row in tree.needs_you(cx) {
+            let top = |session| (session, RowPlace::Top);
             match row {
-                Waiting::Project(_, row) => sessions.extend(row.listed().map(|row| row.session)),
-                Waiting::Automation(row) => sessions.extend(row.session),
+                Waiting::Project(_, row) => rows.extend(row.listed().map(|row| top(row.session))),
+                Waiting::Automation(row) => rows.extend(row.session.map(top)),
                 Waiting::SkillsSync(session) => {
                     skills_sync_waits = true;
-                    sessions.push(session);
+                    rows.push(top(session));
                 }
             }
         }
         for (project, groups) in &tree.projects {
-            if !self.project_unfolded(project) {
-                continue;
+            if self.project_unfolded(project) {
+                rows.extend(tree_rows(groups).into_iter().map(|row| below(row.session)));
             }
-            sessions.extend(tree_rows(groups, cx).into_iter().map(|row| row.session));
         }
         let unfolded = self.settings.automations_unfolded;
         let Tree {
@@ -1485,19 +1504,56 @@ impl Workspace {
             skills_sync,
             ..
         } = tree;
-        sessions.extend(
+        rows.extend(
             automations
                 .running
                 .into_iter()
                 .chain(automations.scheduled)
                 .chain(automations.paused)
                 .filter(|row| unfolded || row.active || row.unseen)
-                .filter_map(|row| row.session),
+                .filter_map(|row| row.session)
+                .map(below),
         );
         if !skills_sync_waits {
-            sessions.extend(skills_sync.filter(|s| unfolded || self.active.as_ref() == Some(s)));
+            rows.extend(
+                skills_sync
+                    .filter(|s| unfolded || self.active.as_ref() == Some(s))
+                    .map(below),
+            );
         }
-        sessions
+        rows
+    }
+
+    /// Every session the tree lists, top to bottom, once each, where it's
+    /// drawn first.
+    pub(super) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
+        let mut seen = HashSet::new();
+        self.sidebar_rows(cx)
+            .into_iter()
+            .map(|(session, _)| session)
+            .filter(|s| seen.insert(s.entity_id()))
+            .collect()
+    }
+
+    /// Where `session` was last chosen in the tree: on top unless its row
+    /// below was.
+    fn picked_place(&self, session: &Entity<Session>) -> RowPlace {
+        match self.sidebar_below_pick.as_ref() == Some(session) {
+            true => RowPlace::Below,
+            false => RowPlace::Top,
+        }
+    }
+
+    /// Opens `session` from its row at `place` in the tree.
+    fn activate_row(
+        &mut self,
+        session: Entity<Session>,
+        place: RowPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(session.clone(), window, cx);
+        self.sidebar_below_pick = (place == RowPlace::Below).then_some(session);
     }
 
     /// What waits for you, as the top of the sidebar lists it.
@@ -1513,41 +1569,48 @@ impl Workspace {
             .collect()
     }
 
-    /// Moves `delta` sessions down the sidebar (up when negative), wrapping
-    /// around; without a session in view, starts at the top or bottom.
+    /// Moves `delta` rows down the sidebar (up when negative), from the row
+    /// the open session was chosen at, wrapping around; without a session in
+    /// view, starts at the top or bottom.
     pub(crate) fn step_session(
         &mut self,
         delta: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let sessions = self.sidebar_sessions(cx);
-        if sessions.is_empty() {
+        let rows = self.sidebar_rows(cx);
+        if rows.is_empty() {
             return;
         }
-        let len = sessions.len() as isize;
+        let len = rows.len() as isize;
         let current = self
             .active
             .as_ref()
             .filter(|_| self.settings.active_board.is_none())
-            .and_then(|active| sessions.iter().position(|s| s == active));
+            .and_then(|active| {
+                let place = self.picked_place(active);
+                rows.iter()
+                    .position(|(s, p)| s == active && *p == place)
+                    .or_else(|| rows.iter().position(|(s, _)| s == active))
+            });
         let ix = match current {
             Some(ix) => (ix as isize + delta).rem_euclid(len),
             None if delta < 0 => len - 1,
             None => 0,
         };
-        self.activate(sessions[ix as usize].clone(), window, cx);
+        let (session, place) = rows[ix as usize].clone();
+        self.activate_row(session, place, window, cx);
     }
 
-    /// Opens the `ix`th session of the sidebar, counting from 0.
+    /// Opens the session of the `ix`th row of the sidebar, counting from 0.
     pub(crate) fn open_nth_session(
         &mut self,
         ix: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = self.sidebar_sessions(cx).get(ix) {
-            self.activate(session.clone(), window, cx);
+        if let Some((session, place)) = self.sidebar_rows(cx).get(ix).cloned() {
+            self.activate_row(session, place, window, cx);
         }
     }
 
@@ -1992,7 +2055,15 @@ impl Workspace {
             count += rows.len();
             list = list.child(group_label(found_in.clone(), rows.len(), false, cx));
             for row in rows {
-                list = list.child(self.render_listed_row(row, true, None, theme, cx));
+                list = list.child(self.render_listed_row(
+                    row,
+                    RowPlace::Below,
+                    false,
+                    true,
+                    None,
+                    theme,
+                    cx,
+                ));
             }
         }
         let background = usize::from(skills_sync.is_some());
@@ -2043,6 +2114,9 @@ impl Workspace {
             .child(rule());
         let tree = self.tree(cx);
         let waiting = tree.needs_you(cx);
+        // What the top lists of the projects' sessions, which their unfolded
+        // projects list again.
+        let mut on_top = HashSet::new();
         if !waiting.is_empty() {
             list = list.child(group_label("Needs you", waiting.len(), true, cx).mt_0());
             for row in waiting {
@@ -2051,10 +2125,19 @@ impl Workspace {
                         let tag = self
                             .project(&project)
                             .map(|p| SharedString::from(p.name.clone()));
+                        let twice = self.project_unfolded(&project);
                         for listed in row.listed() {
+                            on_top.insert(listed.session.entity_id());
                             let tag = tag.clone().filter(|_| !listed.nested);
-                            list =
-                                list.child(self.render_listed_row(&listed, false, tag, theme, cx));
+                            list = list.child(self.render_listed_row(
+                                &listed,
+                                RowPlace::Top,
+                                twice,
+                                false,
+                                tag,
+                                theme,
+                                cx,
+                            ));
                         }
                     }
                     Waiting::Automation(row) => {
@@ -2105,7 +2188,7 @@ impl Workspace {
                 cx,
             );
             if t > 0. {
-                let rows = self.render_project_rows(groups, theme, cx);
+                let rows = self.render_project_rows(groups, &on_top, theme, cx);
                 list = list.child(crate::motion::unfold(
                     SharedString::from(format!("project-rows-{project}")),
                     t,
@@ -2179,7 +2262,7 @@ impl Workspace {
             .when(summary.working > 0, |d| {
                 d.child(design::stepped_spinner(brand.accent).size(px(12.)))
             })
-            // Unfolded, they're listed below.
+            // Unfolded, what finished or waits for you is listed below.
             .when(summary.finished > 0 && !open, |d| {
                 d.child(
                     h_flex()
@@ -2190,7 +2273,7 @@ impl Workspace {
                         .child(summary.finished.to_string()),
                 )
             })
-            .when(waiting > 0, |d| {
+            .when(waiting > 0 && !open, |d| {
                 d.child(review_badge(waiting.to_string(), cx))
             });
         // Its menu opens from the button without the row opening the board.
@@ -2274,15 +2357,17 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// What an unfolded project lists under its row: its Orchestrator and
-    /// what's working or idle. What waits for you is at the top of the tree.
+    /// What an unfolded project lists under its row: its Orchestrator, what
+    /// waits for you (at the top of the tree as well), then what's working or
+    /// idle. `on_top` holds the sessions the top lists.
     fn render_project_rows(
         &mut self,
         groups: &ProjectGroups,
+        on_top: &HashSet<EntityId>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rows = tree_rows(groups, cx);
+        let rows = tree_rows(groups);
         let mut list = v_flex().relative().gap_0p5().pl(px(TREE_INDENT)).child(
             div()
                 .absolute()
@@ -2310,7 +2395,16 @@ impl Workspace {
             } else if !finished.is_empty() && idle.as_ref() == Some(&row.session) {
                 list = list.child(group_label("Idle", groups.idle.len(), false, cx));
             }
-            list = list.child(self.render_listed_row(row, true, None, theme, cx));
+            let twice = on_top.contains(&row.session.entity_id());
+            list = list.child(self.render_listed_row(
+                row,
+                RowPlace::Below,
+                twice,
+                true,
+                None,
+                theme,
+                cx,
+            ));
         }
         list
     }
@@ -2547,6 +2641,8 @@ impl Workspace {
                         mark,
                         cx,
                     )
+                    .id("rail-menu-kanban")
+                    .test_support()
                 })
                 .on_click(move |_, _, cx| {
                     this.update(cx, |w, cx| w.open_board(&id, cx)).ok();
@@ -3033,35 +3129,30 @@ impl Workspace {
             )
     }
 
-    /// A row of the tree, keeping the spinner turning while its session
-    /// works.
+    /// A session's row at `place` in the tree, keeping the spinner turning
+    /// while it works. `twice` says the tree draws it at the other place as
+    /// well. `badge` says it waits for you with a Review badge in place of its
+    /// age, for a row outside the group that says so already. A nested row is
+    /// a code review, indented under its ticket's. A `tag` names its project
+    /// in place of its age, for the list that mixes them.
+    #[allow(clippy::too_many_arguments)]
     fn render_listed_row(
         &mut self,
         row: &ListedRow,
+        place: RowPlace,
+        twice: bool,
         badge: bool,
         tag: Option<SharedString>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.sidebar_spinning |= row.session.read(cx).status() == Status::Working;
-        self.render_session_row(&row.session, badge, row.nested, tag, theme, cx)
-    }
-
-    /// A session's row. `badge` says it waits for you with a Review badge in
-    /// place of its age, for a row outside the group that says so already. A
-    /// `nested` row is a code review, indented under its ticket's. A `tag`
-    /// names its project in place of its age, for the list that mixes them.
-    pub(super) fn render_session_row(
-        &self,
-        session: &Entity<Session>,
-        badge: bool,
-        nested: bool,
-        tag: Option<SharedString>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        let ListedRow { session, nested } = row;
+        let nested = *nested;
         let s = session.read(cx);
-        let active = self.active.as_ref() == Some(session);
+        self.sidebar_spinning |= s.status() == Status::Working;
+        // Of two copies, only the one it was opened from is filled.
+        let active = self.active.as_ref() == Some(session)
+            && (!twice || self.picked_place(session) == place);
         let delete_reason = self
             .workflow
             .ticket_delete_reasons
@@ -3080,13 +3171,17 @@ impl Workspace {
             .or_else(|| finished_unseen(s).then(|| unseen::finished_mark(cx).into_any_element()));
         let needs_input = badge && status == Status::NeedsInput;
         let id = s.id().to_string();
+        let prefix = match place {
+            RowPlace::Top => "top-",
+            RowPlace::Below => "",
+        };
         let wakeups = self.wakeup_indicator(&id, cx);
         let computer_use = crate::computer_use::indicator::sidebar_mark(&id, cx);
         let menu = self.session_menu(session, delete_reason, cx);
         let s = session.read(cx);
         let flag = self
             .session_flagged(s)
-            .then(|| flags::flag_mark(format!("flag-{id}"), cx));
+            .then(|| flags::flag_mark(format!("flag-{prefix}{id}"), cx));
         let title = if nested {
             "Code review".to_string()
         } else {
@@ -3103,7 +3198,8 @@ impl Workspace {
         } else {
             crate::text::ago(s.record.updated_at)
         };
-        let key = session.entity_id().as_u64();
+        // The two copies of a row go by ids and hover groups of their own.
+        let key = format!("{prefix}{}", session.entity_id().as_u64());
         // The session's agent preset, shown in place of the harness logo.
         let agent = s.record.setup.agent.as_deref().and_then(|id| {
             let hub = crate::agents::try_hub(cx)?;
@@ -3245,7 +3341,7 @@ impl Workspace {
             )
             .on_click(cx.listener({
                 let session = session.clone();
-                move |this, _, window, cx| this.activate(session.clone(), window, cx)
+                move |this, _, window, cx| this.activate_row(session.clone(), place, window, cx)
             }))
             .context_menu(menu)
             .into_any_element()

@@ -3,6 +3,7 @@
 //! a renderer run everywhere.
 
 use super::Workspace;
+use super::sidebar::RowPlace::{self, Below, Top};
 use crate::{
     assets::Assets,
     automations::Automation,
@@ -949,14 +950,24 @@ fn the_tree_puts_what_needs_you_first() {
         ]
     );
 
-    // A row opens the project's board and unfolds it, without repeating
-    // what's on top.
+    // A row opens the project's board and unfolds it. The project lists what
+    // waits for you again, but the keys step through it once, on top.
     click(&mut cx, handle, "project-infra");
     cx.update(|cx| {
         let w = workspace.read(cx);
         assert_eq!(w.settings.active_board.as_deref(), Some("infra"));
         assert_eq!(w.settings.sidebar_unfolded, ["infra"]);
     });
+    assert_eq!(
+        rows(&workspace, &mut cx)[3..],
+        [
+            ("Rotate staging certs".to_string(), Top),
+            ("API reference pass".to_string(), Top),
+            ("Orchestrator".to_string(), Below),
+            ("Rotate staging certs".to_string(), Below),
+            ("Migrate CI runners".to_string(), Below),
+        ]
+    );
     assert_eq!(
         titles(&workspace, &mut cx)[5..],
         ["Orchestrator", "Migrate CI runners"]
@@ -970,6 +981,25 @@ fn the_tree_puts_what_needs_you_first() {
             .iter()
             .any(|t| t == "Sidebar redesign")
     );
+    // Under girard too, what waits for you is listed again.
+    let girard = rows(&workspace, &mut cx);
+    let below = girard
+        .iter()
+        .position(|row| *row == ("Orchestrator".to_string(), Below))
+        .unwrap();
+    assert_eq!(
+        girard[below..below + 3],
+        [
+            ("Orchestrator".to_string(), Below),
+            ("SQLite analytics".to_string(), Below),
+            ("Fix webview crash on resize".to_string(), Below),
+        ]
+    );
+    cx.update(|cx| {
+        let listed = workspace.read(cx).sidebar_sessions(cx);
+        let once: std::collections::HashSet<_> = listed.iter().map(|s| s.entity_id()).collect();
+        assert_eq!(once.len(), listed.len(), "each session once");
+    });
     click(&mut cx, handle, "project-fold-infra");
     assert_eq!(unfolded(&workspace, &mut cx), ["girard"]);
     assert_eq!(
@@ -1004,6 +1034,149 @@ fn the_tree_puts_what_needs_you_first() {
     .unwrap();
     settle(&mut cx, handle);
     assert_eq!(unfolded(&workspace, &mut cx), ["girard", "infra"]);
+
+    // The keys go on from the copy a waiting session was opened from: from
+    // its row under the project to the row below that one, and from its
+    // row on top to the next one there.
+    let open = |cx: &mut HeadlessAppContext, row: (&str, RowPlace)| {
+        let ix = rows(&workspace, cx)
+            .iter()
+            .position(|(title, place)| (title.as_str(), *place) == row)
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| w.open_nth_session(ix, window, cx));
+        })
+        .unwrap();
+        settle(cx, handle);
+        ix
+    };
+    let step = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| w.step_session(1, window, cx));
+        })
+        .unwrap();
+        settle(cx, handle);
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.active.as_ref().map(|s| s.read(cx).record.title.clone())
+        })
+    };
+    open(&mut cx, ("Rotate staging certs", Below));
+    assert_eq!(step(&mut cx).as_deref(), Some("Migrate CI runners"));
+    let top = open(&mut cx, ("Rotate staging certs", Top));
+    let next = rows(&workspace, &mut cx)[top + 1].0.clone();
+    assert_eq!(next, "API reference pass");
+    assert_eq!(step(&mut cx), Some(next));
+}
+
+/// Every session row the tree draws, top to bottom, by title and place.
+fn rows(workspace: &Entity<Workspace>, cx: &mut HeadlessAppContext) -> Vec<(String, RowPlace)> {
+    cx.update(|cx| {
+        workspace
+            .read(cx)
+            .sidebar_rows(cx)
+            .iter()
+            .map(|(s, place)| (s.read(cx).record.title.clone(), *place))
+            .collect()
+    })
+}
+
+/// A collapsed tile's menu keeps a long title inside its rows, cut short,
+/// and every kind of row spans the menu, without a renderer.
+#[::core::prelude::v1::test]
+fn rail_menu_rows_fit_the_menu() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1240.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    let folder = temp.path().to_path_buf();
+    let long = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            seed(w, &folder, cx);
+            let girard = w
+                .projects
+                .iter()
+                .find(|p| p.id == "girard")
+                .unwrap()
+                .clone();
+            let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
+            record.title = "When the sidebar is collapsed, some of the text overflows the \
+                            menu items of a project's tile, past the edge of its menu"
+                .into();
+            let id = record.id.clone();
+            w.sessions.push(cx.new(|cx| Session::new(record, cx)));
+            automation(
+                w,
+                "Summarize every pull request merged this week into the release notes draft",
+                Some("girard"),
+                true,
+                Status::Idle,
+                cx,
+            );
+            w.settings.sidebar_collapsed = true;
+            cx.notify();
+            id
+        })
+    });
+    settle(&mut cx, handle);
+    // Inside the menu, as wide as its padding leaves: neither past its edge
+    // nor shrunk to nothing.
+    let spans = |cx: &mut HeadlessAppContext, row: String| {
+        let (menu, row) = cx
+            .update_window(handle, |_, window, _| {
+                (
+                    window.find("popup-menu").bounds(),
+                    window.find(gpui_kit::SharedString::from(row)).bounds(),
+                )
+            })
+            .unwrap();
+        assert!(
+            row.left() >= menu.left() && row.right() <= menu.right(),
+            "the row stays inside the menu: {row:?} in {menu:?}"
+        );
+        assert!(
+            row.size.width >= menu.size.width - px(40.),
+            "the row spans the menu: {row:?} in {menu:?}"
+        );
+    };
+    click(&mut cx, handle, "rail-project-girard");
+    cx.advance_clock(Duration::from_millis(300));
+    settle(&mut cx, handle);
+    spans(&mut cx, format!("rail-menu-session-{long}"));
+    spans(&mut cx, "rail-menu-kanban".into());
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_keystroke(
+            crate::keystroke("escape", cx.platform_info().os).unwrap(),
+            cx,
+        );
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    click(&mut cx, handle, "rail-automations");
+    cx.advance_clock(Duration::from_millis(300));
+    settle(&mut cx, handle);
+    spans(
+        &mut cx,
+        "rail-menu-automation-summarize-every-pull-request-merged-this-week-into-the-release-notes-draft"
+            .into(),
+    );
 }
 
 /// What the code review of the tree found, without a renderer: renaming and
