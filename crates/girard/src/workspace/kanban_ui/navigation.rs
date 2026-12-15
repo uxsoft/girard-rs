@@ -58,15 +58,10 @@ impl Workspace {
         Some(session)
     }
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
-        self.settings.active_board = Some(project_id.to_string());
-        self.settings.home.open = false;
-        self.remote_view = None;
-        self.settings.all_boards.open = false;
+        self.show_pane(MainPane::Board(project_id.to_string()), cx);
         self.settings.project_last_session.remove(project_id);
         self.unfold_project(project_id);
         self.remember_target(crate::palette::Target::Project(project_id.to_string()));
-        self.switch_chat_search(None, cx);
-        self.active = None;
         self.save_settings();
         self.request_issue_sync(project_id, cx);
         cx.notify();

@@ -316,137 +316,16 @@ impl Workspace {
                 .placeholder(COMPOSER_PLACEHOLDER)
                 .submit_on_enter(true)
         });
-        let browser_hub = crate::canvas::browser::hub::hub(cx);
-        let skill_hub = crate::skills::hub(cx);
-        let remote_computers = crate::remote::client::computers(cx);
-        let file_indexes = crate::file_index::hub(cx);
-        let mut subs = vec![
-            cx.observe(&remote_computers, |this, computers, cx| {
-                // A forgotten computer's session leaves the main pane.
-                if let Some((host, _)) = this.remote_shown(cx)
-                    && computers.read(cx).computer(&host).is_none()
-                {
-                    this.remote_view = None;
-                }
-                cx.notify();
-            }),
-            cx.observe(&mcp, |this, _, cx| {
-                this.refresh_project_mcp(cx);
-                cx.notify();
-            }),
-            cx.subscribe_in(
-                &skill_hub,
-                window,
-                |this, _, event: &crate::skills::SkillSyncEvent, window, cx| match event {
-                    crate::skills::SkillSyncEvent::Conflict { branch, requested } => {
-                        this.resolve_skills_conflict(branch, *requested, window, cx)
-                    }
-                },
-            ),
-            // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
-            cx.on_app_quit(|this, cx| {
-                // While GPUI's display still exists: the readers use it.
-                crate::crash::record_lost_display(gpui_web::stop_reading_display());
-                crate::crash::mark_quitting();
-                crate::run_marker::clear_running();
-                this.save_drafts(cx);
-                // Harnesses end by themselves at end of input; killed
-                // outright, one can lose a sign-in it was refreshing.
-                for session in &this.sessions {
-                    session.update(cx, |s, _| s.end_for_quit());
-                }
-                store::flush_session_saves();
-                crate::skills::hub(cx)
-                    .read(cx)
-                    .sync_on_quit(std::time::Duration::from_secs(10));
-                // Pages save their cookies as they close.
-                crate::canvas::browser::hub::hub(cx)
-                    .update(cx, |hub, _| hub.shutdown(std::time::Duration::from_secs(3)));
-                // Those ended earlier and still ending too.
-                agent_core::process_tree::end_all(agent_core::process_tree::QUIT_GRACE);
-                async {}
-            }),
-            cx.subscribe_in(&browser_hub, window, |this, _, event, window, cx| {
-                this.browser_hub_event(event, window, cx)
-            }),
-            cx.observe_in(&hub, window, |this, _, window, cx| {
-                this.fill_missing_model(cx);
-                this.revalidate_efforts(cx);
-                this.send_dev_prompt(window, cx);
-                cx.notify();
-            }),
-            cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
-                HubEvent::Disconnected(id) => this.provider_disconnected(id, cx),
-                HubEvent::SignedIn(id) => this.provider_signed_in(id, cx),
-            }),
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter {
-                        shift: false,
-                        secondary: true,
-                        ..
-                    } => this.send_now(window, cx),
-                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                    InputEvent::Change => this.composer_changed(window, cx),
-                    _ => {}
-                },
-            ),
-            // Back at the window, the conversation in view is seen.
-            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
-            cx.observe(&composer, |this, _, cx| {
-                this.follow_mention(cx);
-                this.follow_message_box(cx);
-            }),
-            cx.observe(&file_indexes, |this, _, cx| {
-                if this.mention.is_some() {
-                    this.find_mentioned(cx);
-                }
-            }),
-        ];
-
-        let agent_hub = crate::agents::hub(cx);
-        subs.push(cx.subscribe(
-            &agent_hub,
-            |this, _, event: &crate::agents::AgentsChanged, cx| this.sync_agents(&event.ids, cx),
-        ));
-        subs.push(cx.observe(&agent_hub, |_, _, cx| cx.notify()));
-        let computer_use = crate::computer_use::hub(cx);
-        subs.push(cx.observe(&computer_use, |_, _, cx| cx.notify()));
-        subs.push(cx.subscribe(
-            &computer_use,
-            |this, _, event: &crate::computer_use::ComputerUseEvent, cx| {
-                this.computer_use_event(event, cx)
-            },
-        ));
-        subs.push(Self::start_wakeups(&wakeup_store, window, cx));
-        subs.push(cx.observe(&automation_store, |_, _, cx| cx.notify()));
-        Self::start_usage_checks(cx);
-        if !offline() {
-            Self::start_price_loading(cx);
-        }
-        Self::start_issue_sync(cx);
-        Self::start_git_status(cx);
-        // Worktrees whose deletion an earlier run didn't finish.
-        let trash = crate::kanban::trash::dir();
-        cx.background_executor()
-            .spawn(async move { crate::kanban::trash::empty(&trash) })
-            .detach();
-        // Whatever the workspace notifies for may change the board's cards
-        // and the deletion checks.
-        subs.push(cx.observe_self(|this, cx| {
-            crate::perf::count(crate::perf::Counter::WorkspaceNotify);
-            this.revision += 1;
-            this.update_app_badge(cx);
-            this.follow_message_box(cx);
-        }));
-        subs.push(
-            cx.observe_global::<crate::notifications::NotificationPrefs>(|this, cx| {
-                this.update_app_badge(cx)
-            }),
+        let mut subs = Self::watch(
+            &hub,
+            &mcp,
+            &composer,
+            &wakeup_store,
+            &automation_store,
+            window,
+            cx,
         );
-        subs.push(cx.observe_global::<design::Zoom>(|this, cx| this.remeasure(cx)));
+        Self::start_background_work(cx);
 
         let initialization::Restored {
             settings,
@@ -487,75 +366,17 @@ impl Workspace {
             }
         }
 
-        cx.spawn_in(window, async move |this, cx| {
-            this.update_in(cx, |this, window, cx| {
-                this.prepare_pending_tickets(window, cx);
-                this.backfill_archive(cx);
-                // Boards left on autopilot carry on with their queues.
-                let projects: Vec<String> = this
-                    .projects
-                    .iter()
-                    .filter(|p| p.autopilot)
-                    .map(|p| p.id.clone())
-                    .collect();
-                // No turn ended since they last ran: count the idle agents'
-                // steps as done, as turning autopilot on does.
-                for project in projects {
-                    this.note_idle_turns(&project, cx);
-                    this.schedule_autopilot(&project, window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+        Self::resume_boards(window, cx);
 
-        // Files that couldn't be read are kept as they are, not saved over.
-        let mut unreadable: Vec<String> = [
-            hub.read(cx).config_error(),
-            mcp.read(cx).load_error(),
-            wakeup_store.read(cx).load_error(),
-            automation_store.read(cx).load_error(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(str::to_string)
-        .collect();
-        if skipped_tickets > 0 {
-            unreadable.push(format!(
-                "Couldn't read {skipped_tickets} ticket file(s); they are left out of the \
-                 board. See the log."
-            ));
-        }
-        for message in unreadable {
-            // Workspace is constructed before the window's Root exists.
-            cx.defer_in(window, move |_, window, cx| {
-                window.push_notification(message, cx)
-            });
-        }
-
-        let crashed = crate::crash::take_pending();
-        let unclean = crate::run_marker::take_unclean();
-        let message = if crashed {
-            Some(format!(
-                "Girard closed unexpectedly last time. Details: {}",
-                crate::crash::log_path().display()
-            ))
-        } else if unclean {
-            Some(format!(
-                "Girard closed unexpectedly last time with no error recorded, so it was likely \
-                 killed by the system (for using too much memory, say) or by another process. \
-                 Logs: {}",
-                store::data_dir().join("logs").display()
-            ))
-        } else {
-            None
-        };
-        if let Some(message) = message {
-            // Workspace is constructed before the window's Root exists.
-            cx.defer_in(window, move |_, window, cx| {
-                window.push_notification(message, cx)
-            });
-        }
+        Self::startup_notices(
+            &hub,
+            &mcp,
+            &wakeup_store,
+            &automation_store,
+            skipped_tickets,
+            window,
+            cx,
+        );
 
         let peers = Self::start_peers(cx);
         let remote_changes = Self::start_remote(cx);
@@ -563,35 +384,8 @@ impl Workspace {
             Self::serve_browser_connections(peers, cx);
         }
 
-        let board_orders = projects
-            .iter()
-            .map(|project| {
-                let mut order =
-                    crate::kanban::order::BoardOrder::load(&project.id).unwrap_or_else(|error| {
-                        let message = format!("Cannot load board order: {error:#}");
-                        // Workspace is constructed before the window's Root exists.
-                        cx.defer_in(window, move |_, window, cx| {
-                            window.push_notification(message, cx)
-                        });
-                        Default::default()
-                    });
-                order.reconcile(&project.id, &tickets);
-                (project.id.clone(), order)
-            })
-            .collect();
-        let project_icons = projects
-            .iter()
-            .filter_map(|project| {
-                match crate::agents::icons::read_folder_icon(&store::project_dir(&project.id)) {
-                    (Some(icon), _) => Some((project.id.clone(), icon)),
-                    (None, Some(error)) => {
-                        tracing::warn!("Icon of project {}: {error}", project.name);
-                        None
-                    }
-                    (None, None) => None,
-                }
-            })
-            .collect();
+        let board_orders = Self::board_orders(&projects, &tickets, window, cx);
+        let project_icons = Self::project_icons(&projects);
         let sidebar_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search all projects"));
         subs.push(
@@ -601,19 +395,7 @@ impl Workspace {
                 }
             }),
         );
-        let header = {
-            let workspace = cx.weak_entity();
-            let agents = workspace.clone();
-            main_header::MainHeader::new(
-                Rc::new(move |cx| {
-                    agents
-                        .read_with(cx, |w, cx| w.resource_agents(cx))
-                        .unwrap_or_default()
-                }),
-                workspace,
-                cx,
-            )
-        };
+        let header = Self::new_header(cx);
         #[cfg(test)]
         header.meter().update(cx, |meter, _| meter.keep_still());
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -721,6 +503,296 @@ impl Workspace {
             .push(cx.observe(&graph, |this, _, cx| this.microsoft_365_changed(cx)));
         crate::perf::mark("workspace_new");
         this
+    }
+
+    /// What the workspace follows in the hubs it shows and in itself.
+    fn watch(
+        hub: &Entity<ProviderHub>,
+        mcp: &Entity<McpHub>,
+        composer: &Entity<TextareaState>,
+        wakeup_store: &Entity<crate::wakeups::WakeupStore>,
+        automation_store: &Entity<crate::automations::AutomationStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let browser_hub = crate::canvas::browser::hub::hub(cx);
+        let skill_hub = crate::skills::hub(cx);
+        let remote_computers = crate::remote::client::computers(cx);
+        let file_indexes = crate::file_index::hub(cx);
+        let mut subs = vec![
+            cx.observe(&remote_computers, |this, computers, cx| {
+                // A forgotten computer's session leaves the main pane.
+                if let Some((host, _)) = this.remote_shown(cx)
+                    && computers.read(cx).computer(&host).is_none()
+                {
+                    this.remote_view = None;
+                }
+                cx.notify();
+            }),
+            cx.observe(mcp, |this, _, cx| {
+                this.refresh_project_mcp(cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &skill_hub,
+                window,
+                |this, _, event: &crate::skills::SkillSyncEvent, window, cx| match event {
+                    crate::skills::SkillSyncEvent::Conflict { branch, requested } => {
+                        this.resolve_skills_conflict(branch, *requested, window, cx)
+                    }
+                },
+            ),
+            // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
+            cx.on_app_quit(|this, cx| {
+                // While GPUI's display still exists: the readers use it.
+                crate::crash::record_lost_display(gpui_web::stop_reading_display());
+                crate::crash::mark_quitting();
+                crate::run_marker::clear_running();
+                this.save_drafts(cx);
+                // Harnesses end by themselves at end of input; killed
+                // outright, one can lose a sign-in it was refreshing.
+                for session in &this.sessions {
+                    session.update(cx, |s, _| s.end_for_quit());
+                }
+                store::flush_session_saves();
+                crate::skills::hub(cx)
+                    .read(cx)
+                    .sync_on_quit(std::time::Duration::from_secs(10));
+                // Pages save their cookies as they close.
+                crate::canvas::browser::hub::hub(cx)
+                    .update(cx, |hub, _| hub.shutdown(std::time::Duration::from_secs(3)));
+                // Those ended earlier and still ending too.
+                agent_core::process_tree::end_all(agent_core::process_tree::QUIT_GRACE);
+                async {}
+            }),
+            cx.subscribe_in(&browser_hub, window, |this, _, event, window, cx| {
+                this.browser_hub_event(event, window, cx)
+            }),
+            cx.observe_in(hub, window, |this, _, window, cx| {
+                this.fill_missing_model(cx);
+                this.revalidate_efforts(cx);
+                this.send_dev_prompt(window, cx);
+                cx.notify();
+            }),
+            cx.subscribe(hub, |this, _, event: &HubEvent, cx| match event {
+                HubEvent::Disconnected(id) => this.provider_disconnected(id, cx),
+                HubEvent::SignedIn(id) => this.provider_signed_in(id, cx),
+            }),
+            cx.subscribe_in(
+                composer,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter {
+                        shift: false,
+                        secondary: true,
+                        ..
+                    } => this.send_now(window, cx),
+                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                    InputEvent::Change => this.composer_changed(window, cx),
+                    _ => {}
+                },
+            ),
+            // Back at the window, the conversation in view is seen.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            cx.observe(composer, |this, _, cx| {
+                this.follow_mention(cx);
+                this.follow_message_box(cx);
+            }),
+            cx.observe(&file_indexes, |this, _, cx| {
+                if this.mention.is_some() {
+                    this.find_mentioned(cx);
+                }
+            }),
+        ];
+
+        let agent_hub = crate::agents::hub(cx);
+        subs.push(cx.subscribe(
+            &agent_hub,
+            |this, _, event: &crate::agents::AgentsChanged, cx| this.sync_agents(&event.ids, cx),
+        ));
+        subs.push(cx.observe(&agent_hub, |_, _, cx| cx.notify()));
+        let computer_use = crate::computer_use::hub(cx);
+        subs.push(cx.observe(&computer_use, |_, _, cx| cx.notify()));
+        subs.push(cx.subscribe(
+            &computer_use,
+            |this, _, event: &crate::computer_use::ComputerUseEvent, cx| {
+                this.computer_use_event(event, cx)
+            },
+        ));
+        subs.push(Self::start_wakeups(wakeup_store, window, cx));
+        subs.push(cx.observe(automation_store, |_, _, cx| cx.notify()));
+        // Whatever the workspace notifies for may change the board's cards
+        // and the deletion checks.
+        subs.push(cx.observe_self(|this, cx| {
+            crate::perf::count(crate::perf::Counter::WorkspaceNotify);
+            this.revision += 1;
+            this.update_app_badge(cx);
+            this.follow_message_box(cx);
+        }));
+        subs.push(
+            cx.observe_global::<crate::notifications::NotificationPrefs>(|this, cx| {
+                this.update_app_badge(cx)
+            }),
+        );
+        subs.push(cx.observe_global::<design::Zoom>(|this, cx| this.remeasure(cx)));
+        subs
+    }
+
+    /// What runs in the background from the start.
+    fn start_background_work(cx: &mut Context<Self>) {
+        Self::start_usage_checks(cx);
+        if !offline() {
+            Self::start_price_loading(cx);
+        }
+        Self::start_issue_sync(cx);
+        Self::start_git_status(cx);
+        // Worktrees whose deletion an earlier run didn't finish.
+        let trash = crate::kanban::trash::dir();
+        cx.background_executor()
+            .spawn(async move { crate::kanban::trash::empty(&trash) })
+            .detach();
+    }
+
+    /// Once the workspace exists: prepares the tickets left pending and
+    /// carries on the boards left on autopilot.
+    fn resume_boards(window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            this.update_in(cx, |this, window, cx| {
+                this.prepare_pending_tickets(window, cx);
+                this.backfill_archive(cx);
+                // Boards left on autopilot carry on with their queues.
+                let projects: Vec<String> = this
+                    .projects
+                    .iter()
+                    .filter(|p| p.autopilot)
+                    .map(|p| p.id.clone())
+                    .collect();
+                // No turn ended since they last ran: count the idle agents'
+                // steps as done, as turning autopilot on does.
+                for project in projects {
+                    this.note_idle_turns(&project, cx);
+                    this.schedule_autopilot(&project, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Says at startup which files couldn't be read and whether the last
+    /// run ended unexpectedly.
+    fn startup_notices(
+        hub: &Entity<ProviderHub>,
+        mcp: &Entity<McpHub>,
+        wakeup_store: &Entity<crate::wakeups::WakeupStore>,
+        automation_store: &Entity<crate::automations::AutomationStore>,
+        skipped_tickets: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Files that couldn't be read are kept as they are, not saved over.
+        let mut unreadable: Vec<String> = [
+            hub.read(cx).config_error(),
+            mcp.read(cx).load_error(),
+            wakeup_store.read(cx).load_error(),
+            automation_store.read(cx).load_error(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::to_string)
+        .collect();
+        if skipped_tickets > 0 {
+            unreadable.push(format!(
+                "Couldn't read {skipped_tickets} ticket file(s); they are left out of the \
+                 board. See the log."
+            ));
+        }
+        for message in unreadable {
+            Self::notify_later(message, window, cx);
+        }
+
+        let crashed = crate::crash::take_pending();
+        let unclean = crate::run_marker::take_unclean();
+        let message = if crashed {
+            Some(format!(
+                "Girard closed unexpectedly last time. Details: {}",
+                crate::crash::log_path().display()
+            ))
+        } else if unclean {
+            Some(format!(
+                "Girard closed unexpectedly last time with no error recorded, so it was likely \
+                 killed by the system (for using too much memory, say) or by another process. \
+                 Logs: {}",
+                store::data_dir().join("logs").display()
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            Self::notify_later(message, window, cx);
+        }
+    }
+
+    /// Shows `message` once the window can: the workspace is built before
+    /// the window's Root exists.
+    fn notify_later(message: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, move |_, window, cx| {
+            window.push_notification(message, cx)
+        });
+    }
+
+    /// Each project's saved order of its board, fitted to its tickets.
+    fn board_orders(
+        projects: &[ProjectRecord],
+        tickets: &[crate::kanban::Ticket],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HashMap<String, crate::kanban::order::BoardOrder> {
+        projects
+            .iter()
+            .map(|project| {
+                let mut order =
+                    crate::kanban::order::BoardOrder::load(&project.id).unwrap_or_else(|error| {
+                        let message = format!("Cannot load board order: {error:#}");
+                        Self::notify_later(message, window, cx);
+                        Default::default()
+                    });
+                order.reconcile(&project.id, tickets);
+                (project.id.clone(), order)
+            })
+            .collect()
+    }
+
+    /// The projects' own icons, from their folders.
+    fn project_icons(projects: &[ProjectRecord]) -> HashMap<String, PathBuf> {
+        projects
+            .iter()
+            .filter_map(|project| {
+                match crate::agents::icons::read_folder_icon(&store::project_dir(&project.id)) {
+                    (Some(icon), _) => Some((project.id.clone(), icon)),
+                    (None, Some(error)) => {
+                        tracing::warn!("Icon of project {}: {error}", project.name);
+                        None
+                    }
+                    (None, None) => None,
+                }
+            })
+            .collect()
+    }
+
+    /// The main pane's header, with the agents its resource meter counts.
+    fn new_header(cx: &mut Context<Self>) -> main_header::MainHeader {
+        let workspace = cx.weak_entity();
+        let agents = workspace.clone();
+        main_header::MainHeader::new(
+            Rc::new(move |cx| {
+                agents
+                    .read_with(cx, |w, cx| w.resource_agents(cx))
+                    .unwrap_or_default()
+            }),
+            workspace,
+            cx,
+        )
     }
 
     /// When another conversation shows, the last one drops what showing
@@ -1344,6 +1416,7 @@ pub(crate) mod main_header;
 #[cfg(all(test, target_os = "linux"))]
 mod main_header_tests;
 mod main_view;
+use main_view::MainPane;
 #[cfg(all(test, target_os = "linux"))]
 mod perf_bench;
 mod processes;

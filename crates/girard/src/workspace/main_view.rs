@@ -4,7 +4,71 @@ use super::main_header::{
 };
 use super::{keys::card_key_of, *};
 use crate::design::px;
+use crate::remote::client::view::RemoteSessionView;
 use crate::session::CardKey;
+
+/// What fills the main pane. Settings keep it in separate fields, so a pane
+/// is opened with `show_pane`, which closes the others.
+pub(super) enum MainPane {
+    /// A session on a paired computer.
+    Remote(Entity<RemoteSessionView>),
+    /// A project's board, by project id.
+    Board(String),
+    AllBoards,
+    Home,
+    Session(Entity<Session>),
+    /// Nothing open yet.
+    Empty,
+}
+
+impl Workspace {
+    /// What fills the main pane now.
+    pub(super) fn pane(&self) -> MainPane {
+        if let Some(view) = &self.remote_view {
+            return MainPane::Remote(view.clone());
+        }
+        let settings = &self.settings;
+        if let Some(id) = settings.active_board.clone().filter(|id| {
+            self.project(id).is_some() && !settings.home.open && !settings.all_boards.open
+        }) {
+            return MainPane::Board(id);
+        }
+        if settings.all_boards.open {
+            return MainPane::AllBoards;
+        }
+        // Home stands in for the empty state once it is set up.
+        if settings.home.open || (self.active.is_none() && settings.home.automation_id.is_some()) {
+            return MainPane::Home;
+        }
+        match &self.active {
+            Some(session) => MainPane::Session(session.clone()),
+            None => MainPane::Empty,
+        }
+    }
+
+    /// Opens `pane` in the main pane, closing the one there. A remote
+    /// session leaves the active session as it was, for when it closes.
+    pub(super) fn show_pane(&mut self, pane: MainPane, cx: &mut Context<Self>) {
+        let settings = &mut self.settings;
+        settings.active_board = match &pane {
+            MainPane::Board(id) => Some(id.clone()),
+            _ => None,
+        };
+        settings.home.open = matches!(pane, MainPane::Home);
+        settings.all_boards.open = matches!(pane, MainPane::AllBoards);
+        let (remote, session) = match pane {
+            MainPane::Remote(view) => (Some(view), None),
+            MainPane::Session(session) => (None, Some(session)),
+            _ => (None, None),
+        };
+        let shows_remote = remote.is_some();
+        self.remote_view = remote;
+        self.switch_chat_search(session.as_ref(), cx);
+        if !shows_remote {
+            self.active = session;
+        }
+    }
+}
 
 impl Workspace {
     /// Opens the context window breakdown, asking the harness for it fresh.
@@ -92,112 +156,118 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.show_meter(cx);
-        if let Some(view) = &self.remote_view {
-            // Handed over, as it can't read the workspace drawing it.
-            let canvas_open = self.settings.canvas_open;
-            if view.read(cx).canvas_open != canvas_open {
-                view.update(cx, |view, cx| {
-                    view.canvas_open = canvas_open;
-                    cx.notify();
-                });
-            }
-            return v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(view.clone())
-                .into_any_element();
-        }
-        let board = self.settings.active_board.clone().filter(|id| {
-            self.project(id).is_some() && !self.settings.home.open && !self.settings.all_boards.open
-        });
-        if let Some(id) = board {
+        let pane = self.pane();
+        if !matches!(pane, MainPane::Remote(_) | MainPane::AllBoards) {
             self.workflow.overview_hidden = true;
-            return self.render_board(&id, cx);
         }
-        if self.settings.all_boards.open {
-            return self.render_all_boards(window, cx);
+        match pane {
+            MainPane::Remote(view) => self.render_remote(view, cx),
+            MainPane::Board(id) => self.render_board(&id, cx),
+            MainPane::AllBoards => self.render_all_boards(window, cx),
+            MainPane::Home => self.render_home(window, cx),
+            MainPane::Session(session) => self.render_session(session, window, cx),
+            MainPane::Empty => self.render_empty(cx),
         }
-        self.workflow.overview_hidden = true;
-        // Home stands in for the empty state once it is set up.
-        if self.settings.home.open
-            || (self.active.is_none() && self.settings.home.automation_id.is_some())
-        {
-            return self.render_home(window, cx);
+    }
+
+    fn render_remote(&self, view: Entity<RemoteSessionView>, cx: &mut Context<Self>) -> AnyElement {
+        // Handed over, as it can't read the workspace drawing it.
+        let canvas_open = self.settings.canvas_open;
+        if view.read(cx).canvas_open != canvas_open {
+            view.update(cx, |view, cx| {
+                view.canvas_open = canvas_open;
+                cx.notify();
+            });
         }
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(view.clone())
+            .into_any_element()
+    }
+
+    /// Before any project: how to start one.
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(session) = self.active.clone() else {
-            let unconnected = self.hub.read(cx).connected_count() == 0;
-            let empty = v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_color(theme.muted_foreground)
-                .child(app_logo(px(80.)))
-                .child("Create a project to start chatting")
-                .child(
+        let unconnected = self.hub.read(cx).connected_count() == 0;
+        let empty = v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .text_color(theme.muted_foreground)
+            .child(app_logo(px(80.)))
+            .child("Create a project to start chatting")
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        crate::design::button("empty-folder")
+                            .primary()
+                            .icon(IconName::FolderOpen)
+                            .label("Open Folder")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_project_from_folder(window, cx)
+                            })),
+                    )
+                    .child(
+                        crate::design::button("empty-clone")
+                            .icon(IconName::Github)
+                            .label("Clone from GitHub")
+                            .secondary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_clone_dialog(window, cx)
+                            })),
+                    )
+                    .child(
+                        crate::design::button("empty-idea")
+                            .icon(Lucide::Lightbulb)
+                            .label("Start from an Idea")
+                            .secondary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_new_project_dialog(window, cx)
+                            })),
+                    ),
+            )
+            // Nothing runs without a model, so point there first.
+            .when(unconnected, |d| {
+                d.child(
                     h_flex()
-                        .gap_2()
+                        .gap_1()
+                        .text_xs()
+                        .child("No provider is connected yet.")
                         .child(
-                            crate::design::button("empty-folder")
-                                .primary()
-                                .icon(IconName::FolderOpen)
-                                .label("Open Folder")
+                            crate::design::compact_button("empty-connect")
+                                .label("Connect one in Settings")
+                                .xsmall()
+                                .ghost()
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.new_project_from_folder(window, cx)
-                                })),
-                        )
-                        .child(
-                            crate::design::button("empty-clone")
-                                .icon(IconName::Github)
-                                .label("Clone from GitHub")
-                                .secondary()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_clone_dialog(window, cx)
-                                })),
-                        )
-                        .child(
-                            crate::design::button("empty-idea")
-                                .icon(Lucide::Lightbulb)
-                                .label("Start from an Idea")
-                                .secondary()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_new_project_dialog(window, cx)
+                                    this.open_settings(window, cx)
                                 })),
                         ),
                 )
-                // Nothing runs without a model, so point there first.
-                .when(unconnected, |d| {
-                    d.child(
-                        h_flex()
-                            .gap_1()
-                            .text_xs()
-                            .child("No provider is connected yet.")
-                            .child(
-                                crate::design::compact_button("empty-connect")
-                                    .label("Connect one in Settings")
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_settings(window, cx)
-                                    })),
-                            ),
-                    )
-                });
-            return v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(self.header.band(
-                    crumbs().child(crumb_title("Girard")),
-                    self.settings.canvas_open,
-                    cx,
-                ))
-                .child(empty)
-                .into_any_element();
-        };
+            });
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.header.band(
+                crumbs().child(crumb_title("Girard")),
+                self.settings.canvas_open,
+                cx,
+            ))
+            .child(empty)
+            .into_any_element()
+    }
 
+    fn render_session(
+        &mut self,
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
         let room = self.header.room(cx);
         let usage = self.session_usage_line(session.read(cx));
         let writable = !session.read(cx).read_only();
@@ -233,11 +303,6 @@ impl Workspace {
         let search_box = self.render_chat_search(&session, cx);
         let s = session.read(cx);
         let busy = s.is_busy();
-        let working = s.is_working();
-        // Working between turns: on what runs in the background.
-        let background = working && !busy;
-        let queue = s.queue.clone();
-        let status = s.status();
         let automation_id = s.record.automation_id.clone();
         let title = s.record.title.clone();
         let s_id = s.id().to_string();
@@ -281,54 +346,7 @@ impl Workspace {
             }
             None => (None, usage_label),
         };
-        let brand = design::brand(cx);
-        // Idle says nothing; the rest pair their word with the sidebar's
-        // shapes: a dot while working, a ring while waiting, red on error.
-        let in_background = status == Status::Working && background;
-        let using_computer = crate::computer_use::indicator::is_using(s_id.as_str(), cx);
-        let status_badge = match status {
-            _ if using_computer => Some(("Using computer", div().bg(brand.accent))),
-            Status::Idle => None,
-            Status::Working if in_background => Some(("Background tasks", div().bg(brand.accent))),
-            Status::Working => Some(("Working", div().bg(brand.accent))),
-            Status::NeedsInput => {
-                Some(("Needs input", div().border_1().border_color(brand.accent)))
-            }
-            Status::Error => Some(("Error", div().bg(theme.danger))),
-        }
-        .map(|(label, dot)| {
-            // Read when it shows: the tasks change without a redraw.
-            let tasks_of = session.downgrade();
-            h_flex()
-                .id("session-status")
-                .flex_shrink_0()
-                .when(in_background, |d| {
-                    d.tooltip(move |window, cx| {
-                        let tasks = tasks_of
-                            .upgrade()
-                            .map(|s| {
-                                let s = s.read(cx);
-                                let tasks: Vec<_> = s
-                                    .background_tasks()
-                                    .iter()
-                                    .map(|t| t.description.as_str())
-                                    .collect();
-                                if tasks.is_empty() {
-                                    "Finishing in the background".to_string()
-                                } else {
-                                    tasks.join("\n")
-                                }
-                            })
-                            .unwrap_or_default();
-                        gpui_kit::component::tooltip::Tooltip::new(tasks).build(window, cx)
-                    })
-                })
-                .gap_1p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(dot.size(px(7.)).rounded_full())
-                .child(label)
-        });
+        let status_badge = Self::status_badge(&session, cx);
 
         // The project crumb opens its board; the title's tooltip has the
         // folder the session works in.
@@ -439,13 +457,130 @@ impl Workspace {
                 ))
             });
 
+        let review_link = self.render_review_link(&session, cx);
+        let composer = self.render_composer(&session, window, cx);
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            // A transcript selection copied with the focus elsewhere, after
+            // inputs have copied theirs.
+            .on_action(move |_: &gpui_kit::base::input::Copy, window, cx| {
+                if !crate::rich_copy::copy_selection(&verbatim(cx), window, cx) {
+                    cx.propagate();
+                }
+            })
+            // After whatever Esc closes first: popups, the search box.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if let Some(key) = card_key_of(event)
+                    && this.card_key(key, window, cx)
+                {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape"
+                    && !event.keystroke.modifiers.modified()
+                    && !event.is_held
+                    && this.escape_pressed(cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(band)
+            .child(toolbar)
+            .children(crate::computer_use::indicator::strip(&s_id, cx))
+            .child(transcript)
+            .children(review_link.map(|link| {
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px_4()
+                    .pt_2()
+                    .child(div().w_full().max_w(px(design::CONTENT_WIDTH)).child(link))
+            }))
+            .child(if session.read(cx).read_only() {
+                Self::read_only_notice(project_id, &theme, cx)
+            } else {
+                composer.into_any_element()
+            })
+            .into_any_element()
+    }
+
+    /// The session's status after its title. Idle says nothing; the rest
+    /// pair their word with the sidebar's shapes: a dot while working, a
+    /// ring while waiting, red on error.
+    fn status_badge(session: &Entity<Session>, cx: &App) -> Option<Stateful<Div>> {
+        let theme = cx.theme();
+        let brand = design::brand(cx);
+        let s = session.read(cx);
+        let status = s.status();
+        // Working between turns: on what runs in the background.
+        let in_background = status == Status::Working && s.is_working() && !s.is_busy();
+        let s_id = s.id().to_string();
+        let using_computer = crate::computer_use::indicator::is_using(s_id.as_str(), cx);
+        match status {
+            _ if using_computer => Some(("Using computer", div().bg(brand.accent))),
+            Status::Idle => None,
+            Status::Working if in_background => Some(("Background tasks", div().bg(brand.accent))),
+            Status::Working => Some(("Working", div().bg(brand.accent))),
+            Status::NeedsInput => {
+                Some(("Needs input", div().border_1().border_color(brand.accent)))
+            }
+            Status::Error => Some(("Error", div().bg(theme.danger))),
+        }
+        .map(|(label, dot)| {
+            // Read when it shows: the tasks change without a redraw.
+            let tasks_of = session.downgrade();
+            h_flex()
+                .id("session-status")
+                .flex_shrink_0()
+                .when(in_background, |d| {
+                    d.tooltip(move |window, cx| {
+                        let tasks = tasks_of
+                            .upgrade()
+                            .map(|s| {
+                                let s = s.read(cx);
+                                let tasks: Vec<_> = s
+                                    .background_tasks()
+                                    .iter()
+                                    .map(|t| t.description.as_str())
+                                    .collect();
+                                if tasks.is_empty() {
+                                    "Finishing in the background".to_string()
+                                } else {
+                                    tasks.join("\n")
+                                }
+                            })
+                            .unwrap_or_default();
+                        gpui_kit::component::tooltip::Tooltip::new(tasks).build(window, cx)
+                    })
+                })
+                .gap_1p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(dot.size(px(7.)).rounded_full())
+                .child(label)
+        })
+    }
+
+    /// The composer under the transcript: the todos, the queue, the box
+    /// with its completions and attachments, and the caption.
+    fn render_composer(
+        &mut self,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let brand = design::brand(cx);
+        let s = session.read(cx);
+        let (busy, working, queue) = (s.is_busy(), s.is_working(), s.queue.clone());
         let completion = self
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
-        let review_link = self.render_review_link(&session, cx);
-        let todos = self.render_todos(&session, &theme, window, cx);
+        let todos = self.render_todos(session, &theme, window, cx);
         let paused = session.read(cx).paused();
-        let queued = self.render_queue(&session, &queue, paused.is_some(), &theme, window, cx);
+        let queued = self.render_queue(session, &queue, paused.is_some(), &theme, window, cx);
         let paused = paused.map(|paused| {
             crate::motion::enter(
                 div().child(self.render_paused(paused, &theme, cx)),
@@ -460,7 +595,7 @@ impl Workspace {
             let setup = &session.read(cx).record.setup;
             harnesses::get(setup.harness).plan_mode().as_deref() == Some(setup.mode.as_str())
         };
-        let composer = div()
+        div()
             .w_full()
             .flex()
             .justify_center()
@@ -643,71 +778,31 @@ impl Workspace {
                                 composer_hint(busy, has_draft, self.stop_armed.is_some(), &theme),
                             )),
                     ),
-            );
+            )
+    }
 
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            // A transcript selection copied with the focus elsewhere, after
-            // inputs have copied theirs.
-            .on_action(move |_: &gpui_kit::base::input::Copy, window, cx| {
-                if !crate::rich_copy::copy_selection(&verbatim(cx), window, cx) {
-                    cx.propagate();
-                }
-            })
-            // After whatever Esc closes first: popups, the search box.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if let Some(key) = card_key_of(event)
-                    && this.card_key(key, window, cx)
-                {
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "escape"
-                    && !event.keystroke.modifiers.modified()
-                    && !event.is_held
-                    && this.escape_pressed(cx)
-                {
-                    cx.stop_propagation();
-                }
-            }))
-            .child(band)
-            .child(toolbar)
-            .children(crate::computer_use::indicator::strip(&s_id, cx))
-            .child(transcript)
-            .children(review_link.map(|link| {
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .px_4()
-                    .pt_2()
-                    .child(div().w_full().max_w(px(design::CONTENT_WIDTH)).child(link))
-            }))
-            .child(if session.read(cx).read_only() {
-                h_flex()
-                    .p_3()
-                    .gap_2()
-                    .justify_center()
-                    .flex_wrap()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        "This session is read-only. Kanban shows its workflow status and recovery.",
-                    )
-                    .when_some(project_id, |d, id| {
-                        d.child(
-                            crate::design::button("read-only-kanban")
-                                .icon(Lucide::Columns3)
-                                .label("Open Kanban")
-                                .ghost()
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.open_board(&id, cx)),
-                                ),
-                        )
-                    })
-                    .into_any_element()
-            } else {
-                composer.into_any_element()
+    /// Instead of the composer in a read-only session.
+    fn read_only_notice(
+        project_id: Option<String>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .p_3()
+            .gap_2()
+            .justify_center()
+            .flex_wrap()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child("This session is read-only. Kanban shows its workflow status and recovery.")
+            .when_some(project_id, |d, id| {
+                d.child(
+                    crate::design::button("read-only-kanban")
+                        .icon(Lucide::Columns3)
+                        .label("Open Kanban")
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx))),
+                )
             })
             .into_any_element()
     }

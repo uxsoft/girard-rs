@@ -80,16 +80,15 @@ impl Workspace {
             let v = v.read(cx);
             v.host_id(cx) == host_id && v.session_id(cx) == session_id
         });
-        if !shown {
-            let (host, session) = (host_id.to_string(), session_id.to_string());
-            let header = self.header.clone();
-            self.remote_view =
-                Some(cx.new(|cx| RemoteSessionView::new(&host, &session, header, window, cx)));
-        }
-        self.settings.active_board = None;
-        self.settings.home.open = false;
-        self.settings.all_boards.open = false;
-        self.switch_chat_search(None, cx);
+        let view = match self.remote_view.clone() {
+            Some(view) if shown => view,
+            _ => {
+                let (host, session) = (host_id.to_string(), session_id.to_string());
+                let header = self.header.clone();
+                cx.new(|cx| RemoteSessionView::new(&host, &session, header, window, cx))
+            }
+        };
+        self.show_pane(MainPane::Remote(view), cx);
         self.save_settings();
         cx.notify();
     }

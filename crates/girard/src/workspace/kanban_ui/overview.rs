@@ -1073,13 +1073,8 @@ impl Workspace {
         if !self.all_boards_shown() {
             self.workflow.overview_opened = Some(crate::motion::now(cx));
         }
-        self.settings.all_boards.open = true;
-        self.settings.home.open = false;
-        self.remote_view = None;
-        self.settings.active_board = None;
+        self.show_pane(MainPane::AllBoards, cx);
         self.remember_target(crate::palette::Target::AllBoards);
-        self.switch_chat_search(None, cx);
-        self.active = None;
         self.save_settings();
         cx.notify();
     }
