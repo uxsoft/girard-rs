@@ -797,7 +797,7 @@ fn a_changed_file_opens_where_its_change_is() {
             f.cx.run_until_parked();
         }
         f.update(|w, _, cx| {
-            let (viewer, _) = w.diff_viewers.values().next().unwrap();
+            let viewer = &w.canvas.diff_viewers.values().next().unwrap().view;
             let scope = w.canvas_scope(cx);
             let tab = w.settings.canvas_tabs[&scope].active_tab().unwrap();
             (viewer.read(cx).file_paths(), tab.tool)
@@ -1152,7 +1152,7 @@ fn qol_branch_preview() {
         settle(&mut f);
         f.screenshot(&format!("branch-{name}"));
         f.update(|w, _, cx| {
-            let (viewer, _) = w.diff_viewers.values().next().unwrap();
+            let viewer = &w.canvas.diff_viewers.values().next().unwrap().view;
             viewer.update(cx, |v, cx| {
                 v.pick_step(1, false, cx);
                 v.pick_step(2, true, cx);

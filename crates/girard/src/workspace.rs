@@ -141,11 +141,8 @@ pub struct Workspace {
     /// was dropped.
     sidebar_closing_from: Option<f32>,
     canvas_closing_from: Option<f32>,
-    /// The canvas tab shown, and when it was switched to (`None` for the
-    /// first one shown), for its fade.
-    canvas_tab_shown: Option<(String, Option<std::time::Instant>)>,
-    /// Keeps the active canvas tab in sight.
-    canvas_tabs_scroll: ScrollHandle,
+    /// The canvas's views of its open tabs and its strip's state.
+    canvas: canvas_panel::CanvasViews,
     /// Counts the workspace's notifications; derived state built in render
     /// remembers the revision it was built at.
     revision: u64,
@@ -185,42 +182,10 @@ pub struct Workspace {
     _file_search: Option<Task<()>>,
     /// Sessions whose task list above the composer is expanded.
     todos_expanded: HashSet<String>,
-    /// Markdown viewers of open canvas tabs, by tab id.
-    markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
-    /// Editors of open Editor tabs, by tab id.
-    file_editors: HashMap<String, Entity<crate::canvas::file_editor::FileEditor>>,
-    /// Close requests from Markdown and Editor tabs, by tab id.
-    canvas_file_events: HashMap<String, Subscription>,
-    /// Tabs closed lately, by canvas scope, for Reopen closed tab.
-    closed_canvas_tabs: HashMap<String, crate::canvas::ClosedTabs>,
-    /// The canvas tab the middle button went down on, closed if it comes up
-    /// there too.
-    canvas_middle_press: Option<String>,
-    /// Focus on what the canvas shows: where a click below the tab strip
-    /// lands that nothing there takes, and what's left once the focused tab
-    /// goes.
-    canvas_focus: FocusHandle,
-    diff_viewers: HashMap<String, (Entity<crate::canvas::diff_viewer::DiffViewer>, Subscription)>,
-    /// File explorers of open Files tabs, by tab id.
-    file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
-    /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
-    terminals: HashMap<String, canvas_panel::TerminalTab>,
-    /// Lists of open Processes tabs, by tab id.
-    processes: HashMap<String, Entity<crate::canvas::processes::ProcessesView>>,
-    /// Panels of open Findings tabs, by tab id.
-    findings_panels: HashMap<String, canvas_panel::FindingsTab>,
-    /// The `ReportFindings` item Findings tabs show for each session, by
-    /// session id, when the user picked one; else its latest.
-    findings_items: HashMap<String, usize>,
     /// What each session's Launch button runs, by session id.
     launches: HashMap<String, launch_dev::Launch>,
     /// Sessions whose Launch button is still checking for a `dev` task.
     launch_probes: HashSet<String>,
-    /// Views of browser tabs drawn so far, by tab id.
-    browsers: HashMap<String, canvas_panel::BrowserTab>,
-    /// Pages opened for browser tabs not drawn yet, by tab id: their scope
-    /// and page.
-    browser_targets: HashMap<String, (String, Entity<gpui_web::WebView>)>,
     /// Lets project sessions list and message their peers.
     peers: Option<crate::local_server::LocalServer>,
     /// What paired devices subscribed to and were last told.
@@ -434,8 +399,7 @@ impl Workspace {
             sidebar_slot: 0.,
             sidebar_closing_from: None,
             canvas_closing_from: None,
-            canvas_tab_shown: None,
-            canvas_tabs_scroll: ScrollHandle::new(),
+            canvas: canvas_panel::CanvasViews::new(cx.focus_handle()),
             revision: 0,
             delete_reasons_revision: None,
             active,
@@ -458,22 +422,8 @@ impl Workspace {
             file_hits: None,
             _file_search: None,
             todos_expanded: HashSet::new(),
-            markdown_viewers: HashMap::new(),
-            file_editors: HashMap::new(),
-            canvas_file_events: HashMap::new(),
-            closed_canvas_tabs: HashMap::new(),
-            canvas_middle_press: None,
-            canvas_focus: cx.focus_handle(),
-            diff_viewers: HashMap::new(),
-            file_explorers: HashMap::new(),
-            terminals: HashMap::new(),
-            processes: HashMap::new(),
-            findings_panels: HashMap::new(),
-            findings_items: HashMap::new(),
             launches: HashMap::new(),
             launch_probes: HashSet::new(),
-            browsers: HashMap::new(),
-            browser_targets: HashMap::new(),
             peers,
             remote: Default::default(),
             zoom_pill: None,

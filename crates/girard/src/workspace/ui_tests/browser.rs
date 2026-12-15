@@ -129,6 +129,7 @@ fn browser_preview() {
     let browser = cx.update(|cx| {
         workspace
             .read(cx)
+            .canvas
             .browsers
             .values()
             .next()
@@ -484,6 +485,7 @@ fn cloudflare_probe() {
     let browser = cx.update(|cx| {
         workspace
             .read(cx)
+            .canvas
             .browsers
             .values()
             .next()
@@ -836,10 +838,12 @@ fn browser_popups() {
     let has_tab = |cx: &mut HeadlessAppContext, page: gpui_kit::EntityId| {
         cx.update(|cx| {
             let w = workspace.read(cx);
-            w.browsers
+            w.canvas
+                .browsers
                 .values()
                 .any(|tab| tab.view.read(cx).page().entity_id() == page)
-                || w.browser_targets
+                || w.canvas
+                    .browser_targets
                     .values()
                     .any(|(_, p)| p.entity_id() == page)
         })
@@ -860,12 +864,14 @@ fn browser_popups() {
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
                 let tab = w
+                    .canvas
                     .browsers
                     .iter()
                     .find(|(_, tab)| tab.view.read(cx).page().entity_id() == id)
                     .map(|(tab, _)| tab.clone())
                     .or_else(|| {
-                        w.browser_targets
+                        w.canvas
+                            .browser_targets
                             .iter()
                             .find(|(_, (_, page))| page.entity_id() == id)
                             .map(|(tab, _)| tab.clone())
@@ -879,6 +885,7 @@ fn browser_popups() {
             cx.update(|cx| {
                 workspace
                     .read(cx)
+                    .canvas
                     .browsers
                     .values()
                     .map(|tab| tab.view.clone())

@@ -1270,7 +1270,13 @@ fn claude_signals_ui_preview() {
                 .unwrap()
         });
         assert_eq!(tab.tool, crate::canvas::CanvasTool::Findings);
-        assert!(cx.update(|cx| workspace.read(cx).findings_panels.contains_key(&tab.id)));
+        assert!(cx.update(|cx| {
+            workspace
+                .read(cx)
+                .canvas
+                .findings_panels
+                .contains_key(&tab.id)
+        }));
         cx.update_window(handle.into(), |_, window, cx| {
             workspace.update(cx, |w, cx| {
                 w.open_file_at("src/parse.rs", Some(4), window, cx)

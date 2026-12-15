@@ -77,7 +77,12 @@ fn terminal_preview() {
         let screen = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| {
                 let w = workspace.read(cx);
-                let terminal = w.terminals.values().next().expect("a terminal is open");
+                let terminal = w
+                    .canvas
+                    .terminals
+                    .values()
+                    .next()
+                    .expect("a terminal is open");
                 terminal.view.read(cx).screen_text()
             })
         };
@@ -120,7 +125,7 @@ fn terminal_preview() {
         assert!(text.matches("girard ok").count() >= 2, "{text}");
         cx.update(|cx| {
             let w = workspace.read(cx);
-            let terminal = w.terminals.values().next().unwrap();
+            let terminal = w.canvas.terminals.values().next().unwrap();
             terminal.view.read(cx).type_text(concat!(
                 "clear; printf '",
                 r"\033[31mred \033[1;32mbold-green\033[0m \033[4munderline\033[0m ",
@@ -138,7 +143,7 @@ fn terminal_preview() {
         let grid = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| {
                 let w = workspace.read(cx);
-                let terminal = w.terminals.values().next().unwrap();
+                let terminal = w.canvas.terminals.values().next().unwrap();
                 terminal
                     .view
                     .read(cx)
@@ -256,6 +261,7 @@ fn launch_dev_runs_in_a_terminal() {
         (text, port) = cx.update(|cx| {
             let w = workspace.read(cx);
             let text = w
+                .canvas
                 .terminals
                 .values()
                 .next()
@@ -298,7 +304,7 @@ fn launch_dev_runs_in_a_terminal() {
             settle(cx, 5);
             let (now, on, screen) = cx.update(|cx| {
                 let w = workspace.read(cx);
-                let screen = w.terminals.values().next().unwrap().view.read(cx);
+                let screen = w.canvas.terminals.values().next().unwrap().view.read(cx);
                 let launch = w.launches.values().next().unwrap();
                 (launch.state, launch.port, screen.screen_text())
             });
@@ -344,15 +350,24 @@ fn launch_dev_runs_in_a_terminal() {
 
     // The user runs something in the terminal, and something behind it:
     // launching again leaves both alone and takes a terminal of its own.
-    let first = cx.update(|cx| workspace.read(cx).terminals.keys().next().unwrap().clone());
+    let first = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .canvas
+            .terminals
+            .keys()
+            .next()
+            .unwrap()
+            .clone()
+    });
     let screen = |cx: &mut HeadlessAppContext, tab: &str| {
         cx.update(|cx| {
             let w = workspace.read(cx);
-            w.terminals[tab].view.read(cx).screen_text()
+            w.canvas.terminals[tab].view.read(cx).screen_text()
         })
     };
     cx.update(|cx| {
-        workspace.read(cx).terminals[&first]
+        workspace.read(cx).canvas.terminals[&first]
             .view
             .read(cx)
             .type_text("sh -c 'sleep 8; echo behind-$((2 + 2))' &\rsh -c 'sleep 8; echo tests-$((3 + 4))'\r")
@@ -388,12 +403,15 @@ fn launch_dev_runs_in_a_terminal() {
     // Stopping an app put in the background ends it, not what runs in front.
     cx.update(|cx| {
         let w = workspace.read(cx);
-        w.terminals[&second.0].view.read(cx).type_text("\x1a")
+        w.canvas.terminals[&second.0]
+            .view
+            .read(cx)
+            .type_text("\x1a")
     });
     settle(&mut cx, 5);
     cx.update(|cx| {
         let w = workspace.read(cx);
-        w.terminals[&second.0]
+        w.canvas.terminals[&second.0]
             .view
             .read(cx)
             .type_text("bg\rsh -c 'sleep 12; echo tests-$((4 + 5))'\r")
@@ -567,7 +585,7 @@ fn processes_preview() {
         let view = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| {
                 let w = workspace.read(cx);
-                w.processes.values().next().cloned()
+                w.canvas.processes.values().next().cloned()
             })
         };
 
@@ -918,7 +936,7 @@ fn the_canvas_closes_its_tab_from_the_keyboard() {
     // Whether focus is in the canvas, and on the canvas itself.
     let focus = |cx: &mut HeadlessAppContext| {
         cx.update_window(handle.into(), |_, window, cx| {
-            let canvas = workspace.read(cx).canvas_focus.clone();
+            let canvas = workspace.read(cx).canvas.focus.clone();
             (
                 canvas.contains_focused(window, cx),
                 canvas.is_focused(window),
@@ -984,7 +1002,7 @@ fn the_canvas_closes_its_tab_from_the_keyboard() {
     // leaves focus where it was.
     press_tab(&mut cx, &editor, MouseButton::Left);
     cx.update_window(handle.into(), |_, window, cx| {
-        let editor = workspace.read(cx).file_editors[&editor].clone();
+        let editor = workspace.read(cx).canvas.file_editors[&editor].clone();
         editor.update(cx, |editor, cx| editor.preview_edit("Two\n", window, cx));
     })
     .unwrap();
@@ -1023,7 +1041,7 @@ fn the_canvas_closes_its_tab_from_the_keyboard() {
         workspace.update(cx, |w, cx| {
             w.open_board(&project.id, cx);
             w.toggle_canvas(cx);
-            let canvas = w.canvas_focus.clone();
+            let canvas = w.canvas.focus.clone();
             window.focus(&canvas, cx);
         });
     })
@@ -1086,9 +1104,9 @@ fn the_close_key_asks_before_stopping_a_program() {
             window.render_frame(cx);
             let w = workspace.read(cx);
             (
-                w.terminals.len(),
-                w.canvas_focus.contains_focused(window, cx),
-                w.canvas_focus.is_focused(window),
+                w.canvas.terminals.len(),
+                w.canvas.focus.contains_focused(window, cx),
+                w.canvas.focus.is_focused(window),
             )
         })
         .unwrap()

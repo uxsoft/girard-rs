@@ -533,7 +533,13 @@ fn diff_preview() {
         let files = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| {
                 let w = workspace.read(cx);
-                let (viewer, _) = w.diff_viewers.values().next().expect("a diff is open");
+                let viewer = &w
+                    .canvas
+                    .diff_viewers
+                    .values()
+                    .next()
+                    .expect("a diff is open")
+                    .view;
                 viewer.read(cx).file_paths()
             })
         };
@@ -629,7 +635,8 @@ fn files_preview() {
         let explorer = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| {
                 let w = workspace.read(cx);
-                w.file_explorers
+                w.canvas
+                    .file_explorers
                     .values()
                     .next()
                     .expect("a file explorer is open")
@@ -879,6 +886,7 @@ fn editor_preview() {
         cx.update_window(handle.into(), |_, window, cx| {
             let editor = workspace
                 .read(cx)
+                .canvas
                 .file_editors
                 .values()
                 .next()
