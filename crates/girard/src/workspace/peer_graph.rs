@@ -45,7 +45,7 @@ impl Workspace {
             asked: Asked::Graph(call),
             reply,
             ..
-        }) = self.pending_asks.remove(request_id)
+        }) = self.take_ask(request_id, |a| matches!(a, Asked::Graph(_)))
         else {
             return;
         };

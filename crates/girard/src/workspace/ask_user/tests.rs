@@ -189,3 +189,37 @@ fn a_request_the_harness_gives_up_on_ends() {
         assert_ne!(f.card(&id), Decision::Pending, "{prefix}");
     }
 }
+
+#[::core::prelude::v1::test]
+fn an_answer_of_the_wrong_kind_leaves_the_request_waiting() {
+    let mut f = open();
+    for (prefix, asked, refused) in kinds() {
+        let (mut answer, id) = f.ask(prefix, asked);
+        let workspace = f.workspace.clone();
+        f.cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                if prefix != "computer-" {
+                    w.computer_decided(&id, false, cx);
+                }
+                if prefix != "graph-" {
+                    w.graph_decided(&id, false, cx);
+                }
+                if prefix == "computer-" {
+                    w.mcp_decided(&id, false, Vec::new(), cx);
+                }
+            })
+        });
+        f.cx.run_until_parked();
+        assert_eq!((&mut answer).now_or_never(), None, "{prefix}");
+        assert_eq!(f.pending(), std::slice::from_ref(&id), "{prefix}");
+        assert_eq!(f.card(&id), Decision::Pending, "{prefix}");
+        f.cx.update(|cx| {
+            workspace.update(cx, |w, cx| match prefix {
+                "mcp-" | "graph-" => w.mcp_decided(&id, false, Vec::new(), cx),
+                _ => w.computer_decided(&id, false, cx),
+            })
+        });
+        f.cx.run_until_parked();
+        assert_eq!(answer.now_or_never(), Some(Ok(refused)), "{prefix}");
+    }
+}

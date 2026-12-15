@@ -76,6 +76,22 @@ impl Workspace {
         )
     }
 
+    /// Takes the request `request_id` out of the waiting ones if it asked
+    /// what `kind` accepts. One of another kind stays waiting, its card and
+    /// its caller's answer untouched.
+    pub(super) fn take_ask(
+        &mut self,
+        request_id: &str,
+        kind: impl FnOnce(&Asked) -> bool,
+    ) -> Option<Pending> {
+        let pending = self.pending_asks.get(request_id)?;
+        if !kind(&pending.asked) {
+            tracing::warn!("{request_id} was answered as a request of another kind");
+            return None;
+        }
+        self.pending_asks.remove(request_id)
+    }
+
     /// Ends a request the user didn't answer: the harness gave up on it, or
     /// it waited too long.
     fn ask_ended(&mut self, request_id: &str, expired: bool, cx: &mut Context<Self>) {

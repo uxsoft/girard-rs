@@ -139,7 +139,7 @@ once it's done."
             session,
             asked: Asked::Computer { apps },
             reply,
-        }) = self.pending_asks.remove(request_id)
+        }) = self.take_ask(request_id, |a| matches!(a, Asked::Computer { .. }))
         else {
             return;
         };

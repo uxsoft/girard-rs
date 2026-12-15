@@ -99,7 +99,7 @@ impl Workspace {
             session,
             asked: Asked::Mcp(change),
             reply,
-        }) = self.pending_asks.remove(request_id)
+        }) = self.take_ask(request_id, |a| matches!(a, Asked::Mcp(_)))
         else {
             return;
         };
