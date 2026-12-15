@@ -5,7 +5,7 @@
 use chrono::{Local, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -15,10 +15,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::form_dialog::FormDialog;
+
 use crate::{
     automations,
     code_editor::{self, CodeEditor, CodeEditorEvent},
-    movable_dialog::MovableDialogExt as _,
     titled_doc, wakeups,
 };
 
@@ -164,38 +165,11 @@ impl AutomationDialog {
         automations::parse_schedule(&self.form(cx).schedule).err()
     }
 
-    /// Validates the form and emits [`AutomationDialogEvent::Saved`].
-    pub fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(problem) = self.invalid(cx) {
-            // A bad schedule needs its field to fix it.
-            if self.parts(cx).is_ok() {
-                self.custom_schedule = true;
-            }
-            self.error = Some(problem);
-            cx.notify();
-            return;
-        }
-        cx.emit(AutomationDialogEvent::Saved(self.form(cx)));
-    }
-
     /// Opens `view` in a dialog that saves on Enter and asks before
     /// discarding unsaved changes.
     pub fn open(view: Entity<Self>, title: &'static str, window: &mut Window, cx: &mut App) {
         let document = view.read(cx).document.clone();
-        window.open_movable_dialog(cx, title, move |dialog, _, _| {
-            let submit = view.clone();
-            let cancel = view.clone();
-            dialog
-                .w(crate::design::layout_px(640.))
-                .child(view.clone())
-                .on_ok(move |_, window, cx| {
-                    submit.update(cx, |dialog, cx| dialog.submit(window, cx));
-                    false
-                })
-                .on_cancel(move |_, window, cx| {
-                    cancel.update(cx, |dialog, cx| dialog.confirm_close(window, cx))
-                })
-        });
+        Self::open_form(view, title, window, cx);
         // A new automation's name goes right after its "# ". The dialog took focus as
         // it opened, so this comes after.
         document.update(cx, |editor, cx| {
@@ -203,33 +177,6 @@ impl AutomationDialog {
                 editor.move_to_end(window, cx);
             }
         });
-    }
-
-    pub fn has_unsaved_changes(&self, cx: &App) -> bool {
-        let opened = AutomationForm {
-            name: self.opened.name.trim().to_string(),
-            schedule: self.opened.schedule.trim().to_string(),
-            instructions: self.opened.instructions.trim().to_string(),
-            ..self.opened.clone()
-        };
-        // A document that doesn't read yet is changed unless it's as opened.
-        let document = self.document.read(cx).text(cx);
-        if self.parts(cx).is_err()
-            && document.trim() != titled_doc::initial(&opened.name, &opened.instructions).trim()
-        {
-            return true;
-        }
-        self.form(cx) != opened
-    }
-
-    /// Whether the dialog may close now. With unsaved changes it stays open
-    /// and asks whether to discard them.
-    fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.has_unsaved_changes(cx) {
-            return true;
-        }
-        crate::confirm::discard_changes("Your edits to this automation", window, cx);
-        false
     }
 
     /// The next runs of the schedule as typed, or why it can't run.
@@ -245,6 +192,42 @@ impl AutomationDialog {
             .map(wakeups::format_local)
             .collect::<Vec<_>>()
             .join(" · "))
+    }
+}
+
+impl FormDialog for AutomationDialog {
+    const ID: &'static str = "automation";
+    const EDITS: &'static str = "Your edits to this automation";
+
+    /// Validates the form and emits [`AutomationDialogEvent::Saved`].
+    fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(problem) = self.invalid(cx) {
+            // A bad schedule needs its field to fix it.
+            if self.parts(cx).is_ok() {
+                self.custom_schedule = true;
+            }
+            self.error = Some(problem);
+            cx.notify();
+            return;
+        }
+        cx.emit(AutomationDialogEvent::Saved(self.form(cx)));
+    }
+
+    fn has_unsaved_changes(&self, cx: &App) -> bool {
+        let opened = AutomationForm {
+            name: self.opened.name.trim().to_string(),
+            schedule: self.opened.schedule.trim().to_string(),
+            instructions: self.opened.instructions.trim().to_string(),
+            ..self.opened.clone()
+        };
+        // A document that doesn't read yet is changed unless it's as opened.
+        let document = self.document.read(cx).text(cx);
+        if self.parts(cx).is_err()
+            && document.trim() != titled_doc::initial(&opened.name, &opened.instructions).trim()
+        {
+            return true;
+        }
+        self.form(cx) != opened
     }
 }
 
@@ -378,22 +361,12 @@ impl Render for AutomationDialog {
         });
 
         let next_runs = self.preview(cx);
-        let save_key = if cfg!(target_os = "macos") {
-            "⌘Enter"
-        } else {
-            "Ctrl+Enter"
-        };
         let hint = || div().text_xs().text_color(theme.muted_foreground);
 
         v_flex()
             .gap_3()
             // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
-                    cx.stop_propagation();
-                    this.submit(window, cx);
-                }
-            }))
+            .capture_key_down(cx.listener(Self::save_on_key))
             .child(self.document.clone())
             .when(self.custom_schedule, |d| {
                 d.child(
@@ -437,27 +410,15 @@ impl Render for AutomationDialog {
                     )
                     .children(menu)
                     .child(div().flex_1())
-                    .child(
-                        crate::design::button("cancel-automation")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.confirm_close(window, cx) {
-                                    window.close_dialog(cx)
-                                }
-                            })),
-                    )
-                    .child(
-                        crate::design::button("save-automation")
-                            .primary()
-                            .label(if self.editing {
-                                "Save"
-                            } else {
-                                "Add automation"
-                            })
-                            .tooltip(save_key)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
+                    .children(self.buttons(
+                        if self.editing {
+                            "Save"
+                        } else {
+                            "Add automation"
+                        },
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 hint().child(match next_runs {
@@ -479,6 +440,7 @@ impl Render for AutomationDialog {
 #[cfg(test)]
 mod tests {
     use super::{AutomationDialog, AutomationDialogEvent, AutomationForm};
+    use crate::form_dialog::FormDialog as _;
     use crate::store;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{

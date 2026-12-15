@@ -661,7 +661,7 @@ impl Render for NewProjectDialog {
             .gap_3()
             // Cmd+Enter (Ctrl+Enter elsewhere) creates from anywhere in the form.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
+                if crate::form_dialog::is_save_key(event, cx) {
                     cx.stop_propagation();
                     this.create(window, cx);
                 }
@@ -770,11 +770,7 @@ impl Render for NewProjectDialog {
                         crate::design::button("new-project-create")
                             .label("Create project")
                             .primary()
-                            .tooltip(if cfg!(target_os = "macos") {
-                                "⌘Enter"
-                            } else {
-                                "Ctrl+Enter"
-                            })
+                            .tooltip(crate::form_dialog::save_key())
                             .disabled(busy || !self.can_start)
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     ),

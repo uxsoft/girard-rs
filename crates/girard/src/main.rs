@@ -31,6 +31,7 @@ mod elicitation_card;
 mod file_index;
 mod file_ref;
 mod form;
+mod form_dialog;
 mod girard_tools;
 mod git;
 mod git_sync;
