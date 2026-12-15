@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeSet};
 use gpui_kit::component::{
     Sizable as _, StyledExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    menu::{PopupMenu, PopupMenuItem},
     switch::Switch,
     tooltip::Tooltip,
     v_flex,
@@ -307,6 +308,30 @@ pub fn tile(fill: Hsla, content: impl IntoElement) -> Div {
         .rounded(px(7.))
         .bg(fill)
         .child(content)
+}
+
+/// Adds a checked item to `menu` for each `(value, label)` of `choices`,
+/// checked when it is `selected`; picking one calls `pick` on `view` with
+/// its value.
+pub fn choice_menu<V: 'static, T: PartialEq + Clone + 'static>(
+    mut menu: PopupMenu,
+    choices: impl IntoIterator<Item = (T, impl Into<SharedString>)>,
+    selected: &T,
+    view: &WeakEntity<V>,
+    pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+) -> PopupMenu {
+    let pick = std::rc::Rc::new(pick);
+    for (value, label) in choices {
+        let (view, pick) = (view.clone(), pick.clone());
+        let checked = value == *selected;
+        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+            move |_, window, cx| {
+                view.update(cx, |this, cx| pick(this, value.clone(), window, cx))
+                    .ok();
+            },
+        ));
+    }
+    menu
 }
 
 /// Off is the theme's gray track; on is the accent, not the pale `primary`

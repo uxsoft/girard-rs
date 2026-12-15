@@ -691,27 +691,14 @@ impl AgentSettings {
                 .label(format!("Effort: {label}"))
                 .dropdown_caret(true)
                 .tooltip("Model effort")
-                .dropdown_menu(move |mut menu, _, _| {
-                    menu = menu.check_side(Side::Right);
-                    let levels = std::iter::once((None, "Default".to_string())).chain(
-                        caps.levels
-                            .iter()
-                            .map(|l| (Some(l.id.clone()), l.label.clone())),
-                    );
-                    for (id, label) in levels {
-                        let weak = weak.clone();
-                        menu =
-                            menu.item(PopupMenuItem::new(label).checked(selected == id).on_click(
-                                move |_, _, cx| {
-                                    let id = id.clone();
-                                    weak.update(cx, |this, cx| {
-                                        this.update_form(cx, |form| form.effort = id)
-                                    })
-                                    .ok();
-                                },
-                            ));
-                    }
-                    menu
+                .dropdown_menu(move |menu, _, _| {
+                    crate::design::choice_menu(
+                        menu.check_side(Side::Right),
+                        caps.choices(),
+                        &selected,
+                        &weak,
+                        |this, id, _, cx| this.update_form(cx, |form| form.effort = id),
+                    )
                 })
                 .into_any_element(),
         )

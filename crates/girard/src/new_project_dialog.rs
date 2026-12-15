@@ -20,7 +20,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::DropdownMenu as _,
     spinner::Spinner,
     v_flex,
 };
@@ -512,23 +512,14 @@ impl NewProjectDialog {
             )
             .tooltip("Who owns the GitHub repository")
             .disabled(self.creating.is_some())
-            .dropdown_menu(move |mut menu, _, _| {
-                for owner in &owners {
-                    let weak = weak.clone();
-                    let pick = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(owner.label())
-                            .checked(chosen.as_ref() == Some(owner))
-                            .on_click(move |_, _, cx| {
-                                weak.update(cx, |this, cx| {
-                                    this.set_github(true, cx);
-                                    this.set_owner(pick.clone(), cx);
-                                })
-                                .ok();
-                            }),
-                    );
-                }
-                menu
+            .dropdown_menu(move |menu, _, _| {
+                let labelled = owners.iter().map(|o| (Some(o.clone()), o.label()));
+                crate::design::choice_menu(menu, labelled, &chosen, &weak, |this, pick, _, cx| {
+                    this.set_github(true, cx);
+                    if let Some(pick) = pick {
+                        this.set_owner(pick, cx);
+                    }
+                })
             })
             .into_any_element()
     }
@@ -543,21 +534,13 @@ impl NewProjectDialog {
         .label(if public { "Public" } else { "Private" })
         .disabled(self.creating.is_some())
         .dropdown_menu(move |menu, _, _| {
-            let (private, publ) = (weak.clone(), weak.clone());
-            menu.item(
-                PopupMenuItem::new("Private · you and the people you invite")
-                    .checked(!public)
-                    .on_click(move |_, _, cx| {
-                        private.update(cx, |t, cx| t.set_public(false, cx)).ok();
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Public · anyone can see it")
-                    .checked(public)
-                    .on_click(move |_, _, cx| {
-                        publ.update(cx, |t, cx| t.set_public(true, cx)).ok();
-                    }),
-            )
+            let choices = [
+                (false, "Private · you and the people you invite"),
+                (true, "Public · anyone can see it"),
+            ];
+            crate::design::choice_menu(menu, choices, &public, &weak, |t, on, _, cx| {
+                t.set_public(on, cx)
+            })
         })
     }
 

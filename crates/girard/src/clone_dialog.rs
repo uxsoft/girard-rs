@@ -12,7 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, MoveDown, MoveUp},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::DropdownMenu as _,
     spinner::Spinner,
     v_flex,
 };
@@ -706,24 +706,16 @@ impl CloneDialog {
                     .as_ref()
                     .map_or_else(|| "All accounts".into(), Account::label),
             )
-            .dropdown_menu(move |mut menu, _, _| {
-                for choice in &choices {
-                    let weak = weak.clone();
-                    let pick = choice.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(
-                            choice
-                                .as_ref()
-                                .map_or_else(|| "All accounts".into(), Account::label),
-                        )
-                        .checked(*choice == filter)
-                        .on_click(move |_, _, cx| {
-                            weak.update(cx, |this, cx| this.set_filter(pick.clone(), cx))
-                                .ok();
-                        }),
-                    );
-                }
-                menu
+            .dropdown_menu(move |menu, _, _| {
+                let labelled = choices.iter().map(|choice| {
+                    let label = choice
+                        .as_ref()
+                        .map_or_else(|| "All accounts".into(), Account::label);
+                    (choice.clone(), label)
+                });
+                crate::design::choice_menu(menu, labelled, &filter, &weak, |this, pick, _, cx| {
+                    this.set_filter(pick, cx)
+                })
             })
             .into_any_element(),
         )
@@ -746,17 +738,15 @@ impl CloneDialog {
                 )
                 .disabled(busy)
                 .tooltip(format!("How {} clones", account.label()))
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (label, on) in [("HTTPS", false), ("SSH", true)] {
-                        let (weak, account) = (weak.clone(), account.clone());
-                        menu = menu.item(PopupMenuItem::new(label).checked(on == ssh).on_click(
-                            move |_, _, cx| {
-                                weak.update(cx, |this, cx| this.set_ssh(&account, on, cx))
-                                    .ok();
-                            },
-                        ));
-                    }
-                    menu
+                .dropdown_menu(move |menu, _, _| {
+                    let account = account.clone();
+                    crate::design::choice_menu(
+                        menu,
+                        [(false, "HTTPS"), (true, "SSH")],
+                        &ssh,
+                        &weak,
+                        move |this, on, _, cx| this.set_ssh(&account, on, cx),
+                    )
                 })
                 .into_any_element(),
             );
@@ -797,21 +787,18 @@ impl CloneDialog {
                 },
             )
             .disabled(busy)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (label, on) in [("Full history", false), ("Latest commit only", true)] {
-                    let weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(on == shallow).on_click(
-                        move |_, _, cx| {
-                            weak.update(cx, |this, cx| {
-                                this.prefs.shallow = on;
-                                this.prefs.save();
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ));
-                }
-                menu
+            .dropdown_menu(move |menu, _, _| {
+                crate::design::choice_menu(
+                    menu,
+                    [(false, "Full history"), (true, "Latest commit only")],
+                    &shallow,
+                    &weak,
+                    |this, on, _, cx| {
+                        this.prefs.shallow = on;
+                        this.prefs.save();
+                        cx.notify();
+                    },
+                )
             })
             .into_any_element(),
         );

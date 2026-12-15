@@ -40,6 +40,15 @@ impl EffortCapabilities {
     pub fn supports(&self, value: &str) -> bool {
         self.levels.iter().any(|l| l.id == value)
     }
+    /// What an effort menu offers: the model's default (`None`), then each
+    /// level, with their labels.
+    pub fn choices(&self) -> impl Iterator<Item = (Option<String>, String)> + '_ {
+        std::iter::once((None, "Default".to_string())).chain(
+            self.levels
+                .iter()
+                .map(|l| (Some(l.id.clone()), l.label.clone())),
+        )
+    }
     pub fn label(&self, value: &str) -> String {
         self.levels
             .iter()

@@ -55,8 +55,7 @@ impl AgentSettings {
             .label(label)
             .dropdown_caret(true)
             .tooltip("The sandbox the agent's sessions run in")
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.check_side(Side::Right);
+            .dropdown_menu(move |menu, _, _| {
                 let choices = std::iter::once((None, "None — runs on this computer".to_string()))
                     .chain(sandboxes.iter().map(|s| {
                         let runtime = s
@@ -66,16 +65,13 @@ impl AgentSettings {
                             .to_string();
                         (Some(s.id.clone()), format!("{} ({runtime})", s.name()))
                     }));
-                for (id, label) in choices {
-                    let weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(selected == id).on_click(
-                        move |_, _, cx| {
-                            let id = id.clone();
-                            weak.update(cx, |this, cx| this.set_sandbox(id, cx)).ok();
-                        },
-                    ));
-                }
-                menu
+                crate::design::choice_menu(
+                    menu.check_side(Side::Right),
+                    choices,
+                    &selected,
+                    &weak,
+                    |this, id, _, cx| this.set_sandbox(id, cx),
+                )
             });
         let label = |text: &'static str| {
             div()

@@ -14,11 +14,8 @@ use crate::{
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::ButtonVariants as _,
-    h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
-    v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, button::ButtonVariants as _,
+    h_flex, menu::DropdownMenu as _, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -560,38 +557,21 @@ impl Render for TicketDialog {
                             .clone()
                             .unwrap_or("Model effort for planning and execution".into()),
                     )
-                    .dropdown_menu(move |mut menu, _, _| {
-                        let weak_default = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new("Default")
-                                .checked(selected.is_none())
-                                .on_click(move |_, _, cx| {
-                                    weak_default
-                                        .update(cx, |this, cx| {
-                                            this.ticket.setup.effort = None;
-                                            this.effort_notice = false;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                }),
-                        );
-                        for level in &caps.levels {
-                            let weak = weak.clone();
-                            let id = level.id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(level.label.clone())
-                                    .checked(selected.as_deref() == Some(level.id.as_str()))
-                                    .on_click(move |_, _, cx| {
-                                        weak.update(cx, |this, cx| {
-                                            this.ticket.setup.effort = Some(id.clone());
-                                            this.effort_notice = false;
-                                            this.normalize_for_model(cx);
-                                        })
-                                        .ok();
-                                    }),
-                            );
-                        }
-                        menu
+                    .dropdown_menu(move |menu, _, _| {
+                        let pick = |this: &mut Self,
+                                    id: Option<String>,
+                                    _: &mut Window,
+                                    cx: &mut Context<Self>| {
+                            let level = id.is_some();
+                            this.ticket.setup.effort = id;
+                            this.effort_notice = false;
+                            if level {
+                                this.normalize_for_model(cx);
+                            } else {
+                                cx.notify();
+                            }
+                        };
+                        crate::design::choice_menu(menu, caps.choices(), &selected, &weak, pick)
                     })
             });
         let theme = cx.theme().clone();
@@ -667,23 +647,18 @@ impl Render for TicketDialog {
                             .ghost()
                             .dropdown_caret(true)
                             .tooltip("How it runs once you move it to In Progress")
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for mode in &modes {
-                                    let weak = weak.clone();
-                                    let id = mode.id.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(mode.label.clone())
-                                            .checked(mode.id == selected_mode)
-                                            .on_click(move |_, _, cx| {
-                                                weak.update(cx, |this, cx| {
-                                                    this.ticket.setup.mode = id.clone();
-                                                    cx.notify();
-                                                })
-                                                .ok();
-                                            }),
-                                    );
-                                }
-                                menu
+                            .dropdown_menu(move |menu, _, _| {
+                                let choices = modes.iter().map(|m| (m.id.clone(), m.label.clone()));
+                                crate::design::choice_menu(
+                                    menu,
+                                    choices,
+                                    &selected_mode,
+                                    &weak,
+                                    |this, id, _, cx| {
+                                        this.ticket.setup.mode = id;
+                                        cx.notify();
+                                    },
+                                )
                             }),
                     )
                     .child(div().flex_1())

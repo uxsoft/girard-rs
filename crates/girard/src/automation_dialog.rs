@@ -272,25 +272,22 @@ impl Render for AutomationDialog {
                 Some(_) => "Runs in the project's folder, with its Girard tools",
                 None => "Runs in a folder of its own in Girard's data directory",
             })
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu(move |menu, _, _| {
                 let choices = std::iter::once((None, "No project".to_string())).chain(
                     projects
                         .iter()
                         .map(|(id, name)| (Some(id.clone()), name.clone())),
                 );
-                for (id, name) in choices {
-                    let weak = weak_project.clone();
-                    menu = menu.item(PopupMenuItem::new(name).checked(id == selected).on_click(
-                        move |_, _, cx| {
-                            weak.update(cx, |this, cx| {
-                                this.project_id = id.clone();
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ));
-                }
-                menu
+                crate::design::choice_menu(
+                    menu,
+                    choices,
+                    &selected,
+                    &weak_project,
+                    |this, id, _, cx| {
+                        this.project_id = id;
+                        cx.notify();
+                    },
+                )
             });
 
         // The schedule by its preset's name; Custom shows the cron field.
