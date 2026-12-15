@@ -73,6 +73,8 @@ impl Workspace {
                         mark,
                         cx,
                     )
+                    .id("rail-menu-kanban")
+                    .test_support()
                 })
                 .on_click(move |_, _, cx| {
                     this.update(cx, |w, cx| w.open_board(&id, cx)).ok();

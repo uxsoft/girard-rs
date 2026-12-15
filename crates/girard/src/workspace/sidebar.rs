@@ -15,7 +15,7 @@ use model::*;
 use rail::*;
 use rows::*;
 
-pub(super) use model::{Summary, finished_unseen};
+pub(super) use model::{RowPlace, Summary, finished_unseen};
 pub(super) use rail::project_picture;
 #[cfg(test)]
 pub(super) use rail::rail_menu_tickers;
@@ -439,41 +439,48 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
 
-    /// Moves `delta` sessions down the sidebar (up when negative), wrapping
-    /// around; without a session in view, starts at the top or bottom.
+    /// Moves `delta` rows down the sidebar (up when negative), from the row
+    /// the open session was chosen at, wrapping around; without a session in
+    /// view, starts at the top or bottom.
     pub(crate) fn step_session(
         &mut self,
         delta: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let sessions = self.sidebar_sessions(cx);
-        if sessions.is_empty() {
+        let rows = self.sidebar_rows(cx);
+        if rows.is_empty() {
             return;
         }
-        let len = sessions.len() as isize;
+        let len = rows.len() as isize;
         let current = self
             .active
             .as_ref()
             .filter(|_| self.settings.active_board.is_none())
-            .and_then(|active| sessions.iter().position(|s| s == active));
+            .and_then(|active| {
+                let place = self.picked_place(active);
+                rows.iter()
+                    .position(|(s, p)| s == active && *p == place)
+                    .or_else(|| rows.iter().position(|(s, _)| s == active))
+            });
         let ix = match current {
             Some(ix) => (ix as isize + delta).rem_euclid(len),
             None if delta < 0 => len - 1,
             None => 0,
         };
-        self.activate(sessions[ix as usize].clone(), window, cx);
+        let (session, place) = rows[ix as usize].clone();
+        self.activate_row(session, place, window, cx);
     }
 
-    /// Opens the `ix`th session of the sidebar, counting from 0.
+    /// Opens the session of the `ix`th row of the sidebar, counting from 0.
     pub(crate) fn open_nth_session(
         &mut self,
         ix: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = self.sidebar_sessions(cx).get(ix) {
-            self.activate(session.clone(), window, cx);
+        if let Some((session, place)) = self.sidebar_rows(cx).get(ix).cloned() {
+            self.activate_row(session, place, window, cx);
         }
     }
 
@@ -640,7 +647,15 @@ impl Workspace {
             count += rows.len();
             list = list.child(group_label(found_in.clone(), rows.len(), false, cx));
             for row in rows {
-                list = list.child(self.render_listed_row(row, true, None, theme, cx));
+                list = list.child(self.render_listed_row(
+                    row,
+                    RowPlace::Below,
+                    false,
+                    true,
+                    None,
+                    theme,
+                    cx,
+                ));
             }
         }
         let background = usize::from(skills_sync.is_some());
@@ -691,6 +706,9 @@ impl Workspace {
             .child(rule());
         let tree = self.tree(cx);
         let waiting = tree.needs_you(cx);
+        // What the top lists of the projects' sessions, which their unfolded
+        // projects list again.
+        let mut on_top = HashSet::new();
         if !waiting.is_empty() {
             list = list.child(group_label("Needs you", waiting.len(), true, cx).mt_0());
             for row in waiting {
@@ -699,10 +717,19 @@ impl Workspace {
                         let tag = self
                             .project(&project)
                             .map(|p| SharedString::from(p.name.clone()));
+                        let twice = self.project_unfolded(&project);
                         for listed in row.listed() {
+                            on_top.insert(listed.session.entity_id());
                             let tag = tag.clone().filter(|_| !listed.nested);
-                            list =
-                                list.child(self.render_listed_row(&listed, false, tag, theme, cx));
+                            list = list.child(self.render_listed_row(
+                                &listed,
+                                RowPlace::Top,
+                                twice,
+                                false,
+                                tag,
+                                theme,
+                                cx,
+                            ));
                         }
                     }
                     Waiting::Automation(row) => {
@@ -753,7 +780,7 @@ impl Workspace {
                 cx,
             );
             if t > 0. {
-                let rows = self.render_project_rows(groups, theme, cx);
+                let rows = self.render_project_rows(groups, &on_top, theme, cx);
                 list = list.child(crate::motion::unfold(
                     SharedString::from(format!("project-rows-{project}")),
                     t,

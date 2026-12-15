@@ -136,7 +136,10 @@ pub(super) fn menu_row(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
+    // From no width of its own: the menu item's wrapper would otherwise grow
+    // to the whole title, past the menu's edge, rather than cut it short.
     h_flex()
+        .w_0()
         .flex_1()
         .min_w_0()
         .gap_2()
@@ -226,6 +229,7 @@ pub(super) fn session_menu_row(
             crate::text::ago(s.record.updated_at).into_any_element()
         };
         let flag = flagged.then(|| flags::flag_mark(format!("menu-flag-{}", s.id()), cx));
+        let id = SharedString::from(format!("rail-menu-session-{}", s.id()));
         let row = menu_row(
             icon,
             title.map_or_else(|| s.record.title.clone(), str::to_string),
@@ -240,6 +244,8 @@ pub(super) fn session_menu_row(
             (true, RowMark::None) => row.pl(px(NESTED_INDENT)),
             (true, _) => row.pl(px(6. + NESTED_INDENT)),
         }
+        .id(id)
+        .test_support()
     })
     .on_click(move |_, window, cx| {
         workspace
@@ -257,6 +263,7 @@ pub(super) fn automation_menu_row(
 ) -> PopupMenuItem {
     const TAG: f32 = 14.;
     let AutomationRow {
+        id,
         session,
         name,
         status,
@@ -266,6 +273,7 @@ pub(super) fn automation_menu_row(
         unseen,
         ..
     } = row;
+    let row_id = SharedString::from(format!("rail-menu-automation-{id}"));
     let opened = session.clone();
     PopupMenuItem::element(move |_, cx| {
         let status = session
@@ -305,6 +313,8 @@ pub(super) fn automation_menu_row(
             },
             cx,
         )
+        .id(row_id.clone())
+        .test_support()
     })
     .disabled(opened.is_none())
     .on_click(move |_, window, cx| {

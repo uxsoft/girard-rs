@@ -127,6 +127,10 @@ pub struct Workspace {
     sidebar: Entity<sidebar::SidebarView>,
     /// Whether the sidebar drew a working session's spinner.
     sidebar_spinning: bool,
+    /// The open session, when it was chosen at its row below the top of the
+    /// tree: what waits for you is drawn on top and again under its project,
+    /// and the fill and the keys follow the copy chosen.
+    sidebar_below_pick: Option<Entity<Session>>,
     /// What the sidebar's search field holds.
     sidebar_search: Entity<InputState>,
     /// The drag under way on a side panel's edge.
@@ -393,6 +397,7 @@ impl Workspace {
                 cx.new(|cx| sidebar::SidebarView::new(&workspace, cx))
             },
             sidebar_spinning: false,
+            sidebar_below_pick: None,
             sidebar_search,
             panel_drag: None,
             sidebar_reveal: if settings.sidebar_collapsed { 0. } else { 1. },

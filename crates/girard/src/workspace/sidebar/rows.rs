@@ -169,7 +169,7 @@ impl Workspace {
             .when(summary.working > 0, |d| {
                 d.child(design::stepped_spinner(brand.accent).size(px(12.)))
             })
-            // Unfolded, they're listed below.
+            // Unfolded, what finished or waits for you is listed below.
             .when(summary.finished > 0 && !open, |d| {
                 d.child(
                     h_flex()
@@ -180,7 +180,7 @@ impl Workspace {
                         .child(summary.finished.to_string()),
                 )
             })
-            .when(waiting > 0, |d| {
+            .when(waiting > 0 && !open, |d| {
                 d.child(review_badge(waiting.to_string(), cx))
             });
         // Its menu opens from the button without the row opening the board.
@@ -257,15 +257,17 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// What an unfolded project lists under its row: its Orchestrator and
-    /// what's working or idle. What waits for you is at the top of the tree.
+    /// What an unfolded project lists under its row: its Orchestrator, what
+    /// waits for you (at the top of the tree as well), then what's working or
+    /// idle. `on_top` holds the sessions the top lists.
     pub(super) fn render_project_rows(
         &mut self,
         groups: &ProjectGroups,
+        on_top: &HashSet<EntityId>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rows = tree_rows(groups, cx);
+        let rows = tree_rows(groups);
         let mut list = v_flex().relative().gap_0p5().pl(px(TREE_INDENT)).child(
             div()
                 .absolute()
@@ -293,7 +295,16 @@ impl Workspace {
             } else if !finished.is_empty() && idle.as_ref() == Some(&row.session) {
                 list = list.child(group_label("Idle", groups.idle.len(), false, cx));
             }
-            list = list.child(self.render_listed_row(row, true, None, theme, cx));
+            let twice = on_top.contains(&row.session.entity_id());
+            list = list.child(self.render_listed_row(
+                row,
+                RowPlace::Below,
+                twice,
+                true,
+                None,
+                theme,
+                cx,
+            ));
         }
         list
     }
@@ -704,35 +715,30 @@ impl Workspace {
             )
     }
 
-    /// A row of the tree, keeping the spinner turning while its session
-    /// works.
+    /// A session's row at `place` in the tree, keeping the spinner turning
+    /// while it works. `twice` says the tree draws it at the other place as
+    /// well. `badge` says it waits for you with a Review badge in place of its
+    /// age, for a row outside the group that says so already. A nested row is
+    /// a code review, indented under its ticket's. A `tag` names its project
+    /// in place of its age, for the list that mixes them.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_listed_row(
         &mut self,
         row: &ListedRow,
+        place: RowPlace,
+        twice: bool,
         badge: bool,
         tag: Option<SharedString>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.sidebar_spinning |= row.session.read(cx).status() == Status::Working;
-        self.render_session_row(&row.session, badge, row.nested, tag, theme, cx)
-    }
-
-    /// A session's row. `badge` says it waits for you with a Review badge in
-    /// place of its age, for a row outside the group that says so already. A
-    /// `nested` row is a code review, indented under its ticket's. A `tag`
-    /// names its project in place of its age, for the list that mixes them.
-    pub(in crate::workspace) fn render_session_row(
-        &self,
-        session: &Entity<Session>,
-        badge: bool,
-        nested: bool,
-        tag: Option<SharedString>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        let ListedRow { session, nested } = row;
+        let nested = *nested;
         let s = session.read(cx);
-        let active = self.active.as_ref() == Some(session);
+        self.sidebar_spinning |= s.status() == Status::Working;
+        // Of two copies, only the one it was opened from is filled.
+        let active = self.active.as_ref() == Some(session)
+            && (!twice || self.picked_place(session) == place);
         let delete_reason = self
             .workflow
             .ticket_delete_reasons
@@ -751,13 +757,17 @@ impl Workspace {
             .or_else(|| finished_unseen(s).then(|| unseen::finished_mark(cx).into_any_element()));
         let needs_input = badge && status == Status::NeedsInput;
         let id = s.id().to_string();
+        let prefix = match place {
+            RowPlace::Top => "top-",
+            RowPlace::Below => "",
+        };
         let wakeups = self.wakeup_indicator(&id, cx);
         let computer_use = crate::computer_use::indicator::sidebar_mark(&id, cx);
         let menu = self.session_menu(session, delete_reason, cx);
         let s = session.read(cx);
         let flag = self
             .session_flagged(s)
-            .then(|| flags::flag_mark(format!("flag-{id}"), cx));
+            .then(|| flags::flag_mark(format!("flag-{prefix}{id}"), cx));
         let title = if nested {
             "Code review".to_string()
         } else {
@@ -774,7 +784,8 @@ impl Workspace {
         } else {
             crate::text::ago(s.record.updated_at)
         };
-        let key = session.entity_id().as_u64();
+        // The two copies of a row go by ids and hover groups of their own.
+        let key = format!("{prefix}{}", session.entity_id().as_u64());
         // The session's agent preset, shown in place of the harness logo.
         let agent = s.record.setup.agent.as_deref().and_then(|id| {
             let hub = crate::agents::try_hub(cx)?;
@@ -909,7 +920,7 @@ impl Workspace {
             )
             .on_click(cx.listener({
                 let session = session.clone();
-                move |this, _, window, cx| this.activate(session.clone(), window, cx)
+                move |this, _, window, cx| this.activate_row(session.clone(), place, window, cx)
             }))
             .context_menu(menu)
             .into_any_element()

@@ -126,6 +126,15 @@ pub(super) fn listed<S: Clone>(rows: &[ProjectRow<S>]) -> impl Iterator<Item = L
     rows.iter().flat_map(ProjectRow::listed)
 }
 
+/// Where the tree draws a session's row: in the Needs you list on top, or
+/// below it, under a project, among the automations or in a search. What
+/// waits for you is drawn in both while its project is unfolded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::workspace) enum RowPlace {
+    Top,
+    Below,
+}
+
 /// A row of the Needs you list at the top of the tree.
 pub(super) enum Waiting {
     /// A session of the project, by id, with its code review nested.
@@ -178,19 +187,16 @@ impl Tree {
     }
 }
 
-/// The rows an unfolded project lists under its own: what waits for you is
-/// listed at the top already.
-pub(super) fn tree_rows(groups: &ProjectGroups, cx: &App) -> Vec<ListedRow> {
-    let orchestrator = groups
-        .orchestrator
-        .clone()
-        .filter(|o| !listed_on_top(o, cx))
-        .map(|session| ListedRow {
-            session,
-            nested: false,
-        });
+/// The rows an unfolded project lists under its own: all of its sessions,
+/// what waits for you included, though the top of the tree lists that too.
+pub(super) fn tree_rows(groups: &ProjectGroups) -> Vec<ListedRow> {
+    let orchestrator = groups.orchestrator.clone().map(|session| ListedRow {
+        session,
+        nested: false,
+    });
     orchestrator
         .into_iter()
+        .chain(listed(&groups.needs_you))
         .chain(listed(&groups.working))
         .chain(listed(&groups.finished))
         .chain(listed(&groups.idle))
@@ -247,7 +253,6 @@ pub(super) enum Group {
     Done,
 }
 
-/// How much a status asks of you.
 /// Whether a project's orchestrator goes in the Needs you list: it waits
 /// for you, or it is using your computer.
 pub(super) fn listed_on_top(session: &Entity<Session>, cx: &App) -> bool {
@@ -255,6 +260,7 @@ pub(super) fn listed_on_top(session: &Entity<Session>, cx: &App) -> bool {
     urgency(s.status()) == 2 || crate::computer_use::indicator::is_using(s.id(), cx)
 }
 
+/// How much a status asks of you.
 pub(super) fn urgency(status: Status) -> u8 {
     match status {
         Status::NeedsInput | Status::Error => 2,
@@ -633,43 +639,46 @@ impl Workspace {
         groups
     }
 
-    /// Every session the tree lists, top to bottom, which is what keyboard
-    /// navigation steps through.
-    pub(in crate::workspace) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
+    /// Every row of a session the tree draws, top to bottom, with where it
+    /// is: what waits for you is drawn on top and again under its unfolded
+    /// project. Keyboard navigation steps through these rows.
+    pub(in crate::workspace) fn sidebar_rows(&self, cx: &App) -> Vec<(Entity<Session>, RowPlace)> {
+        let below = |session| (session, RowPlace::Below);
         let query = self.sidebar_query(cx);
         if !query.is_empty() {
-            let mut sessions: Vec<_> = self
+            let mut rows: Vec<_> = self
                 .sidebar_search_results(&query, cx)
                 .into_iter()
                 .flat_map(|(_, rows)| rows)
-                .map(|row| row.session)
+                .map(|row| below(row.session))
                 .collect();
-            sessions.extend(
+            rows.extend(
                 self.automation_groups(None, cx)
                     .into_rows()
-                    .filter_map(|row| row.session),
+                    .filter_map(|row| row.session)
+                    .map(below),
             );
-            sessions.extend(self.listed_skills_sync(cx));
-            return sessions;
+            rows.extend(self.listed_skills_sync(cx).map(below));
+            return rows;
         }
         let tree = self.tree(cx);
-        let mut sessions = Vec::new();
+        let mut rows = Vec::new();
         let mut skills_sync_waits = false;
         for row in tree.needs_you(cx) {
+            let top = |session| (session, RowPlace::Top);
             match row {
-                Waiting::Project(_, row) => sessions.extend(row.listed().map(|row| row.session)),
-                Waiting::Automation(row) => sessions.extend(row.session),
+                Waiting::Project(_, row) => rows.extend(row.listed().map(|row| top(row.session))),
+                Waiting::Automation(row) => rows.extend(row.session.map(top)),
                 Waiting::SkillsSync(session) => {
                     skills_sync_waits = true;
-                    sessions.push(session);
+                    rows.push(top(session));
                 }
             }
         }
         for (project, groups) in &tree.projects {
-            if !self.project_unfolded(project) {
-                continue;
+            if self.project_unfolded(project) {
+                rows.extend(tree_rows(groups).into_iter().map(|row| below(row.session)));
             }
-            sessions.extend(tree_rows(groups, cx).into_iter().map(|row| row.session));
         }
         let unfolded = self.settings.automations_unfolded;
         let Tree {
@@ -677,19 +686,57 @@ impl Workspace {
             skills_sync,
             ..
         } = tree;
-        sessions.extend(
+        rows.extend(
             automations
                 .running
                 .into_iter()
                 .chain(automations.scheduled)
                 .chain(automations.paused)
                 .filter(|row| unfolded || row.active || row.unseen)
-                .filter_map(|row| row.session),
+                .filter_map(|row| row.session)
+                .map(below),
         );
         if !skills_sync_waits {
-            sessions.extend(skills_sync.filter(|s| unfolded || self.active.as_ref() == Some(s)));
+            rows.extend(
+                skills_sync
+                    .filter(|s| unfolded || self.active.as_ref() == Some(s))
+                    .map(below),
+            );
         }
-        sessions
+        rows
+    }
+
+    /// Every session the tree lists, top to bottom, once each, where it's
+    /// drawn first.
+    #[cfg(test)]
+    pub(in crate::workspace) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
+        let mut seen = HashSet::new();
+        self.sidebar_rows(cx)
+            .into_iter()
+            .map(|(session, _)| session)
+            .filter(|s| seen.insert(s.entity_id()))
+            .collect()
+    }
+
+    /// Where `session` was last chosen in the tree: on top unless its row
+    /// below was.
+    pub(super) fn picked_place(&self, session: &Entity<Session>) -> RowPlace {
+        match self.sidebar_below_pick.as_ref() == Some(session) {
+            true => RowPlace::Below,
+            false => RowPlace::Top,
+        }
+    }
+
+    /// Opens `session` from its row at `place` in the tree.
+    pub(super) fn activate_row(
+        &mut self,
+        session: Entity<Session>,
+        place: RowPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate(session.clone(), window, cx);
+        self.sidebar_below_pick = (place == RowPlace::Below).then_some(session);
     }
 
     /// What waits for you, as the top of the sidebar lists it.

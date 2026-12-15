@@ -13,6 +13,9 @@ impl Workspace {
         self.remember_target(self.session_target(&id));
         self.settings.active_session = Some(id);
         self.save_settings();
+        // Opened anywhere but a row below the top of the tree, its copy on
+        // top is the one chosen; `activate_row` says otherwise.
+        self.sidebar_below_pick = None;
         self.fill_missing_model(cx);
         self.refresh_active_usage(cx);
         self.composer.update(cx, |c, cx| c.focus(window, cx));
