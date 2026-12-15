@@ -1,6 +1,8 @@
-//! An MCP client for a session's servers: connects over stdio or streamable
-//! HTTP in either protocol era, lists their tools, calls them, and answers
-//! what the servers ask back (elicitation, ping) through a handler.
+//! An MCP client: connects over stdio or streamable HTTP in either protocol
+//! era, lists what a server offers, calls its tools, and answers what it
+//! asks back (elicitation, ping) through a handler. It asks with the
+//! stateless revision's `server/discover` first and falls back to the
+//! `initialize` handshake, as the spec has clients do.
 
 pub mod protocol;
 
@@ -21,8 +23,12 @@ use agent_core::{
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use protocol::{LEGACY, MODERN};
+
+mod errors;
+pub use errors::{HttpStatus, NeedsAuth, RpcError};
 
 /// Answers a request the server sends the client (`elicitation/create`):
 /// the result, or a JSON-RPC error code and message.
@@ -41,15 +47,24 @@ pub fn refuse_all() -> Handler {
     })
 }
 
-/// What the client tells servers it can do.
+/// What a session's client tells servers it can do.
 fn capabilities() -> Value {
     json!({ "elicitation": { "form": {}, "url": {} } })
 }
 
+/// Stops following list cursors after this many pages.
+const MAX_PAGES: usize = 20;
+
 /// A connected server.
 pub struct Client {
     transport: Transport,
-    modern: bool,
+    /// Whether it speaks the stateless revision.
+    pub modern: bool,
+    /// What it offers, as `server/discover` or `initialize` said.
+    pub capabilities: Value,
+    /// The protocol revision it speaks, if it said.
+    pub protocol: Option<String>,
+    capabilities_sent: Value,
     next_id: AtomicU64,
     /// What the server says about using it, for the model.
     pub instructions: Option<String>,
@@ -57,44 +72,67 @@ pub struct Client {
 }
 
 enum Transport {
-    Stdio(Arc<RpcClient>),
+    /// The process, and why it exited once it has.
+    Stdio(Arc<RpcClient>, watch::Receiver<Option<String>>),
     Http(Http),
 }
 
-/// How long the connection may take: `npx -y` downloads a package first.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a stdio server gets to answer `server/discover` before it is
-/// taken for a legacy one.
-const DISCOVER_TIMEOUT: Duration = Duration::from_secs(20);
+/// How a stdio server's process starts.
+pub enum Launch<'a> {
+    /// As an agent's tool: inside `container` when there is one, otherwise
+    /// isolated as an agent's processes are.
+    Agent(Option<&'a ContainerExec>),
+    /// As a plain child of Girard in the home folder, to check it works.
+    Plain,
+}
+
+/// How [`Client::connect_with`] connects.
+pub struct Options<'a> {
+    /// Added to a stdio server's environment.
+    pub env: &'a [(String, String)],
+    pub launch: Launch<'a>,
+    /// What the client tells the server it can do.
+    pub capabilities: Value,
+    /// How long the connection may take: `npx -y` downloads a package first.
+    pub connect_timeout: Duration,
+    /// How long a stdio server gets to answer `server/discover` before it is
+    /// taken for one that only speaks the handshake. A server that speaks
+    /// only the handshake answers the unknown method with an error at once,
+    /// so only one that stays silent, against JSON-RPC, waits this out.
+    pub discover_timeout: Duration,
+    /// Answers what the server asks.
+    pub handler: Handler,
+}
 
 impl Client {
-    /// Starts or connects to `server`, in `container` for a stdio one.
-    /// `env` is added to a stdio server's environment.
+    /// Starts or connects to `server` for a session, in `container` for a
+    /// stdio one. `env` is added to a stdio server's environment.
     pub async fn connect(
         server: &McpServer,
         env: &[(String, String)],
         container: Option<&ContainerExec>,
         handler: Handler,
     ) -> Result<Self> {
-        tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            Self::connect_inner(server, env, container, handler),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(anyhow!(
-                "No answer within {} seconds",
-                CONNECT_TIMEOUT.as_secs()
-            ))
-        })
+        let options = Options {
+            env,
+            launch: Launch::Agent(container),
+            capabilities: capabilities(),
+            connect_timeout: Duration::from_secs(60),
+            discover_timeout: Duration::from_secs(20),
+            handler,
+        };
+        Self::connect_with(server, options).await
     }
 
-    async fn connect_inner(
-        server: &McpServer,
-        env: &[(String, String)],
-        container: Option<&ContainerExec>,
-        handler: Handler,
-    ) -> Result<Self> {
+    /// Starts or connects to `server` as `options` say.
+    pub async fn connect_with(server: &McpServer, options: Options<'_>) -> Result<Self> {
+        let limit = options.connect_timeout;
+        tokio::time::timeout(limit, Self::connect_inner(server, options))
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("No answer within {} seconds", limit.as_secs())))
+    }
+
+    async fn connect_inner(server: &McpServer, options: Options<'_>) -> Result<Self> {
         let transport = match &server.transport {
             McpTransport::Stdio {
                 command,
@@ -103,29 +141,47 @@ impl Client {
             } => {
                 let mut cmd = tokio::process::Command::new(command);
                 cmd.args(args)
-                    .envs(env.iter().cloned())
+                    .envs(options.env.iter().cloned())
                     .envs(server_env.iter().cloned());
-                let (rpc, incoming) = RpcClient::spawn_agent(cmd, container)
-                    .map_err(|e| anyhow!("Couldn't start {command}: {}", e.root_cause()))?;
-                tokio::spawn(answer_stdio(rpc.clone(), incoming, handler));
-                Transport::Stdio(rpc)
+                let started = match options.launch {
+                    Launch::Agent(container) => RpcClient::spawn_agent(cmd, container),
+                    Launch::Plain => {
+                        if let Some(home) = std::env::home_dir() {
+                            cmd.current_dir(home);
+                        }
+                        RpcClient::spawn(cmd)
+                    }
+                };
+                let (rpc, incoming) =
+                    started.map_err(|e| anyhow!("Couldn't start {command}: {}", e.root_cause()))?;
+                let (exit_tx, exit) = watch::channel(None);
+                tokio::spawn(answer_stdio(
+                    rpc.clone(),
+                    incoming,
+                    options.handler,
+                    exit_tx,
+                ));
+                Transport::Stdio(rpc, exit)
             }
             McpTransport::Http { url, headers } => Transport::Http(Http {
                 url: url.clone(),
                 headers: headers.clone(),
                 session: Mutex::default(),
                 protocol: Mutex::default(),
-                handler,
+                handler: options.handler,
             }),
         };
         let mut client = Self {
             transport,
             modern: false,
+            capabilities: Value::Null,
+            protocol: None,
+            capabilities_sent: options.capabilities,
             next_id: AtomicU64::new(1),
             instructions: None,
             server_info: Value::Null,
         };
-        client.handshake().await?;
+        client.handshake(options.discover_timeout).await?;
         Ok(client)
     }
 
@@ -133,13 +189,12 @@ impl Client {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let call = async {
             match &self.transport {
-                Transport::Stdio(rpc) => rpc.request(method, params).await.map_err(|e| {
-                    if rpc.is_closed() {
-                        anyhow!("The server exited")
-                    } else {
-                        e
-                    }
-                }),
+                Transport::Stdio(rpc, exit) => match rpc.request(method, params).await {
+                    Ok(value) => Ok(value),
+                    // The process is gone; say why.
+                    Err(_) if rpc.is_closed() => Err(exited(exit.clone()).await),
+                    Err(err) => Err(errors::from_rpc(&err)),
+                },
                 Transport::Http(http) => http.request(id, method, params).await,
             }
         };
@@ -162,31 +217,31 @@ impl Client {
         timeout: Option<Duration>,
     ) -> Result<Value> {
         let params = if self.modern {
-            protocol::with_meta(params, capabilities())
+            protocol::with_meta(params, self.capabilities_sent.clone())
         } else {
             params
         };
         self.raw(method, params, timeout).await
     }
 
-    async fn handshake(&mut self) -> Result<()> {
-        let discover_timeout = match self.transport {
-            Transport::Stdio(_) => Some(DISCOVER_TIMEOUT),
+    async fn handshake(&mut self, discover_timeout: Duration) -> Result<()> {
+        let limit = match self.transport {
+            Transport::Stdio(..) => Some(discover_timeout),
             Transport::Http(_) => None,
         };
-        let discovered = self
-            .raw(
-                "server/discover",
-                protocol::with_meta(json!({}), capabilities()),
-                discover_timeout,
-            )
-            .await;
-        if let Ok(result) = &discovered
-            && result["supportedVersions"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|v| v == MODERN))
-        {
+        let discover = self.raw(
+            "server/discover",
+            protocol::with_meta(json!({}), self.capabilities_sent.clone()),
+            None,
+        );
+        let answer = match limit {
+            Some(limit) => tokio::time::timeout(limit, discover).await.ok(),
+            None => Some(discover.await),
+        };
+        if let Some(result) = errors::discovered(answer)? {
             self.modern = true;
+            self.protocol = Some(MODERN.to_string());
+            self.capabilities = result["capabilities"].clone();
             self.instructions = result["instructions"].as_str().map(str::to_string);
             self.server_info = result["_meta"][protocol::META_SERVER_INFO].clone();
             return Ok(());
@@ -196,18 +251,19 @@ impl Client {
                 "initialize",
                 json!({
                     "protocolVersion": LEGACY[0],
-                    "capabilities": capabilities(),
+                    "capabilities": self.capabilities_sent,
                     "clientInfo": protocol::girard_info(),
                 }),
                 None,
             )
             .await
             .context("The MCP handshake failed")?;
+        self.protocol = init["protocolVersion"].as_str().map(str::to_string);
         if let Transport::Http(http) = &self.transport {
-            *http.protocol.lock().unwrap_or_else(PoisonError::into_inner) =
-                init["protocolVersion"].as_str().map(str::to_string);
+            *http.protocol.lock().unwrap_or_else(PoisonError::into_inner) = self.protocol.clone();
         }
         self.notify("notifications/initialized").await;
+        self.capabilities = init["capabilities"].clone();
         self.instructions = init["instructions"].as_str().map(str::to_string);
         self.server_info = init["serverInfo"].clone();
         Ok(())
@@ -215,7 +271,7 @@ impl Client {
 
     async fn notify(&self, method: &str) {
         match &self.transport {
-            Transport::Stdio(rpc) => rpc.notify(method, Value::Null),
+            Transport::Stdio(rpc, _) => rpc.notify(method, Value::Null),
             Transport::Http(http) => {
                 let _ = http
                     .post(&json!({"jsonrpc": "2.0", "method": method}))
@@ -226,17 +282,28 @@ impl Client {
 
     /// Every tool the server offers.
     pub async fn list_tools(&self) -> Result<Vec<Value>> {
-        let mut tools = Vec::new();
+        self.list_all("tools/list", "tools", Some(Duration::from_secs(30)))
+            .await
+    }
+
+    /// Every item of a paginated list, the `key` of each page `method`
+    /// answers, following `nextCursor` for up to [`MAX_PAGES`] pages, each
+    /// within `timeout`.
+    pub async fn list_all(
+        &self,
+        method: &str,
+        key: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Vec<Value>> {
+        let mut items = Vec::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..20 {
+        for _ in 0..MAX_PAGES {
             let params = match &cursor {
                 Some(c) => json!({ "cursor": c }),
                 None => json!({}),
             };
-            let page = self
-                .request("tools/list", params, Some(Duration::from_secs(30)))
-                .await?;
-            tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
+            let page = self.request(method, params, timeout).await?;
+            items.extend(page[key].as_array().cloned().unwrap_or_default());
             cursor = page["nextCursor"]
                 .as_str()
                 .filter(|c| !c.is_empty())
@@ -245,7 +312,7 @@ impl Client {
                 break;
             }
         }
-        Ok(tools)
+        Ok(items)
     }
 
     /// Calls tool `name`; its result (`content`, `isError`, ...).
@@ -266,7 +333,7 @@ impl Client {
     /// Ends the session: the process, or the HTTP session.
     pub async fn close(&self) {
         match &self.transport {
-            Transport::Stdio(rpc) => rpc.kill(),
+            Transport::Stdio(rpc, _) => rpc.kill(),
             Transport::Http(http) => http.close().await,
         }
     }
@@ -274,17 +341,19 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        if let Transport::Stdio(rpc) = &self.transport {
+        if let Transport::Stdio(rpc, _) = &self.transport {
             rpc.kill();
         }
     }
 }
 
-/// Answers a stdio server's requests until it exits.
+/// Answers a stdio server's requests until it exits, then says why it did
+/// on `exit`.
 async fn answer_stdio(
     rpc: Arc<RpcClient>,
     mut incoming: tokio::sync::mpsc::UnboundedReceiver<Incoming>,
     handler: Handler,
+    exit: watch::Sender<Option<String>>,
 ) {
     while let Some(msg) = incoming.recv().await {
         match msg {
@@ -300,42 +369,38 @@ async fn answer_stdio(
                 });
             }
             Incoming::Notification { .. } => {}
-            Incoming::Closed { .. } => break,
+            Incoming::Closed { code, stderr, .. } => {
+                exit.send_replace(Some(exit_reason(code, &stderr)));
+                return;
+            }
         }
+    }
+    exit.send_replace(Some("Exited".into()));
+}
+
+/// `Exited (code): <last line of stderr>`.
+fn exit_reason(code: Option<i32>, stderr: &str) -> String {
+    let what = match code {
+        Some(code) => format!("Exited ({code})"),
+        None => "Exited".to_string(),
+    };
+    match stderr.lines().rev().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) => format!("{what}: {line}"),
+        None => what,
+    }
+}
+
+/// Why a stdio server stopped talking, once its process has said.
+async fn exited(mut exit: watch::Receiver<Option<String>>) -> anyhow::Error {
+    match tokio::time::timeout(Duration::from_secs(5), exit.wait_for(Option::is_some)).await {
+        Ok(Ok(reason)) => anyhow!("{}", reason.as_deref().unwrap_or("Exited")),
+        _ => anyhow!("The server stopped answering"),
     }
 }
 
 fn http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(agent_core::http::streaming_client)
-}
-
-/// A JSON-RPC error a server answered with.
-#[derive(Debug)]
-pub struct RpcError {
-    pub code: i64,
-    pub message: String,
-}
-
-impl std::fmt::Display for RpcError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for RpcError {}
-
-fn outcome(msg: &Value) -> Result<Value> {
-    match msg.get("error") {
-        Some(err) => Err(RpcError {
-            code: err["code"].as_i64().unwrap_or_default(),
-            message: err["message"]
-                .as_str()
-                .map_or_else(|| err.to_string(), str::to_owned),
-        }
-        .into()),
-        None => Ok(msg["result"].clone()),
-    }
 }
 
 struct Http {
@@ -392,17 +457,13 @@ impl Http {
             self.with_headers(req).send().await.map_err(|e| {
                 anyhow!("Couldn't connect: {}", anyhow::Error::from(e).root_cause())
             })?;
-        let status = response.status();
-        if matches!(status.as_u16(), 401 | 403) {
-            bail!("The server needs a sign-in (HTTP {status})");
+        let status = response.status().as_u16();
+        if matches!(status, 401 | 403) {
+            return Err(NeedsAuth { status }.into());
         }
-        if !status.is_success() {
+        if !response.status().is_success() {
             let body = response.text().await.unwrap_or_default();
-            let message = serde_json::from_str::<Value>(&body)
-                .ok()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-                .unwrap_or(body);
-            bail!("HTTP {status}: {message}");
+            return Err(HttpStatus { status, body }.into());
         }
         if let Some(session) = response
             .headers()
@@ -449,7 +510,9 @@ impl Http {
                 Value::Array(batch) => batch.into_iter().find(answers),
                 msg => Some(msg).filter(answers),
             };
-            return outcome(&msg.ok_or_else(|| anyhow!("The server didn't answer {method}"))?);
+            return errors::outcome(
+                &msg.ok_or_else(|| anyhow!("The server didn't answer {method}"))?,
+            );
         }
         let mut parser = sse::Events::default();
         loop {
@@ -461,7 +524,7 @@ impl Http {
                     continue;
                 };
                 if answers(&msg) {
-                    return outcome(&msg);
+                    return errors::outcome(&msg);
                 }
                 if msg.get("method").is_some() && msg.get("id").is_some() {
                     self.answer(&msg).await;

@@ -120,3 +120,86 @@ async fn reports_a_stdio_server_that_cant_start() {
         .unwrap();
     assert!(format!("{err:#}").contains("Couldn't start"), "{err:#}");
 }
+
+/// A server at `/mcp` that answers every request with `status` and `body`.
+async fn answering(status: u16, body: Value) -> McpServer {
+    let app = Router::new().route(
+        "/mcp",
+        post(move |Json(msg): Json<Value>| {
+            let mut body = body.clone();
+            body["id"] = msg["id"].clone();
+            async move {
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    Json(body),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    McpServer {
+        name: "test".into(),
+        transport: McpTransport::Http {
+            url,
+            headers: Vec::new(),
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_is_asked_for_at_discovery() {
+    let server = answering(401, json!({})).await;
+    let err = Client::connect(&server, &[], None, refuse_all())
+        .await
+        .err()
+        .unwrap();
+    assert!(err.is::<NeedsAuth>(), "{err:#}");
+    assert_eq!(
+        format!("{err:#}"),
+        "The server needs a sign-in (HTTP 401 Unauthorized)"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_revision_is_reported_at_discovery() {
+    let server = answering(
+        400,
+        json!({"jsonrpc": "2.0", "error": {
+            "code": -32022, "message": "Unsupported protocol version",
+            "data": {"supported": ["2027-03-30"], "requested": "2026-07-28"}
+        }}),
+    )
+    .await;
+    let err = Client::connect(&server, &[], None, refuse_all())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        format!("{err:#}"),
+        "It speaks MCP 2027-03-30, which Girard doesn't yet"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn says_why_a_stdio_server_exited() {
+    let server = McpServer {
+        name: "boom".into(),
+        transport: McpTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), "echo boom >&2; exit 1".into()],
+            env: Vec::new(),
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    };
+    let err = Client::connect(&server, &[], None, refuse_all())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(format!("{err:#}"), "Exited (1): boom");
+}
