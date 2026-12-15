@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{arg_str, list, odata, opt_str, pick, seg};
-use crate::graph::client::{Body, Request, json, send};
-use crate::graph::text::{MAX_TEXT_CHARS, cap, vtt_to_text};
+use crate::client::{Body, Request, json, send};
+use crate::text::{MAX_TEXT_CHARS, cap, vtt_to_text};
 
 pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
     match name {

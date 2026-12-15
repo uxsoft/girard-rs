@@ -86,16 +86,11 @@ impl Driver {
                 if let Some(plan) = plan {
                     let request_id = self.request_id();
                     self.pending.insert(request_id.clone(), Pending::Plan);
-                    self.emit(Event::PermissionRequest(PermissionRequest {
+                    self.emit(Event::PermissionRequest(PermissionRequest::new(
                         request_id,
-                        tool_name: "ExitPlanMode".into(),
-                        tool_use_id: None,
-                        input: json!({"plan": plan}),
-                        decision_reason: None,
-                        blocked_path: None,
-                        permission_suggestions: Value::Null,
-                        mcp_server: None,
-                    }));
+                        "ExitPlanMode",
+                        json!({"plan": plan}),
+                    )));
                 }
             }
             "thread/tokenUsage/updated" => {
@@ -106,14 +101,8 @@ impl Driver {
                 let thread = &params["tokenUsage"]["total"];
                 let total = (!thread.is_null()).then(|| split_usage(thread));
                 let grown = match (&self.usage_total, &total) {
-                    (Some(prev), Some(total)) => Usage {
-                        input_tokens: total.input_tokens.saturating_sub(prev.input_tokens),
-                        output_tokens: total.output_tokens.saturating_sub(prev.output_tokens),
-                        cache_read_input_tokens: total
-                            .cache_read_input_tokens
-                            .saturating_sub(prev.cache_read_input_tokens),
-                        cache_creation_input_tokens: 0,
-                    },
+                    // Codex reports no cache writes: both totals have none.
+                    (Some(prev), Some(total)) => total.since(prev),
                     _ => last,
                 };
                 self.usage_total = total;

@@ -411,28 +411,14 @@ impl SkillSettings {
             .w(px(200.))
             .flex_shrink_0()
             .gap_0p5()
-            .child(
-                h_flex()
-                    .pb_1()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child("Skills"),
-                    )
-                    .child(
-                        crate::design::compact_button("skill-add")
-                            .icon(IconName::Plus)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("New skill")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.select(None, window, cx)),
-                            ),
-                    ),
-            )
+            .child(crate::form::list_header(
+                "Skills",
+                "skill-add",
+                "New skill",
+                theme,
+                cx,
+                |this, window, cx| this.select(None, window, cx),
+            ))
             .children(hub.skills().iter().map(|s| {
                 let on = selected.as_deref() == Some(s.name.as_str());
                 let name = s.name.clone();
@@ -473,18 +459,11 @@ impl SkillSettings {
                     }))
             }))
             .when(adding, |d| {
-                d.child(
-                    h_flex()
-                        .h(px(crate::design::CONTROL))
-                        .px_2()
-                        .gap_2()
-                        .rounded(theme.radius)
-                        .bg(theme.sidebar_accent)
-                        .text_sm()
-                        .font_medium()
-                        .child(Icon::new(IconName::Plus).size(px(12.)))
-                        .child("New skill"),
-                )
+                d.child(crate::form::adding_row(
+                    "New skill",
+                    px(crate::design::CONTROL),
+                    theme,
+                ))
             })
             .child(
                 div().pt_3().child(
@@ -602,47 +581,33 @@ impl SkillSettings {
             )
             .child(div().min_h(px(240.)).child(form.body.clone()))
             .children(files)
-            .when_some(form.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .when(dirty, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("Unsaved changes"),
-                        )
-                    })
-                    .child(
-                        crate::design::button("skill-revert")
-                            .label(if editing.is_some() { "Revert" } else { "Cancel" })
-                            .small()
-                            .secondary()
-                            .disabled(editing.is_some() && !dirty)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if editing.is_some() {
-                                    this.open_form(editing.clone(), window, cx)
-                                } else {
-                                    this.form = None;
-                                    cx.notify();
-                                }
-                            })),
+            .children(crate::form::editor_footer(
+                form.error.clone(),
+                dirty,
+                Some(
+                    crate::form::cancel_button(
+                        "skill-revert",
+                        if editing.is_some() { "Revert" } else { "Cancel" },
                     )
-                    .child(
-                        crate::design::button("skill-save")
-                            .label(if form.editing.is_some() { "Save" } else { "Add skill" })
-                            .small()
-                            .primary()
-                            .disabled(!dirty)
-                            .tooltip(if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" })
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
-            )
+                    .disabled(editing.is_some() && !dirty)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if editing.is_some() {
+                            this.open_form(editing.clone(), window, cx)
+                        } else {
+                            this.form = None;
+                            cx.notify();
+                        }
+                    })),
+                ),
+                crate::form::save_button(
+                    "skill-save",
+                    if form.editing.is_some() { "Save" } else { "Add skill" },
+                )
+                .disabled(!dirty)
+                .tooltip(if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" })
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                theme,
+            ))
             .into_any_element()
     }
 }

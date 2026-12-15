@@ -82,14 +82,14 @@ impl Driver {
                 self.pending
                     .insert(request_id.clone(), Pending::Approval(id));
                 self.emit(Event::PermissionRequest(PermissionRequest {
-                    request_id,
-                    tool_name: "Bash".into(),
                     tool_use_id: params["itemId"].as_str().map(str::to_string),
-                    input: json!({"command": params["command"], "cwd": params["cwd"]}),
                     decision_reason: params["reason"].as_str().map(str::to_string),
-                    blocked_path: None,
                     permission_suggestions: json!([{"type": "session"}]),
-                    mcp_server: None,
+                    ..PermissionRequest::new(
+                        request_id,
+                        "Bash",
+                        json!({"command": params["command"], "cwd": params["cwd"]}),
+                    )
                 }));
             }
             // Plan mode's sandbox refuses a shell write outright, but
@@ -109,14 +109,11 @@ impl Driver {
                     .cloned()
                     .unwrap_or_else(|| json!({"file_path": params["grantRoot"]}));
                 self.emit(Event::PermissionRequest(PermissionRequest {
-                    request_id,
-                    tool_name: "Edit".into(),
                     tool_use_id: Some(item.to_string()),
-                    input,
                     decision_reason: params["reason"].as_str().map(str::to_string),
                     blocked_path: params["grantRoot"].as_str().map(str::to_string),
                     permission_suggestions: json!([{"type": "session"}]),
-                    mcp_server: None,
+                    ..PermissionRequest::new(request_id, "Edit", input)
                 }));
             }
             "item/tool/requestUserInput" => {
@@ -143,14 +140,12 @@ impl Driver {
                 self.pending
                     .insert(request_id.clone(), Pending::Questions(id, map));
                 self.emit(Event::PermissionRequest(PermissionRequest {
-                    request_id,
-                    tool_name: "AskUserQuestion".into(),
                     tool_use_id: params["itemId"].as_str().map(str::to_string),
-                    input: json!({"questions": questions}),
-                    decision_reason: None,
-                    blocked_path: None,
-                    permission_suggestions: Value::Null,
-                    mcp_server: None,
+                    ..PermissionRequest::new(
+                        request_id,
+                        "AskUserQuestion",
+                        json!({"questions": questions}),
+                    )
                 }));
             }
             // How Codex asks before an MCP tool runs.
@@ -171,14 +166,10 @@ impl Driver {
                     _ => json!({}),
                 };
                 self.emit(Event::PermissionRequest(PermissionRequest {
-                    request_id,
-                    tool_name: format!("mcp__{server}__{tool}"),
-                    tool_use_id: None,
-                    input,
                     decision_reason: params["message"].as_str().map(str::to_string),
-                    blocked_path: None,
                     permission_suggestions: json!([{"type": "session"}]),
                     mcp_server: (!server.is_empty()).then(|| server.to_string()),
+                    ..PermissionRequest::new(request_id, format!("mcp__{server}__{tool}"), input)
                 }));
             }
             "mcpServer/elicitation/request" => {

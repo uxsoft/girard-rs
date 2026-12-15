@@ -89,17 +89,7 @@ impl PairDialog {
         h_flex()
             .gap_2p5()
             .pr_8()
-            .child(
-                div()
-                    .size(px(24.))
-                    .flex_shrink_0()
-                    .rounded(theme.radius)
-                    .bg(brand.accent_soft)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(icon).xsmall().text_color(brand.accent_text)),
-            )
+            .child(crate::design::icon_tile(icon, &brand).rounded(theme.radius))
             .child(
                 div()
                     .flex_1()

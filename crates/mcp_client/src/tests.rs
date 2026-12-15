@@ -120,3 +120,177 @@ async fn reports_a_stdio_server_that_cant_start() {
         .unwrap();
     assert!(format!("{err:#}").contains("Couldn't start"), "{err:#}");
 }
+
+/// A server at `/mcp` that answers every request with `status` and `body`.
+async fn answering(status: u16, body: Value) -> McpServer {
+    let app = Router::new().route(
+        "/mcp",
+        post(move |Json(msg): Json<Value>| {
+            let mut body = body.clone();
+            body["id"] = msg["id"].clone();
+            async move {
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    Json(body),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    McpServer {
+        name: "test".into(),
+        transport: McpTransport::Http {
+            url,
+            headers: Vec::new(),
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_is_asked_for_at_discovery() {
+    let server = answering(401, json!({})).await;
+    let err = Client::connect(&server, &[], None, refuse_all())
+        .await
+        .err()
+        .unwrap();
+    assert!(err.is::<NeedsAuth>(), "{err:#}");
+    assert_eq!(
+        format!("{err:#}"),
+        "The server needs a sign-in (HTTP 401 Unauthorized)"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_revision_is_reported_at_discovery() {
+    let server = answering(
+        400,
+        json!({"jsonrpc": "2.0", "error": {
+            "code": -32022, "message": "Unsupported protocol version",
+            "data": {"supported": ["2027-03-30"], "requested": "2026-07-28"}
+        }}),
+    )
+    .await;
+    let err = Client::connect(&server, &[], None, refuse_all())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        format!("{err:#}"),
+        "It speaks MCP 2027-03-30, which Girard doesn't yet"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn says_why_a_stdio_server_exited() {
+    let server = McpServer {
+        name: "boom".into(),
+        transport: McpTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), "echo boom >&2; exit 1".into()],
+            env: Vec::new(),
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    };
+    let err = Client::connect(&server, &[], None, refuse_all())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(format!("{err:#}"), "Exited (1): boom");
+}
+
+/// A server of the handshake era whose answer to `server/discover` is
+/// `discover`, and that answers `initialize` as it should.
+async fn legacy_with_discover(discover: fn() -> axum::response::Response) -> McpServer {
+    let app = Router::new().route(
+        "/mcp",
+        post(move |Json(msg): Json<Value>| async move {
+            match msg["method"].as_str() {
+                Some("server/discover") => discover(),
+                Some("initialize") => Json(json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                    "protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": {"name": "old"}
+                }}))
+                .into_response(),
+                _ => axum::http::StatusCode::ACCEPTED.into_response(),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    McpServer {
+        name: "old".into(),
+        transport: McpTransport::Http {
+            url,
+            headers: Vec::new(),
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    }
+}
+
+/// An older server that answers `server/discover` with no JSON-RPC at all
+/// still gets the handshake.
+#[tokio::test]
+async fn a_discover_answer_without_json_rpc_falls_back_to_the_handshake() {
+    let answers: [fn() -> axum::response::Response; 3] = [
+        || axum::http::StatusCode::ACCEPTED.into_response(),
+        || (axum::http::StatusCode::OK, "not json").into_response(),
+        || {
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                "",
+            )
+                .into_response()
+        },
+    ];
+    for discover in answers {
+        let server = legacy_with_discover(discover).await;
+        let client = Client::connect(&server, &[], None, refuse_all())
+            .await
+            .unwrap();
+        assert!(!client.modern);
+        assert_eq!(client.server_info["name"], "old");
+    }
+}
+
+/// A server nothing reaches is reported as such, without the handshake.
+#[tokio::test]
+async fn an_unreachable_server_is_reported_at_discovery() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    drop(listener);
+    let server = McpServer {
+        name: "gone".into(),
+        transport: McpTransport::Http {
+            url,
+            headers: Vec::new(),
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    };
+    let err = Client::connect(&server, &[], None, refuse_all())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        format!("{err:#}").starts_with("Couldn't connect: "),
+        "{err:#}"
+    );
+}
+
+/// A stdio request that fails short of a JSON-RPC error keeps what the RPC
+/// layer said about it.
+#[test]
+fn a_transport_error_keeps_its_context() {
+    let err = anyhow!("Broken pipe").context("sending tools/call");
+    assert_eq!(
+        format!("{:#}", errors::from_rpc(err)),
+        "sending tools/call: Broken pipe"
+    );
+}

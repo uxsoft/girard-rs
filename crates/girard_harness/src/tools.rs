@@ -324,14 +324,9 @@ pub async fn ask_permission(
     let request_id = uuid::Uuid::new_v4().to_string();
     let answer = env.shared.wait_permission(&request_id);
     env.shared.emit(Event::PermissionRequest(PermissionRequest {
-        request_id: request_id.clone(),
-        tool_name: tool.to_string(),
         tool_use_id: Some(tool_use_id.to_string()),
-        input: input.clone(),
-        decision_reason: None,
-        blocked_path: None,
-        permission_suggestions: Value::Null,
         mcp_server,
+        ..PermissionRequest::new(request_id.clone(), tool, input.clone())
     }));
     let decision = tokio::select! {
         d = answer => d.ok(),

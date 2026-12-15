@@ -25,6 +25,51 @@ use crate::{
     store::{ChatItem, Decision},
 };
 
+/// An answer to pick: a bordered row, accented once picked. Callers set its
+/// padding and what it holds.
+pub(crate) fn option_frame(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let brand = design::brand(cx);
+    h_flex()
+        .id(id)
+        .gap_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(if selected { brand.accent } else { theme.border })
+        .when(selected, |d| d.bg(brand.accent_soft))
+}
+
+/// An option's check box, or its radio button when only one may be picked.
+pub(crate) fn option_mark(multi: bool, selected: bool, cx: &App) -> Icon {
+    let icon = match (multi, selected) {
+        (true, true) => Lucide::SquareCheck,
+        (true, false) => Lucide::Square,
+        (false, true) => Lucide::CircleCheck,
+        (false, false) => Lucide::Circle,
+    };
+    Icon::new(icon).small().text_color(if selected {
+        design::brand(cx).accent_text
+    } else {
+        cx.theme().muted_foreground
+    })
+}
+
+/// An option's label over its description.
+pub(crate) fn option_text(label: String, description: String, cx: &App) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(div().text_sm().font_medium().child(label))
+        .when(!description.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(description),
+            )
+        })
+}
+
 pub(crate) struct Question {
     header: String,
     text: String,
@@ -197,24 +242,11 @@ impl QuestionCard {
         let has_preview = preview.is_some();
         let selected = picks.picked[q].contains(&o);
         let keyed = o < 9 && self.session.read(cx).shows_keys(self.ix);
-        let brand = design::brand(cx);
-        let indicator = match (question.multi, selected) {
-            (true, true) => Lucide::SquareCheck,
-            (true, false) => Lucide::Square,
-            (false, true) => Lucide::CircleCheck,
-            (false, false) => Lucide::Circle,
-        };
-        h_flex()
-            .id(("option", q * 1000 + o))
+        option_frame(("option", q * 1000 + o), selected, cx)
             .w_full()
-            .gap_2()
             .items_start()
             .px_3()
             .py_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if selected { brand.accent } else { theme.border })
-            .when(selected, |d| d.bg(brand.accent_soft))
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(theme.muted)))
             .child(match keyed {
@@ -222,30 +254,11 @@ impl QuestionCard {
                     .mt_0p5()
                     .child(design::key_hint((o + 1).to_string(), KeyOn::Plain, cx))
                     .into_any_element(),
-                false => Icon::new(indicator)
-                    .small()
+                false => option_mark(question.multi, selected, cx)
                     .mt_0p5()
-                    .text_color(if selected {
-                        brand.accent_text
-                    } else {
-                        theme.muted_foreground
-                    })
                     .into_any_element(),
             })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_sm().font_medium().child(label.clone()))
-                    .when(!description.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(description.clone()),
-                        )
-                    }),
-            )
+            .child(option_text(label.clone(), description.clone(), cx))
             .when(has_preview, |d| {
                 d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered {

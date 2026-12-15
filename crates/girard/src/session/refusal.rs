@@ -147,18 +147,9 @@ propose it again: {feedback}"
     }
 
     fn card_waits(&self, ix: usize) -> bool {
-        matches!(
-            self.record.items.get(ix),
-            Some(
-                ChatItem::Permission {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::Plan {
-                    decision: Decision::Pending,
-                    ..
-                }
-            )
-        )
+        self.record.items.get(ix).is_some_and(|item| {
+            matches!(item, ChatItem::Permission { .. } | ChatItem::Plan { .. }) && item.is_pending()
+        })
     }
 
     fn denial_carries_text(&self) -> bool {

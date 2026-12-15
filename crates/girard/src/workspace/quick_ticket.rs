@@ -4,9 +4,7 @@ use super::*;
 use crate::design::px;
 use crate::design::{KeyOn, key_hint};
 use crate::kanban::Stage;
-use gpui_kit::component::{
-    button::Button, kbd::Kbd, menu::PopupMenuItem, notification::Notification,
-};
+use gpui_kit::component::{button::Button, kbd::Kbd, notification::Notification};
 
 /// The bar: a title, and the project it goes to.
 pub(super) struct QuickTicket {
@@ -73,26 +71,21 @@ impl QuickTicket {
             .label(chosen)
             .dropdown_caret(true)
             .tooltip("The ticket's project")
-            .dropdown_menu(move |mut menu, _, _| {
-                for (id, name) in &projects {
-                    let (bar, id) = (bar.clone(), id.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(id == current)
-                            .on_click(move |_, window, cx| {
-                                bar.update(cx, |bar, cx| {
-                                    bar.project = id.clone();
-                                    let input = bar.input.clone();
-                                    cx.defer_in(window, move |_, window, cx| {
-                                        input.update(cx, |input, cx| input.focus(window, cx));
-                                    });
-                                    cx.notify();
-                                })
-                                .ok();
-                            }),
-                    );
-                }
-                menu
+            .dropdown_menu(move |menu, _, _| {
+                crate::design::choice_menu(
+                    menu,
+                    projects.clone(),
+                    &current,
+                    &bar,
+                    |bar, id, window, cx| {
+                        bar.project = id;
+                        let input = bar.input.clone();
+                        cx.defer_in(window, move |_, window, cx| {
+                            input.update(cx, |input, cx| input.focus(window, cx));
+                        });
+                        cx.notify();
+                    },
+                )
             })
     }
 }

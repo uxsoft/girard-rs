@@ -20,7 +20,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::DropdownMenu as _,
     spinner::Spinner,
     v_flex,
 };
@@ -512,23 +512,14 @@ impl NewProjectDialog {
             )
             .tooltip("Who owns the GitHub repository")
             .disabled(self.creating.is_some())
-            .dropdown_menu(move |mut menu, _, _| {
-                for owner in &owners {
-                    let weak = weak.clone();
-                    let pick = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(owner.label())
-                            .checked(chosen.as_ref() == Some(owner))
-                            .on_click(move |_, _, cx| {
-                                weak.update(cx, |this, cx| {
-                                    this.set_github(true, cx);
-                                    this.set_owner(pick.clone(), cx);
-                                })
-                                .ok();
-                            }),
-                    );
-                }
-                menu
+            .dropdown_menu(move |menu, _, _| {
+                let labelled = owners.iter().map(|o| (Some(o.clone()), o.label()));
+                crate::design::choice_menu(menu, labelled, &chosen, &weak, |this, pick, _, cx| {
+                    this.set_github(true, cx);
+                    if let Some(pick) = pick {
+                        this.set_owner(pick, cx);
+                    }
+                })
             })
             .into_any_element()
     }
@@ -543,21 +534,13 @@ impl NewProjectDialog {
         .label(if public { "Public" } else { "Private" })
         .disabled(self.creating.is_some())
         .dropdown_menu(move |menu, _, _| {
-            let (private, publ) = (weak.clone(), weak.clone());
-            menu.item(
-                PopupMenuItem::new("Private · you and the people you invite")
-                    .checked(!public)
-                    .on_click(move |_, _, cx| {
-                        private.update(cx, |t, cx| t.set_public(false, cx)).ok();
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Public · anyone can see it")
-                    .checked(public)
-                    .on_click(move |_, _, cx| {
-                        publ.update(cx, |t, cx| t.set_public(true, cx)).ok();
-                    }),
-            )
+            let choices = [
+                (false, "Private · you and the people you invite"),
+                (true, "Public · anyone can see it"),
+            ];
+            crate::design::choice_menu(menu, choices, &public, &weak, |t, on, _, cx| {
+                t.set_public(on, cx)
+            })
         })
     }
 
@@ -678,7 +661,7 @@ impl Render for NewProjectDialog {
             .gap_3()
             // Cmd+Enter (Ctrl+Enter elsewhere) creates from anywhere in the form.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
+                if crate::form_dialog::is_save_key(event, cx) {
                     cx.stop_propagation();
                     this.create(window, cx);
                 }
@@ -787,11 +770,7 @@ impl Render for NewProjectDialog {
                         crate::design::button("new-project-create")
                             .label("Create project")
                             .primary()
-                            .tooltip(if cfg!(target_os = "macos") {
-                                "⌘Enter"
-                            } else {
-                                "Ctrl+Enter"
-                            })
+                            .tooltip(crate::form_dialog::save_key())
                             .disabled(busy || !self.can_start)
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     ),
@@ -905,11 +884,11 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/new-project-ui-test"]
     fn new_project_ui_preview() {
-        use crate::{assets::Assets, movable_dialog::MovableDialogExt as _, store};
-        use gpui_kit::component::{Theme, ThemeMode};
-        use gpui_kit::test::TestWindowExt as _;
-        use gpui_kit::{HeadlessAppContext, ParentElement as _, px, size};
-        use std::sync::Arc;
+        use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
+        use crate::{movable_dialog::MovableDialogExt as _, store};
+        use gpui_kit::component::ThemeMode;
+
+        use gpui_kit::{ParentElement as _, px, size};
 
         struct Host;
         impl gpui_kit::Render for Host {
@@ -922,9 +901,7 @@ mod tests {
             }
         }
 
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/new-project-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("new-project-ui-test");
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().join("data"));
         let account = Account {
@@ -934,16 +911,7 @@ mod tests {
         };
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
             for github in [true, false] {
-                let mut cx = HeadlessAppContext::with_platform(
-                    Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                    Arc::new(Assets),
-                    gpui_kit::platform::current_headless_renderer,
-                );
-                cx.update(|cx| {
-                    gpui_kit::init(cx);
-                    crate::design::init(cx);
-                    Theme::change(mode, None, cx);
-                });
+                let mut cx = preview_cx(mode);
                 let handle = cx
                     .open_window(size(px(900.), px(720.)), |window, cx| {
                         let host = cx.new(|_| Host);
@@ -987,13 +955,12 @@ mod tests {
                 })
                 .unwrap();
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
+                cx.redraw(handle);
                 let variant = if github { "github" } else { "local" };
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("new-project-{variant}-{appearance}.png")))
-                    .unwrap();
+                cx.save_shot(
+                    handle,
+                    output.join(format!("new-project-{variant}-{appearance}.png")),
+                );
             }
         }
     }

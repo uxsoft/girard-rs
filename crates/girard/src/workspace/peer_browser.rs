@@ -101,7 +101,8 @@ impl Workspace {
             .flat_map(|t| &t.tabs)
             .filter(|tab| tab.tool == CanvasTool::Browser && tab.owner.as_deref() == Some(session))
             .filter(|tab| {
-                !self.browsers.contains_key(&tab.id) && !self.browser_targets.contains_key(&tab.id)
+                !self.canvas.browsers.contains_key(&tab.id)
+                    && !self.canvas.browser_targets.contains_key(&tab.id)
             })
             .map(|tab| {
                 (
@@ -114,7 +115,8 @@ impl Workspace {
             .into_iter()
             .map(|(id, url)| {
                 let page = self.open_page(scope, &url, Owner::Session(session.to_string()), cx);
-                self.browser_targets
+                self.canvas
+                    .browser_targets
                     .insert(id, (scope.to_string(), page.clone()));
                 page
             })

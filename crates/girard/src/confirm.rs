@@ -322,25 +322,13 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/confirm-ui-test"]
     fn confirm_ui_preview() {
-        use crate::assets::Assets;
-        use gpui_kit::component::{Theme, ThemeMode};
-        use gpui_kit::{HeadlessAppContext, px, size};
-        use std::sync::Arc;
+        use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
+        use gpui_kit::component::ThemeMode;
+        use gpui_kit::{px, size};
 
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/confirm-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("confirm-ui-test");
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let handle = cx
                 .open_window(size(px(720.), px(400.)), |window, cx| {
                     let host = cx.new(|_| Host);
@@ -358,16 +346,8 @@ mod tests {
                     .open(window, cx, |_, _| true);
             })
             .unwrap();
-            for _ in 0..3 {
-                cx.run_until_parked();
-                cx.advance_clock(std::time::Duration::from_millis(250));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("confirm-{appearance}.png")))
-                .unwrap();
+            cx.frames(handle, 3, std::time::Duration::from_millis(250));
+            cx.save_shot(handle, output.join(format!("confirm-{appearance}.png")));
             cx.update_window(handle.into(), |_, window, cx| {
                 window.close_dialog(cx);
                 Confirm::notice("“Node and Rust” is in use")
@@ -377,16 +357,8 @@ mod tests {
                     .open(window, cx, |_, _| true);
             })
             .unwrap();
-            for _ in 0..3 {
-                cx.run_until_parked();
-                cx.advance_clock(std::time::Duration::from_millis(250));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("notice-{appearance}.png")))
-                .unwrap();
+            cx.frames(handle, 3, std::time::Duration::from_millis(250));
+            cx.save_shot(handle, output.join(format!("notice-{appearance}.png")));
         }
     }
 }

@@ -292,10 +292,9 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/usage-ui-test"]
     fn usage_ui_preview() {
-        use crate::{assets::Assets, store};
+        use crate::store;
+        use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
         use gpui_kit::component::ThemeMode;
-        use gpui_kit::test::TestWindowExt as _;
-        use std::sync::Arc;
 
         struct Host(Entity<UsagePanel>);
         impl Render for Host {
@@ -316,22 +315,11 @@ mod tests {
                 )
             }
         }
-        let output =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/usage-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("usage-ui-test");
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().join("data"));
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let handle = cx
                 .open_window(size(px(560.), px(400.)), |window, cx| {
                     let hub = cx.new(ProviderHub::new);
@@ -343,13 +331,9 @@ mod tests {
                 .unwrap();
             for _ in 0..3 {
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
+                cx.redraw(handle);
             }
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("usage-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(handle, output.join(format!("usage-{appearance}.png")));
         }
     }
 }

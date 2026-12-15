@@ -14,7 +14,7 @@ mod sse;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use agent_core::WireApi;
 use anyhow::Result;
@@ -160,47 +160,15 @@ pub fn events_of(resp: ir::Response) -> EventStream {
     futures::stream::iter(events).boxed()
 }
 
-/// A part being gathered from a stream.
-enum Gathered {
-    Text(String),
-    Reasoning(String, Option<Carrier>),
-    Call(String, String, CallKindTag, String),
-}
-
 /// Gathers a stream into the complete answer; a streamed error becomes an
 /// [`UpstreamError`] with its status.
 pub async fn collect(mut events: EventStream) -> Result<ir::Response> {
     let mut resp = ir::Response::default();
-    let mut parts = BTreeMap::new();
+    let mut parts = ir::Collector::default();
     while let Some(event) = events.next().await {
+        parts.push(&event);
         match event {
             Event::Start { id, model } => (resp.id, resp.model) = (id, model),
-            Event::PartStart { index, kind } => {
-                let part = match kind {
-                    PartKind::Text => Gathered::Text(String::new()),
-                    PartKind::Reasoning => Gathered::Reasoning(String::new(), None),
-                    PartKind::ToolCall { id, name, kind } => {
-                        Gathered::Call(id, name, kind, String::new())
-                    }
-                };
-                parts.insert(index, part);
-            }
-            Event::TextDelta { index, text: delta }
-            | Event::ReasoningDelta { index, text: delta }
-            | Event::ToolArgsDelta { index, delta } => match parts.get_mut(&index) {
-                Some(
-                    Gathered::Text(text)
-                    | Gathered::Reasoning(text, _)
-                    | Gathered::Call(_, _, _, text),
-                ) => text.push_str(&delta),
-                None => {}
-            },
-            Event::Carrier { index, carrier } => {
-                if let Some(Gathered::Reasoning(_, c)) = parts.get_mut(&index) {
-                    *c = Some(carrier);
-                }
-            }
-            Event::PartStop { .. } => {}
             Event::Usage(usage) => resp.usage = usage,
             Event::Stop(stop) => {
                 resp.stop = stop;
@@ -209,30 +177,10 @@ pub async fn collect(mut events: EventStream) -> Result<ir::Response> {
             Event::Error { status, message } => {
                 return Err(anyhow::Error::new(UpstreamError { status, message }));
             }
+            _ => {}
         }
     }
-    resp.parts = parts
-        .into_values()
-        .map(|part| match part {
-            Gathered::Text(text) => Part::text(text),
-            Gathered::Reasoning(text, carrier) => Part::Reasoning { text, carrier },
-            Gathered::Call(id, name, tag, input) => {
-                let kind = match tag {
-                    CallKindTag::Function => CallKind::Function { arguments: input },
-                    CallKindTag::Custom => CallKind::Custom { input },
-                    CallKindTag::LocalShell => {
-                        let v: Value = serde_json::from_str(&input).unwrap_or_else(|_| json!({}));
-                        CallKind::LocalShell {
-                            command: v["command"].clone(),
-                            workdir: v["workdir"].clone(),
-                            timeout_ms: v["timeout_ms"].clone(),
-                        }
-                    }
-                };
-                Part::ToolCall(ir::ToolCall { id, name, kind })
-            }
-        })
-        .collect();
+    resp.parts = parts.finish();
     Ok(resp)
 }
 

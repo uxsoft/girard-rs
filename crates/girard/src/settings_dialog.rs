@@ -428,60 +428,6 @@ impl SettingsDialog {
     }
 }
 
-/// The end of a provider form: its error, then Cancel and Save ("Add and
-/// connect" when adding), with ids `{id}-cancel` and `{id}-save`.
-fn form_footer(
-    id: &'static str,
-    editing: bool,
-    error: Option<String>,
-    theme: &Theme,
-    cx: &mut Context<SettingsDialog>,
-    cancel: fn(&mut SettingsDialog),
-    save: fn(&mut SettingsDialog, &mut Window, &mut Context<SettingsDialog>),
-) -> impl IntoIterator<Item = AnyElement> {
-    let error = error.map(|err| {
-        div()
-            .text_xs()
-            .text_color(theme.danger)
-            .child(err)
-            .into_any_element()
-    });
-    let buttons = h_flex()
-        .gap_2()
-        .justify_end()
-        .child(
-            crate::design::button(SharedString::from(format!("{id}-cancel")))
-                .label("Cancel")
-                .small()
-                .secondary()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cancel(this);
-                    cx.notify();
-                })),
-        )
-        .child(
-            crate::design::button(SharedString::from(format!("{id}-save")))
-                .label(if editing { "Save" } else { "Add and connect" })
-                .small()
-                .primary()
-                .on_click(cx.listener(move |this, _, window, cx| save(this, window, cx))),
-        )
-        .into_any_element();
-    error.into_iter().chain([buttons])
-}
-
-/// The card a provider form sits in, above the providers list.
-fn form_card(title: &'static str, theme: &Theme) -> Div {
-    v_flex()
-        .gap_3()
-        .p_4()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.sidebar)
-        .child(div().text_sm().font_semibold().child(title))
-}
-
 /// "Start from" and a chip per choice; the one in use is raised.
 fn start_from(chips: impl IntoIterator<Item = Button>, theme: &Theme) -> Div {
     h_flex()

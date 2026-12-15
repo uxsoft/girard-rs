@@ -103,29 +103,17 @@ impl Focusable for FileExplorer {
 impl FileExplorer {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
-            let mut first = true;
-            loop {
-                let Ok((root, dirs, shown)) = this.read_with(cx, |this, _| {
-                    let shown = this.drawn.is_some_and(|at| at.elapsed() < SHOWN);
-                    (this.root.clone(), this.visible_dirs(), shown)
-                }) else {
-                    break;
-                };
-                if first || shown {
-                    let snapshot = cx
-                        .background_executor()
-                        .spawn(async move { load(&root, dirs) })
-                        .await;
-                    if this
-                        .update(cx, |this, cx| this.apply(snapshot, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                    first = false;
-                }
-                cx.background_executor().timer(POLL).await;
-            }
+            let drawn = |this: &Self| this.drawn;
+            super::poll::poll(&this, cx, (POLL, SHOWN), drawn, async |cx, _| {
+                let (root, dirs) =
+                    this.read_with(cx, |this, _| (this.root.clone(), this.visible_dirs()))?;
+                let snapshot = cx
+                    .background_executor()
+                    .spawn(async move { load(&root, dirs) })
+                    .await;
+                this.update(cx, |this, cx| this.apply(snapshot, cx))
+            })
+            .await
         });
         Self {
             root,
@@ -906,17 +894,7 @@ impl Render for FileExplorer {
         crate::perf::count(crate::perf::Counter::CanvasRender);
         self.drawn = Some(Instant::now());
         let theme = cx.theme();
-        let note = |text: String| {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .into_any_element()
-        };
+        let note = |text: String| super::note(text, theme);
         let body = match self.listings.get(&self.root) {
             _ if !self.loaded => note(String::new()),
             Some(Err(error)) => note(error.clone()),

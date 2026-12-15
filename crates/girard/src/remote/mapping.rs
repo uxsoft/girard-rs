@@ -248,22 +248,9 @@ fn one_line(text: &str) -> String {
     }
 }
 
-/// The card `request_id` answers, and the decision made on it.
-pub fn card_decision(item: &ChatItem) -> Option<Decision> {
-    match item {
-        ChatItem::Permission { decision, .. }
-        | ChatItem::Plan { decision, .. }
-        | ChatItem::Question { decision, .. }
-        | ChatItem::McpRequest { decision, .. }
-        | ChatItem::ComputerAccess { decision, .. }
-        | ChatItem::Elicitation { decision, .. } => Some(*decision),
-        _ => None,
-    }
-}
-
 /// What a pending card asks for; `None` for anything else.
 fn card_kind(item: &ChatItem) -> Option<AttentionKind> {
-    if card_decision(item) != Some(Decision::Pending) {
+    if !item.is_pending() {
         return None;
     }
     Some(match item {
@@ -298,10 +285,7 @@ pub fn pending_cards(session: &Session) -> Vec<super::push::Pending> {
                     decision: Decision::Pending,
                     ..
                 } => (AttentionKind::Review, format!("review:{ix}")),
-                item => (
-                    card_kind(item)?,
-                    crate::transcript::card_request_id(item)?.to_string(),
-                ),
+                item => (card_kind(item)?, item.request_id()?.to_string()),
             };
             Some(super::push::Pending { key, kind, ix })
         })
@@ -331,7 +315,7 @@ pub fn waiting_for(session: &Session) -> Option<(AttentionKind, Option<String>)>
     }
     let pending = session.record.items.iter().rev().find_map(|item| {
         let kind = card_kind(item)?;
-        let id = crate::transcript::card_request_id(item).map(str::to_string);
+        let id = item.request_id().map(str::to_string);
         Some((kind, id))
     });
     Some(pending.unwrap_or((AttentionKind::Unknown, None)))

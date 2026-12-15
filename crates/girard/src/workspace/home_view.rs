@@ -79,13 +79,8 @@ impl Workspace {
     }
 
     pub(crate) fn open_home(&mut self, cx: &mut Context<Self>) {
-        self.settings.home.open = true;
-        self.settings.all_boards.open = false;
-        self.remote_view = None;
-        self.settings.active_board = None;
+        self.show_pane(MainPane::Home, cx);
         self.remember_target(crate::palette::Target::Home);
-        self.switch_chat_search(None, cx);
-        self.active = None;
         self.save_settings();
         cx.notify();
     }
@@ -93,7 +88,6 @@ impl Workspace {
     /// The sidebar's Home row, above everything else in the tree.
     pub(super) fn render_home_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = self.home_shown();
-        let brand = design::brand(cx);
         let now = Utc::now();
         let next = self.home.read(cx).brief().and_then(|saved| {
             let events = todays_events(&saved.brief.events, now);
@@ -101,50 +95,21 @@ impl Workspace {
                 .filter(|&ix| home::is_today(events[ix].start, now))
                 .map(|ix| format!("Next {}", clock(events[ix].start)))
         });
-        h_flex()
-            .id("tree-home")
-            .h(px(design::CONTROL))
-            .flex_shrink_0()
-            .w_full()
-            .gap_2()
-            .px_2()
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .text_sm()
-            .when(selected, |d| {
-                d.bg(theme.sidebar_accent)
-                    .text_color(theme.sidebar_accent_foreground)
-                    .font_semibold()
-            })
-            .when(!selected, |d| {
-                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-            })
-            .child(
-                Icon::new(Lucide::LayoutDashboard)
-                    .size(px(design::ROW_ICON))
-                    .text_color(if selected {
-                        brand.accent_text
-                    } else {
-                        theme.muted_foreground
-                    }),
-            )
-            .child(div().flex_1().min_w_0().truncate().child("Home"))
-            .when_some(next, |d, next| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(theme.muted_foreground)
-                        .child(next),
-                )
-            })
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Home")
-                    .action(&crate::OpenHome, None)
-                    .build(window, cx)
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.open_home(cx)))
+        super::sidebar::place_row(
+            "tree-home",
+            Lucide::LayoutDashboard,
+            "Home",
+            next,
+            selected,
+            theme,
+            cx,
+        )
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Home")
+                .action(&crate::OpenHome, None)
+                .build(window, cx)
+        })
+        .on_click(cx.listener(|this, _, _, cx| this.open_home(cx)))
     }
 
     /// Makes the to-do inputs, and the clock that moves the now line.

@@ -80,16 +80,15 @@ impl Workspace {
             let v = v.read(cx);
             v.host_id(cx) == host_id && v.session_id(cx) == session_id
         });
-        if !shown {
-            let (host, session) = (host_id.to_string(), session_id.to_string());
-            let header = self.header.clone();
-            self.remote_view =
-                Some(cx.new(|cx| RemoteSessionView::new(&host, &session, header, window, cx)));
-        }
-        self.settings.active_board = None;
-        self.settings.home.open = false;
-        self.settings.all_boards.open = false;
-        self.switch_chat_search(None, cx);
+        let view = match self.remote_view.clone() {
+            Some(view) if shown => view,
+            _ => {
+                let (host, session) = (host_id.to_string(), session_id.to_string());
+                let header = self.header.clone();
+                cx.new(|cx| RemoteSessionView::new(&host, &session, header, window, cx))
+            }
+        };
+        self.show_pane(MainPane::Remote(view), cx);
         self.save_settings();
         cx.notify();
     }
@@ -396,15 +395,8 @@ impl Workspace {
             .gap_2()
             .pl_2()
             .pr_1()
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .when(active, |d| {
-                d.bg(theme.sidebar_accent)
-                    .text_color(theme.sidebar_accent_foreground)
-            })
-            .when(!active, |d| {
-                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-            })
+            .map(|d| highlight(d, active, theme))
+            .when(active, |d| d.text_color(theme.sidebar_accent_foreground))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_remote_session(&host, &id, window, cx)
             }))
@@ -475,20 +467,7 @@ impl Workspace {
             self.remote_view.is_some(),
             theme,
         )
-        .child(
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(Lucide::Monitor)
-                        .size(px(18.))
-                        .text_color(theme.muted_foreground),
-                )
-                .children(badge(status)),
-        )
+        .child(tile_face(tile_icon(Lucide::Monitor, theme), badge(status)))
         .dropdown_menu_with_anchor(Anchor::LeftCenter, self.remote_menu(cx))
         .into_any_element()
     }

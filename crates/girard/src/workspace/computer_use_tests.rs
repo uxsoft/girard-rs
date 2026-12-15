@@ -1,19 +1,18 @@
 //! Computer use through the workspace: the access card, the session it
 //! starts on a fake desktop, what shows while it runs, and how it ends.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::time::Duration;
 
+use crate::test_support::{HeadlessExt as _, plain_cx, preview_cx, preview_output};
 use futures::{FutureExt as _, future::BoxFuture};
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, px, size};
+use gpui_kit::{AnyWindowHandle, Entity, HeadlessAppContext};
 use serde_json::Value;
 
 use super::{Workspace, peer_mcp::PeerReply};
 use crate::{
-    assets::Assets,
     computer_use::{self, EndReason},
-    design,
     local_server::ComputerCall,
     session::{Session, SessionEvent, Status},
     store::{self, ChatItem, Decision},
@@ -26,35 +25,17 @@ struct Fixture {
     session: Entity<Session>,
 }
 
-fn open(cx: HeadlessAppContext, project: &store::ProjectRecord, mode: ThemeMode) -> Fixture {
-    let mut cx = cx;
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-        Theme::change(mode, None, cx);
+fn open(mut cx: HeadlessAppContext, project: &store::ProjectRecord) -> Fixture {
+    let (handle, workspace, session) = cx.open_workspace_with((1100., 760.), |w, window, cx| {
+        let mut record = store::SessionRecord::new(project, store::AgentSetup::default());
+        record.title = "Check the build".into();
+        let session = w.add_test_session(record, window, cx);
+        w.active = Some(session.clone());
+        w.settings.active_board = None;
+        w.settings.canvas_open = false;
+        cx.notify();
+        session
     });
-    let mut parts = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(760.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            let session = view.update(cx, |w, cx| {
-                let mut record = store::SessionRecord::new(project, store::AgentSetup::default());
-                record.title = "Check the build".into();
-                let session = cx.new(|cx| Session::new(record, cx));
-                w._subscriptions
-                    .extend(Workspace::watch_session(&session, window, cx));
-                w.sessions.push(session.clone());
-                w.active = Some(session.clone());
-                w.settings.active_board = None;
-                w.settings.canvas_open = false;
-                cx.notify();
-                session
-            });
-            parts = Some((view.clone(), session));
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
-    let (workspace, session) = parts.unwrap();
     Fixture {
         cx,
         handle: handle.into(),
@@ -67,9 +48,7 @@ impl Fixture {
     fn settle(&mut self) {
         for _ in 0..3 {
             self.cx.run_until_parked();
-            self.cx
-                .update_window(self.handle, |_, window, cx| window.render_frame(cx))
-                .unwrap();
+            self.cx.redraw(self.handle);
         }
     }
 
@@ -160,11 +139,7 @@ fn data() -> (tempfile::TempDir, store::TestDataDir, store::ProjectRecord) {
 fn computer_use_asks_runs_and_stops_on_input_to_girard() {
     let (_temp, _data, project) = data();
     let _offline = super::OfflineWorkspaces::new();
-    let cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-    );
-    let mut f = open(cx, &project, ThemeMode::Light);
+    let mut f = open(plain_cx(), &project);
     f.settle();
 
     // Acting first needs access.
@@ -263,8 +238,7 @@ fn computer_use_asks_runs_and_stops_on_input_to_girard() {
         .into();
     for _ in 0..3 {
         f.cx.run_until_parked();
-        f.cx.update_window(pill, |_, window, cx| window.render_frame(cx))
-            .unwrap();
+        f.cx.redraw(pill);
     }
     f.cx.update_window(pill, |_, window, cx| {
         window.click("computer-use-pill-stop", cx)
@@ -308,11 +282,7 @@ fn computer_use_asks_runs_and_stops_on_input_to_girard() {
 fn asking_for_more_apps_keeps_the_ones_it_has() {
     let (_temp, _data, project) = data();
     let _offline = super::OfflineWorkspaces::new();
-    let cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-    );
-    let mut f = open(cx, &project, ThemeMode::Light);
+    let mut f = open(plain_cx(), &project);
     f.cx.update(|cx| {
         computer_use::hub(cx).update(cx, |hub, _| hub.set_kind(computer_use::desktop::Kind::X11))
     });
@@ -374,26 +344,16 @@ fn asking_for_more_apps_keeps_the_ones_it_has() {
 #[test]
 #[ignore = "requires Vulkan; writes screenshots under target/computer-use-ui-test"]
 fn computer_use_ui_preview() {
-    let output =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/computer-use-ui-test");
-    std::fs::create_dir_all(&output).unwrap();
+    let output = preview_output("computer-use-ui-test");
     let (_temp, _data, project) = data();
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-        let cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
-        let mut f = open(cx, &project, mode);
+        let mut f = open(preview_cx(mode), &project);
         let shot = |f: &mut Fixture, name: &str| {
             for _ in 0..6 {
                 f.settle();
                 f.cx.advance_clock(Duration::from_millis(100));
             }
-            f.cx.capture_screenshot(f.handle)
-                .unwrap()
-                .save(output.join(format!("{name}-{appearance}.png")))
-                .unwrap();
+            f.cx.save_shot(f.handle, output.join(format!("{name}-{appearance}.png")));
         };
 
         // The card, with a warning for an app that is as good as a shell.
@@ -415,13 +375,9 @@ fn computer_use_ui_preview() {
             .unwrap();
         for _ in 0..4 {
             f.cx.run_until_parked();
-            f.cx.update_window(pill.into(), |_, window, cx| window.render_frame(cx))
-                .unwrap();
+            f.cx.redraw(pill);
         }
-        f.cx.capture_screenshot(pill.into())
-            .unwrap()
-            .save(output.join(format!("pill-{appearance}.png")))
-            .unwrap();
+        f.cx.save_shot(pill, output.join(format!("pill-{appearance}.png")));
 
         let session = f.session.clone();
         f.cx.update(|cx| session.update(cx, |_, cx| cx.emit(SessionEvent::TurnFinished)));

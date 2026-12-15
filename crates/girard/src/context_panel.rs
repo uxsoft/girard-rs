@@ -414,12 +414,12 @@ mod tests {
     #[ignore = "requires Vulkan; writes isolated screenshots under target/context-ui-test"]
     fn context_ui_preview() {
         use super::ContextPanel;
-        use crate::{assets::Assets, session::ContextState, session::Session, store};
+        use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
+        use crate::{session::ContextState, session::Session, store};
         use agent_core::ContextSection;
-        use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::component::{ActiveTheme as _, ThemeMode};
+
         use gpui_kit::*;
-        use std::sync::Arc;
 
         struct Host(Entity<ContextPanel>);
         impl Render for Host {
@@ -468,22 +468,11 @@ mod tests {
                 },
             ],
         };
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/context-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("context-ui-test");
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().join("data"));
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
             let usage = usage.clone();
             let handle = cx
@@ -502,13 +491,9 @@ mod tests {
                 .unwrap();
             for _ in 0..3 {
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
+                cx.redraw(handle);
             }
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("context-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(handle, output.join(format!("context-{appearance}.png")));
         }
     }
 

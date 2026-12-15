@@ -295,6 +295,31 @@ pub struct SpawnRequest {
     pub models: Vec<ModelInfo>,
 }
 
+impl SpawnRequest {
+    /// Starts in `cwd` in `mode`, with everything else empty and scratch
+    /// and state in the temporary folder.
+    pub fn new(cwd: impl Into<PathBuf>, mode: impl Into<String>, binding: Binding) -> Self {
+        Self {
+            effort: None,
+            default_effort: None,
+            cwd: cwd.into(),
+            model: None,
+            mode: mode.into(),
+            resume: None,
+            binding,
+            runtime_dir: std::env::temp_dir(),
+            env: Vec::new(),
+            tags: Vec::new(),
+            mcp_servers: Vec::new(),
+            read_dirs: Vec::new(),
+            container: None,
+            auto_by_girard: false,
+            state_dir: std::env::temp_dir(),
+            models: Vec::new(),
+        }
+    }
+}
+
 /// Writes `body` to a new file in `dir` only the user can read.
 pub fn write_private_file(
     dir: &std::path::Path,

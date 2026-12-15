@@ -58,15 +58,10 @@ impl Workspace {
         Some(session)
     }
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
-        self.settings.active_board = Some(project_id.to_string());
-        self.settings.home.open = false;
-        self.remote_view = None;
-        self.settings.all_boards.open = false;
+        self.show_pane(MainPane::Board(project_id.to_string()), cx);
         self.settings.project_last_session.remove(project_id);
         self.unfold_project(project_id);
         self.remember_target(crate::palette::Target::Project(project_id.to_string()));
-        self.switch_chat_search(None, cx);
-        self.active = None;
         self.save_settings();
         self.request_issue_sync(project_id, cx);
         cx.notify();
@@ -168,7 +163,7 @@ impl Workspace {
         };
         let editing = ticket.is_some();
         let ticket = ticket
-            .and_then(|id| self.workflow.tickets.iter().find(|t| t.id == id).cloned())
+            .and_then(|id| self.workflow.ticket(&id).cloned())
             .unwrap_or_else(|| {
                 Ticket::new(project, title, String::new(), self.new_ticket_defaults(cx))
             });
@@ -207,7 +202,7 @@ impl Workspace {
                 let mut before = Vec::new();
                 // Its issue may have been created, or its flag changed, while
                 // the dialog was open.
-                if let Some(t) = this.workflow.tickets.iter().find(|t| t.id == ticket.id) {
+                if let Some(t) = this.workflow.ticket(&ticket.id) {
                     ticket.issue = t.issue.clone();
                     ticket.flagged = t.flagged;
                     before = t.attachments.clone();
@@ -233,7 +228,7 @@ impl Workspace {
     /// Puts `ticket`, just saved, on its board.
     fn show_saved_ticket(&mut self, ticket: Ticket, window: &mut Window, cx: &mut Context<Self>) {
         let project = ticket.project_id.clone();
-        if let Some(t) = self.workflow.tickets.iter_mut().find(|t| t.id == ticket.id) {
+        if let Some(t) = self.workflow.ticket_mut(&ticket.id) {
             *t = ticket;
         } else {
             self.workflow.tickets.push(ticket);
@@ -281,7 +276,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let working = self.workflow.ticket_operations.contains(id);
-        let Some(mut ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(mut ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if self.workflow.workflow_error.is_some() || !ticket_agent_editable(&ticket, working) {
@@ -317,7 +312,7 @@ impl Workspace {
             window.push_notification(format!("Could not save ticket: {error:#}"), cx);
             return;
         }
-        if let Some(t) = self.workflow.tickets.iter_mut().find(|t| t.id == id) {
+        if let Some(t) = self.workflow.ticket_mut(id) {
             *t = ticket;
         }
         cx.notify();
@@ -586,7 +581,7 @@ impl Workspace {
             window.push_notification(error.clone(), cx);
             return;
         }
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {

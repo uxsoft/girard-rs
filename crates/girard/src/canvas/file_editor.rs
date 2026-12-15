@@ -40,6 +40,16 @@ pub enum Loaded {
 }
 
 pub fn read(path: &Path) -> Loaded {
+    read_with(path, || None, |text| text)
+}
+
+/// Reads the file at `path` as text, through `text`. `early` may answer for
+/// a file that exists before its size and contents are checked.
+pub fn read_with(
+    path: &Path,
+    early: impl FnOnce() -> Option<String>,
+    text: impl FnOnce(String) -> String,
+) -> Loaded {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Missing,
@@ -48,12 +58,15 @@ pub fn read(path: &Path) -> Loaded {
     if !meta.is_file() {
         return Loaded::Unreadable("This isn't a file.".into());
     }
+    if let Some(found) = early() {
+        return Loaded::Text(found);
+    }
     if meta.len() > MAX_FILE_BYTES {
         return Loaded::Unreadable("This file is larger than 5 MB.".into());
     }
     match std::fs::read(path) {
         Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => Loaded::Text(text),
+            Ok(found) => Loaded::Text(text(found)),
             Err(_) => Loaded::Unreadable("This file isn't text.".into()),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded::Missing,
@@ -134,35 +147,25 @@ impl FileEditor {
             },
         );
         let poll = cx.spawn_in(window, async move |this, cx| {
-            let mut first = true;
-            loop {
-                let Ok((path, stamp, shown)) = this.read_with(cx, |this, _| {
-                    let shown = this.drawn.is_some_and(|at| at.elapsed() < SHOWN);
-                    (this.path.clone(), this.stamp, shown)
-                }) else {
-                    break;
-                };
-                if first || shown {
-                    let loaded = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let now = file_stamp(&path);
-                            (now != stamp || first).then(|| (now, read(&path)))
-                        })
-                        .await;
-                    if let Some((stamp, loaded)) = loaded
-                        && this
-                            .update_in(cx, |this, window, cx| {
-                                this.loaded(stamp, loaded, window, cx)
-                            })
-                            .is_err()
-                    {
-                        break;
-                    }
-                    first = false;
+            let drawn = |this: &Self| this.drawn;
+            super::poll::poll(&this, cx, (POLL, SHOWN), drawn, async |cx, first| {
+                let (path, stamp) =
+                    this.read_with(cx, |this, _| (this.path.clone(), this.stamp))?;
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let now = file_stamp(&path);
+                        (now != stamp || first).then(|| (now, read(&path)))
+                    })
+                    .await;
+                if let Some((stamp, loaded)) = loaded {
+                    this.update_in(cx, |this, window, cx| {
+                        this.loaded(stamp, loaded, window, cx)
+                    })?;
                 }
-                cx.background_executor().timer(POLL).await;
-            }
+                Ok(())
+            })
+            .await
         });
         Self {
             path,
@@ -420,17 +423,7 @@ impl Render for FileEditor {
         crate::perf::count(crate::perf::Counter::CanvasRender);
         self.drawn = Some(Instant::now());
         let theme = cx.theme().clone();
-        let note = |text: String| {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .into_any_element()
-        };
+        let note = |text: String| super::note(text, &theme);
         let name = self
             .path
             .file_name()

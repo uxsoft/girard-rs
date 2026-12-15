@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeSet};
 use gpui_kit::component::{
     Sizable as _, StyledExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    menu::{PopupMenu, PopupMenuItem},
     switch::Switch,
     tooltip::Tooltip,
     v_flex,
@@ -285,6 +286,52 @@ pub fn header_bar(cx: &App) -> Div {
         .bg(theme.sidebar)
         .border_b_1()
         .border_color(theme.border)
+}
+
+/// A small icon on a soft accent tile, heading a card or dialog.
+pub fn icon_tile(icon: impl Into<gpui_kit::component::Icon>, brand: &Brand) -> Div {
+    tile(
+        brand.accent_soft,
+        icon.into().xsmall().text_color(brand.accent_text),
+    )
+}
+
+/// The tile `icon_tile` draws, with any fill and content, such as a spinner
+/// while a card waits.
+pub fn tile(fill: Hsla, content: impl IntoElement) -> Div {
+    div()
+        .size(px(24.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .bg(fill)
+        .child(content)
+}
+
+/// Adds a checked item to `menu` for each `(value, label)` of `choices`,
+/// checked when it is `selected`; picking one calls `pick` on `view` with
+/// its value.
+pub fn choice_menu<V: 'static, T: PartialEq + Clone + 'static>(
+    mut menu: PopupMenu,
+    choices: impl IntoIterator<Item = (T, impl Into<SharedString>)>,
+    selected: &T,
+    view: &WeakEntity<V>,
+    pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+) -> PopupMenu {
+    let pick = std::rc::Rc::new(pick);
+    for (value, label) in choices {
+        let (view, pick) = (view.clone(), pick.clone());
+        let checked = value == *selected;
+        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+            move |_, window, cx| {
+                view.update(cx, |this, cx| pick(this, value.clone(), window, cx))
+                    .ok();
+            },
+        ));
+    }
+    menu
 }
 
 /// Off is the theme's gray track; on is the accent, not the pale `primary`
@@ -964,33 +1011,6 @@ impl SpinTicker {
     pub fn armed(&self) -> bool {
         self.pending.get()
     }
-}
-
-/// A headless app for screenshot previews: real text and GPU rendering, with
-/// Girard's themes in `mode`.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn preview_cx(mode: ThemeMode) -> HeadlessAppContext {
-    let mut cx = HeadlessAppContext::with_platform(
-        std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        std::sync::Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        init(cx);
-        Theme::change(mode, None, cx);
-    });
-    cx
-}
-
-/// The directory a preview saves its screenshots to, `target/<name>`.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn preview_output(name: &str) -> std::path::PathBuf {
-    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(name);
-    std::fs::create_dir_all(&output).unwrap();
-    output
 }
 
 #[cfg(test)]

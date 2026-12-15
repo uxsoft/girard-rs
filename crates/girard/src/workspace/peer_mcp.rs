@@ -5,12 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use futures::{FutureExt as _, channel::oneshot, future::BoxFuture};
+use futures::{FutureExt as _, future::BoxFuture};
 use serde_json::{Value, json};
 
+use super::ask_user::{Asked, Pending};
 use super::*;
 use crate::{
-    local_server::{McpCall, McpChange, decision_timeout},
+    local_server::{McpCall, McpChange},
     mcp::{McpDraft, McpFile, McpKind, McpServerConfig, validate_file},
     mcp_card::{FieldChange, McpAction, McpRequestView},
 };
@@ -21,14 +22,7 @@ pub(super) enum PeerReply {
     Later(BoxFuture<'static, Result<Value, String>>),
 }
 
-/// An MCP request waiting for the user's answer.
-pub(super) struct PendingMcp {
-    session: WeakEntity<Session>,
-    change: PlannedChange,
-    reply: oneshot::Sender<Result<Value, String>>,
-}
-
-enum PlannedChange {
+pub(super) enum PlannedChange {
     /// Adds the server (`create`) or replaces the one with `config.id`.
     Save {
         create: Option<NewId>,
@@ -50,7 +44,7 @@ enum PlannedChange {
 
 /// How a new server got its id.
 #[derive(Clone, Copy, PartialEq)]
-enum NewId {
+pub(super) enum NewId {
     /// Picked from the name; picked again if taken by the time it's added.
     Picked,
     /// Given by the agent.
@@ -78,77 +72,15 @@ impl Workspace {
             McpCall::RequestSignIn { id, reason } => sign_in_request(hub, &id, reason),
         };
         match request {
-            Ok((view, change)) => self.ask_user(caller, view, change, patient, cx),
+            Ok((view, change)) => self.ask(
+                caller,
+                "mcp-",
+                Asked::Mcp(change),
+                patient,
+                |s, id, cx| s.push_mcp_request(id, view.to_value(), cx),
+                cx,
+            ),
             Err(err) => PeerReply::Now(Err(err)),
-        }
-    }
-
-    /// Shows the request's card and answers once the user has, or the
-    /// request was abandoned or timed out.
-    fn ask_user(
-        &mut self,
-        caller: &Entity<Session>,
-        view: McpRequestView,
-        change: PlannedChange,
-        patient: bool,
-        cx: &mut Context<Self>,
-    ) -> PeerReply {
-        let request_id = format!("mcp-{}", uuid::Uuid::new_v4().simple());
-        let (reply, answer) = oneshot::channel();
-        let (gone, abandoned) = oneshot::channel::<()>();
-        self.pending_mcp.insert(
-            request_id.clone(),
-            PendingMcp {
-                session: caller.downgrade(),
-                change,
-                reply,
-            },
-        );
-        caller.update(cx, |s, cx| {
-            s.push_mcp_request(request_id.clone(), view.to_value(), cx)
-        });
-        cx.spawn(async move |this, cx| {
-            let timer = cx.background_executor().timer(decision_timeout(patient));
-            let expired = matches!(
-                futures::future::select(abandoned, timer).await,
-                futures::future::Either::Right(_)
-            );
-            this.update(cx, |this, cx| {
-                this.mcp_request_ended(&request_id, expired, cx)
-            })
-            .ok();
-        })
-        .detach();
-        PeerReply::Later(
-            async move {
-                // Dropped with this future when the harness gives up on the
-                // call, which ends the request.
-                let _gone = gone;
-                answer
-                    .await
-                    .unwrap_or_else(|_| Err("The request was cancelled.".into()))
-            }
-            .boxed(),
-        )
-    }
-
-    /// Ends a request the user didn't answer: the harness gave up on it, or
-    /// it waited too long.
-    fn mcp_request_ended(&mut self, request_id: &str, expired: bool, cx: &mut Context<Self>) {
-        let Some(pending) = self.pending_mcp.remove(request_id) else {
-            return;
-        };
-        if expired {
-            pending
-                .reply
-                .send(Ok(json!({
-                    "status": "cancelled",
-                    "reason": "The user didn't answer in time.",
-                })))
-                .ok();
-        }
-        if let Some(session) = pending.session.upgrade() {
-            session.update(cx, |s, cx| s.cancel_mcp_request(request_id, cx));
         }
     }
 
@@ -163,14 +95,14 @@ impl Workspace {
         if request_id.starts_with(super::peer_graph::REQUEST_PREFIX) {
             return self.graph_decided(request_id, allow, cx);
         }
-        let Some(pending) = self.pending_mcp.remove(request_id) else {
+        let Some(Pending {
+            session,
+            asked: Asked::Mcp(change),
+            reply,
+        }) = self.take_ask(request_id, |a| matches!(a, Asked::Mcp(_)))
+        else {
             return;
         };
-        let PendingMcp {
-            session,
-            change,
-            reply,
-        } = pending;
         let hub = self.mcp.clone();
         let secrets = matches!(
             change,

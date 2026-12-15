@@ -210,7 +210,7 @@ impl Render for ReviewPeek {
         // or its reviewer redraws this.
         let shown = self.workspace.upgrade().and_then(|workspace| {
             let w = workspace.read(cx);
-            let ticket = w.workflow.tickets.iter().find(|t| t.id == self.ticket)?;
+            let ticket = w.workflow.ticket(&self.ticket)?;
             let operation = w.workflow.ticket_operations.contains(&ticket.id);
             let reviewer = w.reviewer_session(ticket, cx);
             let state = ReviewState::of(ticket, reviewer.as_ref().map(|s| s.read(cx)), operation)?;
@@ -449,11 +449,7 @@ impl Workspace {
                 .is_some()
                 .then(|| self.render_review_back(ticket, cx));
         }
-        let ticket = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.session_id == record.id)?;
+        let ticket = self.workflow.ticket_of_session(&record.id)?;
         // The card reads the reviewer itself.
         if !ReviewState::exists(ticket) {
             return None;

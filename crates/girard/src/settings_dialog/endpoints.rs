@@ -1,4 +1,5 @@
 use super::*;
+use crate::form::{form_card, form_footer};
 
 impl SettingsDialog {
     pub(super) fn open_endpoint_form(

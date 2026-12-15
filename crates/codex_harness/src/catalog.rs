@@ -169,27 +169,15 @@ mod tests {
         sonnet.context_window = Some(128_000);
         sonnet.effort = Some(EffortCapabilities::new(&["low", "high"], Some("low")));
         SpawnRequest {
-            effort: None,
-            default_effort: None,
-            cwd: PathBuf::from("."),
             model: model.map(str::to_string),
-            mode: String::new(),
-            resume: None,
-            binding,
             runtime_dir: dir.0.clone(),
-            env: Vec::new(),
-            tags: Vec::new(),
-            mcp_servers: Vec::new(),
-            read_dirs: Vec::new(),
-            container: None,
-            auto_by_girard: false,
-            state_dir: std::env::temp_dir(),
             models: vec![
                 sonnet,
                 ModelInfo::new("claude-haiku-4.5", "Claude Haiku 4.5"),
                 ModelInfo::new("gemini-3-pro", "Gemini 3 Pro"),
                 ModelInfo::new("gpt-6-sol", "GPT-6-Sol"),
             ],
+            ..SpawnRequest::new(".", "", binding)
         }
     }
 

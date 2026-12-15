@@ -1,6 +1,6 @@
 //! Forwards harnesses' requests to OAuth MCP servers, adding the signed-in
 //! user's access token, so harnesses never hold it and it can be refreshed
-//! while a session runs. Served by [`crate::local_server::LocalServer`] at
+//! while a session runs. Served by Girard's local server at
 //! `/oauth-mcp/{key}`, behind its bearer secret.
 
 use std::collections::HashMap;
@@ -437,7 +437,7 @@ async fn forward(
             let tool = headers
                 .get("mcp-name")
                 .and_then(|v| v.to_str().ok())
-                .and_then(crate::mcp_protocol::header_value_decode);
+                .and_then(crate::protocol::header_value_decode);
             proxy.asks_for_more(&target, WiderSignIn { scope, tool });
         }
         if response.status().as_u16() == 401 {

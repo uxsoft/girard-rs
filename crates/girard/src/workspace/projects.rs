@@ -7,20 +7,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings.active_board = None;
-        self.settings.home.open = false;
-        self.settings.all_boards.open = false;
-        self.remote_view = None;
+        self.show_pane(MainPane::Session(session.clone()), cx);
         self.follow_session_into_tree(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));
         self.settings.active_session = Some(id);
         self.save_settings();
-        self.switch_chat_search(Some(&session), cx);
         // Opened anywhere but a row below the top of the tree, its copy on
         // top is the one chosen; `activate_row` says otherwise.
         self.sidebar_below_pick = None;
-        self.active = Some(session);
         self.fill_missing_model(cx);
         self.refresh_active_usage(cx);
         self.composer.update(cx, |c, cx| c.focus(window, cx));
@@ -689,12 +684,7 @@ impl Workspace {
             window.push_notification("A code review goes with its ticket.", cx);
             return;
         }
-        if let Some(ticket) = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.session_id == session.read(cx).id())
-        {
+        if let Some(ticket) = self.workflow.ticket_of_session(session.read(cx).id()) {
             let id = ticket.id.clone();
             self.delete_ticket(&id, window, cx);
             return;
@@ -738,9 +728,8 @@ impl Workspace {
             || !session.read(cx).deletion_idle()
             || self
                 .workflow
-                .tickets
-                .iter()
-                .any(|t| t.session_id == session.read(cx).id())
+                .ticket_of_session(session.read(cx).id())
+                .is_some()
         {
             window.push_notification(
                 "Session changed; reopen Delete to check its current state.",

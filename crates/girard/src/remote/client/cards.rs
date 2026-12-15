@@ -1,9 +1,8 @@
 //! The cards of a remote session: permission, question, plan and
 //! elicitation, answered with `card.respond`. They look like the local
-//! cards (`chat::card`, `chat::icon_tile`) without touching the local
+//! cards (`chat::card`, `design::icon_tile`) without touching the local
 //! transcript's code.
 
-use crate::design::px;
 use std::collections::HashSet;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -23,7 +22,8 @@ use serde_json::Value;
 use super::view::{CardState, RemoteSessionView};
 use crate::chat::card;
 use crate::design;
-use crate::elicitation_card::{FieldKind, fields};
+use crate::elicitation_card::{FieldKind, fields, typed_value};
+use crate::question_card::{option_frame, option_mark, option_text};
 
 fn decided(decision: Decision, theme: &Theme) -> AnyElement {
     let (icon, label) = match decision {
@@ -54,22 +54,11 @@ fn decided(decision: Decision, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// A card's heading: an icon on a soft accent tile, as `chat::icon_tile`.
+/// A card's heading: an icon on a soft accent tile.
 fn title(icon: Lucide, text: String, cx: &App) -> Div {
-    let brand = design::brand(cx);
     h_flex()
         .gap_2()
-        .child(
-            div()
-                .size(px(24.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .bg(brand.accent_soft)
-                .child(Icon::new(icon).xsmall().text_color(brand.accent_text)),
-        )
+        .child(design::icon_tile(icon, &design::brand(cx)))
         .child(div().flex_1().min_w_0().font_semibold().child(text))
 }
 
@@ -207,7 +196,6 @@ impl RemoteSessionView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let brand = design::brand(cx);
         let pending = decision == Decision::Pending;
         let can_act = pending && self.can_act(cx);
         let sending = self.sending(&request_id);
@@ -241,63 +229,36 @@ impl RemoteSessionView {
                 let multi = question.multi_select;
                 let request_id = request_id.clone();
                 body = body.child(
-                    h_flex()
-                        .id(SharedString::from(format!("remote-option-{ix}-{q}-{o}")))
-                        .gap_2p5()
-                        .items_start()
-                        .px_2p5()
-                        .py_2()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(if on {
-                            brand.accent.opacity(0.55)
-                        } else {
-                            theme.border
-                        })
-                        .when(on, |d| d.bg(brand.accent_soft.opacity(0.5)))
-                        .when(can_act, |d| {
-                            d.cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let picks = &mut this.card_state(&request_id).picks[q];
-                                    if multi {
-                                        if !picks.remove(&o) {
-                                            picks.insert(o);
-                                        }
-                                    } else {
-                                        picks.clear();
+                    option_frame(
+                        SharedString::from(format!("remote-option-{ix}-{q}-{o}")),
+                        on,
+                        cx,
+                    )
+                    .w_full()
+                    .items_start()
+                    .px_3()
+                    .py_2()
+                    .when(can_act, |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let picks = &mut this.card_state(&request_id).picks[q];
+                                if multi {
+                                    if !picks.remove(&o) {
                                         picks.insert(o);
                                     }
-                                    cx.notify();
-                                }))
-                        })
-                        .child(
-                            Icon::new(match (multi, on) {
-                                (true, true) => Lucide::SquareCheck,
-                                (true, false) => Lucide::Square,
-                                (false, true) => Lucide::CircleDot,
-                                (false, false) => Lucide::Circle,
-                            })
-                            .xsmall()
-                            .mt_0p5()
-                            .text_color(if on {
-                                brand.accent
-                            } else {
-                                theme.muted_foreground
-                            }),
-                        )
-                        .child(
-                            v_flex()
-                                .gap_0p5()
-                                .child(div().text_sm().font_medium().child(option.label.clone()))
-                                .when(!option.description.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(option.description.clone()),
-                                    )
-                                }),
-                        ),
+                                } else {
+                                    picks.clear();
+                                    picks.insert(o);
+                                }
+                                cx.notify();
+                            }))
+                    })
+                    .child(option_mark(multi, on, cx).mt_0p5())
+                    .child(option_text(
+                        option.label.clone(),
+                        option.description.clone(),
+                        cx,
+                    )),
                 );
             }
         }
@@ -660,26 +621,8 @@ impl RemoteSessionView {
         for spec in specs {
             let value = match &spec.kind {
                 FieldKind::Text | FieldKind::Number { .. } => {
-                    let text = state
-                        .and_then(|s| s.inputs.get(&spec.key))
-                        .map(|i| i.read(cx).value().trim().to_string())
-                        .unwrap_or_default();
-                    if text.is_empty() {
-                        None
-                    } else {
-                        match spec.kind {
-                            FieldKind::Number { integer: true } => {
-                                Some(Value::from(text.parse::<i64>().map_err(|_| {
-                                    format!("{} must be a whole number", spec.label)
-                                })?))
-                            }
-                            FieldKind::Number { integer: false } => Some(Value::from(
-                                text.parse::<f64>()
-                                    .map_err(|_| format!("{} must be a number", spec.label))?,
-                            )),
-                            _ => Some(Value::String(text)),
-                        }
-                    }
+                    let input = state.and_then(|s| s.inputs.get(&spec.key));
+                    typed_value(spec, &input.map(|i| i.read(cx).value()).unwrap_or_default())?
                 }
                 _ => state
                     .and_then(|s| s.values.get(&spec.key).cloned())

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::{arg_str, date_time, list, opt_bool, opt_str, pick, seg, top};
-use crate::graph::client::{Request, json};
+use crate::client::{Request, json};
 
 pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
     match name {
@@ -183,7 +183,7 @@ fn todo(task: &Value) -> Value {
         .as_str()
         .filter(|t| !t.trim().is_empty())
     {
-        out["body"] = crate::graph::text::cap(text, 2000).into();
+        out["body"] = crate::text::cap(text, 2000).into();
     }
     out
 }

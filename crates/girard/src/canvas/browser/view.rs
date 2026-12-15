@@ -1025,25 +1025,13 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/browser-notice-ui-test"]
     fn browser_notice_ui_preview() {
-        use crate::assets::Assets;
-        use gpui_kit::component::{Theme, ThemeMode};
+        use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
+        use gpui_kit::component::ThemeMode;
         use gpui_kit::{HeadlessAppContext, px, size};
-        use std::sync::Arc;
 
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/browser-notice-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("browser-notice-ui-test");
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let handle = cx
                 .open_window(size(px(720.), px(420.)), |window, cx| {
                     let view = cx.new(|cx| {
@@ -1060,27 +1048,19 @@ mod tests {
                 })
                 .unwrap();
             let frames = |cx: &mut HeadlessAppContext| {
-                for _ in 0..3 {
-                    cx.run_until_parked();
-                    cx.advance_clock(std::time::Duration::from_millis(250));
-                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                        .unwrap();
-                }
+                cx.frames(handle, 3, std::time::Duration::from_millis(250));
             };
             frames(&mut cx);
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("failed-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(handle, output.join(format!("failed-{appearance}.png")));
             cx.update_window(handle.into(), |_, window, cx| {
                 window.click("browser-notice-retry", cx)
             })
             .unwrap();
             frames(&mut cx);
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("retry-failed-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(
+                handle,
+                output.join(format!("retry-failed-{appearance}.png")),
+            );
         }
     }
 }

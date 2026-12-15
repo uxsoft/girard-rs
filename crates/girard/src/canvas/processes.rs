@@ -66,22 +66,12 @@ pub struct ProcessesView {
 impl ProcessesView {
     pub fn new(context: ContextSource, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
-            let mut first = true;
-            loop {
-                let Ok(shown) = this.read_with(cx, |this, _| {
-                    this.drawn.is_some_and(|at| at.elapsed() < SHOWN)
-                }) else {
-                    break;
-                };
-                if first || shown {
-                    let Ok(load) = this.update(cx, |this, cx| this.load(cx)) else {
-                        break;
-                    };
-                    load.await;
-                    first = false;
-                }
-                cx.background_executor().timer(POLL).await;
-            }
+            let drawn = |this: &Self| this.drawn;
+            super::poll::poll(&this, cx, (POLL, SHOWN), drawn, async |cx, _| {
+                this.update(cx, |this, cx| this.load(cx))?.await;
+                Ok(())
+            })
+            .await
         });
         Self {
             context,

@@ -42,15 +42,7 @@ impl Session {
         if self.busy || self.workflow_running || self.preparing_container() {
             if self.record.ticket == Some(TicketPhase::Planning) {
                 self.record.final_plan = None;
-                if let Some(ix) = self.record.items.iter().rposition(|i| {
-                    matches!(
-                        i,
-                        ChatItem::Plan {
-                            decision: Decision::Pending,
-                            ..
-                        }
-                    )
-                }) {
+                if let Some(ix) = self.pending_plan() {
                     self.steering = true;
                     self.respond_plan(ix, None, cx);
                 }
@@ -143,15 +135,7 @@ impl Session {
             self.record.final_plan = None;
             // A proposal awaiting approval blocks the turn: decline it, like
             // a user message would, and send this next.
-            if let Some(ix) = self.record.items.iter().rposition(|i| {
-                matches!(
-                    i,
-                    ChatItem::Plan {
-                        decision: Decision::Pending,
-                        ..
-                    }
-                )
-            }) {
+            if let Some(ix) = self.pending_plan() {
                 self.queue.insert(0, message);
                 self.steering = true;
                 self.respond_plan(ix, None, cx);
@@ -243,14 +227,7 @@ impl Session {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, item)| {
-                    matches!(
-                        item,
-                        ChatItem::Plan {
-                            decision: Decision::Pending,
-                            ..
-                        }
-                    )
-                    .then_some(i)
+                    (matches!(item, ChatItem::Plan { .. }) && item.is_pending()).then_some(i)
                 })
                 .collect();
             for i in pending {

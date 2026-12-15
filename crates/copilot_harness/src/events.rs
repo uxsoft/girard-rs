@@ -48,18 +48,15 @@ impl Driver {
                 let can_always = options.iter().any(|o| o["kind"] == "allow_always");
                 self.pending.insert(request_id.clone(), (id, options));
                 self.emit(Event::PermissionRequest(PermissionRequest {
-                    request_id,
-                    tool_name: name,
                     tool_use_id: call["toolCallId"].as_str().map(str::to_string),
-                    input,
                     decision_reason: call["title"].as_str().map(str::to_string),
-                    blocked_path: None,
                     permission_suggestions: if can_always {
                         json!([{"type": "always"}])
                     } else {
                         Value::Null
                     },
                     mcp_server,
+                    ..PermissionRequest::new(request_id, name, input)
                 }));
             }
             Incoming::Request { id, method, .. } => {

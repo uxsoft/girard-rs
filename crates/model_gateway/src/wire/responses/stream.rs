@@ -358,22 +358,10 @@ impl Encoder {
                 input,
             } => {
                 let kind = match kind {
-                    CallKindTag::Function => CallKind::Function {
-                        arguments: if input.trim().is_empty() {
-                            "{}".into()
-                        } else {
-                            input
-                        },
+                    CallKindTag::Function if input.trim().is_empty() => CallKind::Function {
+                        arguments: "{}".into(),
                     },
-                    CallKindTag::Custom => CallKind::Custom { input },
-                    CallKindTag::LocalShell => {
-                        let v: Value = serde_json::from_str(&input).unwrap_or_else(|_| json!({}));
-                        CallKind::LocalShell {
-                            command: v["command"].clone(),
-                            workdir: v["workdir"].clone(),
-                            timeout_ms: v["timeout_ms"].clone(),
-                        }
-                    }
+                    tag => CallKind::from_input(tag, input),
                 };
                 let item = tool_item(&ir::ToolCall { id, name, kind }, &self.ctx);
                 self.emit(

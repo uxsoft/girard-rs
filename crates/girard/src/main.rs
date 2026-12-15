@@ -31,6 +31,7 @@ mod elicitation_card;
 mod file_index;
 mod file_ref;
 mod form;
+mod form_dialog;
 mod girard_tools;
 mod git;
 mod git_sync;
@@ -55,7 +56,7 @@ mod marketplace;
 mod marketplace_settings;
 mod mcp;
 mod mcp_card;
-mod mcp_oauth;
+use mcp_client::oauth as mcp_oauth;
 mod mcp_probe;
 mod mcp_protocol;
 mod mcp_settings;
@@ -64,6 +65,7 @@ mod model_picker;
 mod motion;
 mod movable_dialog;
 mod new_project_dialog;
+mod notices;
 mod notifications;
 mod ollama_models;
 mod palette;
@@ -107,6 +109,9 @@ mod wakeups;
 mod window_state;
 mod workspace;
 mod worktree_setup_dialog;
+
+#[cfg(test)]
+use workspace::test_support;
 
 use gpui_kit::component::input;
 use gpui_kit::*;

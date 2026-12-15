@@ -577,32 +577,15 @@ in again; the session restarts to load it."
             .items
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                matches!(
-                    item,
-                    ChatItem::Permission { request_id: id, decision: Decision::Pending, .. }
-                        | ChatItem::Plan { request_id: id, decision: Decision::Pending, .. }
-                        | ChatItem::Question { request_id: id, decision: Decision::Pending, .. }
-                        | ChatItem::McpRequest { request_id: id, decision: Decision::Pending, .. }
-                        | ChatItem::ComputerAccess { request_id: id, decision: Decision::Pending, .. }
-                        if *id == request_id
-                ) || matches!(
-                    item,
-                    ChatItem::Elicitation { request, decision: Decision::Pending, .. }
-                        if request.request_id == request_id
-                )
-            })
+            .filter(|(_, item)| item.is_pending() && item.request_id() == Some(&request_id))
             .map(|(ix, _)| ix)
             .collect();
         for ix in rows {
-            if let Some(
-                ChatItem::Permission { decision, .. }
-                | ChatItem::Plan { decision, .. }
-                | ChatItem::Question { decision, .. }
-                | ChatItem::McpRequest { decision, .. }
-                | ChatItem::ComputerAccess { decision, .. }
-                | ChatItem::Elicitation { decision, .. },
-            ) = self.record.items.get_mut(ix)
+            if let Some(decision) = self
+                .record
+                .items
+                .get_mut(ix)
+                .and_then(ChatItem::decision_mut)
             {
                 *decision = Decision::Cancelled;
             }

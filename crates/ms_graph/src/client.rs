@@ -14,7 +14,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::{Area, GraphConfig};
-use crate::mcp_oauth::{self, Grant, RefreshError};
+use mcp_client::oauth::{self as mcp_oauth, Grant, RefreshError};
 
 /// The keychain service the sign-in is kept under.
 pub fn keychain_service() -> String {

@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{CHAT_READ, FILES_ALL, MAIL_READ, arg_str, strings};
-use crate::graph::client::{self, Request, json};
-use crate::graph::text::{cap, html_to_text};
+use crate::client::{self, Request, json};
+use crate::text::{cap, html_to_text};
 
 /// The kinds `m365_search` takes, in the groups Graph lets one request
 /// search together.

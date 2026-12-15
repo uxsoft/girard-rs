@@ -354,15 +354,13 @@ impl Workspace {
         let via_pr = phase.is_some()
             && self
                 .workflow
-                .tickets
-                .iter()
-                .find(|t| t.session_id == r.id)
+                .ticket_of_session(&r.id)
                 .zip(r.project_id.as_deref().and_then(|p| self.project(p)))
                 .is_some_and(|(t, p)| crate::kanban::via_pull_request(p, t));
         ctx.agent_context = instructions(r, phase, via_pr, offers_ask_user).map(str::to_string);
         // The port its worktree scripts get, for the dev servers it starts.
         if r.review_of.is_none()
-            && let Some(ticket) = self.workflow.tickets.iter().find(|t| t.session_id == r.id)
+            && let Some(ticket) = self.workflow.ticket_of_session(&r.id)
         {
             let port = crate::kanban::hooks::port(&ticket.id);
             ctx.env.push(("GIRARD_PORT".into(), port.to_string()));

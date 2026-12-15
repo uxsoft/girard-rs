@@ -543,87 +543,74 @@ impl SandboxSettings {
         let network_fold =
             self.render_fold(Fold::Network, "Host network".into(), network, theme, cx);
         let dockerfile_fold = self.render_fold(Fold::Dockerfile, from, None, theme, cx);
-        v_flex()
-            .gap_2()
-            .p_4()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(
-                div()
-                    .font_semibold()
-                    .text_sm()
-                    .child(if form.editing.is_some() {
-                        "Edit sandbox"
-                    } else {
-                        "Add sandbox"
-                    }),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pb_1()
-                    .child(div().flex_1().child(Input::new(&form.name).small()))
-                    .child(runtime_button),
-            )
-            .child(mounts_fold)
-            .child(network_fold)
-            .child(dockerfile_fold)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .w(crate::design::layout_px(110.))
-                            .flex_shrink_0()
-                            .text_sm()
-                            .font_medium()
-                            .child("Image"),
-                    )
-                    .child(div().flex_1().min_w_0().child(match &form.editing {
+        crate::form::form_card(
+            if form.editing.is_some() {
+                "Edit sandbox"
+            } else {
+                "Add sandbox"
+            },
+            theme,
+        )
+        .gap_2()
+        .child(
+            h_flex()
+                .gap_2()
+                .pb_1()
+                .child(div().flex_1().child(Input::new(&form.name).small()))
+                .child(runtime_button),
+        )
+        .child(mounts_fold)
+        .child(network_fold)
+        .child(dockerfile_fold)
+        .child(
+            h_flex()
+                .gap_3()
+                .items_start()
+                .py_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .w(crate::design::layout_px(110.))
+                        .flex_shrink_0()
+                        .text_sm()
+                        .font_medium()
+                        .child("Image"),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(match &form.editing {
                         Some(id) => self.render_build(id, form, theme, cx),
                         None => note(
                             "Adding the sandbox builds its image, so its agents' first sessions \
                              start right away.",
                         )
                         .into_any_element(),
-                    })),
+                    }),
+                ),
+        )
+        .children(crate::form::editor_footer(
+            form.error.clone(),
+            false,
+            Some(
+                crate::form::cancel_button("sandbox-cancel", "Cancel").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_form(cx);
+                        cx.notify();
+                    },
+                )),
+            ),
+            crate::form::save_button(
+                "sandbox-save",
+                if form.editing.is_some() {
+                    "Save"
+                } else {
+                    "Add sandbox"
+                },
             )
-            .when_some(form.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        crate::design::button("sandbox-cancel")
-                            .label("Cancel")
-                            .small()
-                            .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_form(cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        crate::design::button("sandbox-save")
-                            .label(if form.editing.is_some() {
-                                "Save"
-                            } else {
-                                "Add sandbox"
-                            })
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
-            )
-            .into_any_element()
+            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            theme,
+        ))
+        .into_any_element()
     }
 
     /// The form's mount list: each mount with its switch, access, host path

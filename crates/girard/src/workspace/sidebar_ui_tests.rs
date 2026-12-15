@@ -4,25 +4,23 @@
 
 use super::Workspace;
 use super::sidebar::RowPlace::{self, Below, Top};
+use crate::test_support::{HeadlessExt as _, plain_cx, preview_cx, preview_output};
 use crate::{
-    assets::Assets,
     automations::Automation,
     design,
     session::{PermissionChoice, Session, Status, TicketPhase},
     store,
 };
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 fn output() -> PathBuf {
-    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/sidebar-ui-test");
-    std::fs::create_dir_all(&output).unwrap();
-    output
+    preview_output("sidebar-ui-test")
 }
 
 /// A window on a fresh workspace in `mode`.
@@ -31,42 +29,21 @@ fn open(
     width: f32,
     height: f32,
 ) -> (HeadlessAppContext, AnyWindowHandle, Entity<Workspace>) {
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-        Theme::change(mode, None, cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(width), px(height)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
-    (cx, handle.into(), workspace.unwrap())
+    let mut cx = preview_cx(mode);
+    let (handle, workspace) = cx.open_workspace((width, height));
+    (cx, handle.into(), workspace)
 }
 
 fn settle(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .unwrap();
+    cx.redraw(handle);
     cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .unwrap();
+    cx.redraw(handle);
 }
 
 fn shoot(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, name: &str) {
     settle(cx, handle);
-    cx.capture_screenshot(handle)
-        .unwrap()
-        .save(output().join(format!("{name}.png")))
-        .unwrap();
+    cx.save_shot(handle, output().join(format!("{name}.png")));
 }
 
 fn mouse_move(
@@ -737,24 +714,9 @@ fn the_app_icon_counts_what_needs_you() {
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let _offline = super::OfflineWorkspaces::new();
-    let mut cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-    });
-    let mut workspace = None;
-    let handle: AnyWindowHandle = cx
-        .open_window(size(px(1240.), px(900.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap()
-        .into();
-    let workspace = workspace.unwrap();
+    let mut cx = plain_cx();
+    let (handle, workspace) = cx.open_workspace((1240., 900.));
+    let handle: AnyWindowHandle = handle.into();
     let badge = |cx: &mut HeadlessAppContext| {
         settle(cx, handle);
         cx.update(|cx| crate::app_badge::shown(cx))
@@ -909,24 +871,9 @@ fn the_tree_puts_what_needs_you_first() {
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let _offline = super::OfflineWorkspaces::new();
-    let mut cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-    });
-    let mut workspace = None;
-    let handle: AnyWindowHandle = cx
-        .open_window(size(px(1240.), px(900.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap()
-        .into();
-    let workspace = workspace.unwrap();
+    let mut cx = plain_cx();
+    let (handle, workspace) = cx.open_workspace((1240., 900.));
+    let handle: AnyWindowHandle = handle.into();
     let folder = temp.path().to_path_buf();
     let ids = cx.update(|cx| {
         workspace.update(cx, |w, cx| {
@@ -1088,24 +1035,9 @@ fn rail_menu_rows_fit_the_menu() {
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let _offline = super::OfflineWorkspaces::new();
-    let mut cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-    });
-    let mut workspace = None;
-    let handle: AnyWindowHandle = cx
-        .open_window(size(px(1240.), px(900.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap()
-        .into();
-    let workspace = workspace.unwrap();
+    let mut cx = plain_cx();
+    let (handle, workspace) = cx.open_workspace((1240., 900.));
+    let handle: AnyWindowHandle = handle.into();
     let folder = temp.path().to_path_buf();
     let long = cx.update(|cx| {
         workspace.update(cx, |w, cx| {
@@ -1188,24 +1120,9 @@ fn the_tree_keeps_out_of_its_own_way() {
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let _offline = super::OfflineWorkspaces::new();
-    let mut cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-    });
-    let mut workspace = None;
-    let handle: AnyWindowHandle = cx
-        .open_window(size(px(1240.), px(900.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap()
-        .into();
-    let workspace = workspace.unwrap();
+    let mut cx = plain_cx();
+    let (handle, workspace) = cx.open_workspace((1240., 900.));
+    let handle: AnyWindowHandle = handle.into();
     let folder = temp.path().to_path_buf();
     let ids = cx.update(|cx| {
         workspace.update(cx, |w, cx| {
@@ -2352,24 +2269,9 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let _offline = super::OfflineWorkspaces::new();
-    let mut cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-    });
-    let mut workspace = None;
-    let handle: AnyWindowHandle = cx
-        .open_window(size(px(1600.), px(1000.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap()
-        .into();
-    let workspace = workspace.unwrap();
+    let mut cx = plain_cx();
+    let (handle, workspace) = cx.open_workspace((1600., 1000.));
+    let handle: AnyWindowHandle = handle.into();
     let folder = temp.path().to_path_buf();
     // girard: five in Backlog, one In Progress waiting for an answer and one
     // Done; infra: one Backlog ticket.
@@ -2525,12 +2427,7 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
         let w = workspace.read(cx);
         assert!(!w.settings.all_boards.open);
         let active = w.active.as_ref().map(|s| s.read(cx).id().to_string());
-        let started = w
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == tickets["Started"])
-            .unwrap();
+        let started = w.workflow.ticket(&tickets["Started"]).unwrap();
         assert_eq!(active.as_deref(), Some(started.session_id.as_str()));
     });
 
@@ -2561,24 +2458,9 @@ fn home_and_all_boards_open_from_their_keys() {
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let _offline = super::OfflineWorkspaces::new();
-    let mut cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-    });
-    let mut workspace = None;
-    let handle: AnyWindowHandle = cx
-        .open_window(size(px(1600.), px(1000.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap()
-        .into();
-    let workspace = workspace.unwrap();
+    let mut cx = plain_cx();
+    let (handle, workspace) = cx.open_workspace((1600., 1000.));
+    let handle: AnyWindowHandle = handle.into();
     cx.update(|cx| {
         cx.bind_keys(crate::navigation_bindings(cx));
         crate::register_navigation_actions(handle, &workspace.downgrade(), cx);

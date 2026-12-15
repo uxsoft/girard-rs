@@ -128,7 +128,7 @@ impl Workspace {
         scope: &str,
         cx: &mut Context<Self>,
     ) -> Entity<ProcessesView> {
-        if let Some(view) = self.processes.get(id) {
+        if let Some(view) = self.canvas.processes.get(id) {
             return view.clone();
         }
         let workspace = cx.entity().downgrade();
@@ -139,7 +139,7 @@ impl Workspace {
                 .and_then(|w| w.read(cx).process_context(&scope, cx))
         });
         let view = cx.new(|cx| ProcessesView::new(source, cx));
-        self.processes.insert(id.to_string(), view.clone());
+        self.canvas.processes.insert(id.to_string(), view.clone());
         view
     }
 
@@ -174,13 +174,7 @@ impl Workspace {
 
     /// Opens the Processes tab of ticket `id`'s project on its processes.
     pub(super) fn show_ticket_processes(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(project) = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
-            .map(|t| t.project_id.clone())
-        else {
+        let Some(project) = self.workflow.ticket(id).map(|t| t.project_id.clone()) else {
             return;
         };
         self.show_processes(&project, Some(id), cx);

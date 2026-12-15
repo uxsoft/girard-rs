@@ -307,7 +307,7 @@ keychain. The agent never sees them."
                 .child(muted(
                     "Saved in the system keychain. The agent never sees these values.".into(),
                 ))
-                .children(crate::mcp_settings::keychain_warning(&theme));
+                .children(crate::notices::keychain_warning(&theme));
         }
         let (allow, deny) = if secrets {
             ("Save", "Dismiss")

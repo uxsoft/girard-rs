@@ -44,6 +44,22 @@ pub struct Usage {
     pub cache_creation_input_tokens: u64,
 }
 
+impl Usage {
+    /// What a running total grew by since it was `prev`.
+    pub fn since(&self, prev: &Usage) -> Usage {
+        Usage {
+            input_tokens: self.input_tokens.saturating_sub(prev.input_tokens),
+            output_tokens: self.output_tokens.saturating_sub(prev.output_tokens),
+            cache_read_input_tokens: self
+                .cache_read_input_tokens
+                .saturating_sub(prev.cache_read_input_tokens),
+            cache_creation_input_tokens: self
+                .cache_creation_input_tokens
+                .saturating_sub(prev.cache_creation_input_tokens),
+        }
+    }
+}
+
 /// What a slice of the context window holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContextKind {
@@ -91,6 +107,21 @@ pub struct ResultInfo {
     pub usage: Usage,
 }
 
+impl ResultInfo {
+    /// A command that isn't a turn finished: a success, or failed with
+    /// `error`.
+    pub fn ended(error: Option<String>) -> Self {
+        Self {
+            subtype: if error.is_some() { "error" } else { "success" }.into(),
+            is_error: error.is_some(),
+            result: error,
+            duration_ms: 0,
+            num_turns: 0,
+            usage: Usage::default(),
+        }
+    }
+}
+
 /// Work the harness runs in the background, between or alongside turns
 /// (a backgrounded shell command, a background sub-agent, a monitor).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +154,22 @@ pub struct PermissionRequest {
     pub permission_suggestions: Value,
     /// The key ([`crate::unique_keys`]) of the MCP server whose tool this is.
     pub mcp_server: Option<String>,
+}
+
+impl PermissionRequest {
+    /// A request to run `tool_name` with `input`, with nothing else known.
+    pub fn new(request_id: impl Into<String>, tool_name: impl Into<String>, input: Value) -> Self {
+        Self {
+            request_id: request_id.into(),
+            tool_name: tool_name.into(),
+            tool_use_id: None,
+            input,
+            decision_reason: None,
+            blocked_path: None,
+            permission_suggestions: Value::Null,
+            mcp_server: None,
+        }
+    }
 }
 
 /// An MCP server asking the user for input, through the harness.

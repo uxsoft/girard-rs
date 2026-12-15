@@ -353,7 +353,7 @@ impl Workspace {
         let Some(tab) = self.launches.get(id).map(|l| l.tab.clone()) else {
             return false;
         };
-        let Some(view) = self.terminals.get(&tab).map(|t| t.view.clone()) else {
+        let Some(view) = self.canvas.terminals.get(&tab).map(|t| t.view.clone()) else {
             self.launches.remove(id);
             return false;
         };
@@ -376,7 +376,8 @@ impl Workspace {
 
     /// Whether `tab` is still session `id`'s open launch terminal.
     fn launch_running(&self, id: &str, tab: &str) -> bool {
-        self.launches.get(id).is_some_and(|l| l.tab == tab) && self.terminals.contains_key(tab)
+        self.launches.get(id).is_some_and(|l| l.tab == tab)
+            && self.canvas.terminals.contains_key(tab)
     }
 
     /// A free port that no open launch terminal uses.
@@ -384,7 +385,7 @@ impl Workspace {
         let taken = self
             .launches
             .values()
-            .filter(|launch| self.terminals.contains_key(&launch.tab))
+            .filter(|launch| self.canvas.terminals.contains_key(&launch.tab))
             .map(|launch| launch.port)
             .collect();
         free_port(&taken)
@@ -507,7 +508,7 @@ impl Workspace {
     /// already.
     fn end_launch(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let launch = self.launches.get_mut(id).filter(|l| !l.ending)?;
-        let view = self.terminals.get(&launch.tab)?.view.clone();
+        let view = self.canvas.terminals.get(&launch.tab)?.view.clone();
         launch.ending = true;
         let (port, down) = (launch.port, launch.state == LaunchState::Down);
         let in_container = view.read(cx).containerized();
@@ -637,7 +638,11 @@ impl Workspace {
                 launch.state = LaunchState::Down;
                 launch.watch = Task::ready(());
                 cx.notify();
-                let view = this.terminals.get(&launch.tab).map(|t| t.view.clone());
+                let view = this
+                    .canvas
+                    .terminals
+                    .get(&launch.tab)
+                    .map(|t| t.view.clone());
                 let Some(session) = this.session_by_id(&id, cx) else {
                     return;
                 };

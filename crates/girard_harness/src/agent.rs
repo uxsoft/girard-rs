@@ -209,9 +209,7 @@ pub async fn stream_reply_shown(
             Err(e) => return Err(Failure::Error(e)),
         };
         let mut reply = Reply::default();
-        // Parts by stream index: text, reasoning (with its carrier), or a
-        // call (id, name, kind, arguments).
-        let mut parts: std::collections::BTreeMap<usize, Gathering> = Default::default();
+        let mut parts = ir::Collector::default();
         let mut started = false;
         loop {
             let event = tokio::select! {
@@ -221,6 +219,7 @@ pub async fn stream_reply_shown(
             let Some(event) = event else {
                 break;
             };
+            parts.push(&event);
             match event {
                 ir::Event::Start { id, .. } => {
                     reply.id = id;
@@ -231,47 +230,19 @@ pub async fn stream_reply_shown(
                         });
                     }
                 }
-                ir::Event::PartStart { index, kind } => {
-                    parts.insert(
-                        index,
-                        match kind {
-                            ir::PartKind::Text => Gathering::Text(String::new()),
-                            ir::PartKind::Reasoning => Gathering::Reasoning(String::new(), None),
-                            ir::PartKind::ToolCall { id, name, kind } => {
-                                Gathering::Call(id, name, kind, String::new())
-                            }
-                        },
-                    );
-                }
-                ir::Event::TextDelta { index, text } => {
-                    if let Some(Gathering::Text(t)) = parts.get_mut(&index) {
-                        t.push_str(&text);
-                    }
-                    emit(Event::TextDelta {
-                        parent_tool_use_id: parent.clone(),
-                        text,
-                    });
-                }
-                ir::Event::ReasoningDelta { index, text } => {
-                    if let Some(Gathering::Reasoning(t, _)) = parts.get_mut(&index) {
-                        t.push_str(&text);
-                    }
-                    emit(Event::ThinkingDelta {
-                        parent_tool_use_id: parent.clone(),
-                        text,
-                    });
-                }
-                ir::Event::Carrier { index, carrier } => {
-                    if let Some(Gathering::Reasoning(_, c)) = parts.get_mut(&index) {
-                        *c = Some(carrier);
-                    }
-                }
-                ir::Event::ToolArgsDelta { index, delta } => {
-                    if let Some(Gathering::Call(_, _, _, args)) = parts.get_mut(&index) {
-                        args.push_str(&delta);
-                    }
-                }
-                ir::Event::PartStop { .. } | ir::Event::Stop(_) => {}
+                ir::Event::TextDelta { text, .. } => emit(Event::TextDelta {
+                    parent_tool_use_id: parent.clone(),
+                    text,
+                }),
+                ir::Event::ReasoningDelta { text, .. } => emit(Event::ThinkingDelta {
+                    parent_tool_use_id: parent.clone(),
+                    text,
+                }),
+                ir::Event::PartStart { .. }
+                | ir::Event::Carrier { .. }
+                | ir::Event::ToolArgsDelta { .. }
+                | ir::Event::PartStop { .. }
+                | ir::Event::Stop(_) => {}
                 ir::Event::Usage(usage) => reply.usage = usage,
                 ir::Event::Error { status, message } => {
                     let e = SendError { status, message };
@@ -285,10 +256,9 @@ pub async fn stream_reply_shown(
                 }
             }
         }
-        reply.parts = parts
-            .into_values()
-            .filter_map(Gathering::into_part)
-            .collect();
+        reply.parts = parts.finish();
+        // An empty text part says nothing; resending it can be refused.
+        reply.parts.retain(|p| p.as_text() != Some(""));
         return Ok(reply);
     }
 }
@@ -313,38 +283,6 @@ async fn retry_pause(
     tokio::select! {
         () = tokio::time::sleep(delay) => Ok(()),
         () = token.cancelled() => Err(Failure::Interrupted),
-    }
-}
-
-enum Gathering {
-    Text(String),
-    Reasoning(String, Option<ir::Carrier>),
-    Call(String, String, ir::CallKindTag, String),
-}
-
-impl Gathering {
-    fn into_part(self) -> Option<ir::Part> {
-        Some(match self {
-            Self::Text(text) if text.is_empty() => return None,
-            Self::Text(text) => ir::Part::text(text),
-            Self::Reasoning(text, carrier) => ir::Part::Reasoning { text, carrier },
-            Self::Call(id, name, kind, args) => ir::Part::ToolCall(ir::ToolCall {
-                id,
-                name,
-                kind: match kind {
-                    ir::CallKindTag::Function => ir::CallKind::Function { arguments: args },
-                    ir::CallKindTag::Custom => ir::CallKind::Custom { input: args },
-                    ir::CallKindTag::LocalShell => {
-                        let v: Value = serde_json::from_str(&args).unwrap_or_default();
-                        ir::CallKind::LocalShell {
-                            command: v["command"].clone(),
-                            workdir: v["workdir"].clone(),
-                            timeout_ms: v["timeout_ms"].clone(),
-                        }
-                    }
-                },
-            }),
-        })
     }
 }
 
@@ -860,12 +798,10 @@ impl Agent {
 
     fn emit_result(&self, started: Instant, turns: u64, used: Totals, error: Option<String>) {
         self.ctx.shared.emit(Event::Result(ResultInfo {
-            subtype: if error.is_some() { "error" } else { "success" }.into(),
-            is_error: error.is_some(),
-            result: error,
             duration_ms: started.elapsed().as_millis() as u64,
             num_turns: turns,
             usage: used.usage(),
+            ..ResultInfo::ended(error)
         }));
     }
 
@@ -1039,14 +975,7 @@ impl Agent {
             // The gate closed as the last answer came.
             End::Done => self.emit_result(started, rounds, used, None),
             End::Failed(e) => {
-                self.ctx.shared.emit(Event::Result(ResultInfo {
-                    subtype: "error".into(),
-                    is_error: true,
-                    result: Some(e),
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    num_turns: rounds,
-                    usage: used.usage(),
-                }));
+                self.emit_result(started, rounds, used, Some(e));
                 self.finish_gate();
             }
             End::Interrupted => {

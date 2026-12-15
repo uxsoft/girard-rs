@@ -243,7 +243,7 @@ impl Workspace {
                 }
             }
             Action::Move(id, stage) => {
-                let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id) else {
+                let Some(ticket) = self.workflow.ticket(&id) else {
                     return;
                 };
                 let session = self.ticket_session(ticket, cx);
@@ -271,9 +271,7 @@ impl Workspace {
             Action::SendFindings(id) => {
                 let session = self
                     .workflow
-                    .tickets
-                    .iter()
-                    .find(|t| t.id == id)
+                    .ticket(&id)
                     .and_then(|t| self.ticket_session(t, cx));
                 if let Some(session) = session
                     && let Some(item) = session.update(cx, |s, cx| {
@@ -298,9 +296,7 @@ impl Workspace {
     ) {
         let title = self
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
+            .ticket(id)
             .map(|t| t.title.clone())
             .unwrap_or_default();
         self.set_autopilot(project, false, window, cx);

@@ -1,12 +1,9 @@
 use super::*;
 use crate::design::px;
 use crate::store::{AgentSetup, ProjectRecord, SessionRecord, TestDataDir};
-use gpui_kit::{
-    HeadlessAppContext,
-    component::{Theme, ThemeMode},
-    test::TestWindowExt as _,
-};
-use std::{sync::Arc, time::Duration};
+use crate::test_support::{HeadlessExt as _, preview_cx};
+use gpui_kit::component::ThemeMode;
+use std::time::Duration;
 
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan; writes screenshots under target/merge-ui-test"]
@@ -19,16 +16,7 @@ fn merge_message_ui_preview() {
     let _data = TestDataDir::new(temp.path().join("data"));
     for width in [860., 420.] {
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(crate::assets::Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let project = ProjectRecord::new("Preview".into(), temp.path().into());
             let mut record = SessionRecord::new(&project, AgentSetup::default());
             record.ticket = Some(crate::session::TicketPhase::Done);
@@ -57,13 +45,12 @@ fn merge_message_ui_preview() {
                 cx.run_until_parked();
                 cx.advance_clock(Duration::from_secs(1));
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
+                cx.redraw(handle);
                 cx.run_until_parked();
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("merge-{appearance}-{width}-{expanded}.png")))
-                    .unwrap();
+                cx.save_shot(
+                    handle,
+                    output.join(format!("merge-{appearance}-{width}-{expanded}.png")),
+                );
             }
         }
     }

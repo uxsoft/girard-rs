@@ -4,8 +4,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::test_support::{HeadlessExt as _, drawing_cx, plain_cx, preview_output};
 use futures::{SinkExt as _, channel::mpsc};
-use gpui_kit::test::TestWindowExt as _;
 use remote_protocol::{
     DeviceId, NoiseKeypair, RelayKey,
     relay::{HostData, Peer, RelayMessage},
@@ -18,7 +18,6 @@ use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
-use crate::assets::Assets;
 use crate::kanban::{Stage, Ticket};
 use crate::remote::{self, devices::PairedDevice, keys::HostKeys, test_phone::Phone};
 use crate::store::{ChatItem, ChatPresentation, Decision};
@@ -131,38 +130,19 @@ struct Rig {
 impl Rig {
     /// A workspace whose host knows `devices`, signed in to a test relay.
     fn start(devices: &[&Paired]) -> Self {
-        let cx = HeadlessAppContext::with_asset_source(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(Assets),
-        );
+        let cx = plain_cx();
         Self::start_in(cx, devices)
     }
 
     /// As [`Rig::start`], drawn by the GPU, for screenshots.
     fn start_rendered(devices: &[&Paired]) -> Self {
-        let cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
+        let cx = drawing_cx();
         Self::start_in(cx, devices)
     }
 
     fn start_in(mut cx: HeadlessAppContext, devices: &[&Paired]) -> Self {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            design::init(cx);
-        });
-        let mut parts = None;
-        let handle = cx
-            .open_window(size(px(1100.), px(720.)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                parts = Some(view.clone());
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap()
-            .into();
-        let workspace = parts.unwrap();
+        let (handle, workspace) = cx.open_workspace((1100., 720.));
+        let handle: AnyWindowHandle = handle.into();
         let keys = HostKeys::generate();
         let (to_host, host_stream) = mpsc::unbounded::<Result<Message, String>>();
         let (host_sink, from_host) = mpsc::unbounded::<Message>();
@@ -693,7 +673,7 @@ fn every_card_kind_is_answered_from_a_device_once() {
             .record
             .items
             .iter()
-            .filter_map(crate::remote::mapping::card_decision)
+            .filter_map(ChatItem::decision)
             .collect();
         (decisions, s.record.remote_marks.clone())
     });
@@ -828,9 +808,7 @@ fn a_device_moves_tickets_as_the_board_allows() {
         workspace
             .read(cx)
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == ticket.id)
+            .ticket(&ticket.id)
             .unwrap()
             .stage
     });
@@ -1024,20 +1002,12 @@ fn remote_actions_preview() {
             limit: None,
         },
     );
-    let output =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/remote-ui-test");
-    std::fs::create_dir_all(&output).unwrap();
+    let output = preview_output("remote-ui-test");
     for _ in 0..2 {
         rig.cx.run_until_parked();
-        rig.cx
-            .update_window(handle, |_, window, cx| window.render_frame(cx))
-            .unwrap();
+        rig.cx.redraw(handle);
     }
-    rig.cx
-        .capture_screenshot(handle)
-        .unwrap()
-        .save(output.join("transcript.png"))
-        .unwrap();
+    rig.cx.save_shot(handle, output.join("transcript.png"));
 }
 
 #[::core::prelude::v1::test]

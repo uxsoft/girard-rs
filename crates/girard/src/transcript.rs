@@ -383,30 +383,7 @@ impl Transcript {
         let pending: Vec<usize> = self
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                matches!(
-                    item,
-                    ChatItem::Permission {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::Plan {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::Question {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::McpRequest {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::ComputerAccess {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::Elicitation {
-                        decision: Decision::Pending,
-                        ..
-                    }
-                )
-            })
+            .filter(|(_, item)| item.is_pending())
             .map(|(ix, _)| ix)
             .collect();
         for &ix in &pending {
@@ -435,7 +412,7 @@ impl Transcript {
             .get_or_init(|| {
                 self.iter()
                     .enumerate()
-                    .filter_map(|(ix, item)| Some((card_request_id(item)?.to_string(), ix)))
+                    .filter_map(|(ix, item)| Some((item.request_id()?.to_string(), ix)))
                     .collect()
             })
             .get(request_id)
@@ -556,16 +533,3 @@ fn unloaded_read(caller: &'static std::panic::Location<'static>) {
 
 #[cfg(test)]
 mod tests;
-
-/// The request id of a card the user answers.
-pub fn card_request_id(item: &ChatItem) -> Option<&str> {
-    match item {
-        ChatItem::Permission { request_id, .. }
-        | ChatItem::Plan { request_id, .. }
-        | ChatItem::Question { request_id, .. }
-        | ChatItem::McpRequest { request_id, .. }
-        | ChatItem::ComputerAccess { request_id, .. } => Some(request_id),
-        ChatItem::Elicitation { request, .. } => Some(&request.request_id),
-        _ => None,
-    }
-}

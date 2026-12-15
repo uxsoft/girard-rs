@@ -9,13 +9,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|ticket| ticket.id == drag.card.id)
-            .cloned()
-        else {
+        let Some(ticket) = self.workflow.ticket(&drag.card.id).cloned() else {
             return;
         };
         if self.reorder_block_reason(&ticket).is_some()
@@ -87,7 +81,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if self.reorder_block_reason(&ticket).is_some() {
@@ -173,7 +167,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let pending = self.workflow.pending_board_moves.remove(id);
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         let placement = pending

@@ -5,6 +5,8 @@
 //! encodes them back out. A request in one format reaches an upstream that
 //! speaks another in one hop: decode, then encode.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 /// A model request: the conversation so far and how to continue it.
@@ -141,6 +143,25 @@ pub enum CallKind {
     },
 }
 
+impl CallKind {
+    /// The call `tag` announced, from the input its
+    /// [`Event::ToolArgsDelta`]s added up to.
+    pub fn from_input(tag: CallKindTag, input: String) -> Self {
+        match tag {
+            CallKindTag::Function => Self::Function { arguments: input },
+            CallKindTag::Custom => Self::Custom { input },
+            CallKindTag::LocalShell => {
+                let v: Value = serde_json::from_str(&input).unwrap_or_default();
+                Self::LocalShell {
+                    command: v["command"].clone(),
+                    workdir: v["workdir"].clone(),
+                    timeout_ms: v["timeout_ms"].clone(),
+                }
+            }
+        }
+    }
+}
+
 /// Opaque reasoning state a vendor hands out and wants back verbatim on the
 /// next request, so a model can pick up its reasoning across tool calls.
 #[derive(Clone, Debug, PartialEq)]
@@ -249,4 +270,130 @@ pub enum Event {
     Usage(Usage),
     Stop(Stop),
     Error { status: u16, message: String },
+}
+
+/// Gathers a stream's parts into complete ones, in order.
+#[derive(Default)]
+pub struct Collector {
+    parts: BTreeMap<usize, (PartKind, String, Option<Carrier>)>,
+}
+
+impl Collector {
+    /// Adds what `event` says about a part; other events pass by.
+    pub fn push(&mut self, event: &Event) {
+        match event {
+            Event::PartStart { index, kind } => {
+                self.parts
+                    .insert(*index, (kind.clone(), String::new(), None));
+            }
+            // Each delta goes only to a part of its own kind: one that
+            // names another part's index is dropped, as it would otherwise
+            // spoil a call's arguments.
+            Event::TextDelta { index, text: delta } => {
+                if let Some((PartKind::Text, text, _)) = self.parts.get_mut(index) {
+                    text.push_str(delta);
+                }
+            }
+            Event::ReasoningDelta { index, text: delta } => {
+                if let Some((PartKind::Reasoning, text, _)) = self.parts.get_mut(index) {
+                    text.push_str(delta);
+                }
+            }
+            Event::ToolArgsDelta { index, delta } => {
+                if let Some((PartKind::ToolCall { .. }, text, _)) = self.parts.get_mut(index) {
+                    text.push_str(delta);
+                }
+            }
+            Event::Carrier { index, carrier } => {
+                if let Some((PartKind::Reasoning, _, slot)) = self.parts.get_mut(index) {
+                    *slot = Some(carrier.clone());
+                }
+            }
+            Event::Start { .. }
+            | Event::PartStop { .. }
+            | Event::Usage(_)
+            | Event::Stop(_)
+            | Event::Error { .. } => {}
+        }
+    }
+
+    /// Whether no part has started yet.
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    pub fn finish(self) -> Vec<Part> {
+        self.parts
+            .into_values()
+            .map(|(kind, text, carrier)| match kind {
+                PartKind::Text => Part::text(text),
+                PartKind::Reasoning => Part::Reasoning { text, carrier },
+                PartKind::ToolCall { id, name, kind } => Part::ToolCall(ToolCall {
+                    id,
+                    name,
+                    kind: CallKind::from_input(kind, text),
+                }),
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A delta that names a part of another kind leaves that part alone.
+    #[test]
+    fn deltas_go_only_to_parts_of_their_kind() {
+        let mut parts = Collector::default();
+        let call = PartKind::ToolCall {
+            id: "c1".into(),
+            name: "read".into(),
+            kind: CallKindTag::Function,
+        };
+        let events = [
+            Event::PartStart {
+                index: 0,
+                kind: PartKind::Text,
+            },
+            Event::PartStart {
+                index: 1,
+                kind: call,
+            },
+            Event::TextDelta {
+                index: 0,
+                text: "Reading".into(),
+            },
+            Event::ToolArgsDelta {
+                index: 1,
+                delta: r#"{"path":"a"}"#.into(),
+            },
+            Event::TextDelta {
+                index: 1,
+                text: " stray".into(),
+            },
+            Event::ReasoningDelta {
+                index: 1,
+                text: " stray".into(),
+            },
+            Event::ToolArgsDelta {
+                index: 0,
+                delta: "{}".into(),
+            },
+        ];
+        for event in &events {
+            parts.push(event);
+        }
+        assert_eq!(
+            parts.finish(),
+            [
+                Part::text("Reading"),
+                Part::ToolCall(ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    kind: CallKind::from_input(CallKindTag::Function, r#"{"path":"a"}"#.into()),
+                }),
+            ]
+        );
+    }
 }

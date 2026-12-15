@@ -230,14 +230,9 @@ impl Driver {
         }
         if text.trim() == "/clear" {
             let result = self.start_thread(None, true).await;
-            self.emit(Event::Result(ResultInfo {
-                subtype: if result.is_ok() { "success" } else { "error" }.into(),
-                is_error: result.is_err(),
-                result: result.err().map(|e| format!("{e:#}")),
-                duration_ms: 0,
-                num_turns: 0,
-                usage: Usage::default(),
-            }));
+            self.emit(Event::Result(ResultInfo::ended(
+                result.err().map(|e| format!("{e:#}")),
+            )));
             return;
         }
         // A Stop handled before this turn was asked for belongs to an earlier one.
@@ -280,14 +275,7 @@ impl Driver {
         // The response names the turn too, but Codex (0.165) ignores an
         // interrupt sent before `turn/started`; Stop waits for it instead.
         if let Err(e) = self.rpc.request(method, params).await {
-            self.emit(Event::Result(ResultInfo {
-                subtype: "error".into(),
-                is_error: true,
-                result: Some(format!("{e:#}")),
-                duration_ms: 0,
-                num_turns: 0,
-                usage: Usage::default(),
-            }));
+            self.emit(Event::Result(ResultInfo::ended(Some(format!("{e:#}")))));
         }
     }
 }

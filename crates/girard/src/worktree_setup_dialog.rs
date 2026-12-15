@@ -6,7 +6,7 @@
 use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme,
     button::ButtonVariants as _,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -15,10 +15,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::form_dialog::FormDialog;
+
 use crate::{
     code_editor::{self, CodeEditor, CodeEditorEvent},
     kanban::hooks::{self, Hook},
-    movable_dialog::MovableDialogExt as _,
     store::WorktreeConfig,
 };
 
@@ -163,44 +164,10 @@ impl WorktreeSetupDialog {
             .map(|error| format!("{error:#}"))
     }
 
-    pub fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        // The error shows under the patterns while it lasts.
-        if self.invalid(cx).is_none() {
-            cx.emit(Saved(self.config(cx)));
-        }
-    }
-
     /// Opens `view` in a dialog that saves on Enter and asks before
     /// discarding unsaved changes.
     pub fn open(view: Entity<Self>, window: &mut Window, cx: &mut App) {
-        window.open_movable_dialog(cx, "Worktree setup", move |dialog, _, _| {
-            let submit = view.clone();
-            let cancel = view.clone();
-            dialog
-                .w(crate::design::layout_px(640.))
-                .child(view.clone())
-                .on_ok(move |_, window, cx| {
-                    submit.update(cx, |dialog, cx| dialog.submit(window, cx));
-                    false
-                })
-                .on_cancel(move |_, window, cx| {
-                    cancel.update(cx, |dialog, cx| dialog.confirm_close(window, cx))
-                })
-        });
-    }
-
-    fn has_unsaved_changes(&self, cx: &App) -> bool {
-        self.config(cx) != self.opened
-    }
-
-    /// Whether the dialog may close now. With unsaved changes it stays open
-    /// and asks whether to discard them.
-    fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.has_unsaved_changes(cx) {
-            return true;
-        }
-        crate::confirm::discard_changes("Your edits to the worktree setup", window, cx);
-        false
+        Self::open_form(view, "Worktree setup", window, cx);
     }
 }
 
@@ -299,6 +266,22 @@ fn step(
         )
 }
 
+impl FormDialog for WorktreeSetupDialog {
+    const ID: &'static str = "worktree-setup";
+    const EDITS: &'static str = "Your edits to the worktree setup";
+
+    fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        // The error shows under the patterns while it lasts.
+        if self.invalid(cx).is_none() {
+            cx.emit(Saved(self.config(cx)));
+        }
+    }
+
+    fn has_unsaved_changes(&self, cx: &App) -> bool {
+        self.config(cx) != self.opened
+    }
+}
+
 impl Render for WorktreeSetupDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -310,12 +293,8 @@ impl Render for WorktreeSetupDialog {
         };
         v_flex()
             .gap_2()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
-                    cx.stop_propagation();
-                    this.submit(window, cx);
-                }
-            }))
+            // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
+            .capture_key_down(cx.listener(Self::save_on_key))
             .child(step(
                 "1",
                 "Copy files from the main checkout",
@@ -415,28 +394,7 @@ impl Render for WorktreeSetupDialog {
                     .gap_2()
                     .pt_1()
                     .child(div().flex_1())
-                    .child(
-                        crate::design::button("cancel-worktree-setup")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.confirm_close(window, cx) {
-                                    window.close_dialog(cx)
-                                }
-                            })),
-                    )
-                    .child(
-                        crate::design::button("save-worktree-setup")
-                            .primary()
-                            .label("Save")
-                            .disabled(invalid.is_some())
-                            .tooltip(if cfg!(target_os = "macos") {
-                                "⌘Enter"
-                            } else {
-                                "Ctrl+Enter"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
+                    .children(self.buttons("Save", invalid.is_some(), cx)),
             )
     }
 }
@@ -444,6 +402,7 @@ impl Render for WorktreeSetupDialog {
 #[cfg(test)]
 mod tests {
     use super::WorktreeSetupDialog;
+    use crate::form_dialog::FormDialog as _;
     use crate::store::WorktreeConfig;
     use gpui_kit::{
         AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,

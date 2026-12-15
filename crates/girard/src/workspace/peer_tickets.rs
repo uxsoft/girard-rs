@@ -241,7 +241,7 @@ impl Workspace {
         // Only what this edit took out: copies an open dialog made stay.
         ticket_files::remove_detached(&before, &ticket.attachments);
         let entry = ticket_entry(&ticket, true);
-        if let Some(t) = self.workflow.tickets.iter_mut().find(|t| t.id == id) {
+        if let Some(t) = self.workflow.ticket_mut(id) {
             *t = ticket;
         }
         self.request_issue_sync(project_id, cx);

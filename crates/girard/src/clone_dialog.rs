@@ -12,7 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, MoveDown, MoveUp},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::DropdownMenu as _,
     spinner::Spinner,
     v_flex,
 };
@@ -706,24 +706,16 @@ impl CloneDialog {
                     .as_ref()
                     .map_or_else(|| "All accounts".into(), Account::label),
             )
-            .dropdown_menu(move |mut menu, _, _| {
-                for choice in &choices {
-                    let weak = weak.clone();
-                    let pick = choice.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(
-                            choice
-                                .as_ref()
-                                .map_or_else(|| "All accounts".into(), Account::label),
-                        )
-                        .checked(*choice == filter)
-                        .on_click(move |_, _, cx| {
-                            weak.update(cx, |this, cx| this.set_filter(pick.clone(), cx))
-                                .ok();
-                        }),
-                    );
-                }
-                menu
+            .dropdown_menu(move |menu, _, _| {
+                let labelled = choices.iter().map(|choice| {
+                    let label = choice
+                        .as_ref()
+                        .map_or_else(|| "All accounts".into(), Account::label);
+                    (choice.clone(), label)
+                });
+                crate::design::choice_menu(menu, labelled, &filter, &weak, |this, pick, _, cx| {
+                    this.set_filter(pick, cx)
+                })
             })
             .into_any_element(),
         )
@@ -746,17 +738,15 @@ impl CloneDialog {
                 )
                 .disabled(busy)
                 .tooltip(format!("How {} clones", account.label()))
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (label, on) in [("HTTPS", false), ("SSH", true)] {
-                        let (weak, account) = (weak.clone(), account.clone());
-                        menu = menu.item(PopupMenuItem::new(label).checked(on == ssh).on_click(
-                            move |_, _, cx| {
-                                weak.update(cx, |this, cx| this.set_ssh(&account, on, cx))
-                                    .ok();
-                            },
-                        ));
-                    }
-                    menu
+                .dropdown_menu(move |menu, _, _| {
+                    let account = account.clone();
+                    crate::design::choice_menu(
+                        menu,
+                        [(false, "HTTPS"), (true, "SSH")],
+                        &ssh,
+                        &weak,
+                        move |this, on, _, cx| this.set_ssh(&account, on, cx),
+                    )
                 })
                 .into_any_element(),
             );
@@ -797,21 +787,18 @@ impl CloneDialog {
                 },
             )
             .disabled(busy)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (label, on) in [("Full history", false), ("Latest commit only", true)] {
-                    let weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(on == shallow).on_click(
-                        move |_, _, cx| {
-                            weak.update(cx, |this, cx| {
-                                this.prefs.shallow = on;
-                                this.prefs.save();
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ));
-                }
-                menu
+            .dropdown_menu(move |menu, _, _| {
+                crate::design::choice_menu(
+                    menu,
+                    [(false, "Full history"), (true, "Latest commit only")],
+                    &shallow,
+                    &weak,
+                    |this, on, _, cx| {
+                        this.prefs.shallow = on;
+                        this.prefs.save();
+                        cx.notify();
+                    },
+                )
             })
             .into_any_element(),
         );
@@ -1303,11 +1290,11 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/clone-ui-test"]
     fn clone_ui_preview() {
-        use crate::{assets::Assets, movable_dialog::MovableDialogExt as _, store};
-        use gpui_kit::component::{Theme, ThemeMode};
-        use gpui_kit::test::TestWindowExt as _;
-        use gpui_kit::{HeadlessAppContext, ParentElement as _, px, size};
-        use std::sync::Arc;
+        use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
+        use crate::{movable_dialog::MovableDialogExt as _, store};
+        use gpui_kit::component::ThemeMode;
+
+        use gpui_kit::{ParentElement as _, px, size};
 
         struct Host;
         impl gpui_kit::Render for Host {
@@ -1327,24 +1314,13 @@ mod tests {
             repo
         }
 
-        let output =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/clone-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("clone-ui-test");
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().join("data"));
         let parent = temp.path().join("Repos");
         std::fs::create_dir_all(parent.join("girard/.git")).unwrap();
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let handle = cx
                 .open_window(size(px(900.), px(760.)), |window, cx| {
                     let host = cx.new(|_| Host);
@@ -1393,16 +1369,8 @@ mod tests {
                 });
             })
             .unwrap();
-            for _ in 0..3 {
-                cx.run_until_parked();
-                cx.advance_clock(std::time::Duration::from_millis(250));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("clone-{appearance}.png")))
-                .unwrap();
+            cx.frames(handle, 3, std::time::Duration::from_millis(250));
+            cx.save_shot(handle, output.join(format!("clone-{appearance}.png")));
         }
     }
 

@@ -531,11 +531,10 @@ impl Workspace {
 mod tests {
     use super::*;
     // The glob import above would resolve `#[test]` to `gpui_kit::test`.
+    use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
     use ::core::prelude::v1::test;
     use gpui_kit::HeadlessAppContext;
-    use gpui_kit::component::{Theme, ThemeMode};
-    use gpui_kit::test::TestWindowExt as _;
-    use std::sync::Arc;
+    use gpui_kit::component::ThemeMode;
 
     /// Opens a workspace on the current data folder and runs `f` in it.
     /// `Workspace::new` starts the provider hub on a Tokio runtime, which the
@@ -544,26 +543,9 @@ mod tests {
         mode: ThemeMode,
         f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
     ) -> (HeadlessAppContext, AnyWindowHandle, Entity<Workspace>) {
-        let mut cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(crate::assets::Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            design::init(cx);
-            Theme::change(mode, None, cx);
-        });
-        let mut workspace = None;
-        let handle = cx
-            .open_window(size(px(1100.), px(700.)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                workspace = Some(view.clone());
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap();
+        let mut cx = preview_cx(mode);
+        let (handle, workspace) = cx.open_workspace((1100., 700.));
         cx.run_until_parked();
-        let workspace = workspace.unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
             workspace.update(cx, |w, cx| f(w, window, cx))
         })
@@ -598,9 +580,7 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/automation-ui-test"]
     fn automations_list_apart_from_their_project() {
-        let output =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/automation-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("automation-ui-test");
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
             let temp = tempfile::tempdir().unwrap();
             let _data = store::TestDataDir::new(temp.path().join("data"));
@@ -660,15 +640,10 @@ mod tests {
                 );
                 w.activate(session, window, cx);
             });
-            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-                .unwrap();
+            cx.redraw(handle);
             let shot = |cx: &mut HeadlessAppContext, name: &str| {
-                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.capture_screenshot(handle)
-                    .unwrap()
-                    .save(output.join(format!("{name}-{appearance}.png")))
-                    .unwrap();
+                cx.redraw(handle);
+                cx.save_shot(handle, output.join(format!("{name}-{appearance}.png")));
             };
             shot(&mut cx, "sidebar");
             cx.update_window(handle, |_, window, cx| {
