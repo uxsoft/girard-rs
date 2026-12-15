@@ -174,13 +174,7 @@ impl Workspace {
 
     /// Opens the Processes tab of ticket `id`'s project on its processes.
     pub(super) fn show_ticket_processes(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(project) = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
-            .map(|t| t.project_id.clone())
-        else {
+        let Some(project) = self.workflow.ticket(id).map(|t| t.project_id.clone()) else {
             return;
         };
         self.show_processes(&project, Some(id), cx);

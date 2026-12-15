@@ -893,7 +893,7 @@ impl Workspace {
             }
         }
         for (id, mark) in changed_tickets {
-            if let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id) {
+            if let Some(ticket) = self.workflow.ticket(&id) {
                 events.push(rpc::Event::TicketChanged {
                     ticket: self.remote_ticket(ticket, cx),
                 });

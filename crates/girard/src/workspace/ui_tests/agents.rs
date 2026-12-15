@@ -93,9 +93,7 @@ fn effort_ui_preview() {
                     let id = &w.active.as_ref().unwrap().read(cx).record.id;
                     assert_eq!(
                         w.workflow
-                            .tickets
-                            .iter()
-                            .find(|t| &t.session_id == id)
+                            .ticket_of_session(id)
                             .unwrap()
                             .setup
                             .effort

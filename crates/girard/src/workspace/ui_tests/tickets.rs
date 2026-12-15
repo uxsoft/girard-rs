@@ -183,16 +183,7 @@ fn the_ticket_strip_moves_its_ticket() {
         cx.run_until_parked();
     };
     let stage = |cx: &mut HeadlessAppContext, id: &str| {
-        cx.update(|cx| {
-            workspace
-                .read(cx)
-                .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == id)
-                .unwrap()
-                .stage
-        })
+        cx.update(|cx| workspace.read(cx).workflow.ticket(id).unwrap().stage)
     };
     let active = |cx: &mut HeadlessAppContext| {
         cx.update(|cx| {
@@ -426,7 +417,7 @@ fn a_ticket_and_its_code_review_open_each_other() {
     // At work, it offers no retry, and the whole card opens it.
     cx.update(|cx| {
         workspace.update(cx, |w, cx| {
-            let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+            let t = w.workflow.ticket_mut(&ticket.id);
             t.unwrap().review = Some(Review::running(reviewer.clone()));
             cx.notify();
         });
@@ -467,7 +458,7 @@ fn a_ticket_and_its_code_review_open_each_other() {
     // Once the findings are in the chat, their card leads there instead.
     cx.update(|cx| {
         workspace.update(cx, |w, cx| {
-            let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+            let t = w.workflow.ticket_mut(&ticket.id);
             t.unwrap().review.as_mut().unwrap().status = ReviewStatus::Findings;
             let session = w.session_by_id(&ticket.session_id, cx).unwrap();
             session.update(cx, |s, cx| {
@@ -500,7 +491,7 @@ fn a_ticket_and_its_code_review_open_each_other() {
     let remote = |cx: &mut HeadlessAppContext, remote: bool, id: &str| {
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
-                let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+                let t = w.workflow.ticket_mut(&ticket.id);
                 t.unwrap().remote = remote;
                 w.active = w.session_by_id(id, cx);
                 cx.notify();
@@ -552,7 +543,7 @@ fn the_review_card_keeps_time_without_redrawing_for_its_spinner() {
     cx.run_until_parked();
     cx.update(|cx| {
         workspace.update(cx, |w, cx| {
-            let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+            let t = w.workflow.ticket_mut(&ticket.id);
             t.unwrap().review = Some(Review::running(reviewer.clone()));
             w.active = w.session_by_id(&ticket.session_id, cx);
             w.settings.active_board = None;
@@ -646,7 +637,7 @@ fn review_link_preview() {
             let review = |cx: &mut HeadlessAppContext, change: &dyn Fn(&mut Review)| {
                 cx.update(|cx| {
                     workspace.update(cx, |w, cx| {
-                        let t = w.workflow.tickets.iter_mut().find(|t| t.id == ticket.id);
+                        let t = w.workflow.ticket_mut(&ticket.id);
                         change(t.unwrap().review.as_mut().unwrap());
                         cx.notify();
                     })

@@ -500,7 +500,7 @@ fn deletion_reason(
 impl Workspace {
     /// The board's copy of ticket `id`; it may be gone after an await.
     pub(in crate::workspace) fn ticket_mut(&mut self, id: &str) -> Option<&mut Ticket> {
-        let ticket = self.workflow.tickets.iter_mut().find(|t| t.id == id);
+        let ticket = self.workflow.ticket_mut(id);
         if ticket.is_none() {
             tracing::warn!("ticket {id} is no longer on the board");
         }
@@ -1120,4 +1120,26 @@ pub(super) struct WorkflowState {
     pub(super) git_status_read: std::collections::HashSet<String>,
     /// Where each ticket's agent last finished a turn, for autopilot.
     pub(super) autopilot_turns: HashMap<String, autopilot::TurnMark>,
+}
+
+impl WorkflowState {
+    /// Ticket `id`, if it is on the board.
+    pub(super) fn ticket(&self, id: &str) -> Option<&Ticket> {
+        self.tickets.iter().find(|t| t.id == id)
+    }
+
+    /// [`Self::ticket`], to change.
+    pub(super) fn ticket_mut(&mut self, id: &str) -> Option<&mut Ticket> {
+        self.tickets.iter_mut().find(|t| t.id == id)
+    }
+
+    /// The ticket session `session_id` works on, if any.
+    pub(super) fn ticket_of_session(&self, session_id: &str) -> Option<&Ticket> {
+        self.tickets.iter().find(|t| t.session_id == session_id)
+    }
+
+    /// [`Self::ticket_of_session`], to change.
+    pub(super) fn ticket_of_session_mut(&mut self, session_id: &str) -> Option<&mut Ticket> {
+        self.tickets.iter_mut().find(|t| t.session_id == session_id)
+    }
 }

@@ -576,12 +576,7 @@ impl Workspace {
 
     /// The target `session_id` stands for: its ticket, if it has one.
     pub(super) fn session_target(&self, session_id: &str) -> Target {
-        match self
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.session_id == session_id)
-        {
+        match self.workflow.ticket_of_session(session_id) {
             Some(ticket) => Target::Ticket(ticket.id.clone()),
             None => Target::Session(session_id.to_string()),
         }
@@ -807,9 +802,7 @@ impl Workspace {
             Target::Session(id) => of_session(id),
             Target::Ticket(id) => self
                 .workflow
-                .tickets
-                .iter()
-                .find(|ticket| ticket.id == *id)
+                .ticket(id)
                 .map_or((Status::Idle, 0), |ticket| of_session(&ticket.session_id)),
             Target::Project(id) => of_summary(self.project_summary(id, cx)),
             Target::Automations => of_summary(self.automations_summary(cx)),

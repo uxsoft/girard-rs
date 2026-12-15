@@ -64,7 +64,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket.stage != Stage::CodeReview
@@ -298,7 +298,7 @@ impl Workspace {
 
     /// Puts held findings into the ticket's chat once its agent is between turns.
     pub(in crate::workspace) fn deliver_review(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket.review.as_ref().is_none_or(|r| r.held.is_none()) {
@@ -337,9 +337,7 @@ impl Workspace {
     ) {
         let Some((id, push)) = self
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.session_id == session.read(cx).id())
+            .ticket_of_session(session.read(cx).id())
             .map(|t| {
                 let push = self
                     .project(&t.project_id)
@@ -409,7 +407,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket
@@ -459,9 +457,7 @@ impl Workspace {
     ) {
         let reviewer = self
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
+            .ticket(id)
             .and_then(|t| self.reviewer_session(t, cx));
         if let Some(reviewer) = reviewer {
             self.activate(reviewer, window, cx);
@@ -478,9 +474,7 @@ impl Workspace {
     ) {
         let Some(reviewer) = self
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == ticket_id)
+            .ticket(ticket_id)
             .and_then(|t| self.reviewer_session(t, cx))
         else {
             return;
@@ -574,9 +568,7 @@ impl Workspace {
         if active {
             let ticket_session = self
                 .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == ticket_id)
+                .ticket(ticket_id)
                 .and_then(|t| self.ticket_session(t, cx));
             match ticket_session {
                 Some(session) => self.activate(session, window, cx),

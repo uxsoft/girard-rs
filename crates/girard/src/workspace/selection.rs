@@ -171,11 +171,7 @@ impl Workspace {
 
     pub(super) fn sync_ticket_effort(&mut self, session: &Entity<Session>, cx: &App) {
         let r = &session.read(cx).record;
-        if let Some(ticket) = self
-            .workflow
-            .tickets
-            .iter_mut()
-            .find(|t| t.session_id == r.id)
+        if let Some(ticket) = self.workflow.ticket_of_session_mut(&r.id)
             && ticket.setup.effort != r.setup.effort
         {
             ticket.setup.effort = r.setup.effort.clone();
@@ -365,11 +361,7 @@ impl Workspace {
                 s.effort.clone(),
             )
         };
-        if let Some(ticket) = self
-            .workflow
-            .tickets
-            .iter_mut()
-            .find(|t| t.session_id == r.id)
+        if let Some(ticket) = self.workflow.ticket_of_session_mut(&r.id)
             && (ticket.setup.agent.is_some() || r.setup.agent.is_some())
             && synced(&ticket.setup) != synced(&r.setup)
         {
@@ -391,9 +383,7 @@ impl Workspace {
         let r = &session.read(cx).record;
         let Some(ticket) = self
             .workflow
-            .tickets
-            .iter_mut()
-            .find(|t| t.session_id == r.id)
+            .ticket_of_session_mut(&r.id)
             .filter(|t| t.setup.harness != r.setup.harness)
         else {
             return;

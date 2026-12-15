@@ -36,7 +36,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         let Some(project) = self.project(&ticket.project_id).cloned() else {
@@ -129,8 +129,7 @@ impl Workspace {
             cx.background_executor().timer(CHECKS_POLL).await;
             this.update_in(cx, |this, window, cx| {
                 this.workflow.checks.scheduled.remove(&id);
-                let Some(ticket) = this.workflow.tickets.iter().find(|t| t.id == id).cloned()
-                else {
+                let Some(ticket) = this.workflow.ticket(&id).cloned() else {
                     return;
                 };
                 if !kanban::waiting_for_checks(&ticket)

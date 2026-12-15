@@ -134,7 +134,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
@@ -218,7 +218,7 @@ impl Workspace {
         // rest of its project.
         let mut ready = Vec::new();
         for id in ids {
-            let Some(ticket) = self.workflow.tickets.iter().find(|t| &t.id == id).cloned() else {
+            let Some(ticket) = self.workflow.ticket(id).cloned() else {
                 continue;
             };
             if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
@@ -325,7 +325,7 @@ impl Workspace {
                         cx,
                     );
                 }
-                if let Some(saved) = self.workflow.tickets.iter_mut().find(|t| t.id == ticket.id) {
+                if let Some(saved) = self.workflow.ticket_mut(&ticket.id) {
                     *saved = ticket;
                 }
             }

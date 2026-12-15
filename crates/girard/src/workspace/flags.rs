@@ -56,10 +56,7 @@ pub(super) fn flag_mark(id: impl Into<SharedString>, cx: &App) -> AnyElement {
 impl Workspace {
     /// The ticket `session` works on, if any.
     pub(super) fn session_ticket(&self, session: &Session) -> Option<&Ticket> {
-        self.workflow
-            .tickets
-            .iter()
-            .find(|t| t.session_id == session.id())
+        self.workflow.ticket_of_session(session.id())
     }
 
     /// Whether `session` is flagged: its ticket's flag, else its own.

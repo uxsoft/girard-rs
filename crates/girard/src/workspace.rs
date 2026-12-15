@@ -830,9 +830,7 @@ impl Workspace {
                         }
                         if let Some(id) = this
                             .workflow
-                            .tickets
-                            .iter()
-                            .find(|ticket| ticket.session_id == s.id())
+                            .ticket_of_session(s.id())
                             .map(|ticket| ticket.id.clone())
                         {
                             this.transition_ticket(

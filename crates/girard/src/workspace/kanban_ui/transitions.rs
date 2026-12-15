@@ -126,7 +126,7 @@ impl Workspace {
         origin: MoveOrigin,
         cx: &mut Context<Self>,
     ) -> Result<MoveFollowUp, MoveRefusal> {
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return Err(MoveRefusal::quiet("There's no such ticket."));
         };
         // A column it can't move to isn't offered on the board at all.
@@ -348,7 +348,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(mut changed) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(mut changed) = self.workflow.ticket(id).cloned() else {
             return Err("The ticket is gone.".into());
         };
         changed.set_stage(Stage::Merge);
@@ -371,7 +371,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
@@ -438,7 +438,7 @@ impl Workspace {
         if self.workflow.workflow_error.is_some() || self.workflow.ticket_operations.contains(id) {
             return;
         }
-        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
@@ -532,9 +532,7 @@ impl Workspace {
     ) {
         let Some(ticket) = self
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.session_id == session.read(cx).id())
+            .ticket_of_session(session.read(cx).id())
             .cloned()
         else {
             // An Orchestrator that went idle may let a ticket merge.
@@ -578,9 +576,7 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| {
                 let session = this
                     .workflow
-                    .tickets
-                    .iter()
-                    .find(|t| t.id == id)
+                    .ticket(&id)
                     .and_then(|t| this.ticket_session(t, cx));
                 if session.is_some_and(|s| s.read(cx).merge_ready()) {
                     this.workflow.merge_assisting.remove(&id);

@@ -12,7 +12,7 @@ impl Workspace {
             window.push_notification(error.clone(), cx);
             return;
         }
-        let Some(mut ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(mut ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket.deletion_pending
@@ -112,9 +112,7 @@ impl Workspace {
         self.workflow.ticket_operations.remove(id);
         let session = self
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
+            .ticket(id)
             .and_then(|t| self.ticket_session(t, cx));
         let effort = session.map(|s| s.read(cx).record.setup.effort.clone());
         let Some(live) = self.ticket_mut(id) else {
@@ -273,9 +271,7 @@ impl Workspace {
         if let Some(session) = self.ticket_session(ticket, cx) {
             let usage = self
                 .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == ticket.id)
+                .ticket(&ticket.id)
                 .map_or_else(|| ticket.usage.clone(), |t| t.usage.clone());
             session.update(cx, |s, cx| s.finish_ticket(usage, cx));
             self.forget_wakeups(&ticket.session_id, cx);

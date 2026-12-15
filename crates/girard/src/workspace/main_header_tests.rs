@@ -454,7 +454,7 @@ fn a_read_only_tickets_usage_stays_in_the_toolbar() {
         });
         for error in [None, Some("The merge failed".to_string())] {
             girard.update(|w, _, cx| {
-                let ticket = w.workflow.tickets.iter_mut().find(|t| t.id == ticket);
+                let ticket = w.workflow.ticket_mut(&ticket);
                 ticket.unwrap().error = error.clone();
                 cx.notify();
             });
@@ -474,7 +474,7 @@ fn a_read_only_tickets_usage_stays_in_the_toolbar() {
         }
         // One run on another computer has only its usage there.
         girard.update(|w, _, cx| {
-            let ticket = w.workflow.tickets.iter_mut().find(|t| t.id == ticket);
+            let ticket = w.workflow.ticket_mut(&ticket);
             ticket.unwrap().remote = true;
             cx.notify();
         });
@@ -651,7 +651,7 @@ fn main_header_preview() {
                         s.preview_status(status);
                         cx.notify();
                     });
-                    let ticket = w.workflow.tickets.iter_mut().find(|t| t.id == ticket);
+                    let ticket = w.workflow.ticket_mut(&ticket);
                     ticket.unwrap().error = (name == "stuck").then(|| "The merge failed".into());
                     cx.notify();
                 });

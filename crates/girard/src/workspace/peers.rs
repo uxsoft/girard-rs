@@ -368,7 +368,7 @@ impl Workspace {
     fn peer_entry(&self, session: &Entity<Session>, cx: &App) -> Value {
         let s = session.read(cx);
         let r = &s.record;
-        let ticket = self.workflow.tickets.iter().find(|t| t.session_id == r.id);
+        let ticket = self.workflow.ticket_of_session(&r.id);
         let kind = if ticket.is_some() {
             "ticket"
         } else if r.project_orchestrator {

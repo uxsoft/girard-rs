@@ -78,16 +78,8 @@ fn add_ticket(rig: &mut LiveRig, title: &str, prompt: &str) -> String {
 }
 
 fn ticket(rig: &mut LiveRig, id: &str) -> Ticket {
-    rig.cx.update(|cx| {
-        rig.workspace
-            .read(cx)
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
-            .cloned()
-            .unwrap()
-    })
+    rig.cx
+        .update(|cx| rig.workspace.read(cx).workflow.ticket(id).cloned().unwrap())
 }
 
 fn ticket_session(rig: &mut LiveRig, id: &str) -> Option<Entity<Session>> {

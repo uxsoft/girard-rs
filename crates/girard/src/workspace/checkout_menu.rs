@@ -60,11 +60,7 @@ impl Checkout {
 impl Workspace {
     /// The worktree of ticket `id`, while it has one here.
     pub(super) fn ticket_checkout(&self, id: &str) -> Option<Checkout> {
-        self.workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(Checkout::of)
+        self.workflow.ticket(id).and_then(Checkout::of)
     }
 
     /// The worktree `session` works in or, as a code review, reads.

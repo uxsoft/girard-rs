@@ -43,7 +43,7 @@ impl Workspace {
         if self.setup_running(id) || self.workflow.ticket_operations.contains(id) {
             return;
         }
-        let Some(mut ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+        let Some(mut ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket.prepared || ticket.deletion_pending || ticket.remote {
@@ -300,9 +300,7 @@ impl Workspace {
         let session_id = session.read(cx).id().to_string();
         let Some(id) = self
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.session_id == session_id)
+            .ticket_of_session(&session_id)
             .map(|t| t.id.clone())
         else {
             return;

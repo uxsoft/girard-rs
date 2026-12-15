@@ -636,7 +636,7 @@ fn settings_analytics_preview() {
                 cx.update_window(handle, |_, window, cx| {
                     assert!(!window.has_active_dialog(cx));
                     let w = workspace.read(cx);
-                    let left = w.workflow.tickets.iter().find(|t| t.id == id);
+                    let left = w.workflow.ticket(&id);
                     assert!(left.is_none(), "{:?}", left.and_then(|t| t.error.clone()));
                 })
                 .unwrap();

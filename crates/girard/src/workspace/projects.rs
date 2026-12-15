@@ -686,12 +686,7 @@ impl Workspace {
             window.push_notification("A code review goes with its ticket.", cx);
             return;
         }
-        if let Some(ticket) = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.session_id == session.read(cx).id())
-        {
+        if let Some(ticket) = self.workflow.ticket_of_session(session.read(cx).id()) {
             let id = ticket.id.clone();
             self.delete_ticket(&id, window, cx);
             return;
@@ -735,9 +730,8 @@ impl Workspace {
             || !session.read(cx).deletion_idle()
             || self
                 .workflow
-                .tickets
-                .iter()
-                .any(|t| t.session_id == session.read(cx).id())
+                .ticket_of_session(session.read(cx).id())
+                .is_some()
         {
             window.push_notification(
                 "Session changed; reopen Delete to check its current state.",

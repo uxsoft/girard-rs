@@ -202,11 +202,7 @@ impl Workspace {
         let usage = self.session_usage_line(session.read(cx));
         let writable = !session.read(cx).read_only();
         let context_panel = writable.then(|| self.context_panel(&session, cx));
-        let ticket = self
-            .workflow
-            .tickets
-            .iter()
-            .find(|ticket| ticket.session_id == session.read(cx).id());
+        let ticket = self.workflow.ticket_of_session(session.read(cx).id());
         // One run elsewhere has no steps or moves here.
         let in_ticket = ticket.is_some_and(|ticket| !ticket.remote);
         // A ticket's steps and moves come first: its tools lose their labels

@@ -808,9 +808,7 @@ fn a_device_moves_tickets_as_the_board_allows() {
         workspace
             .read(cx)
             .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == ticket.id)
+            .ticket(&ticket.id)
             .unwrap()
             .stage
     });

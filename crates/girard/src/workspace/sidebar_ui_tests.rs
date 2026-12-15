@@ -2269,12 +2269,7 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
         let w = workspace.read(cx);
         assert!(!w.settings.all_boards.open);
         let active = w.active.as_ref().map(|s| s.read(cx).id().to_string());
-        let started = w
-            .workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == tickets["Started"])
-            .unwrap();
+        let started = w.workflow.ticket(&tickets["Started"]).unwrap();
         assert_eq!(active.as_deref(), Some(started.session_id.as_str()));
     });
 

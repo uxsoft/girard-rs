@@ -569,9 +569,7 @@ fn kanban_ui_preview() {
                             workspace
                                 .read(cx)
                                 .workflow
-                                .tickets
-                                .iter()
-                                .find(|t| t.id == progress.id)
+                                .ticket(&progress.id)
                                 .unwrap()
                                 .stage,
                             Stage::InProgress
@@ -584,12 +582,8 @@ fn kanban_ui_preview() {
                             }
                             // Fixed merge target prevents Git discovery; missing test credentials
                             // prevent an agent from starting after the actual transition.
-                            w.workflow
-                                .tickets
-                                .iter_mut()
-                                .find(|t| t.id == progress.id)
-                                .unwrap()
-                                .target = Some("main".into());
+                            w.workflow.ticket_mut(&progress.id).unwrap().target =
+                                Some("main".into());
                             cx.notify();
                         });
                         (originals, progress, from, to)
@@ -605,9 +599,7 @@ fn kanban_ui_preview() {
                         workspace
                             .read(cx)
                             .workflow
-                            .tickets
-                            .iter()
-                            .find(|t| t.id == progress.id)
+                            .ticket(&progress.id)
                             .unwrap()
                             .stage,
                         Stage::Merge
@@ -694,10 +686,7 @@ fn kanban_ui_preview() {
                         assert!(!w.workflow.pending_board_moves.contains_key(&id));
                         assert!(!w.workflow.ticket_operations.contains(&id));
                         let session = w
-                            .ticket_session(
-                                w.workflow.tickets.iter().find(|t| t.id == id).unwrap(),
-                                cx,
-                            )
+                            .ticket_session(w.workflow.ticket(&id).unwrap(), cx)
                             .unwrap();
                         w.activate_workflow_session(session, window, cx);
                         assert!(w.active.is_none());
@@ -1017,7 +1006,7 @@ fn code_review_moves_and_findings() {
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
             let reason = |w: &Workspace, destination, cx: &mut Context<Workspace>| {
-                let ticket = w.workflow.tickets.iter().find(|t| t.id == id).unwrap().clone();
+                let ticket = w.workflow.ticket(&id).unwrap().clone();
                 let session = w.ticket_session(&ticket, cx).unwrap();
                 w.move_block_reason(&ticket, destination, Some(session.read(cx)), false, false, cx)
             };
@@ -1074,12 +1063,12 @@ fn code_review_moves_and_findings() {
             );
             reviewer.update(cx, |s, _| s.queue.clear());
             // A reviewer that stopped without findings doesn't hold the ticket.
-            let ticket = w.workflow.tickets.iter().find(|t| t.id == id).unwrap().clone();
+            let ticket = w.workflow.ticket(&id).unwrap().clone();
             assert!(w.review_stalled(&ticket, cx));
             assert_eq!(reason(w, Stage::Merge, cx), None);
             w.collect_review(&reviewer_id, window, cx);
             assert!(reviewer.read(cx).read_only());
-            let ticket = w.workflow.tickets.iter().find(|t| t.id == id).unwrap().clone();
+            let ticket = w.workflow.ticket(&id).unwrap().clone();
             assert_eq!(ticket.review.as_ref().unwrap().status, ReviewStatus::Findings);
             assert!(ticket.review.as_ref().unwrap().held.is_none());
             let session = w.ticket_session(&ticket, cx).unwrap();
@@ -1095,7 +1084,7 @@ fn code_review_moves_and_findings() {
             assert_eq!(reason(w, Stage::Merge, cx), None);
             w.review_decided(&session, ix, false, window, cx);
             assert!(session.read(cx).pending_review().is_none());
-            let ticket = w.workflow.tickets.iter().find(|t| t.id == id).unwrap();
+            let ticket = w.workflow.ticket(&id).unwrap();
             assert_eq!(ticket.review.as_ref().unwrap().status, ReviewStatus::Dismissed);
             // One round only.
             w.ticket_mut(&id).unwrap().stage = Stage::InProgress;
@@ -1224,7 +1213,7 @@ fn worktree_setup_holds_the_agent_until_it_finishes() {
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
             for id in &ids {
-                let ticket = w.workflow.tickets.iter().find(|t| &t.id == id).unwrap();
+                let ticket = w.workflow.ticket(id).unwrap();
                 assert!(crate::kanban::setup_due(ticket));
                 w.start_worktree_setup(id, window, cx);
                 assert!(w.setup_running(id));
@@ -1244,14 +1233,7 @@ fn worktree_setup_holds_the_agent_until_it_finishes() {
     }
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
-            let ticket = |w: &Workspace, id: &str| {
-                w.workflow
-                    .tickets
-                    .iter()
-                    .find(|t| t.id == id)
-                    .unwrap()
-                    .clone()
-            };
+            let ticket = |w: &Workspace, id: &str| w.workflow.ticket(id).unwrap().clone();
             let card = |w: &Workspace, id: &str, cx: &mut Context<Workspace>| {
                 let session = w.ticket_session(&ticket(w, id), cx).unwrap();
                 let s = session.read(cx);
@@ -1384,13 +1366,7 @@ fn card_picker_sets_the_ticket_agent() {
             w.set_ticket_agent(&todo.id, AgentChoice::Custom(custom.clone()), window, cx);
             // A ticket past To Do keeps its agent.
             w.set_ticket_agent(&started.id, AgentChoice::Custom(custom.clone()), window, cx);
-            let live = &w
-                .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == todo.id)
-                .unwrap()
-                .setup;
+            let live = &w.workflow.ticket(&todo.id).unwrap().setup;
             assert_eq!(CustomPick::of(live), custom);
         });
     })
@@ -1421,13 +1397,7 @@ fn a_finished_operation_keeps_changes_made_while_it_ran() {
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
             // The operation's copy, taken when it started.
-            let mut copy = w
-                .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == id)
-                .unwrap()
-                .clone();
+            let mut copy = w.workflow.ticket(&id).unwrap().clone();
             w.workflow.ticket_operations.insert(id.clone());
             // While it runs, the ticket is flagged and reviewed.
             w.set_ticket_flagged(&id, true, window, cx);
@@ -1441,14 +1411,7 @@ fn a_finished_operation_keeps_changes_made_while_it_ran() {
         });
     })
     .unwrap();
-    let live = workspace.read_with(&cx, |w, _| {
-        w.workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
-            .unwrap()
-            .clone()
-    });
+    let live = workspace.read_with(&cx, |w, _| w.workflow.ticket(&id).unwrap().clone());
     let saved = kanban::load()
         .unwrap()
         .tickets
@@ -1521,7 +1484,7 @@ fn a_remote_pointed_at_another_repository_stops_the_issue_sync() {
     cx.run_until_parked();
     let (id, ticket_id) = (project.id.clone(), ticket.id.clone());
     let link_closed = |w: &Workspace| {
-        let live = w.workflow.tickets.iter().find(|t| t.id == ticket_id);
+        let live = w.workflow.ticket(&ticket_id);
         live.unwrap().issue.as_ref().unwrap().closed
     };
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1725,7 +1688,7 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
         );
         let active = w.active.as_ref().expect("its ticket opens in its place");
         assert_eq!(active.read(cx).id(), ticket.session_id);
-        let t = w.workflow.tickets.iter().find(|t| t.id == id).unwrap();
+        let t = w.workflow.ticket(&id).unwrap();
         let review = t.review.as_ref().unwrap();
         assert_eq!(review.days.iter().map(|d| d.turns).sum::<u32>(), 2);
         // Archived again without the reviewer, its turns still count.
@@ -1782,14 +1745,7 @@ fn autopilot_runs_one_ticket_at_a_time() {
     let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
     let id = current.id.clone();
-    let stage = |w: &Workspace, id: &str| {
-        w.workflow
-            .tickets
-            .iter()
-            .find(|t| t.id == id)
-            .unwrap()
-            .stage
-    };
+    let stage = |w: &Workspace, id: &str| w.workflow.ticket(id).unwrap().stage;
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
             // "First" on top of To Do.
@@ -1813,13 +1769,7 @@ fn autopilot_runs_one_ticket_at_a_time() {
             );
             assert_eq!(snapshot.tickets[1].id, first);
             assert_eq!(super::autopilot::focus(&snapshot).unwrap().id, id);
-            let ticket = w
-                .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == id)
-                .unwrap()
-                .clone();
+            let ticket = w.workflow.ticket(&id).unwrap().clone();
             assert_eq!(super::autopilot::step(&ticket), 1);
 
             // At startup, as on turning autopilot on, an idle agent's step
@@ -1867,13 +1817,7 @@ fn autopilot_runs_one_ticket_at_a_time() {
 
             // Only a ticket that can plan joins the queue; leaving it needs
             // nothing.
-            let ticket = w
-                .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == backlog.id)
-                .unwrap()
-                .clone();
+            let ticket = w.workflow.ticket(&backlog.id).unwrap().clone();
             assert_eq!(
                 w.move_block_reason(&ticket, Stage::Todo, None, false, false, cx)
                     .as_deref(),
@@ -1949,7 +1893,7 @@ fn the_card_menu_moves_a_ticket_to_the_top_or_bottom() {
 
             // A ticket being deleted keeps its place, and its card says why.
             w.ticket_mut(&b).unwrap().deletion_pending = true;
-            let ticket = w.workflow.tickets.iter().find(|t| t.id == b).unwrap();
+            let ticket = w.workflow.ticket(&b).unwrap();
             assert_eq!(
                 w.reorder_block_reason(ticket),
                 Some("Finish ticket deletion before moving tickets")

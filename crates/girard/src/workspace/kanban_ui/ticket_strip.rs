@@ -146,11 +146,7 @@ impl Workspace {
     ) {
         let state = |w: &Self| {
             (
-                w.workflow
-                    .tickets
-                    .iter()
-                    .find(|t| t.id == id)
-                    .map(|t| t.stage),
+                w.workflow.ticket(id).map(|t| t.stage),
                 w.workflow.ticket_operations.contains(id),
             )
         };
