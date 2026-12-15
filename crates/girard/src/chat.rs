@@ -499,16 +499,6 @@ fn render_row(
     };
     let expanded = s.expanded.contains(&ix);
     let sid = s.record.id.clone();
-    let cwd = s.record.cwd.clone();
-    let theme = cx.theme().clone();
-    let brand = design::brand(cx);
-
-    let toggle = {
-        let session = session.clone();
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            session.update(cx, |s, cx| s.toggle_expanded(ix, cx));
-        }
-    };
 
     match item {
         ChatItem::ContainerPrep {
@@ -584,257 +574,12 @@ fn render_row(
             presentation,
             attachments,
             at: _,
-        } => {
-            let group = SharedString::from(format!("user-{sid}-{ix}"));
-            // A message from a paired device says so under it, as the
-            // user's own message.
-            let device = match &presentation {
-                Some(ChatPresentation::RemoteDevice { device }) => Some(device.clone()),
-                _ => None,
-            };
-            let from = match presentation {
-                Some(ChatPresentation::SessionMessage { from }) => Some((
-                    gpui_kit::assets::IconName::Inbox,
-                    format!("Message from {from}"),
-                )),
-                Some(ChatPresentation::WakeupCall) => Some((
-                    gpui_kit::assets::IconName::AlarmClock,
-                    "Wake-up call".to_string(),
-                )),
-                Some(ChatPresentation::AutomationRun { name }) => Some((
-                    gpui_kit::assets::IconName::CalendarClock,
-                    format!("Scheduled run · {name}"),
-                )),
-                _ => None,
-            };
-            let body = if from.is_some() || device.is_some() {
-                crate::local_server::message_body(&text)
-            } else {
-                &text
-            };
-            let body_view = (!body.trim().is_empty())
-                .then(|| part_view(session, ix, TextPart::Body, cx))
-                .flatten();
-            v_flex()
-                .group(group.clone())
-                .w_full()
-                .items_end()
-                .gap_1()
-                .when_some(from, |row, (icon, label)| {
-                    row.child(
-                        h_flex()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(icon).xsmall())
-                            .child(label),
-                    )
-                })
-                .when_some(body_view, |row, view| {
-                    row.child(
-                        div()
-                            .max_w(relative(0.85))
-                            .px_3()
-                            .py_2()
-                            .rounded(theme.radius_lg)
-                            .bg(theme.muted)
-                            .text_color(theme.foreground)
-                            .text_sm()
-                            .child(crate::markdown::plain_view(TextView::new(&view))),
-                    )
-                })
-                .when(!attachments.is_empty(), |row| {
-                    row.child(
-                        h_flex()
-                            .max_w(relative(0.85))
-                            .flex_wrap()
-                            .justify_end()
-                            .gap_2()
-                            .children(attachments.iter().enumerate().map(|(n, attachment)| {
-                                let id =
-                                    SharedString::from(format!("user-attachment-{sid}-{ix}-{n}"));
-                                let card = attachment_card(id.into(), attachment, true);
-                                if matches!(attachment, SavedAttachment::Image(_)) {
-                                    let session = session.clone();
-                                    card.on_click(move |_, window, cx| {
-                                        let key = ImageKey::Item { row: ix, n };
-                                        open_image(&session, key, window, cx);
-                                    })
-                                } else {
-                                    card
-                                }
-                            })),
-                    )
-                })
-                .when_some(device, |row, device| {
-                    row.child(
-                        h_flex()
-                            .id(SharedString::from(format!("user-from-{sid}-{ix}")))
-                            .gap_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(gpui_kit::assets::IconName::Smartphone).xsmall())
-                            .child(format!("From {device}")),
-                    )
-                })
-                // Shown while the pointer is over the message.
-                .child(
-                    div()
-                        .opacity(0.)
-                        .group_hover(group, |s| s.opacity(1.))
-                        .child(
-                            Clipboard::new(SharedString::from(format!("user-copy-{sid}-{ix}")))
-                                .tooltip("Copy message")
-                                .value(text),
-                        ),
-                )
-                .into_any_element()
-        }
-
-        ChatItem::Assistant { .. } => {
-            let group = SharedString::from(format!("assistant-{sid}-{ix}"));
-            // Read when copied: rows draw every frame and `row_copy` leaves
-            // the text out.
-            let reply = move |session: &Entity<Session>, cx: &App| match session
-                .read(cx)
-                .record
-                .items
-                .get(ix)
-            {
-                Some(ChatItem::Assistant { text, .. }) => text.clone(),
-                _ => String::new(),
-            };
-            // Prepared once for the row: the view and whether it has text.
-            let markdown = session.update(cx, |s, _| s.part_markdown(ix, TextPart::Body));
-            // A reply that only proposed the plan a plan card shows is empty.
-            let has_text = markdown
-                .as_ref()
-                .is_some_and(|markdown| !markdown.trim().is_empty());
-            let body = markdown.map(|markdown| {
-                session.update(cx, |s, cx| s.text_view((ix, TextPart::Body), &markdown, cx))
-            });
-            let action = ticket_plan_action(session, ix, cx);
-            if !has_text && action.is_none() {
-                return div().into_any_element();
-            }
-            v_flex()
-                .group(group.clone())
-                .gap_2()
-                .w_full()
-                .text_sm()
-                .children(
-                    body.map(|view| {
-                        markdown_view(&view, &cwd, &session.read(cx).markdown_extensions)
-                    }),
-                )
-                .when_some(action, |row, action| row.child(h_flex().child(action)))
-                // Shown while the pointer is over the reply, as for the user's messages.
-                .when(has_text, |row| {
-                    let session = session.clone();
-                    row.child(
-                        div()
-                            .opacity(0.)
-                            .group_hover(group, |s| s.opacity(1.))
-                            .child(
-                                Clipboard::new(SharedString::from(format!(
-                                    "assistant-copy-{sid}-{ix}"
-                                )))
-                                .tooltip("Copy reply")
-                                .value_fn(move |_, cx| reply(&session, cx).into()),
-                            ),
-                    )
-                })
-                .into_any_element()
-        }
-
+        } => message::user(session, ix, text, presentation, attachments, cx),
+        ChatItem::Assistant { .. } => message::assistant(session, ix, cx),
         ChatItem::ImplementationRequest { text } => {
-            let body = crate::motion::reveal(
-                ("implementation-body", ix),
-                expanded,
-                window,
-                cx,
-                |_, cx| {
-                    // Nothing to show without text, as before it unfolded.
-                    let Some(body) = part_view(session, ix, TextPart::Body, cx) else {
-                        return Empty.into_any_element();
-                    };
-                    v_flex()
-                        .w_full()
-                        .p_3()
-                        .gap_2()
-                        .rounded(theme.radius)
-                        .bg(theme.muted)
-                        .text_sm()
-                        .child(crate::markdown::plain_view(TextView::new(&body)))
-                        .child(
-                            h_flex().child(
-                                Clipboard::new(SharedString::from(format!(
-                                    "implementation-copy-{sid}-{ix}"
-                                )))
-                                .tooltip("Copy message")
-                                .value(text),
-                            ),
-                        )
-                        .into_any_element()
-                },
-            );
-            v_flex()
-                .w_full()
-                .gap_2()
-                .child(
-                    h_flex().child(
-                        crate::design::button(("implementation-request", ix))
-                            .ghost()
-                            .small()
-                            .icon(crate::motion::chevron(
-                                ("implementation-request", ix),
-                                expanded,
-                                window,
-                                cx,
-                            ))
-                            .label("Implementation requested")
-                            .on_click(toggle),
-                    ),
-                )
-                .children(body)
-                .into_any_element()
+            message::implementation_request(session, ix, text, expanded, window, cx)
         }
-
-        ChatItem::Thinking { text } => {
-            let body = crate::motion::reveal(("think-body", ix), expanded, window, cx, |_, cx| {
-                let Some(body) = part_view(session, ix, TextPart::Body, cx) else {
-                    return Empty.into_any_element();
-                };
-                div()
-                    .pl_4()
-                    .text_xs()
-                    .italic()
-                    .text_color(theme.muted_foreground)
-                    .child(crate::markdown::plain_view(TextView::new(&body)))
-                    .into_any_element()
-            });
-            // The one-line preview comes back once the body has folded away,
-            // so the text never shows twice.
-            let folded = body.is_none();
-            v_flex()
-                .w_full()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .id(("think", ix))
-                        .gap_1()
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(crate::motion::chevron(("think", ix), expanded, window, cx).xsmall())
-                        .child("Thinking")
-                        // `row_copy` keeps only this line.
-                        .when(folded, |d| d.child(div().italic().child(text)))
-                        .on_click(toggle),
-                )
-                .children(body)
-                .into_any_element()
-        }
+        ChatItem::Thinking { text } => message::thinking(session, ix, text, expanded, window, cx),
 
         ChatItem::Tool { .. } => unreachable!("drawn above"),
 
@@ -845,159 +590,69 @@ fn render_row(
             mcp_server,
             decision,
             ..
-        } => {
-            let pending = decision == Decision::Pending;
-            let trust = pending
-                .then(|| {
-                    session
-                        .read(cx)
-                        .trust_target(mcp_server.as_deref())
-                        .map(str::to_string)
-                })
-                .flatten();
-            let respond = |choice: PermissionChoice| {
-                let session = session.clone();
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    session.update(cx, |s, cx| s.respond_permission(ix, choice, cx));
-                }
-            };
-            let edited = session.read(cx).edit_paths(ix);
-            let keys = session.read(cx).shows_keys(ix);
-            card(&theme, pending, cx)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(match edited.is_empty() {
-                            true => icon_tile(IconName::SquareTerminal, &brand),
-                            false => icon_tile(gpui_kit::assets::IconName::Pencil, &brand),
-                        })
-                        .child(div().font_semibold().child(format!("Allow {tool_name}?"))),
-                )
-                .child(match edited {
-                    paths if paths.is_empty() => mono_block(
-                        SharedString::from(format!("permission-input-{sid}-{ix}")),
-                        clip(&tool_summary(&tool_name, &input), 2000),
-                        cx,
-                    )
-                    .into_any_element(),
-                    paths => edit::render(session, ix, paths, true, window, cx),
-                })
-                .when_some(reason, |d, r| {
-                    d.child(div().text_xs().text_color(theme.muted_foreground).child(
-                        SelectableText::new(
-                            SharedString::from(format!("permission-reason-{sid}-{ix}")),
-                            r,
-                        ),
-                    ))
-                })
-                .child(if let Some(field) = refuse::render(session, ix, cx) {
-                    field
-                } else if pending {
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            crate::design::button(("allow", ix))
-                                .label("Allow")
-                                .small()
-                                .primary()
-                                .when(keys, |b| b.child(design::key_hint("↵", KeyOn::Accent, cx)))
-                                .on_click(respond(PermissionChoice::Allow)),
-                        )
-                        .child(
-                            crate::design::button(("always", ix))
-                                .label("Always allow")
-                                .small()
-                                .secondary()
-                                .tooltip(always_tooltip(&tool_name))
-                                .when(keys, |b| b.child(design::key_hint("⇧↵", KeyOn::Filled, cx)))
-                                .on_click(respond(PermissionChoice::AllowAlways)),
-                        )
-                        .when_some(trust, |d, server| {
-                            d.child(
-                                crate::design::button(("trust", ix))
-                                    .label(format!("Trust {server}"))
-                                    .small()
-                                    .secondary()
-                                    .tooltip("Run all of this MCP server's tools without asking, in every session")
-                                    .on_click(respond(PermissionChoice::TrustServer)),
-                            )
-                        })
-                        .child(
-                            crate::design::button(("deny", ix))
-                                .label("Deny")
-                                .small()
-                                .ghost()
-                                .when(keys, |b| b.child(design::key_hint("Esc", KeyOn::Plain, cx)))
-                                .on_click(refuse::start(session, ix)),
-                        )
-                        .into_any_element()
-                } else {
-                    decided(&theme, decision, remote_mark(session.read(cx), ix))
-                })
-                .into_any_element()
-        }
+        } => permission::render(
+            session,
+            ix,
+            permission::PermissionRow {
+                tool_name,
+                input,
+                reason,
+                mcp_server,
+                decision,
+            },
+            window,
+            cx,
+        ),
 
         ChatItem::Plan {
             input, decision, ..
         } => plan::render(session, ix, input, decision, cx),
 
         ChatItem::Question { input, .. } => {
-            let session = session.clone();
-            let key = SharedString::from(format!("question-{sid}-{ix}"));
-            window
-                .use_keyed_state(key, cx, |window, cx| {
-                    QuestionCard::new(session, ix, &input, window, cx)
-                })
-                .into_any_element()
+            keyed_card(window, format!("question-{sid}-{ix}"), cx, |window, cx| {
+                QuestionCard::new(session.clone(), ix, &input, window, cx)
+            })
         }
 
         ChatItem::ReviewFindings { .. } => {
-            let session = session.clone();
-            let key = SharedString::from(format!("review-{sid}-{ix}"));
-            window
-                .use_keyed_state(key, cx, |window, cx| {
-                    crate::review_card::ReviewCard::new(session, ix, window, cx)
-                })
-                .into_any_element()
+            keyed_card(window, format!("review-{sid}-{ix}"), cx, |window, cx| {
+                crate::review_card::ReviewCard::new(session.clone(), ix, window, cx)
+            })
         }
 
-        ChatItem::Elicitation { request, .. } => {
-            let session = session.clone();
-            let key = SharedString::from(format!("elicitation-{sid}-{ix}"));
-            window
-                .use_keyed_state(key, cx, |window, cx| {
-                    crate::elicitation_card::ElicitationCard::new(session, ix, request, window, cx)
-                })
-                .into_any_element()
-        }
+        ChatItem::Elicitation { request, .. } => keyed_card(
+            window,
+            format!("elicitation-{sid}-{ix}"),
+            cx,
+            |window, cx| {
+                crate::elicitation_card::ElicitationCard::new(
+                    session.clone(),
+                    ix,
+                    request,
+                    window,
+                    cx,
+                )
+            },
+        ),
 
         ChatItem::McpRequest { request, .. }
             if crate::graph_card::GraphRequestView::is(&request) =>
         {
-            let session = session.clone();
-            let key = SharedString::from(format!("graph-request-{sid}-{ix}"));
-            window
-                .use_keyed_state(key, cx, |_, _| {
-                    crate::graph_card::GraphCard::new(session, ix, &request)
-                })
-                .into_any_element()
+            keyed_card(window, format!("graph-request-{sid}-{ix}"), cx, |_, _| {
+                crate::graph_card::GraphCard::new(session.clone(), ix, &request)
+            })
         }
 
         ChatItem::ComputerAccess {
             request, decision, ..
         } => crate::computer_use::card::render(session, ix, &request, decision, cx),
 
-        ChatItem::McpRequest { request, .. } => {
-            let session = session.clone();
-            let key = SharedString::from(format!("mcp-request-{sid}-{ix}"));
-            window
-                .use_keyed_state(key, cx, |window, cx| {
-                    McpCard::new(session, ix, &request, window, cx)
-                })
-                .into_any_element()
-        }
-
+        ChatItem::McpRequest { request, .. } => keyed_card(
+            window,
+            format!("mcp-request-{sid}-{ix}"),
+            cx,
+            |window, cx| McpCard::new(session.clone(), ix, &request, window, cx),
+        ),
         ChatItem::Result {
             is_error,
             duration_ms,
@@ -1007,155 +662,47 @@ fn render_row(
             at,
             files,
             ..
-        } => {
-            let footer = h_flex()
-                .w_full()
-                .gap_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(
-                    Icon::new(if is_error {
-                        IconName::CircleAlert
-                    } else {
-                        IconName::CircleCheck
-                    })
-                    .xsmall()
-                    .text_color(if is_error {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    }),
-                )
-                .child(format!(
-                    "{:.1}s · {} · {} in · {} out{}",
-                    duration_ms as f64 / 1000.0,
-                    crate::text::count(num_turns as usize, "turn", "turns"),
-                    human_tokens(input_tokens),
-                    human_tokens(output_tokens),
-                    at.map(|at| format!(" · {}", turn_files::finished(at, chrono::Local::now())))
-                        .unwrap_or_default(),
-                ));
-            if files.is_empty() {
-                return footer.into_any_element();
-            }
-            v_flex()
-                .w_full()
-                .gap_2p5()
-                .child(turn_files::render(session, ix, &files, cx))
-                .child(footer)
-                .into_any_element()
-        }
+        } => result::render(
+            session,
+            ix,
+            result::ResultRow {
+                is_error,
+                duration_ms,
+                num_turns,
+                input_tokens,
+                output_tokens,
+                at,
+                files,
+            },
+            cx,
+        ),
 
         ChatItem::Notice { kind, text, action } => {
-            let color = match kind {
-                NoticeKind::Error => theme.danger,
-                NoticeKind::Warning => theme.warning,
-                NoticeKind::Info => theme.info,
-            };
-            let actions: Vec<_> = match action {
-                None if session.read(cx).retries_at(ix) => {
-                    let session = session.clone();
-                    vec![
-                        crate::design::compact_button(("notice-retry", ix))
-                            .icon(Icon::new(gpui_kit::assets::IconName::RotateCw))
-                            .label("Retry")
-                            .xsmall()
-                            .primary()
-                            .tooltip("Send the message again")
-                            .on_click(move |_, _, cx| {
-                                session.update(cx, |_, cx| {
-                                    cx.emit(crate::session::SessionEvent::RetryTurn)
-                                });
-                            }),
-                    ]
-                }
-                None => Vec::new(),
-                Some(NoticeAction::McpSignIn { server }) => {
-                    let session = session.clone();
-                    vec![
-                        crate::design::compact_button(("notice-sign-in", ix))
-                            .label("Sign in")
-                            .xsmall()
-                            .primary()
-                            .tooltip("Sign in to this MCP server in your browser")
-                            .on_click(move |_, _, cx| {
-                                let server = server.clone();
-                                session.update(cx, |s, cx| s.request_mcp_sign_in(server, cx));
-                            }),
-                    ]
-                }
-                Some(NoticeAction::ProviderSignIn { provider }) => {
-                    let session = session.clone();
-                    let disabled = session.read(cx).read_only();
-                    vec![
-                        crate::design::compact_button(("notice-provider-sign-in", ix))
-                            .label("Sign in")
-                            .xsmall()
-                            .primary()
-                            .disabled(disabled)
-                            .tooltip("Sign in again in your browser, then send the message again")
-                            .on_click(move |_, _, cx| {
-                                let provider = provider.clone();
-                                session
-                                    .update(cx, |s, cx| s.request_provider_sign_in(provider, cx));
-                            }),
-                    ]
-                }
-                Some(NoticeAction::Oversized { compact, clear }) => {
-                    let disabled = !session.read(cx).can_recover();
-                    let mut buttons = Vec::new();
-                    if compact {
-                        let session = session.clone();
-                        buttons.push(
-                            crate::design::compact_button(("notice-compact", ix))
-                                .label("Compact & continue")
-                                .xsmall()
-                                .primary()
-                                .disabled(disabled)
-                                .tooltip(
-                                    "Summarise the conversation without its images, then carry on",
-                                )
-                                .on_click(move |_, _, cx| {
-                                    session.update(cx, |s, cx| s.compact_and_continue(cx));
-                                }),
-                        );
-                    }
-                    if clear {
-                        let session = session.clone();
-                        buttons.push(
-                            crate::design::compact_button(("notice-clear", ix))
-                                .label("Start new conversation")
-                                .xsmall()
-                                .disabled(disabled)
-                                .tooltip("Clear the conversation; the transcript stays here")
-                                .on_click(move |_, _, cx| {
-                                    session.update(cx, |s, cx| s.start_new_conversation(cx));
-                                }),
-                        );
-                    }
-                    buttons
-                }
-            };
-            h_flex()
-                .w_full()
-                .gap_2()
-                .items_center()
-                .px_3()
-                .py_2()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(color.opacity(0.5))
-                .bg(color.opacity(0.08))
-                .text_xs()
-                .text_color(theme.foreground)
-                .child(div().flex_1().min_w_0().child(SelectableText::new(
-                    SharedString::from(format!("notice-{sid}-{ix}")),
-                    clip(text.trim(), MAX_BLOCK_CHARS),
-                )))
-                .children(actions)
-                .into_any_element()
+            notice::render(session, ix, kind, text, action, cx)
         }
     }
+}
+
+/// The card entity kept for row `ix` under `key`, made by `build` the first
+/// time.
+fn keyed_card<V: Render>(
+    window: &mut Window,
+    key: String,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+) -> AnyElement {
+    window
+        .use_keyed_state(SharedString::from(key), cx, build)
+        .into_any_element()
+}
+
+/// Folds or unfolds row `ix`.
+pub(super) fn toggle(
+    session: &Entity<Session>,
+    ix: usize,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let session = session.clone();
+    move |_, _, cx| session.update(cx, |s, cx| s.toggle_expanded(ix, cx))
 }
 
 /// Ticket approval is routed through the workspace so board and chat share gates.
@@ -1208,14 +755,6 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool, cx: &App) 
         })
         .bg(theme.background)
         .text_color(theme.foreground)
-}
-
-/// What a permission card's "Always allow" covers.
-fn always_tooltip(tool_name: &str) -> String {
-    match tool_name {
-        "Bash" => "Allow this exact command for the rest of the session".into(),
-        tool => format!("Allow {tool} for the rest of the session"),
-    }
 }
 
 /// Who answered card `ix` from another device, if one did.
@@ -1324,6 +863,10 @@ mod tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod merge_preview;
+mod message;
+mod notice;
+mod permission;
+mod result;
 
 pub mod artifact;
 pub(crate) mod findings;
