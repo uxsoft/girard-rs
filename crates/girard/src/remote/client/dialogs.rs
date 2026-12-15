@@ -145,15 +145,8 @@ impl AddComputerDialog {
             .gap_2p5()
             .pr_8()
             .child(
-                div()
-                    .size(px(24.))
-                    .flex_shrink_0()
-                    .rounded(theme.radius)
-                    .bg(fill)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(icon).xsmall().text_color(ink)),
+                crate::design::tile(fill, Icon::new(icon).xsmall().text_color(ink))
+                    .rounded(theme.radius),
             )
             .child(
                 div()

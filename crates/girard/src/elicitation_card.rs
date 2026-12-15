@@ -4,10 +4,9 @@
 
 use crate::design::px;
 use agent_core::{ElicitationAction, ElicitationRequest};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _,
+    ActiveTheme as _, IconName, Sizable as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -21,6 +20,7 @@ use serde_json::{Map, Value};
 use crate::{
     chat::{card, decided, icon_tile},
     design,
+    question_card::{option_frame, option_mark},
     session::Session,
     store::{ChatItem, Decision},
 };
@@ -148,30 +148,34 @@ enum FieldState {
     Multi(Vec<bool>),
 }
 
+/// The value typed into text or number field `spec`, here or on another
+/// device: `Ok(None)` when left empty, `Err` when it isn't valid.
+pub(crate) fn typed_value(spec: &FieldSpec, text: &str) -> Result<Option<Value>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    match spec.kind {
+        FieldKind::Number { integer: true } => text
+            .parse::<i64>()
+            .map(|n| Some(Value::from(n)))
+            .map_err(|_| format!("{} must be a whole number", spec.label)),
+        FieldKind::Number { integer: false } => text
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(|n| Some(Value::Number(n)))
+            .ok_or_else(|| format!("{} must be a number", spec.label)),
+        _ => Ok(Some(Value::String(text.to_string()))),
+    }
+}
+
 /// The value field `spec` sends for `state`: `Ok(None)` when left empty,
 /// `Err` when it isn't valid.
 fn field_value(spec: &FieldSpec, state: &FieldState, cx: &App) -> Result<Option<Value>, String> {
     match (&spec.kind, state) {
-        (FieldKind::Text, FieldState::Text(input)) => {
-            let text = input.read(cx).value().trim().to_string();
-            Ok((!text.is_empty()).then(|| Value::String(text)))
-        }
-        (FieldKind::Number { integer }, FieldState::Text(input)) => {
-            let text = input.read(cx).value().trim().to_string();
-            if text.is_empty() {
-                return Ok(None);
-            }
-            let value = if *integer {
-                text.parse::<i64>().ok().map(Value::from)
-            } else {
-                text.parse::<f64>()
-                    .ok()
-                    .and_then(serde_json::Number::from_f64)
-                    .map(Value::Number)
-            };
-            value
-                .map(Some)
-                .ok_or_else(|| format!("{} must be a number", spec.label))
+        (FieldKind::Text | FieldKind::Number { .. }, FieldState::Text(input)) => {
+            typed_value(spec, &input.read(cx).value())
         }
         (FieldKind::Bool, FieldState::Bool(on)) => Ok(Some(Value::Bool(*on))),
         (FieldKind::Choice(options), FieldState::Choice(picked)) => {
@@ -346,7 +350,6 @@ impl ElicitationCard {
 
     fn render_field(&self, f: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let brand = design::brand(cx);
         let (spec, state) = &self.fields[f];
         let option = |id: (&'static str, usize),
                       label: String,
@@ -354,29 +357,13 @@ impl ElicitationCard {
                       multi: bool,
                       cx: &mut Context<Self>,
                       on: Box<dyn Fn(&mut Self)>| {
-            let icon = match (multi, selected) {
-                (true, true) => Lucide::SquareCheck,
-                (true, false) => Lucide::Square,
-                (false, true) => Lucide::CircleCheck,
-                (false, false) => Lucide::Circle,
-            };
-            h_flex()
-                .id(id)
-                .gap_2()
+            option_frame(id, selected, cx)
                 .items_center()
                 .px_2()
                 .py_1()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(if selected { brand.accent } else { theme.border })
-                .when(selected, |d| d.bg(brand.accent_soft))
                 .cursor_pointer()
                 .text_sm()
-                .child(Icon::new(icon).small().text_color(if selected {
-                    brand.accent_text
-                } else {
-                    theme.muted_foreground
-                }))
+                .child(option_mark(multi, selected, cx))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     on(this);
@@ -713,5 +700,30 @@ mod tests {
         assert!(fields(&json!({}), &[]).is_empty());
         // Properties the order leaves out still show.
         assert_eq!(fields(&sample_schema(), &[]).len(), 5);
+    }
+
+    #[test]
+    fn typed_numbers_are_checked() {
+        let spec = |integer| FieldSpec {
+            key: "n".into(),
+            label: "Count".into(),
+            help: None,
+            required: false,
+            kind: FieldKind::Number { integer },
+            default: Value::Null,
+        };
+        assert_eq!(typed_value(&spec(true), " 3 "), Ok(Some(json!(3))));
+        assert_eq!(
+            typed_value(&spec(true), "2.5"),
+            Err("Count must be a whole number".into())
+        );
+        assert_eq!(typed_value(&spec(false), "2.5"), Ok(Some(json!(2.5))));
+        for bad in ["NaN", "inf", "x"] {
+            assert_eq!(
+                typed_value(&spec(false), bad),
+                Err("Count must be a number".into())
+            );
+        }
+        assert_eq!(typed_value(&spec(false), "  "), Ok(None));
     }
 }

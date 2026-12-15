@@ -1646,19 +1646,7 @@ impl Board {
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
         let brand = design::brand(cx);
-        let tile = div()
-            .size(px(24.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme.radius)
-            .bg(brand.accent_soft)
-            .child(
-                Icon::new(Lucide::Bot)
-                    .xsmall()
-                    .text_color(brand.accent_text),
-            );
+        let tile = design::icon_tile(Lucide::Bot, &brand).rounded(theme.radius);
         let roomy = room > Room::Narrow;
         let mut row = Vec::new();
         if roomy {

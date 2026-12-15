@@ -1,5 +1,6 @@
 //! Rendering of transcript rows.
 
+pub(crate) use crate::design::icon_tile;
 use crate::design::px;
 use gpui_kit::base::{SelectableText, TextView, TextViewState};
 use gpui_kit::component::StyledExt as _;
@@ -1209,19 +1210,6 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool, cx: &App) 
         .text_color(theme.foreground)
 }
 
-/// A small icon on a soft accent tile, heading a card.
-pub(crate) fn icon_tile(icon: impl Into<Icon>, brand: &design::Brand) -> Div {
-    div()
-        .size(px(24.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(7.))
-        .bg(brand.accent_soft)
-        .child(icon.into().xsmall().text_color(brand.accent_text))
-}
-
 /// What a permission card's "Always allow" covers.
 fn always_tooltip(tool_name: &str) -> String {
     match tool_name {
@@ -1346,6 +1334,7 @@ pub(crate) mod edit;
 pub(crate) mod peek;
 mod plan;
 mod refuse;
+mod setup_card;
 mod ticket_summary;
 mod ticks;
 mod tool;

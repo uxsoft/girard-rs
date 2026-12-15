@@ -227,22 +227,7 @@ impl Render for ReviewCard {
                     .hover(|s| s.bg(theme.muted))
                     .on_click(open.clone())
             })
-            .child({
-                let brand = design::brand(cx);
-                div()
-                    .size(px(24.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.))
-                    .bg(brand.accent_soft)
-                    .child(
-                        Icon::new(Lucide::ListChecks)
-                            .xsmall()
-                            .text_color(brand.accent_text),
-                    )
-            })
+            .child(design::icon_tile(Lucide::ListChecks, &design::brand(cx)))
             .child(
                 v_flex()
                     .flex_1()

@@ -103,22 +103,9 @@ pub fn render(
             .text_color(theme.muted_foreground)
             .child(text)
     };
-    let tile = div()
-        .size(px(24.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(7.))
-        .bg(brand.accent_soft)
-        .child(
-            Icon::new(Lucide::Monitor)
-                .xsmall()
-                .text_color(brand.accent_text),
-        );
     let header = h_flex()
         .gap_2()
-        .child(tile)
+        .child(design::icon_tile(Lucide::Monitor, &brand))
         .child(div().flex_1().font_semibold().child(view.title()));
     let apps = view.apps.iter().map(|app| {
         let warning = app.warning.as_deref().and_then(Warning::from_id);

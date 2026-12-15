@@ -287,6 +287,28 @@ pub fn header_bar(cx: &App) -> Div {
         .border_color(theme.border)
 }
 
+/// A small icon on a soft accent tile, heading a card or dialog.
+pub fn icon_tile(icon: impl Into<gpui_kit::component::Icon>, brand: &Brand) -> Div {
+    tile(
+        brand.accent_soft,
+        icon.into().xsmall().text_color(brand.accent_text),
+    )
+}
+
+/// The tile `icon_tile` draws, with any fill and content, such as a spinner
+/// while a card waits.
+pub fn tile(fill: Hsla, content: impl IntoElement) -> Div {
+    div()
+        .size(px(24.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .bg(fill)
+        .child(content)
+}
+
 /// Off is the theme's gray track; on is the accent, not the pale `primary`
 /// tint the component defaults to.
 pub fn switch(id: impl Into<ElementId>, cx: &App) -> Switch {

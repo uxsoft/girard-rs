@@ -327,21 +327,7 @@ pub fn strip_view(scope: &str, since: &str, cx: &App) -> Div {
         .bg(theme.background)
         .border_b_1()
         .border_color(theme.border)
-        .child(
-            div()
-                .size(px(24.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .bg(brand.accent_soft)
-                .child(
-                    Icon::new(Lucide::Monitor)
-                        .xsmall()
-                        .text_color(brand.accent_text),
-                ),
-        )
+        .child(design::icon_tile(Lucide::Monitor, &brand))
         .child(
             div()
                 .flex_1()
