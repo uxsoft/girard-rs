@@ -286,10 +286,21 @@ impl Collector {
                 self.parts
                     .insert(*index, (kind.clone(), String::new(), None));
             }
-            Event::TextDelta { index, text: delta }
-            | Event::ReasoningDelta { index, text: delta }
-            | Event::ToolArgsDelta { index, delta } => {
-                if let Some((_, text, _)) = self.parts.get_mut(index) {
+            // Each delta goes only to a part of its own kind: one that
+            // names another part's index is dropped, as it would otherwise
+            // spoil a call's arguments.
+            Event::TextDelta { index, text: delta } => {
+                if let Some((PartKind::Text, text, _)) = self.parts.get_mut(index) {
+                    text.push_str(delta);
+                }
+            }
+            Event::ReasoningDelta { index, text: delta } => {
+                if let Some((PartKind::Reasoning, text, _)) = self.parts.get_mut(index) {
+                    text.push_str(delta);
+                }
+            }
+            Event::ToolArgsDelta { index, delta } => {
+                if let Some((PartKind::ToolCall { .. }, text, _)) = self.parts.get_mut(index) {
                     text.push_str(delta);
                 }
             }
@@ -324,5 +335,65 @@ impl Collector {
                 }),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A delta that names a part of another kind leaves that part alone.
+    #[test]
+    fn deltas_go_only_to_parts_of_their_kind() {
+        let mut parts = Collector::default();
+        let call = PartKind::ToolCall {
+            id: "c1".into(),
+            name: "read".into(),
+            kind: CallKindTag::Function,
+        };
+        let events = [
+            Event::PartStart {
+                index: 0,
+                kind: PartKind::Text,
+            },
+            Event::PartStart {
+                index: 1,
+                kind: call,
+            },
+            Event::TextDelta {
+                index: 0,
+                text: "Reading".into(),
+            },
+            Event::ToolArgsDelta {
+                index: 1,
+                delta: r#"{"path":"a"}"#.into(),
+            },
+            Event::TextDelta {
+                index: 1,
+                text: " stray".into(),
+            },
+            Event::ReasoningDelta {
+                index: 1,
+                text: " stray".into(),
+            },
+            Event::ToolArgsDelta {
+                index: 0,
+                delta: "{}".into(),
+            },
+        ];
+        for event in &events {
+            parts.push(event);
+        }
+        assert_eq!(
+            parts.finish(),
+            [
+                Part::text("Reading"),
+                Part::ToolCall(ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    kind: CallKind::from_input(CallKindTag::Function, r#"{"path":"a"}"#.into()),
+                }),
+            ]
+        );
     }
 }
