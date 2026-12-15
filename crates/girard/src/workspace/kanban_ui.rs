@@ -1071,6 +1071,7 @@ mod review;
 pub(super) mod review_link;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+mod ticket_drag;
 mod ticket_strip;
 mod transitions;
 pub(in crate::workspace) use transitions::MoveOrigin;

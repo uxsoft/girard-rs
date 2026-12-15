@@ -1,3 +1,4 @@
+use super::ticket_drag::TicketDrag as _;
 use super::*;
 use crate::test_support::{HeadlessExt as _, drawing_cx, preview_cx};
 use gpui_kit::{

@@ -1,6 +1,7 @@
 //! All Boards: every project's board in one, a lane per project and a column
 //! per stage. Its cards are the boards' own, drawn as one-line chips.
 use super::board::{self, Edges, SpinnerSlots};
+use super::ticket_drag::{self, Dragging, Spot, TicketDrag};
 use super::*;
 use crate::design::px;
 use crate::workspace::main_header::{
@@ -145,7 +146,7 @@ pub(super) fn before_at(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct OverviewTarget {
+pub(super) struct OverviewTarget {
     /// The lane's project.
     project: String,
     stage: Stage,
@@ -282,10 +283,7 @@ pub(crate) struct AllBoards {
     viewport: Rc<Cell<Bounds<Pixels>>>,
     lanes_scroll: ScrollHandle,
     grid_scroll: ScrollHandle,
-    target: Option<OverviewTarget>,
-    drag: Option<DragTicket>,
-    scrolling: bool,
-    drag_generation: u64,
+    drag: Dragging<OverviewTarget>,
     spinner_slots: SpinnerSlots,
     spinners: Entity<board::BoardSpinners>,
     header: MainHeader,
@@ -312,10 +310,7 @@ impl AllBoards {
             viewport: Rc::default(),
             lanes_scroll: ScrollHandle::new(),
             grid_scroll: ScrollHandle::new(),
-            target: None,
-            drag: None,
-            scrolling: false,
-            drag_generation: 0,
+            drag: Dragging::default(),
             spinner_slots: spinner_slots.clone(),
             spinners: cx.new(|_| board::BoardSpinners::new(spinner_slots)),
             header,
@@ -404,115 +399,6 @@ impl AllBoards {
     /// cells scrolled out of it can't take a drop.
     fn lanes_bounds(&self) -> Bounds<Pixels> {
         self.lanes_scroll.bounds().intersect(&self.viewport.get())
-    }
-
-    fn target_at(&self, drag: &DragTicket, position: Point<Pixels>) -> Option<OverviewTarget> {
-        if !self.lanes_bounds().contains(&position) {
-            return None;
-        }
-        let (board, cells, stage) = self.model.lanes.iter().find_map(|lane| {
-            let cells = self.cells.get(&lane.board.project)?;
-            Stage::ALL
-                .into_iter()
-                .find(|stage| cells[stage.index()].cell.get().contains(&position))
-                .map(|stage| (&lane.board, cells, stage))
-        })?;
-        let column = &board.columns[stage.index()];
-        let shown = cells[stage.index()].chips.borrow();
-        let hidden = shown
-            .last()
-            .and_then(|(last, _)| column.iter().position(|card| card.id == *last))
-            .and_then(|ix| column[ix + 1..].iter().find(|card| card.id != drag.card.id))
-            .map(|card| card.id.as_str());
-        let before = before_at(&shown, hidden, &drag.card.id, position.y);
-        let blocked = drop_target(board, drag, stage, before.as_deref())?;
-        Some(OverviewTarget {
-            project: board.project.clone(),
-            stage,
-            before,
-            blocked,
-        })
-    }
-
-    fn update_cursor(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let cursor = if self
-            .target
-            .as_ref()
-            .is_some_and(|target| target.blocked.is_none())
-        {
-            CursorStyle::ClosedHand
-        } else {
-            CursorStyle::OperationNotAllowed
-        };
-        if cx.active_drag_cursor_style() != Some(cursor) {
-            cx.set_active_drag_cursor_style(cursor, window);
-        }
-    }
-
-    fn drag_moved(&mut self, drag: DragTicket, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.target_at(&drag, window.mouse_position());
-        self.drag = Some(drag);
-        if target != self.target {
-            self.target = target;
-            cx.notify();
-        }
-        self.update_cursor(window, cx);
-        if !self.scrolling && self.scroll_velocity(window.mouse_position()) != point(px(0.), px(0.))
-        {
-            self.scrolling = true;
-            self.scroll_frame(window, cx);
-        }
-    }
-
-    fn clear_drag(&mut self, cx: &mut Context<Self>) {
-        self.drag = None;
-        self.target = None;
-        self.scrolling = false;
-        cx.notify();
-    }
-
-    fn scroll_velocity(&self, position: Point<Pixels>) -> Point<Pixels> {
-        let bounds = self.lanes_bounds();
-        if !bounds.contains(&position) {
-            return point(px(0.), px(0.));
-        }
-        point(
-            board::edge_velocity(position.x, bounds.left(), bounds.right()),
-            board::edge_velocity(position.y, bounds.top(), bounds.bottom()),
-        )
-    }
-
-    fn scroll_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let generation = self.drag_generation;
-        cx.on_next_frame(window, move |this, window, cx| {
-            if this.drag_generation == generation && this.scroll_step(window, cx) {
-                this.scroll_frame(window, cx);
-            }
-        });
-        cx.notify();
-    }
-
-    fn scroll_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.drag.clone().filter(|_| cx.has_active_drag()) else {
-            self.clear_drag(cx);
-            return false;
-        };
-        let velocity = self.scroll_velocity(window.mouse_position());
-        if velocity == point(px(0.), px(0.)) {
-            self.scrolling = false;
-            return false;
-        }
-        if velocity.x != px(0.) {
-            self.grid_scroll
-                .set_offset(self.grid_scroll.offset() - point(velocity.x, px(0.)));
-        }
-        if velocity.y != px(0.) {
-            self.lanes_scroll
-                .set_offset(self.lanes_scroll.offset() - point(px(0.), velocity.y));
-        }
-        self.target = self.target_at(&drag, window.mouse_position());
-        cx.notify();
-        true
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
@@ -799,41 +685,16 @@ impl AllBoards {
             })
             .child(record);
         if !card.working && card.reorder_blocked.is_none() {
-            let view = cx.weak_entity();
             let drag = DragTicket {
                 project: project.to_owned(),
                 card: card.clone(),
             };
-            surface = surface.on_drag(drag, move |drag, _, _, cx| {
-                let card = drag.card.clone();
-                let release = view.clone();
-                let generation = view
-                    .update(cx, |view, _| {
-                        view.drag_generation += 1;
-                        view.drag_generation
-                    })
-                    .unwrap_or_default();
-                let width = width.get() + px(2.);
-                cx.new(|cx| {
-                    cx.on_release(move |_, cx| {
-                        cx.defer(move |cx| {
-                            release
-                                .update(cx, |view, cx| {
-                                    if view.drag_generation == generation {
-                                        view.clear_drag(cx);
-                                    }
-                                })
-                                .ok();
-                        });
-                    })
-                    .detach();
-                    ChipPreview { card, width }
-                })
+            surface = ticket_drag::draggable(surface, drag, cx, move |drag, _| ChipPreview {
+                card: drag.card.clone(),
+                width: width.get() + px(2.),
             });
         }
-        let insert_before = self.target.as_ref().is_some_and(|target| {
-            target.blocked.is_none() && target.before.as_deref() == Some(&card.id)
-        });
+        let insert_before = self.drag.lands_before(&card.id);
         #[cfg(test)]
         let surface = surface.test_support();
         crate::motion::arrive(div(), arrival)
@@ -863,6 +724,7 @@ impl AllBoards {
         bounds.chips.borrow_mut().clear();
         let cards = &lane.board.columns[stage.index()];
         let target = self
+            .drag
             .target
             .as_ref()
             .filter(|target| target.project == *project && target.stage == stage);
@@ -985,12 +847,95 @@ fn insert_line(top: Pixels, cx: &App) -> Div {
         .bg(design::brand(cx).accent)
 }
 
+impl Spot for OverviewTarget {
+    fn blocked(&self) -> Option<&String> {
+        self.blocked.as_ref()
+    }
+
+    fn before(&self) -> Option<&str> {
+        self.before.as_deref()
+    }
+}
+
+impl TicketDrag for AllBoards {
+    type Target = OverviewTarget;
+
+    fn dragging(&self) -> &Dragging<OverviewTarget> {
+        &self.drag
+    }
+
+    fn dragging_mut(&mut self) -> &mut Dragging<OverviewTarget> {
+        &mut self.drag
+    }
+
+    fn target_at(&self, drag: &DragTicket, position: Point<Pixels>) -> Option<OverviewTarget> {
+        if !self.lanes_bounds().contains(&position) {
+            return None;
+        }
+        let (board, cells, stage) = self.model.lanes.iter().find_map(|lane| {
+            let cells = self.cells.get(&lane.board.project)?;
+            Stage::ALL
+                .into_iter()
+                .find(|stage| cells[stage.index()].cell.get().contains(&position))
+                .map(|stage| (&lane.board, cells, stage))
+        })?;
+        let column = &board.columns[stage.index()];
+        let shown = cells[stage.index()].chips.borrow();
+        let hidden = shown
+            .last()
+            .and_then(|(last, _)| column.iter().position(|card| card.id == *last))
+            .and_then(|ix| column[ix + 1..].iter().find(|card| card.id != drag.card.id))
+            .map(|card| card.id.as_str());
+        let before = before_at(&shown, hidden, &drag.card.id, position.y);
+        let blocked = drop_target(board, drag, stage, before.as_deref())?;
+        Some(OverviewTarget {
+            project: board.project.clone(),
+            stage,
+            before,
+            blocked,
+        })
+    }
+
+    fn scroll_velocity(&self, position: Point<Pixels>) -> Point<Pixels> {
+        let bounds = self.lanes_bounds();
+        if !bounds.contains(&position) {
+            return point(px(0.), px(0.));
+        }
+        point(
+            ticket_drag::edge_velocity(position.x, bounds.left(), bounds.right()),
+            ticket_drag::edge_velocity(position.y, bounds.top(), bounds.bottom()),
+        )
+    }
+
+    fn scroll_by(&mut self, velocity: Point<Pixels>) {
+        if velocity.x != px(0.) {
+            self.grid_scroll
+                .set_offset(self.grid_scroll.offset() - point(velocity.x, px(0.)));
+        }
+        if velocity.y != px(0.) {
+            self.lanes_scroll
+                .set_offset(self.lanes_scroll.offset() - point(px(0.), velocity.y));
+        }
+    }
+
+    fn drop_at(
+        &mut self,
+        drag: &DragTicket,
+        target: OverviewTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace
+            .update(cx, |w, cx| {
+                w.drop_ticket(drag, target.stage, target.before, window, cx)
+            })
+            .ok();
+    }
+}
+
 impl Render for AllBoards {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(drag) = self.drag.clone() {
-            self.target = self.target_at(&drag, window.mouse_position());
-            self.update_cursor(window, cx);
-        }
+        self.retarget(window, cx);
         self.spinner_slots.clear();
         let theme = cx.theme().clone();
         let header = self.render_header(cx);
@@ -1026,7 +971,6 @@ impl Render for AllBoards {
                 .into_any_element()
         } else {
             let viewport = self.viewport.clone();
-            let can_drop = cx.weak_entity();
             div()
                 .id("all-boards-viewport")
                 .relative()
@@ -1038,33 +982,7 @@ impl Render for AllBoards {
                         .absolute()
                         .size_full(),
                 )
-                .on_drag_move(
-                    cx.listener(|this, event: &DragMoveEvent<DragTicket>, window, cx| {
-                        this.drag_moved(event.drag(cx).clone(), window, cx);
-                    }),
-                )
-                .can_drop(move |value, window, cx| {
-                    let Some(drag) = value.downcast_ref::<DragTicket>() else {
-                        return false;
-                    };
-                    can_drop
-                        .read_with(cx, |view, _| {
-                            view.target_at(drag, window.mouse_position())
-                                .is_some_and(|target| target.blocked.is_none())
-                        })
-                        .unwrap_or(false)
-                })
-                .on_drop(cx.listener(|this, drag: &DragTicket, window, cx| {
-                    let target = this.target_at(drag, window.mouse_position());
-                    this.clear_drag(cx);
-                    if let Some(target) = target.filter(|target| target.blocked.is_none()) {
-                        this.workspace
-                            .update(cx, |w, cx| {
-                                w.drop_ticket(drag, target.stage, target.before, window, cx)
-                            })
-                            .ok();
-                    }
-                }))
+                .map(|d| ticket_drag::drop_zone(d, cx))
                 // Sideways the stage header moves with the lanes; up and down
                 // only the lanes do.
                 .child(
@@ -1111,26 +1029,17 @@ impl Render for AllBoards {
                         .right_0()
                         .vertical_scrollbar(&self.lanes_scroll),
                 )
-                .when_some(
-                    self.target.as_ref().and_then(|t| t.blocked.clone()),
-                    |d, reason| {
-                        d.cursor(CursorStyle::OperationNotAllowed)
-                            .child(board::blocked_toast(reason, &theme))
-                    },
-                )
+                .when_some(self.drag.blocked(), |d, reason| {
+                    d.cursor(CursorStyle::OperationNotAllowed)
+                        .child(ticket_drag::blocked_toast(reason, &theme))
+                })
                 .into_any_element()
         };
         v_flex()
             .id("all-boards")
             .size_full()
             .min_w_0()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && cx.has_active_drag() {
-                    cx.stop_active_drag(window);
-                    this.clear_drag(cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .capture_key_down(ticket_drag::escape_cancels(cx))
             .child(header)
             .when_some(self.model.error.clone(), |d, error| {
                 d.child(
