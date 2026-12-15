@@ -1247,53 +1247,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let selected = self.all_boards_shown();
-        let brand = design::brand(cx);
         let count = self.needs_you_total(cx);
-        h_flex()
-            .id("tree-all-boards")
-            .h(px(design::CONTROL))
-            .flex_shrink_0()
-            .w_full()
-            .gap_2()
-            .px_2()
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .text_sm()
-            .when(selected, |d| {
-                d.bg(theme.sidebar_accent)
-                    .text_color(theme.sidebar_accent_foreground)
-                    .font_semibold()
-            })
-            .when(!selected, |d| {
-                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-            })
-            .child(
-                Icon::new(Lucide::Kanban)
-                    .size(px(design::ROW_ICON))
-                    .text_color(if selected {
-                        brand.accent_text
-                    } else {
-                        theme.muted_foreground
-                    }),
-            )
-            .child(div().flex_1().min_w_0().truncate().child("All Boards"))
-            .when(count > 0, |d| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(theme.muted_foreground)
-                        .child(count.to_string()),
-                )
-            })
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("All Boards")
-                    .action(&crate::OpenAllBoards, None)
-                    .build(window, cx)
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.open_all_boards(cx)))
-            .test_support()
+        crate::workspace::sidebar::place_row(
+            "tree-all-boards",
+            Lucide::Kanban,
+            "All Boards",
+            (count > 0).then(|| count.to_string()),
+            selected,
+            theme,
+            cx,
+        )
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("All Boards")
+                .action(&crate::OpenAllBoards, None)
+                .build(window, cx)
+        })
+        .on_click(cx.listener(|this, _, _, cx| this.open_all_boards(cx)))
+        .test_support()
     }
 
     pub(in crate::workspace) fn render_all_boards(

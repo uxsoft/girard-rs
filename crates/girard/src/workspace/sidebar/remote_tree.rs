@@ -396,15 +396,8 @@ impl Workspace {
             .gap_2()
             .pl_2()
             .pr_1()
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .when(active, |d| {
-                d.bg(theme.sidebar_accent)
-                    .text_color(theme.sidebar_accent_foreground)
-            })
-            .when(!active, |d| {
-                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-            })
+            .map(|d| highlight(d, active, theme))
+            .when(active, |d| d.text_color(theme.sidebar_accent_foreground))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_remote_session(&host, &id, window, cx)
             }))
@@ -475,20 +468,7 @@ impl Workspace {
             self.remote_view.is_some(),
             theme,
         )
-        .child(
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(Lucide::Monitor)
-                        .size(px(18.))
-                        .text_color(theme.muted_foreground),
-                )
-                .children(badge(status)),
-        )
+        .child(tile_face(tile_icon(Lucide::Monitor, theme), badge(status)))
         .dropdown_menu_with_anchor(Anchor::LeftCenter, self.remote_menu(cx))
         .into_any_element()
     }
