@@ -542,7 +542,7 @@ impl Render for RemoteSettings {
                 "Control Girard from your phone or another computer, end-to-end encrypted through a relay you host.",
             ))
             .when_some(file_error, |d, error| {
-                d.child(crate::mcp_settings::file_warning(&error, &theme))
+                d.child(crate::notices::file_warning(&error, &theme))
             })
             .child(self.render_connection(&theme, cx))
             .child(self.render_tabs(cx))
@@ -553,6 +553,6 @@ impl Render for RemoteSettings {
                     .text_color(theme.muted_foreground)
                     .child(footnote),
             )
-            .children(crate::mcp_settings::keychain_warning(&theme))
+            .children(crate::notices::keychain_warning(&theme))
     }
 }

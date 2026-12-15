@@ -1,4 +1,5 @@
 use super::*;
+use crate::form::{form_card, form_footer};
 
 impl SettingsDialog {
     /// Opens the form for a Bedrock connection: `id` to edit one, `None` to

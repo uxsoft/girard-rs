@@ -655,21 +655,20 @@ impl MarketplaceSettings {
                         .child("Keys are kept in the system keychain."),
                 )
             })
-            .when_some(form.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
-            })
-            .child(
-                h_flex().justify_end().child(
-                    crate::design::button(SharedString::from(format!("market-save-{}", entry.id)))
-                        .label("Add server")
-                        .small()
-                        .primary()
-                        .loading(form.saving)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.add(add_id.clone(), window, cx)
-                        })),
+            .children(crate::form::editor_footer(
+                form.error.clone(),
+                false,
+                None,
+                crate::form::save_button(
+                    SharedString::from(format!("market-save-{}", entry.id)),
+                    "Add server",
+                )
+                .loading(form.saving)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.add(add_id.clone(), window, cx)),
                 ),
-            )
+                theme,
+            ))
             .into_any_element()
     }
 }

@@ -99,7 +99,7 @@ impl SettingsDialog {
                 self.hub
                     .read(cx)
                     .config_error()
-                    .map(|error| crate::mcp_settings::file_warning(error, theme)),
+                    .map(|error| crate::notices::file_warning(error, theme)),
             )
             .children((!secrets::is_persistent()).then(|| {
                 h_flex()

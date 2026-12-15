@@ -918,7 +918,7 @@ impl Render for GraphSettings {
         let theme = cx.theme().clone();
         let hub = self.hub.read(cx);
         let content = if let Some(error) = hub.load_error() {
-            crate::mcp_settings::file_warning(error, &theme)
+            crate::notices::file_warning(error, &theme)
         } else if hub.signed_in() && !self.editing {
             self.render_connected(&theme, cx)
         } else if self.wizard || hub.config().complete() {
@@ -929,6 +929,6 @@ impl Render for GraphSettings {
         v_flex()
             .gap_3()
             .child(content)
-            .children(crate::mcp_settings::keychain_warning(&theme))
+            .children(crate::notices::keychain_warning(&theme))
     }
 }

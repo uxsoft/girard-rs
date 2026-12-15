@@ -613,42 +613,17 @@ impl AgentSettings {
             .w(px(200.))
             .flex_shrink_0()
             .gap_0p5()
-            .child(
-                h_flex()
-                    .pb_1()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child("Agents"),
-                    )
-                    .child(
-                        crate::design::compact_button("agent-add")
-                            .icon(IconName::Plus)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("New agent")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.select(None, window, cx)),
-                            ),
-                    ),
-            )
+            .child(crate::form::list_header(
+                "Agents",
+                "agent-add",
+                "New agent",
+                theme,
+                cx,
+                |this, window, cx| this.select(None, window, cx),
+            ))
             .children(rows)
             .when(adding, |d| {
-                d.child(
-                    h_flex()
-                        .h(px(36.))
-                        .px_2()
-                        .gap_2()
-                        .rounded(theme.radius)
-                        .bg(theme.sidebar_accent)
-                        .text_sm()
-                        .font_medium()
-                        .child(gpui_kit::component::Icon::new(IconName::Plus).size(px(12.)))
-                        .child("New agent"),
-                )
+                d.child(crate::form::adding_row("New agent", px(36.), theme))
             })
             .child(
                 v_flex()
@@ -999,54 +974,40 @@ impl AgentSettings {
                     .child(self.render_access(form, Section::Mcp, theme, cx))
                     .child(self.render_access(form, Section::Skills, theme, cx)),
             )
-            .when_some(form.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .when(dirty, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("Unsaved changes"),
-                        )
-                    })
-                    .child(
-                        crate::design::button("agent-cancel")
-                            .label(if editing.is_some() {
-                                "Revert"
-                            } else {
-                                "Cancel"
-                            })
-                            .small()
-                            .secondary()
-                            .disabled(editing.is_some() && !dirty)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if editing.is_some() {
-                                    this.open_form(editing.clone(), window, cx)
-                                } else {
-                                    this.form = None;
-                                    cx.notify();
-                                }
-                            })),
+            .children(crate::form::editor_footer(
+                form.error.clone(),
+                dirty,
+                Some(
+                    crate::form::cancel_button(
+                        "agent-cancel",
+                        if editing.is_some() {
+                            "Revert"
+                        } else {
+                            "Cancel"
+                        },
                     )
-                    .child(
-                        crate::design::button("agent-save")
-                            .label(if form.editing.is_some() {
-                                "Save"
-                            } else {
-                                "Add agent"
-                            })
-                            .small()
-                            .primary()
-                            .disabled(form.editing.is_some() && !dirty)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
-            )
+                    .disabled(editing.is_some() && !dirty)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if editing.is_some() {
+                            this.open_form(editing.clone(), window, cx)
+                        } else {
+                            this.form = None;
+                            cx.notify();
+                        }
+                    })),
+                ),
+                crate::form::save_button(
+                    "agent-save",
+                    if form.editing.is_some() {
+                        "Save"
+                    } else {
+                        "Add agent"
+                    },
+                )
+                .disabled(form.editing.is_some() && !dirty)
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                theme,
+            ))
             .into_any_element()
     }
 }
