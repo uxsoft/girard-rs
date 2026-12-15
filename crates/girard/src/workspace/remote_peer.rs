@@ -109,7 +109,7 @@ struct TicketMark {
 fn open(item: &ChatItem) -> bool {
     match item {
         ChatItem::Tool { result, .. } => result.is_none(),
-        item => mapping::card_decision(item) == Some(Decision::Pending),
+        item => item.is_pending(),
     }
 }
 
@@ -588,7 +588,7 @@ impl Workspace {
         ) {
             return refuse(ErrorCode::Forbidden, "Answer this on the desktop.");
         }
-        if mapping::card_decision(item) != Some(Decision::Pending) {
+        if !item.is_pending() {
             return refuse(ErrorCode::Conflict, "This card was already answered.");
         }
         // Something that went wrong once the card was answered.
@@ -717,7 +717,7 @@ impl Workspace {
             .record
             .items
             .get(ix)
-            .and_then(mapping::card_decision)
+            .and_then(ChatItem::decision)
             .is_some_and(|d| d != Decision::Pending);
         if !answered {
             return refuse(ErrorCode::Conflict, "Girard couldn't take this answer now.");

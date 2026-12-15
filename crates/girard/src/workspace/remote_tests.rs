@@ -673,7 +673,7 @@ fn every_card_kind_is_answered_from_a_device_once() {
             .record
             .items
             .iter()
-            .filter_map(crate::remote::mapping::card_decision)
+            .filter_map(ChatItem::decision)
             .collect();
         (decisions, s.record.remote_marks.clone())
     });

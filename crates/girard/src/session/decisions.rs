@@ -228,14 +228,7 @@ impl Session {
             .items
             .iter()
             .rev()
-            .take_while(|i| {
-                !matches!(
-                    i,
-                    ChatItem::User { .. }
-                        | ChatItem::ImplementationRequest { .. }
-                        | ChatItem::Question { .. }
-                )
-            })
+            .take_while(|i| !i.opens_exchange())
             .find_map(|item| match item {
                 ChatItem::Assistant { text, .. } => {
                     let parsed = crate::plan_text::parse(text, false);
@@ -456,24 +449,12 @@ judgment."
         values: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        let Some(ChatItem::McpRequest {
-            request_id,
-            decision,
-            ..
-        }) = self.record.items.get_mut(ix)
-        else {
-            return;
-        };
-        if *decision != Decision::Pending {
+        if !matches!(self.record.items.get(ix), Some(ChatItem::McpRequest { .. })) {
             return;
         }
-        *decision = if allow {
-            Decision::Allowed
-        } else {
-            Decision::Denied
+        let Some(request_id) = self.settle(ix, allow, cx) else {
+            return;
         };
-        let request_id = request_id.clone();
-        self.after_decision(ix, cx);
         cx.emit(SessionEvent::McpDecision {
             request_id,
             allow,
@@ -498,24 +479,15 @@ judgment."
 
     /// Answers computer use request card `ix`; the workspace starts the session.
     pub fn decide_computer_access(&mut self, ix: usize, allow: bool, cx: &mut Context<Self>) {
-        let Some(ChatItem::ComputerAccess {
-            request_id,
-            decision,
-            ..
-        }) = self.record.items.get_mut(ix)
-        else {
-            return;
-        };
-        if *decision != Decision::Pending {
+        if !matches!(
+            self.record.items.get(ix),
+            Some(ChatItem::ComputerAccess { .. })
+        ) {
             return;
         }
-        *decision = if allow {
-            Decision::Allowed
-        } else {
-            Decision::Denied
+        let Some(request_id) = self.settle(ix, allow, cx) else {
+            return;
         };
-        let request_id = request_id.clone();
-        self.after_decision(ix, cx);
         cx.emit(SessionEvent::ComputerAccessDecision { request_id, allow });
     }
 
@@ -527,6 +499,29 @@ judgment."
             action: None,
         });
         self.after_decision(ix, cx);
+    }
+
+    /// Allows or denies waiting card `ix`; its request id, unless it no
+    /// longer waits.
+    fn settle(&mut self, ix: usize, allow: bool, cx: &mut Context<Self>) -> Option<String> {
+        let item = self.record.items.get_mut(ix)?;
+        let decision = item.decision_mut().filter(|d| **d == Decision::Pending)?;
+        *decision = if allow {
+            Decision::Allowed
+        } else {
+            Decision::Denied
+        };
+        let request_id = item.request_id()?.to_string();
+        self.after_decision(ix, cx);
+        Some(request_id)
+    }
+
+    /// The last plan card waiting for the user.
+    pub(super) fn pending_plan(&self) -> Option<usize> {
+        self.record
+            .items
+            .iter()
+            .rposition(|i| matches!(i, ChatItem::Plan { .. }) && i.is_pending())
     }
 
     /// Ends MCP request `request_id` without an answer.
@@ -588,14 +583,13 @@ judgment."
         if self.record.ticket != Some(TicketPhase::Planning) {
             return;
         }
-        for item in self.record.items.iter().rev().take_while(|i| {
-            !matches!(
-                i,
-                ChatItem::User { .. }
-                    | ChatItem::ImplementationRequest { .. }
-                    | ChatItem::Question { .. }
-            )
-        }) {
+        for item in self
+            .record
+            .items
+            .iter()
+            .rev()
+            .take_while(|i| !i.opens_exchange())
+        {
             if let ChatItem::Assistant { text, .. } = item {
                 let parsed = crate::plan_text::parse(text, false);
                 if parsed.wrapped {
@@ -623,15 +617,7 @@ judgment."
             self.record.approved_plan_item = self.current_plan_item();
         }
         if self.has_process()
-            && let Some(ix) = self.record.items.iter().rposition(|i| {
-                matches!(
-                    i,
-                    ChatItem::Plan {
-                        decision: Decision::Pending,
-                        ..
-                    }
-                )
-            })
+            && let Some(ix) = self.pending_plan()
         {
             self.respond_plan(ix, Some(mode), cx);
             return;

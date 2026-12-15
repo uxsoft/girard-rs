@@ -1232,7 +1232,7 @@ fn always_tooltip(tool_name: &str) -> String {
 
 /// Who answered card `ix` from another device, if one did.
 pub(crate) fn remote_mark(s: &Session, ix: usize) -> Option<crate::store::RemoteMark> {
-    let id = crate::transcript::card_request_id(s.record.items.get(ix)?)?;
+    let id = s.record.items.get(ix)?.request_id()?;
     s.record.remote_marks.get(id).cloned()
 }
 

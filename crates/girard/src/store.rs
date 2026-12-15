@@ -223,6 +223,61 @@ pub enum ChatItem {
     },
 }
 
+impl ChatItem {
+    /// The request id of a card the user answers.
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Permission { request_id, .. }
+            | Self::Plan { request_id, .. }
+            | Self::Question { request_id, .. }
+            | Self::McpRequest { request_id, .. }
+            | Self::ComputerAccess { request_id, .. } => Some(request_id),
+            Self::Elicitation { request, .. } => Some(&request.request_id),
+            _ => None,
+        }
+    }
+
+    /// The decision made on a card the user answers.
+    pub fn decision(&self) -> Option<Decision> {
+        match self {
+            Self::Permission { decision, .. }
+            | Self::Plan { decision, .. }
+            | Self::Question { decision, .. }
+            | Self::McpRequest { decision, .. }
+            | Self::ComputerAccess { decision, .. }
+            | Self::Elicitation { decision, .. } => Some(*decision),
+            _ => None,
+        }
+    }
+
+    /// [`Self::decision`], to make one.
+    pub fn decision_mut(&mut self) -> Option<&mut Decision> {
+        match self {
+            Self::Permission { decision, .. }
+            | Self::Plan { decision, .. }
+            | Self::Question { decision, .. }
+            | Self::McpRequest { decision, .. }
+            | Self::ComputerAccess { decision, .. }
+            | Self::Elicitation { decision, .. } => Some(decision),
+            _ => None,
+        }
+    }
+
+    /// Whether it is a card waiting for the user.
+    pub fn is_pending(&self) -> bool {
+        self.decision() == Some(Decision::Pending)
+    }
+
+    /// Whether it opens an exchange: what the agent says after it answers
+    /// it.
+    pub fn opens_exchange(&self) -> bool {
+        matches!(
+            self,
+            Self::User { .. } | Self::ImplementationRequest { .. } | Self::Question { .. }
+        )
+    }
+}
+
 /// What preparing a session's container is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

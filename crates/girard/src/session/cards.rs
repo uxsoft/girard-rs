@@ -59,17 +59,10 @@ impl Session {
                 self.record.items.iter().position(|item| {
                     matches!(
                         item,
-                        ChatItem::Permission {
-                            decision: Decision::Pending,
-                            ..
-                        } | ChatItem::Question {
-                            decision: Decision::Pending,
-                            ..
-                        } | ChatItem::Plan {
-                            decision: Decision::Pending,
-                            ..
-                        }
-                    )
+                        ChatItem::Permission { .. }
+                            | ChatItem::Question { .. }
+                            | ChatItem::Plan { .. }
+                    ) && item.is_pending()
                 })
             })
             .flatten();

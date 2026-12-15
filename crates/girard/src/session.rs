@@ -1022,14 +1022,7 @@ impl Session {
             .iter()
             .enumerate()
             .rev()
-            .take_while(|(_, item)| {
-                !matches!(
-                    item,
-                    ChatItem::User { .. }
-                        | ChatItem::ImplementationRequest { .. }
-                        | ChatItem::Question { .. }
-                )
-            });
+            .take_while(|(_, item)| !item.opens_exchange());
         let mut assistant = None;
         for (ix, item) in recent {
             match item {
@@ -1085,14 +1078,7 @@ impl Session {
                 .iter()
                 .enumerate()
                 .skip(ix + 1)
-                .take_while(|(_, item)| {
-                    !matches!(
-                        item,
-                        ChatItem::User { .. }
-                            | ChatItem::ImplementationRequest { .. }
-                            | ChatItem::Question { .. }
-                    )
-                })
+                .take_while(|(_, item)| !item.opens_exchange())
                 .any(|(card, item)| {
                     matches!(item, ChatItem::Plan { input, .. }
                     if !crate::plan_text::parse(self.plan_card_text(card, input), false)
