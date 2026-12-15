@@ -17,6 +17,9 @@ impl Workspace {
         self.settings.active_session = Some(id);
         self.save_settings();
         self.switch_chat_search(Some(&session), cx);
+        // Opened anywhere but a row below the top of the tree, its copy on
+        // top is the one chosen; `activate_row` says otherwise.
+        self.sidebar_below_pick = None;
         self.active = Some(session);
         self.fill_missing_model(cx);
         self.refresh_active_usage(cx);
