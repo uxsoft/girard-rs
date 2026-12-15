@@ -18,6 +18,7 @@ pub mod file_explorer;
 pub mod files;
 pub mod findings_panel;
 pub mod markdown_viewer;
+mod poll;
 pub mod processes;
 pub mod terminal;
 pub mod todo_panel;
@@ -418,6 +419,20 @@ fn serialize_persisted<S: serde::Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(tabs.iter().filter(|t| t.tool != CanvasTool::Terminal))
+}
+
+/// A line of muted text centred in a viewer: why there's nothing to show,
+/// or nothing while it loads.
+pub fn note(text: String, theme: &gpui_kit::component::Theme) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(text)
+        .into_any_element()
 }
 
 /// Stands in for a Markdown tab without a file, or for a tool with no

@@ -116,28 +116,17 @@ impl DiffViewer {
     /// `target`.
     pub fn new(dir: PathBuf, target: Option<Target>, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
-            let mut first = true;
-            loop {
-                let Ok(load) = this.read_with(cx, |this, _| {
-                    let shown = this.drawn.is_some_and(|at| at.elapsed() < SHOWN);
-                    (first || shown).then(|| this.next_load())
-                }) else {
-                    break;
-                };
-                if let Some(load) = load {
-                    let wanted = load.picked.clone();
-                    let loaded = cx
-                        .background_executor()
-                        .spawn(async move { branch::load(&load) })
-                        .await;
-                    let shown = this.update(cx, |this, cx| this.apply(loaded, wanted, cx));
-                    if shown.is_err() {
-                        break;
-                    }
-                    first = false;
-                }
-                cx.background_executor().timer(POLL).await;
-            }
+            let drawn = |this: &Self| this.drawn;
+            super::poll::poll(&this, cx, (POLL, SHOWN), drawn, async |cx, _| {
+                let load = this.read_with(cx, |this, _| this.next_load())?;
+                let wanted = load.picked.clone();
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move { branch::load(&load) })
+                    .await;
+                this.update(cx, |this, cx| this.apply(loaded, wanted, cx))
+            })
+            .await
         });
         Self {
             dir,
@@ -752,17 +741,7 @@ impl Render for DiffViewer {
             self.prepare(cx);
         }
         let theme = cx.theme();
-        let note = |text: String| {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .into_any_element()
-        };
+        let note = |text: String| super::note(text, theme);
         let body = match (&self.changes, &self.prepared) {
             (None, _) => note(String::new()),
             (Some(Changes::NotARepo), _) => note("This folder isn't a git repository.".into()),

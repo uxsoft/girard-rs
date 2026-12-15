@@ -2,7 +2,7 @@
 //! shown whenever it changes on disk.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -11,7 +11,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::file_editor::{FileEditor, FileEditorEvent};
+use super::file_editor::{self, FileEditor, FileEditorEvent, Loaded, Stamp, file_stamp};
 
 /// Largest file the viewer reads, in bytes.
 pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -45,9 +45,6 @@ enum Content {
     Unreadable(String),
 }
 
-/// When and how big the file was when read; a change in either reloads it.
-type Stamp = Option<(SystemTime, u64)>;
-
 pub struct MarkdownViewer {
     path: PathBuf,
     content: Content,
@@ -64,38 +61,29 @@ pub struct MarkdownViewer {
 impl MarkdownViewer {
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
-            let mut first = true;
-            loop {
-                let Ok((path, stamp, shown)) = this.read_with(cx, |this, _| {
-                    let shown = this.drawn.is_some_and(|at| at.elapsed() < SHOWN);
-                    (this.path.clone(), this.stamp, shown)
-                }) else {
-                    break;
-                };
-                if first || shown {
-                    let loaded = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let now = file_stamp(&path);
-                            (now != stamp || first).then(|| (now, read(&path)))
-                        })
-                        .await;
-                    if let Some((stamp, content)) = loaded {
-                        let updated = this.update(cx, |this, cx| {
-                            this.stamp = stamp;
-                            if this.content != content {
-                                this.content = content;
-                                cx.notify();
-                            }
-                        });
-                        if updated.is_err() {
-                            break;
+            let drawn = |this: &Self| this.drawn;
+            super::poll::poll(&this, cx, (POLL, SHOWN), drawn, async |cx, first| {
+                let (path, stamp) =
+                    this.read_with(cx, |this, _| (this.path.clone(), this.stamp))?;
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let now = file_stamp(&path);
+                        (now != stamp || first).then(|| (now, read(&path)))
+                    })
+                    .await;
+                if let Some((stamp, content)) = loaded {
+                    this.update(cx, |this, cx| {
+                        this.stamp = stamp;
+                        if this.content != content {
+                            this.content = content;
+                            cx.notify();
                         }
-                    }
-                    first = false;
+                    })?;
                 }
-                cx.background_executor().timer(POLL).await;
-            }
+                Ok(())
+            })
+            .await
         });
         Self {
             path,
@@ -221,17 +209,7 @@ impl Render for MarkdownViewer {
                 .into_any_element();
         }
         let theme = cx.theme();
-        let note = |text: String| {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .into_any_element()
-        };
+        let note = |text: String| super::note(text, theme);
         let body = match &self.content {
             Content::Loading => note(String::new()),
             Content::Missing => note("This file no longer exists.".into()),
@@ -279,33 +257,12 @@ impl Render for MarkdownViewer {
 
 impl EventEmitter<FileEditorEvent> for MarkdownViewer {}
 
-fn file_stamp(path: &Path) -> Stamp {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
-}
-
 fn read(path: &Path) -> Content {
-    let meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Content::Missing,
-        Err(e) => return Content::Unreadable(format!("Couldn't read this file: {e}")),
-    };
-    if !meta.is_file() {
-        return Content::Unreadable("This isn't a file.".into());
-    }
-    if let Some(image) = as_image(path) {
-        return Content::Text(image.into());
-    }
-    if meta.len() > MAX_FILE_BYTES {
-        return Content::Unreadable("This file is larger than 5 MB.".into());
-    }
-    match std::fs::read(path) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => Content::Text(as_markdown(path, text).into()),
-            Err(_) => Content::Unreadable("This file isn't text.".into()),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Content::Missing,
-        Err(e) => Content::Unreadable(format!("Couldn't read this file: {e}")),
+    let early = || as_image(path);
+    match file_editor::read_with(path, early, |text| as_markdown(path, text)) {
+        Loaded::Text(text) => Content::Text(text.into()),
+        Loaded::Missing => Content::Missing,
+        Loaded::Unreadable(why) => Content::Unreadable(why),
     }
 }
 
