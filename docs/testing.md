@@ -93,7 +93,7 @@ The tests dropped from 930 to 911, by merging and deleting, not by skipping:
 | Where | What happened |
 |---|---|
 | `kanban/tests.rs` | The deletion, local-merge and trash tests became scenarios that share one repository each. The "loads from older files" tests became one table-driven test. Two tests that needed only a data folder no longer create a git repository. |
-| `store.rs`, `canvas.rs`, `shell_env.rs` | The same: one test per shape of check. |
+| `store/tests.rs`, `canvas.rs`, `shell_env.rs` | The same: one test per shape of check. |
 | Three other tests | Deleted: `gateway_sessions_leave_out_web_search` and `runs_the_dev_task_on_its_port` checked only constants, and the gateway's `translates_chat_stream_to_messages` is covered by `every_answer_reaches_every_client_intact`. |
 
 The 100 ignored tests are unchanged.
