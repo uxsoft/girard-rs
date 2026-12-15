@@ -31,14 +31,8 @@ fn always_allow_and_trusted_servers_answer_without_a_card(cx: &mut TestAppContex
             .and_then(|t| t.split_once("__"))
             .map(|(server, _)| server.to_string());
         Event::PermissionRequest(PermissionRequest {
-            request_id: id.into(),
-            tool_name: tool.into(),
-            tool_use_id: None,
-            input,
-            decision_reason: None,
-            blocked_path: None,
-            permission_suggestions: serde_json::Value::Null,
             mcp_server,
+            ..PermissionRequest::new(id, tool, input)
         })
     };
     let cards = |s: &Session| -> Vec<(String, Decision)> {
@@ -112,16 +106,7 @@ fn a_reason_for_a_denial_reaches_the_agent(cx: &mut TestAppContext) {
     let (temp, _data) = data_dir();
     let project = ProjectRecord::new("Test".into(), temp.path().into());
     let ask = |tool: &str, input: serde_json::Value| {
-        Event::PermissionRequest(PermissionRequest {
-            request_id: tool.into(),
-            tool_name: tool.into(),
-            tool_use_id: None,
-            input,
-            decision_reason: None,
-            blocked_path: None,
-            permission_suggestions: serde_json::Value::Null,
-            mcp_server: None,
-        })
+        Event::PermissionRequest(PermissionRequest::new(tool, tool, input))
     };
     use HarnessKind::*;
     // The harness, whether it takes messages mid-turn, and whether the
@@ -482,16 +467,11 @@ fn girard_reviews_auto_mode_permission_requests(cx: &mut TestAppContext) {
         },
     );
     let ask = |id: &str, command: &str| {
-        Event::PermissionRequest(PermissionRequest {
-            request_id: id.into(),
-            tool_name: "Bash".into(),
-            tool_use_id: None,
-            input: serde_json::json!({"command": command}),
-            decision_reason: None,
-            blocked_path: None,
-            permission_suggestions: serde_json::Value::Null,
-            mcp_server: None,
-        })
+        Event::PermissionRequest(PermissionRequest::new(
+            id,
+            "Bash",
+            serde_json::json!({"command": command}),
+        ))
     };
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
@@ -593,16 +573,11 @@ fn leaving_auto_mode_hands_a_reviewed_request_to_the_user(cx: &mut TestAppContex
     session.update(cx, |s, cx| {
         s.send("Ship it", &spawn, cx);
         s.handle_event(
-            Event::PermissionRequest(PermissionRequest {
-                request_id: "push".into(),
-                tool_name: "Bash".into(),
-                tool_use_id: None,
-                input: serde_json::json!({"command": "git push"}),
-                decision_reason: None,
-                blocked_path: None,
-                permission_suggestions: serde_json::Value::Null,
-                mcp_server: None,
-            }),
+            Event::PermissionRequest(PermissionRequest::new(
+                "push",
+                "Bash",
+                serde_json::json!({"command": "git push"}),
+            )),
             cx,
         );
         // While it's reviewed, the user switches to Manual.

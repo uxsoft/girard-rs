@@ -220,21 +220,18 @@ async fn drive(arm: &Arm, task: &Task, work: &Path, scratch: &Path, row: &mut Ro
     }
     let req = agent_core::SpawnRequest {
         effort: arm.effort.clone(),
-        default_effort: None,
-        cwd: work.to_path_buf(),
         model: Some(arm.model.clone()),
-        mode: free_mode(h.as_ref()),
-        resume: None,
-        binding: arm.binding.clone(),
         runtime_dir: config.join("run"),
         env,
         tags: vec![("GIRARD_SESSION_ID".into(), format!("bench-{}", task.id))],
-        mcp_servers: Vec::new(),
-        read_dirs: Vec::new(),
         container: arm.container.clone(),
-        auto_by_girard: false,
         state_dir: config.join("harness"),
         models: arm.models.clone(),
+        ..agent_core::SpawnRequest::new(
+            work.to_path_buf(),
+            free_mode(h.as_ref()),
+            arm.binding.clone(),
+        )
     };
     let (process, mut events) = h.spawn(req).context("starting the harness")?;
     let deadline = Duration::from_secs(task.timeout_s);

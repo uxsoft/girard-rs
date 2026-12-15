@@ -60,22 +60,10 @@ async fn main() -> anyhow::Result<()> {
     let cwd = std::env::temp_dir().join("girard-copilot-smoke");
     std::fs::create_dir_all(&cwd)?;
     let req = |resume: Option<String>| SpawnRequest {
-        effort: None,
-        default_effort: None,
-        mcp_servers: Vec::new(),
-        read_dirs: Vec::new(),
-        container: None,
-        auto_by_girard: false,
-        state_dir: std::env::temp_dir(),
-        models: Vec::new(),
-        cwd: cwd.clone(),
         model: Some(model.clone()),
-        mode: "agent".into(),
         resume,
-        binding: Binding::Native,
         runtime_dir: cwd.join(".run"),
-        env: Vec::new(),
-        tags: Vec::new(),
+        ..SpawnRequest::new(cwd.clone(), "agent", Binding::Native)
     };
     let (proc, mut events) = copilot_harness::CopilotHarness.spawn(req(None))?;
     let session = turn(proc.as_ref(), &mut events, &prompt).await;

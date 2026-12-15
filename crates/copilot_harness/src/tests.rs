@@ -1,22 +1,11 @@
 #[test]
 fn launch_effort_is_explicit_and_default_overrides_resumed_effort() {
     let mut req = SpawnRequest {
-        cwd: "/workspace".into(),
         model: Some("model".into()),
-        mode: "auto".into(),
         resume: Some("saved-session".into()),
-        binding: Binding::Native,
-        runtime_dir: "/tmp".into(),
-        env: vec![],
-        tags: vec![],
-        mcp_servers: vec![],
-        read_dirs: Vec::new(),
-        container: None,
-        auto_by_girard: false,
-        state_dir: std::env::temp_dir(),
-        models: Vec::new(),
         effort: Some("high".into()),
         default_effort: Some("low".into()),
+        ..SpawnRequest::new("/workspace", "auto", Binding::Native)
     };
     let args = |req: &SpawnRequest| {
         launch_command("copilot".into(), req)
@@ -55,22 +44,10 @@ fn gateway_routes_mark_a_chosen_effort_explicit() {
     };
     let headers = |binding: Binding, effort: Option<&str>| {
         let req = SpawnRequest {
-            cwd: "/workspace".into(),
             model: Some("model".into()),
-            mode: "auto".into(),
-            resume: None,
-            binding,
-            runtime_dir: "/tmp".into(),
-            env: vec![],
-            mcp_servers: vec![],
-            read_dirs: Vec::new(),
-            container: None,
-            auto_by_girard: false,
-            state_dir: std::env::temp_dir(),
-            models: Vec::new(),
             effort: effort.map(str::to_string),
             default_effort: Some("low".into()),
-            tags: vec![],
+            ..SpawnRequest::new("/workspace", "auto", binding)
         };
         let (cmd, ..) = launch_command("copilot".into(), &req).unwrap();
         cmd.as_std()
@@ -93,29 +70,20 @@ use super::*;
 #[test]
 fn endpoints_get_the_model_from_the_environment_only() {
     let req = SpawnRequest {
-        cwd: "/workspace".into(),
         model: Some("claude-sonnet-4.5".into()),
-        mode: "auto".into(),
-        resume: None,
-        binding: Binding::Endpoint {
-            base_url: "http://127.0.0.1:1/v1".into(),
-            api_key: "key".into(),
-            wire: WireApi::ChatCompletions,
-            small_model: None,
-            provider_name: "Dev".into(),
-            gateway: false,
-        },
-        runtime_dir: "/tmp".into(),
-        env: vec![],
-        tags: vec![],
-        mcp_servers: vec![],
-        read_dirs: Vec::new(),
-        container: None,
-        auto_by_girard: false,
-        state_dir: std::env::temp_dir(),
-        models: Vec::new(),
         effort: Some("high".into()),
-        default_effort: None,
+        ..SpawnRequest::new(
+            "/workspace",
+            "auto",
+            Binding::Endpoint {
+                base_url: "http://127.0.0.1:1/v1".into(),
+                api_key: "key".into(),
+                wire: WireApi::ChatCompletions,
+                small_model: None,
+                provider_name: "Dev".into(),
+                gateway: false,
+            },
+        )
     };
     let (cmd, ..) = launch_command("copilot".into(), &req).unwrap();
     let cmd = cmd.as_std();
@@ -405,22 +373,9 @@ fn writes_mcp_servers_in_copilots_config_format() {
 fn passes_mcp_servers_in_a_private_file_and_trusts_girards() {
     let runtime_dir = std::env::temp_dir().join(format!("copilot-mcp-{}", std::process::id()));
     let req = SpawnRequest {
-        cwd: "/workspace".into(),
-        model: None,
-        mode: "agent".into(),
-        resume: None,
-        binding: Binding::Native,
         runtime_dir: runtime_dir.clone(),
-        env: vec![],
-        tags: vec![],
         mcp_servers: servers().into(),
-        read_dirs: Vec::new(),
-        container: None,
-        auto_by_girard: false,
-        state_dir: std::env::temp_dir(),
-        models: Vec::new(),
-        effort: None,
-        default_effort: None,
+        ..SpawnRequest::new("/workspace", "agent", Binding::Native)
     };
     let (cmd, file, log_dir) = launch_command("copilot".into(), &req).unwrap();
     let args: Vec<String> = cmd
@@ -857,22 +812,9 @@ async fn a_refused_effort_is_reported_as_such() {
     let mut driver = test_driver(&rpc, events, commands);
     driver.session_id.clear();
     let req = SpawnRequest {
-        cwd: "/workspace".into(),
         model: Some("m".into()),
-        mode: "agent".into(),
-        resume: None,
-        binding: Binding::Native,
-        runtime_dir: "/tmp".into(),
-        env: vec![],
-        tags: vec![],
-        mcp_servers: vec![],
-        read_dirs: Vec::new(),
-        container: None,
-        auto_by_girard: false,
-        state_dir: std::env::temp_dir(),
-        models: Vec::new(),
         effort: Some("high".into()),
-        default_effort: None,
+        ..SpawnRequest::new("/workspace", "agent", Binding::Native)
     };
     tokio::time::timeout(
         std::time::Duration::from_secs(10),

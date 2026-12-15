@@ -720,29 +720,19 @@ fn reviewers_run_native_reviews_without_plan_cards(cx: &mut TestAppContext) {
         session.update(cx, |s, cx| {
             s.send("/review now", &spawn, cx);
             s.handle_event(
-                Event::PermissionRequest(PermissionRequest {
-                    request_id: "plan".into(),
-                    tool_name: "ExitPlanMode".into(),
-                    tool_use_id: None,
-                    input: serde_json::json!({"plan": "Fix it"}),
-                    decision_reason: None,
-                    blocked_path: None,
-                    permission_suggestions: serde_json::Value::Null,
-                    mcp_server: None,
-                }),
+                Event::PermissionRequest(PermissionRequest::new(
+                    "plan",
+                    "ExitPlanMode",
+                    serde_json::json!({"plan": "Fix it"}),
+                )),
                 cx,
             );
             s.handle_event(
-                Event::PermissionRequest(PermissionRequest {
-                    request_id: "ask".into(),
-                    tool_name: "AskUserQuestion".into(),
-                    tool_use_id: None,
-                    input: serde_json::json!({"questions": [{"question": "Next?"}]}),
-                    decision_reason: None,
-                    blocked_path: None,
-                    permission_suggestions: serde_json::Value::Null,
-                    mcp_server: None,
-                }),
+                Event::PermissionRequest(PermissionRequest::new(
+                    "ask",
+                    "AskUserQuestion",
+                    serde_json::json!({"questions": [{"question": "Next?"}]}),
+                )),
                 cx,
             );
             assert!(

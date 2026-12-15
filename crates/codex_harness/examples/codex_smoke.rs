@@ -33,29 +33,20 @@ async fn main() -> anyhow::Result<()> {
     let cwd = std::env::temp_dir().join("girard-codex-smoke");
     std::fs::create_dir_all(&cwd)?;
     let (proc, mut events) = codex_harness::CodexHarness.spawn(SpawnRequest {
-        effort: None,
-        default_effort: None,
-        mcp_servers: Vec::new(),
-        read_dirs: Vec::new(),
-        container: None,
-        auto_by_girard: false,
-        state_dir: std::env::temp_dir(),
-        models: Vec::new(),
-        cwd: cwd.clone(),
         model: Some(model.clone()),
-        mode: "auto".into(),
-        resume: None,
-        binding: Binding::Endpoint {
-            base_url: gateway.openai_base("copilot"),
-            api_key: gateway.secret.clone(),
-            wire: WireApi::Responses,
-            small_model: None,
-            provider_name: "GitHub Copilot".into(),
-            gateway: true,
-        },
         runtime_dir: cwd.join(".run"),
-        env: Vec::new(),
-        tags: Vec::new(),
+        ..SpawnRequest::new(
+            cwd.clone(),
+            "auto",
+            Binding::Endpoint {
+                base_url: gateway.openai_base("copilot"),
+                api_key: gateway.secret.clone(),
+                wire: WireApi::Responses,
+                small_model: None,
+                provider_name: "GitHub Copilot".into(),
+                gateway: true,
+            },
+        )
     })?;
     let mut sent = false;
     while let Some(ev) = events.next().await {

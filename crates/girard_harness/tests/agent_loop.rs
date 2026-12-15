@@ -153,26 +153,21 @@ impl Rig {
 
     fn request(&self, mode: &str, resume: Option<String>) -> SpawnRequest {
         SpawnRequest {
-            effort: None,
-            default_effort: None,
-            cwd: self.cwd(),
             model: Some("claude-test".into()),
-            mode: mode.into(),
             resume,
-            binding: Binding::InProcess {
-                provider_id: self.provider.clone(),
-                provider_name: "Fake".into(),
-                small_model: None,
-            },
             runtime_dir: self.dir.path().join("run"),
             env: vec![("GIRARD_HARNESS_PROFILE".into(), "freehand".into())],
             tags: vec![("GIRARD_SESSION_ID".into(), "test-session".into())],
-            mcp_servers: Vec::new(),
-            read_dirs: Vec::new(),
-            container: None,
-            auto_by_girard: false,
             state_dir: self.dir.path().join("harness"),
-            models: Vec::new(),
+            ..SpawnRequest::new(
+                self.cwd(),
+                mode,
+                Binding::InProcess {
+                    provider_id: self.provider.clone(),
+                    provider_name: "Fake".into(),
+                    small_model: None,
+                },
+            )
         }
     }
 

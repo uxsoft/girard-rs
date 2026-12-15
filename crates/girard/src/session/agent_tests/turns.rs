@@ -487,7 +487,7 @@ fn attachments_reach_the_harness_and_the_transcript(cx: &mut TestAppContext) {
 fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
     use crate::session::Activity;
     use agent_core::{ContentBlock, PermissionRequest};
-    use serde_json::{Value, json};
+    use serde_json::json;
     let (temp, _data) = data_dir();
     let project = ProjectRecord::new("Test".into(), temp.path().into());
     let observed = Arc::new(Mutex::new(Observed::default()));
@@ -558,16 +558,11 @@ fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
             (Activity::Running("use_figma".into()), 310)
         );
         s.handle_event(
-            Event::PermissionRequest(PermissionRequest {
-                request_id: "p1".into(),
-                tool_name: "Bash".into(),
-                tool_use_id: None,
-                input: json!({"command": "ls"}),
-                decision_reason: None,
-                blocked_path: None,
-                permission_suggestions: Value::Null,
-                mcp_server: None,
-            }),
+            Event::PermissionRequest(PermissionRequest::new(
+                "p1",
+                "Bash",
+                json!({"command": "ls"}),
+            )),
             cx,
         );
         assert_eq!(activity(s), Activity::WaitingForYou);
@@ -831,16 +826,11 @@ fn batched_events_end_as_events_handled_one_by_one(cx: &mut TestAppContext) {
                 parent_tool_use_id: None,
                 text: "May I run it?".into(),
             },
-            Event::PermissionRequest(PermissionRequest {
-                request_id: "p1".into(),
-                tool_name: "Bash".into(),
-                tool_use_id: None,
-                input: serde_json::json!({"command": "cargo test"}),
-                decision_reason: None,
-                blocked_path: None,
-                permission_suggestions: serde_json::Value::Null,
-                mcp_server: None,
-            }),
+            Event::PermissionRequest(PermissionRequest::new(
+                "p1",
+                "Bash",
+                serde_json::json!({"command": "cargo test"}),
+            )),
             Event::System {
                 subtype: "hook".into(),
                 raw: serde_json::Value::Null,
@@ -1319,14 +1309,8 @@ fn an_edit_shows_its_change(cx: &mut TestAppContext) {
         );
         s.handle_event(
             Event::PermissionRequest(PermissionRequest {
-                request_id: "r1".into(),
-                tool_name: "Edit".into(),
                 tool_use_id: Some("t1".into()),
-                input: input.clone(),
-                decision_reason: None,
-                permission_suggestions: serde_json::Value::Null,
-                mcp_server: None,
-                blocked_path: None,
+                ..PermissionRequest::new("r1", "Edit", input.clone())
             }),
             cx,
         );

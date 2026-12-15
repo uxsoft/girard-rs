@@ -860,12 +860,10 @@ impl Agent {
 
     fn emit_result(&self, started: Instant, turns: u64, used: Totals, error: Option<String>) {
         self.ctx.shared.emit(Event::Result(ResultInfo {
-            subtype: if error.is_some() { "error" } else { "success" }.into(),
-            is_error: error.is_some(),
-            result: error,
             duration_ms: started.elapsed().as_millis() as u64,
             num_turns: turns,
             usage: used.usage(),
+            ..ResultInfo::ended(error)
         }));
     }
 
@@ -1039,14 +1037,7 @@ impl Agent {
             // The gate closed as the last answer came.
             End::Done => self.emit_result(started, rounds, used, None),
             End::Failed(e) => {
-                self.ctx.shared.emit(Event::Result(ResultInfo {
-                    subtype: "error".into(),
-                    is_error: true,
-                    result: Some(e),
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    num_turns: rounds,
-                    usage: used.usage(),
-                }));
+                self.emit_result(started, rounds, used, Some(e));
                 self.finish_gate();
             }
             End::Interrupted => {

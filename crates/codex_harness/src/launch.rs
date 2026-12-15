@@ -206,21 +206,8 @@ mod launch_tests {
     fn request(binding: Binding, effort: Option<&str>) -> SpawnRequest {
         SpawnRequest {
             effort: effort.map(str::to_string),
-            default_effort: None,
-            cwd: PathBuf::from("."),
-            model: None,
-            mode: String::new(),
-            resume: None,
-            binding,
             runtime_dir: PathBuf::from("."),
-            env: Vec::new(),
-            tags: Vec::new(),
-            mcp_servers: Vec::new(),
-            read_dirs: Vec::new(),
-            container: None,
-            auto_by_girard: false,
-            state_dir: std::env::temp_dir(),
-            models: Vec::new(),
+            ..SpawnRequest::new(".", "", binding)
         }
     }
 

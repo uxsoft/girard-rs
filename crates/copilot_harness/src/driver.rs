@@ -228,14 +228,7 @@ impl Driver {
             }
             Err(e) => Some(format!("{e:#}")),
         };
-        self.emit(Event::Result(ResultInfo {
-            subtype: if error.is_none() { "success" } else { "error" }.into(),
-            is_error: error.is_some(),
-            result: error,
-            duration_ms: 0,
-            num_turns: 0,
-            usage: Usage::default(),
-        }));
+        self.emit(Event::Result(ResultInfo::ended(error)));
     }
 
     pub(super) fn on_command(&mut self, cmd: Command) {
@@ -326,12 +319,9 @@ impl Driver {
                 }
             }
             Err(e) => ResultInfo {
-                subtype: "error".into(),
-                is_error: true,
-                result: Some(format!("{e:#}")),
                 duration_ms,
                 num_turns: 1,
-                usage: Usage::default(),
+                ..ResultInfo::ended(Some(format!("{e:#}")))
             },
         };
         self.emit(Event::Result(info));
@@ -352,15 +342,6 @@ impl Driver {
             cache_creation_input_tokens: written,
         };
         let last = std::mem::replace(&mut self.usage_total, total.clone());
-        Usage {
-            input_tokens: total.input_tokens.saturating_sub(last.input_tokens),
-            output_tokens: total.output_tokens.saturating_sub(last.output_tokens),
-            cache_read_input_tokens: total
-                .cache_read_input_tokens
-                .saturating_sub(last.cache_read_input_tokens),
-            cache_creation_input_tokens: total
-                .cache_creation_input_tokens
-                .saturating_sub(last.cache_creation_input_tokens),
-        }
+        total.since(&last)
     }
 }
