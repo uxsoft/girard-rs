@@ -197,19 +197,16 @@ impl Tree {
     }
 }
 
-/// The rows an unfolded project lists under its own: what waits for you is
-/// listed at the top already.
-fn tree_rows(groups: &ProjectGroups, cx: &App) -> Vec<ListedRow> {
-    let orchestrator = groups
-        .orchestrator
-        .clone()
-        .filter(|o| !listed_on_top(o, cx))
-        .map(|session| ListedRow {
-            session,
-            nested: false,
-        });
+/// The rows an unfolded project lists under its own: all of its sessions,
+/// what waits for you included, though the top of the tree lists that too.
+fn tree_rows(groups: &ProjectGroups) -> Vec<ListedRow> {
+    let orchestrator = groups.orchestrator.clone().map(|session| ListedRow {
+        session,
+        nested: false,
+    });
     orchestrator
         .into_iter()
+        .chain(listed(&groups.needs_you))
         .chain(listed(&groups.working))
         .chain(listed(&groups.finished))
         .chain(listed(&groups.idle))
@@ -633,7 +630,10 @@ fn menu_row(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
+    // From no width of its own: the menu item's wrapper would otherwise grow
+    // to the whole title, past the menu's edge, rather than cut it short.
     h_flex()
+        .w_0()
         .flex_1()
         .min_w_0()
         .gap_2()
@@ -723,6 +723,7 @@ fn session_menu_row(
             crate::text::ago(s.record.updated_at).into_any_element()
         };
         let flag = flagged.then(|| flags::flag_mark(format!("menu-flag-{}", s.id()), cx));
+        let id = SharedString::from(format!("rail-menu-session-{}", s.id()));
         let row = menu_row(
             icon,
             title.map_or_else(|| s.record.title.clone(), str::to_string),
@@ -737,6 +738,8 @@ fn session_menu_row(
             (true, RowMark::None) => row.pl(px(NESTED_INDENT)),
             (true, _) => row.pl(px(6. + NESTED_INDENT)),
         }
+        .id(id)
+        .test_support()
     })
     .on_click(move |_, window, cx| {
         workspace
@@ -1441,8 +1444,8 @@ impl Workspace {
         groups
     }
 
-    /// Every session the tree lists, top to bottom, which is what keyboard
-    /// navigation steps through.
+    /// Every session the tree lists, top to bottom, once each, which is what
+    /// keyboard navigation steps through.
     pub(super) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
         let query = self.sidebar_query(cx);
         if !query.is_empty() {
@@ -1477,7 +1480,7 @@ impl Workspace {
             if !self.project_unfolded(project) {
                 continue;
             }
-            sessions.extend(tree_rows(groups, cx).into_iter().map(|row| row.session));
+            sessions.extend(tree_rows(groups).into_iter().map(|row| row.session));
         }
         let unfolded = self.settings.automations_unfolded;
         let Tree {
@@ -1497,7 +1500,20 @@ impl Workspace {
         if !skills_sync_waits {
             sessions.extend(skills_sync.filter(|s| unfolded || self.active.as_ref() == Some(s)));
         }
+        // What waits for you is listed on top and again under its project;
+        // the keys step through it once, where it's listed first.
+        let mut seen = HashSet::new();
+        sessions.retain(|s| seen.insert(s.entity_id()));
         sessions
+    }
+
+    /// What an unfolded project lists under its row.
+    #[cfg(test)]
+    pub(super) fn project_tree_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
+        tree_rows(&self.project_groups(project_id, cx))
+            .into_iter()
+            .map(|row| row.session)
+            .collect()
     }
 
     /// What waits for you, as the top of the sidebar lists it.
@@ -2274,15 +2290,16 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// What an unfolded project lists under its row: its Orchestrator and
-    /// what's working or idle. What waits for you is at the top of the tree.
+    /// What an unfolded project lists under its row: its Orchestrator, what
+    /// waits for you (at the top of the tree as well), then what's working or
+    /// idle.
     fn render_project_rows(
         &mut self,
         groups: &ProjectGroups,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rows = tree_rows(groups, cx);
+        let rows = tree_rows(groups);
         let mut list = v_flex().relative().gap_0p5().pl(px(TREE_INDENT)).child(
             div()
                 .absolute()

@@ -949,13 +949,22 @@ fn the_tree_puts_what_needs_you_first() {
         ]
     );
 
-    // A row opens the project's board and unfolds it, without repeating
-    // what's on top.
+    // A row opens the project's board and unfolds it. The project lists what
+    // waits for you again, but the keys step through it once, on top.
     click(&mut cx, handle, "project-infra");
     cx.update(|cx| {
         let w = workspace.read(cx);
         assert_eq!(w.settings.active_board.as_deref(), Some("infra"));
         assert_eq!(w.settings.sidebar_unfolded, ["infra"]);
+        let listed: Vec<String> = w
+            .project_tree_sessions("infra", cx)
+            .iter()
+            .map(|s| s.read(cx).record.title.clone())
+            .collect();
+        assert_eq!(
+            listed,
+            ["Orchestrator", "Rotate staging certs", "Migrate CI runners"]
+        );
     });
     assert_eq!(
         titles(&workspace, &mut cx)[5..],
@@ -970,6 +979,26 @@ fn the_tree_puts_what_needs_you_first() {
             .iter()
             .any(|t| t == "Sidebar redesign")
     );
+    // Under girard too, what waits for you is listed, but stepped once.
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        let girard: Vec<String> = w
+            .project_tree_sessions("girard", cx)
+            .iter()
+            .map(|s| s.read(cx).record.title.clone())
+            .collect();
+        assert_eq!(
+            girard[..3],
+            [
+                "Orchestrator",
+                "SQLite analytics",
+                "Fix webview crash on resize"
+            ]
+        );
+        let stepped = w.sidebar_sessions(cx);
+        let once: std::collections::HashSet<_> = stepped.iter().map(|s| s.entity_id()).collect();
+        assert_eq!(once.len(), stepped.len(), "each session once");
+    });
     click(&mut cx, handle, "project-fold-infra");
     assert_eq!(unfolded(&workspace, &mut cx), ["girard"]);
     assert_eq!(
@@ -1004,6 +1033,74 @@ fn the_tree_puts_what_needs_you_first() {
     .unwrap();
     settle(&mut cx, handle);
     assert_eq!(unfolded(&workspace, &mut cx), ["girard", "infra"]);
+}
+
+/// A collapsed tile's menu keeps a long title inside its rows, cut short,
+/// without a renderer.
+#[::core::prelude::v1::test]
+fn rail_menu_rows_fit_the_menu() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1240.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    let folder = temp.path().to_path_buf();
+    let long = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            seed(w, &folder, cx);
+            let girard = w
+                .projects
+                .iter()
+                .find(|p| p.id == "girard")
+                .unwrap()
+                .clone();
+            let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
+            record.title = "When the sidebar is collapsed, some of the text overflows the \
+                            menu items of a project's tile, past the edge of its menu"
+                .into();
+            let id = record.id.clone();
+            w.sessions.push(cx.new(|cx| Session::new(record, cx)));
+            w.settings.sidebar_collapsed = true;
+            cx.notify();
+            id
+        })
+    });
+    settle(&mut cx, handle);
+    click(&mut cx, handle, "rail-project-girard");
+    cx.advance_clock(Duration::from_millis(300));
+    settle(&mut cx, handle);
+    let (menu, row) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window.find("popup-menu").bounds(),
+                window
+                    .find(gpui_kit::SharedString::from(format!(
+                        "rail-menu-session-{long}"
+                    )))
+                    .bounds(),
+            )
+        })
+        .unwrap();
+    assert!(
+        row.right() <= menu.right(),
+        "the row stays inside the menu: {row:?} in {menu:?}"
+    );
 }
 
 /// What the code review of the tree found, without a renderer: renaming and
