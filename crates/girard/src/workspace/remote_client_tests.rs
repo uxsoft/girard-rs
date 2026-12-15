@@ -5,13 +5,13 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+use crate::test_support::{HeadlessExt as _, drawing_cx, plain_cx, preview_output};
 use gpui_kit::test::TestWindowExt as _;
 use remote_protocol::rpc::{Decision as RemoteDecision, RemoteItem, Role};
 use serde_json::json;
 
 use super::remote_tests::Seed;
 use super::*;
-use crate::assets::Assets;
 use crate::remote::client::conn::ConnStatus;
 use crate::remote::client::keys::ControllerKeys;
 use crate::remote::client::{self, PairState};
@@ -56,33 +56,13 @@ struct Girard {
 impl Girard {
     /// `rendered` draws it with the GPU, for screenshots.
     fn start(rendered: bool) -> Self {
-        let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans"));
-        let mut cx = if rendered {
-            HeadlessAppContext::with_platform(
-                text,
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            )
-        } else {
-            HeadlessAppContext::with_asset_source(text, Arc::new(Assets))
-        };
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            design::init(cx);
-        });
-        let mut workspace = None;
-        let handle = cx
-            .open_window(size(px(1100.), px(720.)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                workspace = Some(view.clone());
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap()
-            .into();
+        let mut cx = if rendered { drawing_cx() } else { plain_cx() };
+        let (handle, workspace) = cx.open_workspace((1100., 720.));
+        let handle: AnyWindowHandle = handle.into();
         Self {
             cx,
             handle,
-            workspace: workspace.unwrap(),
+            workspace,
         }
     }
 
@@ -91,9 +71,7 @@ impl Girard {
         self.cx.run_until_parked();
         self.cx.advance_clock(Duration::from_millis(50));
         self.cx.run_until_parked();
-        self.cx
-            .update_window(self.handle, |_, window, cx| window.render_frame(cx))
-            .unwrap();
+        self.cx.redraw(self.handle);
     }
 
     fn click(&mut self, id: &str) {
@@ -411,19 +389,12 @@ fn remote_computers_preview() {
                 .is_some_and(|v| v.read(cx).transcript.read(cx).loaded)
         })
     });
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/remote-client-ui-test");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = preview_output("remote-client-ui-test");
     let shoot = |girard: &mut Girard, name: &str| {
         for _ in 0..3 {
             girard.step();
         }
-        girard
-            .cx
-            .capture_screenshot(girard.handle)
-            .unwrap()
-            .save(dir.join(name))
-            .unwrap();
+        girard.cx.save_shot(girard.handle, dir.join(name));
     };
     shoot(&mut laptop, "session.png");
 

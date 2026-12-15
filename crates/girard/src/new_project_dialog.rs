@@ -905,11 +905,11 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/new-project-ui-test"]
     fn new_project_ui_preview() {
-        use crate::{assets::Assets, movable_dialog::MovableDialogExt as _, store};
-        use gpui_kit::component::{Theme, ThemeMode};
-        use gpui_kit::test::TestWindowExt as _;
-        use gpui_kit::{HeadlessAppContext, ParentElement as _, px, size};
-        use std::sync::Arc;
+        use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
+        use crate::{movable_dialog::MovableDialogExt as _, store};
+        use gpui_kit::component::ThemeMode;
+
+        use gpui_kit::{ParentElement as _, px, size};
 
         struct Host;
         impl gpui_kit::Render for Host {
@@ -922,9 +922,7 @@ mod tests {
             }
         }
 
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/new-project-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("new-project-ui-test");
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().join("data"));
         let account = Account {
@@ -934,16 +932,7 @@ mod tests {
         };
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
             for github in [true, false] {
-                let mut cx = HeadlessAppContext::with_platform(
-                    Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                    Arc::new(Assets),
-                    gpui_kit::platform::current_headless_renderer,
-                );
-                cx.update(|cx| {
-                    gpui_kit::init(cx);
-                    crate::design::init(cx);
-                    Theme::change(mode, None, cx);
-                });
+                let mut cx = preview_cx(mode);
                 let handle = cx
                     .open_window(size(px(900.), px(720.)), |window, cx| {
                         let host = cx.new(|_| Host);
@@ -987,13 +976,12 @@ mod tests {
                 })
                 .unwrap();
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
+                cx.redraw(handle);
                 let variant = if github { "github" } else { "local" };
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("new-project-{variant}-{appearance}.png")))
-                    .unwrap();
+                cx.save_shot(
+                    handle,
+                    output.join(format!("new-project-{variant}-{appearance}.png")),
+                );
             }
         }
     }

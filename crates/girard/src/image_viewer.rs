@@ -732,10 +732,8 @@ mod tests {
     #[::core::prelude::v1::test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/image-viewer-ui-test"]
     fn image_viewer_ui_preview() {
-        use crate::assets::Assets;
-        use gpui_kit::component::{Theme, ThemeMode};
-        use gpui_kit::test::TestWindowExt as _;
-        use std::sync::Arc;
+        use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
+        use gpui_kit::component::ThemeMode;
 
         struct Host;
         impl Render for Host {
@@ -743,9 +741,7 @@ mod tests {
                 div().size_full().bg(cx.theme().background)
             }
         }
-        let output =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/image-viewer-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("image-viewer-ui-test");
         let temp = tempfile::tempdir().unwrap();
         // Two pictures: a warm and a cool gradient.
         let images: Vec<GalleryImage> = [
@@ -768,16 +764,7 @@ mod tests {
         })
         .collect();
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let handle = cx
                 .open_window(size(px(1100.), px(720.)), |window, cx| {
                     let host = cx.new(|_| Host);
@@ -789,16 +776,8 @@ mod tests {
                 open(images.clone(), &images[1].key, window, cx)
             })
             .unwrap();
-            for _ in 0..5 {
-                cx.run_until_parked();
-                cx.advance_clock(std::time::Duration::from_millis(200));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("viewer-{appearance}.png")))
-                .unwrap();
+            cx.frames(handle, 5, std::time::Duration::from_millis(200));
+            cx.save_shot(handle, output.join(format!("viewer-{appearance}.png")));
         }
     }
 

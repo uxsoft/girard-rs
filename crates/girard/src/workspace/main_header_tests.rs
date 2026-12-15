@@ -5,6 +5,7 @@
 use super::Workspace;
 use super::canvas_panel::SHARED_SCOPE;
 use super::kanban_ui::resource_meter::{AgentRow, Reading};
+use crate::test_support::{HeadlessExt as _, plain_cx, preview_cx, preview_output};
 use crate::{
     automations::Automation,
     canvas::CanvasTool,
@@ -17,9 +18,9 @@ use crate::{
 };
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, px, size};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, px};
 use remote_protocol::rpc;
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc};
 
 const TITLE: &str = "Make the middle panel header consistent";
 
@@ -169,25 +170,17 @@ impl Girard {
         let records = [(chat, "Plan the week"), (run, "Triage new issues")];
         let (chat, run) = ids;
 
-        let mut workspace = None;
-        let handle = cx
-            .open_window(size(px(width), px(420.)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                view.update(cx, |w, cx| {
-                    w.settings.sidebar_collapsed = true;
-                    w.settings.canvas_open = false;
-                    for (mut record, title) in records {
-                        record.title = title.into();
-                        record.usage = Some(usage());
-                        w.sessions.push(cx.new(|cx| Session::new(record, cx)));
-                    }
-                    let meter = w.header.meter().clone();
-                    meter.update(cx, |meter, cx| meter.set_reading(reading(), cx));
-                });
-                workspace = Some(view.clone());
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap();
+        let (handle, workspace, ()) = cx.open_workspace_with((width, 420.), |w, _, cx| {
+            w.settings.sidebar_collapsed = true;
+            w.settings.canvas_open = false;
+            for (mut record, title) in records {
+                record.title = title.into();
+                record.usage = Some(usage());
+                w.sessions.push(cx.new(|cx| Session::new(record, cx)));
+            }
+            let meter = w.header.meter().clone();
+            meter.update(cx, |meter, cx| meter.set_reading(reading(), cx));
+        });
         let transcript = cx.update(|cx| {
             client::computers(cx).update(cx, |computers, cx| {
                 computers.seed(
@@ -227,7 +220,7 @@ impl Girard {
         Self {
             cx,
             handle: handle.into(),
-            workspace: workspace.unwrap(),
+            workspace,
             project,
             ticket,
             chat,
@@ -258,9 +251,7 @@ impl Girard {
         // Twice: the first lays the pane out, and what fits follows from it.
         for _ in 0..2 {
             self.cx.run_until_parked();
-            self.cx
-                .update_window(self.handle, |_, window, cx| window.render_frame(cx))
-                .unwrap();
+            self.cx.redraw(self.handle);
         }
         self.cx.run_until_parked();
     }
@@ -373,15 +364,7 @@ fn reading() -> Reading {
 
 /// Without a renderer, so it runs with the default tests.
 fn plain() -> HeadlessAppContext {
-    let mut cx = HeadlessAppContext::with_asset_source(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-    });
-    cx
+    plain_cx()
 }
 
 /// The window around a main pane `pane` px wide, beside the sidebar's rail.
@@ -629,18 +612,16 @@ fn tabs_in_a_tickets_worktree_are_marked() {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/main-header-test"]
 fn main_header_preview() {
-    let output = design::preview_output("main-header-test");
+    let output = preview_output("main-header-test");
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         for pane in [1240., 920., 900., 640., design::MAIN_MIN_WIDTH] {
-            let mut girard = Girard::new(design::preview_cx(mode), window_for(pane));
+            let mut girard = Girard::new(preview_cx(mode), window_for(pane));
             let shoot = |girard: &mut Girard, name: &str| {
                 girard.settle();
-                girard
-                    .cx
-                    .capture_screenshot(girard.handle)
-                    .unwrap()
-                    .save(output.join(format!("{appearance}-{pane}-{name}.png")))
-                    .unwrap();
+                girard.cx.save_shot(
+                    girard.handle,
+                    output.join(format!("{appearance}-{pane}-{name}.png")),
+                );
             };
             for view in View::ALL {
                 girard.show(view);
@@ -691,7 +672,7 @@ fn main_header_preview() {
             });
             shoot(&mut girard, "autopilot-none");
         }
-        let mut girard = Girard::new(design::preview_cx(mode), 1500.);
+        let mut girard = Girard::new(preview_cx(mode), 1500.);
         for view in [View::Ticket, View::Chat, View::Home] {
             girard.show(view);
             girard.update(|w, _, cx| {
@@ -699,15 +680,13 @@ fn main_header_preview() {
                 cx.notify();
             });
             girard.settle();
-            girard
-                .cx
-                .capture_screenshot(girard.handle)
-                .unwrap()
-                .save(output.join(format!(
+            girard.cx.save_shot(
+                girard.handle,
+                output.join(format!(
                     "{appearance}-canvas-{}.png",
                     format!("{view:?}").to_lowercase()
-                )))
-                .unwrap();
+                )),
+            );
         }
         assert!(girard.temp.path().exists());
     }

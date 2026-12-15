@@ -1,5 +1,6 @@
 use super::*;
 use crate::store::{AgentSetup, ProjectRecord, SessionRecord};
+use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use std::{cell::Cell, prelude::v1::test};
 
@@ -268,12 +269,12 @@ fn plan_ui_preview() {
         time::Duration,
     };
 
-    let output = design::preview_output("plan-ui-test");
+    let output = preview_output("plan-ui-test");
     let temp = tempfile::tempdir().unwrap();
     let _data = crate::store::TestDataDir::new(temp.path().into());
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         for approved in [false, true] {
-            let mut cx = design::preview_cx(mode);
+            let mut cx = preview_cx(mode);
             let mut session = None;
             let handle = cx.open_window(size(px(760.), px(560.)), |window, cx| {
                 let project = ProjectRecord::new("Test".into(), temp.path().into());
@@ -305,12 +306,11 @@ fn plan_ui_preview() {
             });
             cx.run_until_parked();
             cx.advance_clock(Duration::from_millis(250));
-            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                .unwrap();
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("plan-{appearance}-{approved}.png")))
-                .unwrap();
+            cx.redraw(handle);
+            cx.save_shot(
+                handle,
+                output.join(format!("plan-{appearance}-{approved}.png")),
+            );
             cx.update_window(handle.into(), |_, window, cx| {
                 if approved {
                     assert!(window.try_find(("approve-ticket-plan", 0usize)).is_none());
@@ -326,12 +326,11 @@ fn plan_ui_preview() {
             cx.run_until_parked();
             if approved {
                 cx.update(|cx| assert!(session.read(cx).expanded.contains(&1)));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("message-expanded-{appearance}.png")))
-                    .unwrap();
+                cx.redraw(handle);
+                cx.save_shot(
+                    handle,
+                    output.join(format!("message-expanded-{appearance}.png")),
+                );
                 cx.update_window(handle.into(), |_, window, cx| {
                     let sid = session.read(cx).id().to_string();
                     window.click(
@@ -627,11 +626,11 @@ fn jump_button_shows_while_scrolled_up_and_returns_to_the_latest(cx: &mut TestAp
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/jump-button-ui-test"]
 fn jump_button_preview() {
-    use gpui_kit::{component::ThemeMode, test::TestWindowExt as _};
+    use gpui_kit::component::ThemeMode;
 
-    let output = design::preview_output("jump-button-ui-test");
+    let output = preview_output("jump-button-ui-test");
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-        let mut cx = design::preview_cx(mode);
+        let mut cx = preview_cx(mode);
         let mut session = None;
         let handle = cx
             .open_window(size(px(760.), px(560.)), |window, cx| {
@@ -654,21 +653,15 @@ fn jump_button_preview() {
             .unwrap();
         let session = session.unwrap();
         cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-            .unwrap();
+        cx.redraw(handle);
         let scroller = cx.update(|cx| session.read(cx).scroller.clone());
         // Partway up, so text sits behind the button.
         cx.update(|cx| scroller.update(cx, |s, cx| s.scroll_to_item(10, cx)));
-        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-            .unwrap();
+        cx.redraw(handle);
         cx.run_until_parked();
         cx.advance_clock(JUMP_TRANSITION + std::time::Duration::from_millis(50));
-        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-            .unwrap();
-        cx.capture_screenshot(handle.into())
-            .unwrap()
-            .save(output.join(format!("jump-button-{appearance}.png")))
-            .unwrap();
+        cx.redraw(handle);
+        cx.save_shot(handle, output.join(format!("jump-button-{appearance}.png")));
     }
 }
 

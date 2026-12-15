@@ -3,22 +3,16 @@
 //! the `#[ignore]`d previews write screenshots under `target/qol-ui-test`.
 
 use super::Workspace;
+use crate::test_support::{HeadlessExt as _, drawing_cx, plain_cx, preview_output};
 use crate::{
-    assets::Assets,
-    design,
     kanban::{Stage, Ticket},
     session::{Session, Status},
     store,
 };
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, Window, px, size,
-};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use gpui_kit::{AnyWindowHandle, App, Context, Entity, HeadlessAppContext, Window};
+use std::path::{Path, PathBuf};
 
 pub(super) struct Fixture {
     pub cx: HeadlessAppContext,
@@ -39,23 +33,13 @@ impl Fixture {
     }
 
     pub fn sized(window: (f32, f32)) -> Self {
-        Self::open(
-            HeadlessAppContext::with_asset_source(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-            ),
-            window,
-        )
+        Self::open(plain_cx(), window)
     }
 
     /// One that draws, for screenshots, zoomed to `GIRARD_PREVIEW_ZOOM`
     /// percent when that is set.
     pub fn drawing(mode: ThemeMode, window: (f32, f32)) -> Self {
-        let cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
+        let cx = drawing_cx();
         let mut this = Self::open(cx, window);
         this.cx.update(|cx| Theme::change(mode, None, cx));
         if let Some(percent) = preview_zoom() {
@@ -83,25 +67,13 @@ impl Fixture {
         std::fs::create_dir_all(&folder).unwrap();
         let project = store::ProjectRecord::new("Girard".into(), folder);
         store::save_projects(std::slice::from_ref(&project)).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            design::init(cx);
-        });
-        let mut parts = None;
-        let handle = cx
-            .open_window(size(px(width), px(height)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                let session = view.update(cx, |w, cx| {
-                    let session = add_session(w, &project, "Fix the login", window, cx);
-                    w.active = Some(session.clone());
-                    w.settings.active_board = None;
-                    session
-                });
-                parts = Some((view.clone(), session));
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap();
-        let (workspace, session) = parts.unwrap();
+        let (handle, workspace, session) =
+            cx.open_workspace_with((width, height), |w, window, cx| {
+                let session = add_session(w, &project, "Fix the login", window, cx);
+                w.active = Some(session.clone());
+                w.settings.active_board = None;
+                session
+            });
         let window: AnyWindowHandle = handle.into();
         cx.update(|cx| {
             cx.bind_keys(crate::app_bindings(cx));
@@ -175,18 +147,16 @@ impl Fixture {
 
     /// Writes what the window shows to `target/qol-ui-test/<name>.png`.
     pub fn screenshot(&mut self, name: &str) {
-        let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/qol-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("qol-ui-test");
         self.window(|_, _| ());
         self.window(|_, _| ());
-        self.cx
-            .capture_screenshot(self.window)
-            .unwrap()
-            .save(output.join(match preview_zoom() {
+        self.cx.save_shot(
+            self.window,
+            output.join(match preview_zoom() {
                 Some(percent) => format!("{name}-{percent}.png"),
                 None => format!("{name}.png"),
-            }))
-            .unwrap();
+            }),
+        );
     }
 }
 
@@ -207,11 +177,8 @@ pub(super) fn add_session(
 ) -> Entity<Session> {
     let mut record = store::SessionRecord::new(project, store::AgentSetup::default());
     record.title = title.into();
-    let session = cx.new(|cx| Session::new(record, cx));
-    w._subscriptions
-        .extend(Workspace::watch_session(&session, window, cx));
-    w.sessions.push(session.clone());
-    session
+
+    w.add_test_session(record, window, cx)
 }
 
 /// Adds a started ticket in `stage` with a conversation of its own.

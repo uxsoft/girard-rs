@@ -5,10 +5,10 @@
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
+use crate::test_support::{HeadlessExt as _, drawing_cx};
 use agent_core::HarnessKind;
 use gpui_kit::*;
 use serde_json::Value;
@@ -250,15 +250,9 @@ impl LiveRig {
             store::save_session(r).unwrap();
         }
 
-        let mut cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(crate::assets::Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
+        let mut cx = drawing_cx();
         cx.update(|cx| {
             // As the app starts up (main.rs).
-            gpui_kit::init(cx);
-            crate::design::init(cx);
             crate::girard_tools::init(cx);
             crate::search_tool::init(cx);
             crate::skills::init(cx);
@@ -271,16 +265,8 @@ impl LiveRig {
                 crate::canvas::browser::init_test_runtime(girard, cx);
             }
         });
-        let mut workspace = None;
-        let handle = cx
-            .open_window(size(px(1240.), px(820.)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                workspace = Some(view.clone());
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap()
-            .into();
-        let workspace = workspace.unwrap();
+        let (handle, workspace) = cx.open_workspace((1240., 820.));
+        let handle: AnyWindowHandle = handle.into();
         let session = cx
             .update(|cx| {
                 workspace

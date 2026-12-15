@@ -2,18 +2,17 @@
 //! its models open with a download running and one failed and ollama.com's
 //! library below, no models yet, and Ollama not running or not installed.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::time::Duration;
 
-use gpui_kit::component::{Theme, ThemeMode};
+use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
+use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
+use gpui_kit::{AppContext as _, ParentElement as _, px};
 use providers::ollama::{
     LibraryModel, LibraryTag, LocalModel, ModelDetails, OllamaStatus, PullProgress,
 };
 
-use super::Workspace;
 use crate::{
-    assets::Assets,
     design,
     movable_dialog::MovableDialogExt as _,
     ollama_models::{Installed, OllamaModels, PullState},
@@ -155,33 +154,16 @@ fn seeded(state: &str) -> OllamaModels {
 fn local_models_preview() {
     let temp = tempfile::tempdir().unwrap();
     let _data = crate::store::TestDataDir::new(temp.path().join("data"));
-    let output =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/local-models-ui-test");
-    std::fs::create_dir_all(&output).unwrap();
+    let output = preview_output("local-models-ui-test");
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         for state in ["running", "not-running", "not-installed", "empty"] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
+            let mut cx = preview_cx(mode);
             cx.update(|cx| {
-                gpui_kit::init(cx);
-                design::init(cx);
-                Theme::change(mode, None, cx);
                 // The section's state, in place of a real Ollama.
                 let models = cx.new(|_| seeded(state));
                 crate::hub::set(cx, models);
             });
-            let mut workspace = None;
-            let handle = cx
-                .open_window(size(px(1240.), px(820.)), |window, cx| {
-                    let view = cx.new(|cx| Workspace::new(window, cx));
-                    workspace = Some(view.clone());
-                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-                })
-                .unwrap();
-            let workspace = workspace.unwrap();
+            let (handle, workspace) = cx.open_workspace((1240., 820.));
             cx.run_until_parked();
             cx.update_window(handle.into(), |_, window, cx| {
                 workspace.update(cx, |w, cx| {
@@ -210,16 +192,11 @@ fn local_models_preview() {
                 })
             })
             .unwrap();
-            for _ in 0..4 {
-                cx.run_until_parked();
-                cx.advance_clock(Duration::from_millis(250));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("ollama-{state}-{appearance}.png")))
-                .unwrap();
+            cx.frames(handle, 4, Duration::from_millis(250));
+            cx.save_shot(
+                handle,
+                output.join(format!("ollama-{state}-{appearance}.png")),
+            );
             // The models open under the row: scroll down to them.
             if state == "running" {
                 cx.update_window(handle.into(), |_, window, cx| {
@@ -232,12 +209,11 @@ fn local_models_preview() {
                 })
                 .unwrap();
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("ollama-running-scrolled-{appearance}.png")))
-                    .unwrap();
+                cx.redraw(handle);
+                cx.save_shot(
+                    handle,
+                    output.join(format!("ollama-running-scrolled-{appearance}.png")),
+                );
             }
         }
     }

@@ -966,33 +966,6 @@ impl SpinTicker {
     }
 }
 
-/// A headless app for screenshot previews: real text and GPU rendering, with
-/// Girard's themes in `mode`.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn preview_cx(mode: ThemeMode) -> HeadlessAppContext {
-    let mut cx = HeadlessAppContext::with_platform(
-        std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        std::sync::Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        init(cx);
-        Theme::change(mode, None, cx);
-    });
-    cx
-}
-
-/// The directory a preview saves its screenshots to, `target/<name>`.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn preview_output(name: &str) -> std::path::PathBuf {
-    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(name);
-    std::fs::create_dir_all(&output).unwrap();
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::{

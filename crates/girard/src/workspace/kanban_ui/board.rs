@@ -2377,6 +2377,7 @@ pub(super) use tests::card as test_card;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
 
     /// A header whose meter shows nothing and samples nothing.
     fn test_header(cx: &mut App) -> MainHeader {
@@ -3200,16 +3201,13 @@ mod tests {
     #[ignore = "requires Vulkan; writes isolated screenshots under target/resource-meter-ui-test"]
     fn resource_meter_ui_preview() {
         use super::super::resource_meter::{AgentRow, Reading};
-        use crate::assets::Assets;
-        use gpui_kit::component::{Theme, ThemeMode};
+
+        use gpui_kit::component::ThemeMode;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, HeadlessAppContext, WeakEntity, px, size};
-        use std::sync::Arc;
 
         const MB: u64 = 1 << 20;
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/resource-meter-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("resource-meter-ui-test");
         let row =
             |id: &str, title: &str, detail: &str, working, cpu, memory, shares: (f32, f32)| {
                 AgentRow {
@@ -3270,16 +3268,7 @@ mod tests {
             ],
         };
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let (model, _) = model(Stage::Todo);
             let reading = reading.clone();
             let handle = cx
@@ -3291,42 +3280,27 @@ mod tests {
                 })
                 .unwrap();
             let settle = |cx: &mut HeadlessAppContext| {
-                for _ in 0..4 {
-                    cx.run_until_parked();
-                    cx.advance_clock(std::time::Duration::from_millis(200));
-                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                        .unwrap();
-                }
+                cx.frames(handle, 4, std::time::Duration::from_millis(200));
             };
             settle(&mut cx);
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("header-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(handle, output.join(format!("header-{appearance}.png")));
             cx.update_window(handle.into(), |_, window, cx| {
                 window.click("board-resources", cx)
             })
             .unwrap();
             settle(&mut cx);
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("popover-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(handle, output.join(format!("popover-{appearance}.png")));
         }
     }
 
     #[::core::prelude::v1::test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/repository-settings-ui-test"]
     fn repository_settings_ui_preview() {
-        use crate::assets::Assets;
-        use gpui_kit::component::{Theme, ThemeMode};
+        use gpui_kit::component::ThemeMode;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, HeadlessAppContext, WeakEntity, px, size};
-        use std::sync::Arc;
 
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/repository-settings-ui-test");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = preview_output("repository-settings-ui-test");
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| crate::git::git(repo.path(), args).unwrap();
         git(&["init", "-q"]);
@@ -3356,16 +3330,7 @@ mod tests {
             ]);
         }
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = preview_cx(mode);
             let (mut model, _) = model(Stage::Todo);
             model.path = repo.path().to_path_buf();
             model.pull_requests = true;
@@ -3378,12 +3343,7 @@ mod tests {
                 })
                 .unwrap();
             let settle = |cx: &mut HeadlessAppContext| {
-                for _ in 0..4 {
-                    cx.run_until_parked();
-                    cx.advance_clock(std::time::Duration::from_millis(200));
-                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                        .unwrap();
-                }
+                cx.frames(handle, 4, std::time::Duration::from_millis(200));
             };
             settle(&mut cx);
             cx.update_window(handle.into(), |_, window, cx| {
@@ -3391,20 +3351,17 @@ mod tests {
             })
             .unwrap();
             settle(&mut cx);
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("settings-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(handle, output.join(format!("settings-{appearance}.png")));
             // The branches come from the remote's refs.
             cx.update_window(handle.into(), |_, window, cx| {
                 window.click("settings-target", cx)
             })
             .unwrap();
             settle(&mut cx);
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("settings-branches-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(
+                handle,
+                output.join(format!("settings-branches-{appearance}.png")),
+            );
 
             // Without a remote: None, local branches and no pull requests.
             let (mut local, _) = self::model(Stage::Todo);
@@ -3421,12 +3378,7 @@ mod tests {
                 })
                 .unwrap();
             let settle = |cx: &mut HeadlessAppContext| {
-                for _ in 0..4 {
-                    cx.run_until_parked();
-                    cx.advance_clock(std::time::Duration::from_millis(200));
-                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                        .unwrap();
-                }
+                cx.frames(handle, 4, std::time::Duration::from_millis(200));
             };
             settle(&mut cx);
             cx.update_window(handle.into(), |_, window, cx| {
@@ -3434,19 +3386,19 @@ mod tests {
             })
             .unwrap();
             settle(&mut cx);
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("settings-local-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(
+                handle,
+                output.join(format!("settings-local-{appearance}.png")),
+            );
             cx.update_window(handle.into(), |_, window, cx| {
                 window.click("settings-remote", cx)
             })
             .unwrap();
             settle(&mut cx);
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("settings-local-remotes-{appearance}.png")))
-                .unwrap();
+            cx.save_shot(
+                handle,
+                output.join(format!("settings-local-remotes-{appearance}.png")),
+            );
 
             // The sync popover, in the same rows.
             let (mut synced, _) = self::model(Stage::Todo);
@@ -3462,23 +3414,14 @@ mod tests {
                 .unwrap();
             for _ in 0..2 {
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
+                cx.redraw(handle);
             }
             cx.update_window(handle.into(), |_, window, cx| {
                 window.click("board-sync", cx)
             })
             .unwrap();
-            for _ in 0..4 {
-                cx.run_until_parked();
-                cx.advance_clock(std::time::Duration::from_millis(200));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-            }
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("sync-{appearance}.png")))
-                .unwrap();
+            cx.frames(handle, 4, std::time::Duration::from_millis(200));
+            cx.save_shot(handle, output.join(format!("sync-{appearance}.png")));
         }
     }
 

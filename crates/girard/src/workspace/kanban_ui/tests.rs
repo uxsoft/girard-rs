@@ -1,10 +1,9 @@
 use super::*;
+use crate::test_support::{HeadlessExt as _, drawing_cx, preview_cx};
 use gpui_kit::{
-    HeadlessAppContext, InputEvent as _,
-    component::{Theme, ThemeMode},
-    test::TestWindowExt as _,
+    HeadlessAppContext, InputEvent as _, component::ThemeMode, test::TestWindowExt as _,
 };
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/kanban-ui-test"]
 fn kanban_ui_preview() {
@@ -152,24 +151,8 @@ fn kanban_ui_preview() {
     .unwrap();
     for (width, height) in [(1540., 820.), (760., 600.)] {
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(crate::assets::Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                crate::design::init(cx);
-                Theme::change(mode, None, cx);
-            });
-            let mut workspace = None;
-            let handle = cx
-                .open_window(size(px(width), px(height)), |window, cx| {
-                    let view = cx.new(|cx| Workspace::new(window, cx));
-                    workspace = Some(view.clone());
-                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-                })
-                .unwrap();
+            let mut cx = preview_cx(mode);
+            let (handle, workspace) = cx.open_workspace((width, height));
             cx.run_until_parked();
             cx.advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
@@ -177,7 +160,7 @@ fn kanban_ui_preview() {
                 // Startup recovery is exercised above; its toast shadow must
                 // not overlap a card during the pixel-equivalence assertion.
                 window.clear_notifications(cx);
-                workspace.as_ref().unwrap().update(cx, |w, cx| {
+                workspace.update(cx, |w, cx| {
                     let verify = |w: &mut Workspace, cx: &mut Context<Workspace>| {
                         w.refresh_ticket_delete_reasons(cx);
                         for ticket in &w.workflow.tickets {
@@ -224,14 +207,14 @@ fn kanban_ui_preview() {
             })
             .unwrap();
             cx.run_until_parked();
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("kanban-{appearance}-{width}.png")))
-                .unwrap();
+            cx.save_shot(
+                handle,
+                output.join(format!("kanban-{appearance}-{width}.png")),
+            );
             // On autopilot: the toggle, its strip and To Do's queue.
             let set_autopilot = |cx: &mut HeadlessAppContext, on: bool| {
                 cx.update_window(handle.into(), |_, window, cx| {
-                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                    workspace.update(cx, |w, cx| {
                         w.projects[0].autopilot = on;
                         w.revision += 1;
                         cx.notify();
@@ -243,7 +226,7 @@ fn kanban_ui_preview() {
             };
             set_autopilot(&mut cx, true);
             cx.update(|cx| {
-                let w = workspace.as_ref().unwrap().read(cx);
+                let w = workspace.read(cx);
                 let board = w.workflow.board_views.values().next().unwrap().read(cx);
                 let strip = board
                     .test_model()
@@ -260,17 +243,15 @@ fn kanban_ui_preview() {
                     [Some(1), Some(2)]
                 );
             });
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("autopilot-{appearance}-{width}.png")))
-                .unwrap();
+            cx.save_shot(
+                handle,
+                output.join(format!("autopilot-{appearance}-{width}.png")),
+            );
             set_autopilot(&mut cx, false);
             // The step button shows its shape on hover.
             if width == 1540. {
                 cx.update_window(handle.into(), |_, window, cx| {
                     let id = workspace
-                        .as_ref()
-                        .unwrap()
                         .read(cx)
                         .workflow
                         .tickets
@@ -284,17 +265,15 @@ fn kanban_ui_preview() {
                 })
                 .unwrap();
                 cx.run_until_parked();
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("step-hover-{appearance}-{width}.png")))
-                    .unwrap();
+                cx.save_shot(
+                    handle,
+                    output.join(format!("step-hover-{appearance}-{width}.png")),
+                );
             }
             // The ⋯ menu lists what the status band doesn't offer.
             if width == 1540. {
                 cx.update_window(handle.into(), |_, window, cx| {
                     let id = workspace
-                        .as_ref()
-                        .unwrap()
                         .read(cx)
                         .workflow
                         .tickets
@@ -308,12 +287,11 @@ fn kanban_ui_preview() {
                 })
                 .unwrap();
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("menu-{appearance}-{width}.png")))
-                    .unwrap();
+                cx.redraw(handle);
+                cx.save_shot(
+                    handle,
+                    output.join(format!("menu-{appearance}-{width}.png")),
+                );
                 cx.update_window(handle.into(), |_, window, cx| {
                     window.press("escape", cx);
                     window.render_frame(cx);
@@ -332,7 +310,7 @@ fn kanban_ui_preview() {
                 // including focus styling and all action controls.
                 let (source_bounds, preview_bounds) = cx
                     .update_window(handle.into(), |_, window, cx| {
-                        let workspace = workspace.as_ref().unwrap();
+                        let workspace = workspace.clone();
                         let id = workspace.read(cx).workflow.board_orders[&project.id]
                             .column(preview_stage)[0]
                             .clone();
@@ -428,7 +406,7 @@ fn kanban_ui_preview() {
                 .unwrap();
             }
             cx.update_window(handle.into(), |_, window, cx| {
-                workspace.as_ref().unwrap().update(cx, |w, cx| {
+                workspace.update(cx, |w, cx| {
                     let ticket = w
                         .workflow
                         .tickets
@@ -464,15 +442,14 @@ fn kanban_ui_preview() {
             .unwrap();
             cx.run_until_parked();
             cx.advance_clock(Duration::from_millis(250));
-            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                .unwrap();
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("delete-{appearance}-{width}.png")))
-                .unwrap();
+            cx.redraw(handle);
+            cx.save_shot(
+                handle,
+                output.join(format!("delete-{appearance}-{width}.png")),
+            );
             cx.update_window(handle.into(), |_, window, cx| {
                 window.close_dialog(cx);
-                workspace.as_ref().unwrap().update(cx, |w, cx| {
+                workspace.update(cx, |w, cx| {
                     let ticket = w
                         .workflow
                         .tickets
@@ -491,7 +468,7 @@ fn kanban_ui_preview() {
                 window.press("escape", cx);
                 assert!(!cx.has_active_drag());
                 window.render_frame(cx);
-                let workspace = workspace.as_ref().unwrap();
+                let workspace = workspace.clone();
                 let ids = workspace.read(cx).workflow.board_orders[&project.id]
                     .column(Stage::Todo)
                     .to_vec();
@@ -526,7 +503,7 @@ fn kanban_ui_preview() {
                 // Reordering changes retained list geometry. Measure the next
                 // gesture only after its notification has reached the board.
                 window.render_frame(cx);
-                let workspace = workspace.as_ref().unwrap();
+                let workspace = workspace.clone();
                 let before = workspace.read(cx).workflow.board_orders[&project.id].clone();
                 let id = before.column(Stage::Todo)[0].clone();
                 let card = window
@@ -563,7 +540,7 @@ fn kanban_ui_preview() {
             if width == 1540. {
                 let setup = cx
                     .update_window(handle.into(), |_, window, cx| {
-                        let workspace = workspace.as_ref().unwrap();
+                        let workspace = workspace.clone();
                         let originals = workspace.read(cx).workflow.tickets.clone();
                         let progress_id = &workspace.read(cx).workflow.board_orders[&project.id]
                             .column(Stage::InProgress)[0];
@@ -621,7 +598,7 @@ fn kanban_ui_preview() {
                 // The board rebuilds once the change above is flushed.
                 let (originals, progress, from, to) = setup;
                 cx.update_window(handle.into(), |_, window, cx| {
-                    let workspace = workspace.as_ref().unwrap();
+                    let workspace = workspace.clone();
                     window.render_frame(cx);
                     window.drag(from, to, cx);
                     assert_eq!(
@@ -673,7 +650,7 @@ fn kanban_ui_preview() {
             }
             if width == 760. && appearance == "dark" {
                 cx.update_window(handle.into(), |_, window, cx| {
-                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                    workspace.update(cx, |w, cx| {
                         let anchor = w
                             .workflow
                             .tickets
@@ -748,7 +725,7 @@ fn kanban_ui_preview() {
                         .to_platform_input(),
                         cx,
                     );
-                    let session = workspace.as_ref().unwrap().read(cx).sessions.iter()
+                    let session = workspace.read(cx).sessions.iter()
                         .find(|session| session.read(cx).record.ticket == Some(crate::session::TicketPhase::Planning)).unwrap().clone();
                     let mut times = Vec::new();
                     for frame in 0..120 {
@@ -787,7 +764,7 @@ fn kanban_ui_preview() {
             if std::env::var_os("GIRARD_KANBAN_BENCH").is_some() {
                 cx.update_window(handle.into(), |_, window, cx| {
                     window.render_frame(cx);
-                    let workspace = workspace.as_ref().unwrap();
+                    let workspace = workspace.clone();
                     let board = workspace.read(cx).workflow.board_views[&project.id].clone();
                     board.update(cx, |board, cx| board.test_reset_scroll(cx));
                     window.render_frame(cx);
@@ -866,17 +843,16 @@ fn kanban_ui_preview() {
             }
             // Commit the retained list's scroll reset before measuring a click.
             cx.update_window(handle.into(), |_, _, cx| {
-                let board =
-                    workspace.as_ref().unwrap().read(cx).workflow.board_views[&project.id].clone();
+                let board = workspace.read(cx).workflow.board_views[&project.id].clone();
                 board.update(cx, |board, cx| board.test_reset_scroll(cx));
             })
             .unwrap();
             cx.run_until_parked();
             cx.update_window(handle.into(), |_, window, cx| {
                 window.render_frame(cx);
-                let id = workspace.as_ref().unwrap().read(cx).workflow.board_orders[&project.id]
-                    .column(Stage::Todo)[0]
-                    .clone();
+                let id = workspace.read(cx).workflow.board_orders[&project.id].column(Stage::Todo)
+                    [0]
+                .clone();
                 assert!(
                     !window.has_active_dialog(cx),
                     "Unexpected dialog before card click at {width} {appearance}"
@@ -918,15 +894,14 @@ fn kanban_ui_preview() {
             .unwrap();
             cx.run_until_parked();
             cx.advance_clock(Duration::from_millis(250));
-            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                .unwrap();
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("dialog-{appearance}-{width}.png")))
-                .unwrap();
+            cx.redraw(handle);
+            cx.save_shot(
+                handle,
+                output.join(format!("dialog-{appearance}-{width}.png")),
+            );
             cx.update_window(handle.into(), |_, window, cx| {
                 window.close_dialog(cx);
-                workspace.as_ref().unwrap().update(cx, |w, cx| {
+                workspace.update(cx, |w, cx| {
                     for (title, waiting, working) in [
                         ("Badge ready preview", false, false),
                         ("Clarify keyboard behavior for very long ticket titles", true, false),
@@ -961,16 +936,13 @@ fn kanban_ui_preview() {
                 window.render_frame(cx);
             }).unwrap();
             cx.run_until_parked();
-            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                .unwrap();
-            cx.capture_screenshot(handle.into())
-                .unwrap()
-                .save(output.join(format!("badges-{appearance}-{width}.png")))
-                .unwrap();
+            cx.redraw(handle);
+            cx.save_shot(
+                handle,
+                output.join(format!("badges-{appearance}-{width}.png")),
+            );
             let ids = cx.update(|cx| {
                 workspace
-                    .as_ref()
-                    .unwrap()
                     .read(cx)
                     .workflow
                     .tickets
@@ -981,20 +953,16 @@ fn kanban_ui_preview() {
             });
             for (index, id) in ids.iter().enumerate() {
                 cx.update_window(handle.into(), |_, window, cx| {
-                    workspace
-                        .as_ref()
-                        .unwrap()
-                        .update(cx, |w, cx| w.open_ticket(id, window, cx));
+                    workspace.update(cx, |w, cx| w.open_ticket(id, window, cx));
                     window.render_frame(cx);
                 })
                 .unwrap();
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("ticket-header-{appearance}-{width}-{index}.png")))
-                    .unwrap();
+                cx.redraw(handle);
+                cx.save_shot(
+                    handle,
+                    output.join(format!("ticket-header-{appearance}-{width}-{index}.png")),
+                );
             }
             store::save_settings(&settings).unwrap();
         }
@@ -1042,25 +1010,9 @@ fn code_review_moves_and_findings() {
         None,
     )
     .unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     let id = ticket.id.clone();
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
@@ -1206,32 +1158,13 @@ fn review_card_preview() {
             ..Default::default()
         };
         store::save_settings(&settings).unwrap();
-        let mut cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(crate::assets::Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::design::init(cx);
-            Theme::change(mode, None, cx);
-        });
-        let handle = cx
-            .open_window(size(px(1100.), px(900.)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap();
+        let mut cx = preview_cx(mode);
+        let (handle, _view) = cx.open_workspace((1100., 900.));
         cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-            .unwrap();
+        cx.redraw(handle);
         cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-            .unwrap();
-        cx.capture_screenshot(handle.into())
-            .unwrap()
-            .save(output.join(format!("review-card-{appearance}.png")))
-            .unwrap();
+        cx.redraw(handle);
+        cx.save_shot(handle, output.join(format!("review-card-{appearance}.png")));
     }
 }
 
@@ -1285,25 +1218,9 @@ fn worktree_setup_holds_the_agent_until_it_finishes() {
         ticket.save().unwrap();
         ids.push(ticket.id.clone());
     }
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
             for id in &ids {
@@ -1430,25 +1347,9 @@ fn card_picker_sets_the_ticket_agent() {
         None,
     )
     .unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     let saved = |id: &str| {
         kanban::load()
             .unwrap()
@@ -1513,25 +1414,9 @@ fn a_finished_operation_keeps_changes_made_while_it_ran() {
     store::save_projects(std::slice::from_ref(&project)).unwrap();
     let ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
     ticket.save().unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     let id = ticket.id.clone();
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
@@ -1631,25 +1516,9 @@ fn a_remote_pointed_at_another_repository_stops_the_issue_sync() {
         closed: false,
     });
     ticket.save().unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     let (id, ticket_id) = (project.id.clone(), ticket.id.clone());
     let link_closed = |w: &Workspace| {
         let live = w.workflow.tickets.iter().find(|t| t.id == ticket_id);
@@ -1694,25 +1563,9 @@ fn resetting_the_orchestrator_replaces_it_unless_merging() {
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let project = ProjectRecord::new("Girard".into(), temp.path().into());
     store::save_projects(std::slice::from_ref(&project)).unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     let orchestrator = |w: &Workspace| {
         w.project(&project.id)
             .unwrap()
@@ -1815,25 +1668,9 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
     ticket.review = Some(Review::running(reviewer.id.clone()));
     ticket.save().unwrap();
 
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     let (id, reviewer_id) = (ticket.id.clone(), reviewer.id.clone());
     // A ticket that leaves Done while the reviewer's count runs keeps it,
     // stopped and read-only but not cut off.
@@ -1938,26 +1775,12 @@ fn autopilot_runs_one_ticket_at_a_time() {
     record.ticket = Some(Stage::InProgress.phase());
     store::save_session(&record).unwrap();
     current.save().unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
+    let mut cx = drawing_cx();
     cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
         cx.set_global(CodeReviewPrefs { agent: None });
     });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     let id = current.id.clone();
     let stage = |w: &Workspace, id: &str| {
         w.workflow
@@ -2089,25 +1912,9 @@ fn the_card_menu_moves_a_ticket_to_the_top_or_bottom() {
     for title in ["A", "B", "C"] {
         queued(title);
     }
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::assets::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::design::init(cx);
-    });
-    let mut workspace = None;
-    let handle = cx
-        .open_window(size(px(1100.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(window, cx));
-            workspace = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-        })
-        .unwrap();
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
     cx.run_until_parked();
-    let workspace = workspace.unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
             let todo = |w: &Workspace| {
@@ -2229,25 +2036,8 @@ fn ticket_attachments_preview() {
     })
     .unwrap();
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-        let mut cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(crate::assets::Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::design::init(cx);
-            Theme::change(mode, None, cx);
-        });
-        let mut workspace = None;
-        let handle = cx
-            .open_window(size(px(1240.), px(820.)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                workspace = Some(view.clone());
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap();
-        let workspace = workspace.unwrap();
+        let mut cx = preview_cx(mode);
+        let (handle, workspace) = cx.open_workspace((1240., 820.));
         cx.run_until_parked();
         cx.advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
@@ -2256,10 +2046,7 @@ fn ticket_attachments_preview() {
             window.render_frame(cx);
         })
         .unwrap();
-        cx.capture_screenshot(handle.into())
-            .unwrap()
-            .save(output.join(format!("board-{appearance}.png")))
-            .unwrap();
+        cx.save_shot(handle, output.join(format!("board-{appearance}.png")));
         let (project_id, id) = (project.id.clone(), attached.id.clone());
         cx.update_window(handle.into(), |_, window, cx| {
             workspace.update(cx, |w, cx| w.edit_ticket(&project_id, Some(id), window, cx));
@@ -2272,9 +2059,6 @@ fn ticket_attachments_preview() {
             assert!(window.try_find("ticket-attach").is_some());
         })
         .unwrap();
-        cx.capture_screenshot(handle.into())
-            .unwrap()
-            .save(output.join(format!("dialog-{appearance}.png")))
-            .unwrap();
+        cx.save_shot(handle, output.join(format!("dialog-{appearance}.png")));
     }
 }

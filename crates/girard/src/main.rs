@@ -108,6 +108,9 @@ mod window_state;
 mod workspace;
 mod worktree_setup_dialog;
 
+#[cfg(test)]
+use workspace::test_support;
+
 use gpui_kit::component::input;
 use gpui_kit::*;
 
