@@ -2,23 +2,16 @@
 //! a card in the caller's chat; actions run on the computer use worker once
 //! the caller's session holds the computer.
 
-use futures::{FutureExt as _, channel::oneshot};
+use futures::FutureExt as _;
 use serde_json::{Value, json};
 
+use super::ask_user::{Asked, Pending};
 use super::peer_mcp::PeerReply;
 use super::*;
 use crate::{
     computer_use::{self, EndReason, card::AccessView, desktop::Preflight, policy},
-    local_server::{ComputerCall, decision_timeout},
+    local_server::ComputerCall,
 };
-
-/// A computer use request waiting for the user's answer.
-pub(super) struct PendingComputer {
-    session: WeakEntity<Session>,
-    /// Every app the session gets on Allow: those it has, and the new ones.
-    apps: Vec<String>,
-    reply: oneshot::Sender<Result<Value, String>>,
-}
 
 impl Workspace {
     pub(super) fn computer_call(
@@ -124,62 +117,14 @@ once it's done."
         };
         let view = AccessView::new(&new, reason, !kind.enforceable(), kept.clone());
         let apps: Vec<String> = kept.into_iter().chain(new).collect();
-        let request_id = format!("computer-{}", uuid::Uuid::new_v4().simple());
-        let (reply, answer) = oneshot::channel();
-        let (gone, abandoned) = oneshot::channel::<()>();
-        self.pending_computer.insert(
-            request_id.clone(),
-            PendingComputer {
-                session: caller.downgrade(),
-                apps,
-                reply,
-            },
-        );
-        caller.update(cx, |s, cx| {
-            s.push_computer_access(request_id.clone(), view.to_value(), cx)
-        });
-        cx.spawn(async move |this, cx| {
-            let timer = cx.background_executor().timer(decision_timeout(patient));
-            let expired = matches!(
-                futures::future::select(abandoned, timer).await,
-                futures::future::Either::Right(_)
-            );
-            this.update(cx, |this, cx| {
-                this.computer_request_ended(&request_id, expired, cx)
-            })
-            .ok();
-        })
-        .detach();
-        PeerReply::Later(
-            async move {
-                // Dropped with this future when the harness gives up on the
-                // call, which ends the request.
-                let _gone = gone;
-                answer
-                    .await
-                    .unwrap_or_else(|_| Err("The request was cancelled.".into()))
-            }
-            .boxed(),
+        self.ask(
+            caller,
+            "computer-",
+            Asked::Computer { apps },
+            patient,
+            |s, id, cx| s.push_computer_access(id, view.to_value(), cx),
+            cx,
         )
-    }
-
-    /// Ends a request the user didn't answer.
-    fn computer_request_ended(&mut self, request_id: &str, expired: bool, cx: &mut Context<Self>) {
-        let Some(pending) = self.pending_computer.remove(request_id) else {
-            return;
-        };
-        if expired {
-            pending
-                .reply
-                .send(Ok(json!({
-                    "status": "cancelled",
-                    "reason": "The user didn't answer in time.",
-                })))
-                .ok();
-        }
-        if let Some(session) = pending.session.upgrade() {
-            session.update(cx, |s, cx| s.cancel_mcp_request(request_id, cx));
-        }
     }
 
     /// Applies the user's answer to an access card: starts or extends the
@@ -190,11 +135,11 @@ once it's done."
         allow: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(PendingComputer {
+        let Some(Pending {
             session,
-            apps,
+            asked: Asked::Computer { apps },
             reply,
-        }) = self.pending_computer.remove(request_id)
+        }) = self.pending_asks.remove(request_id)
         else {
             return;
         };

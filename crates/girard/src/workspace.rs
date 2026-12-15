@@ -249,11 +249,8 @@ pub struct Workspace {
     _home_clock: Option<Task<()>>,
     /// Home's spinner, in its buttons.
     home_spinner: Entity<design::SpinnerView>,
-    /// Agents' MCP requests waiting for the user, by request id.
-    pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
-    /// Agents' Microsoft 365 writes waiting for the user, by request id.
-    pending_graph: HashMap<String, peer_graph::PendingGraph>,
-    pending_computer: HashMap<String, peer_computer::PendingComputer>,
+    /// Requests waiting for the user's answer in a card, by request id.
+    pending_asks: HashMap<String, ask_user::Pending>,
     /// The placeholder last given to the composer.
     composer_placeholder: String,
     /// The send button's ring while the agent works, a view of its own.
@@ -710,9 +707,7 @@ impl Workspace {
             _home_todo_input_subscription: None,
             _home_clock: None,
             home_spinner: cx.new(|_| design::SpinnerView::new(None)),
-            pending_mcp: HashMap::new(),
-            pending_graph: HashMap::new(),
-            pending_computer: HashMap::new(),
+            pending_asks: HashMap::new(),
             composer_placeholder: COMPOSER_PLACEHOLDER.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
             shown_session: None,
@@ -1374,6 +1369,7 @@ mod completion;
 
 mod pickers;
 
+mod ask_user;
 #[cfg(test)]
 mod computer_use_tests;
 mod keys;

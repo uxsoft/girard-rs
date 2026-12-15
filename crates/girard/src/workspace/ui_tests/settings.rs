@@ -250,7 +250,7 @@ fn mcp_card_ui_preview() {
             })
         ));
         assert_ne!(status, Status::NeedsInput);
-        assert!(cx.update(|cx| workspace.read(cx).pending_mcp.is_empty()));
+        assert!(cx.update(|cx| workspace.read(cx).pending_asks.is_empty()));
     }
 }
 
