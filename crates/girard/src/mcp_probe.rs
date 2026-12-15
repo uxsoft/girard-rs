@@ -121,22 +121,28 @@ impl Found {
 }
 
 async fn connect(server: McpServer) -> Result<Found> {
-    tokio::time::timeout(TIMEOUT, async {
-        let options = Options {
-            env: &[],
-            launch: Launch::Plain,
-            capabilities: json!({}),
-            connect_timeout: TIMEOUT,
-            discover_timeout: DISCOVER_TIMEOUT,
-            handler: mcp_client::refuse_all(),
-        };
-        let client = Client::connect_with(&server, options).await?;
-        let found = offers(&client).await;
-        client.close().await;
-        found
-    })
-    .await
-    .unwrap_or_else(|_| Err(anyhow!("No answer within {} seconds", TIMEOUT.as_secs())))
+    connect_within(server, TIMEOUT).await
+}
+
+/// Connects and lists what `server` offers, all within `limit`: the
+/// handshake under `connect_with`'s limit, the lists under what is left of
+/// it. The session is closed however the lists went.
+async fn connect_within(server: McpServer, limit: Duration) -> Result<Found> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let options = Options {
+        env: &[],
+        launch: Launch::Plain,
+        capabilities: json!({}),
+        connect_timeout: limit,
+        discover_timeout: DISCOVER_TIMEOUT,
+        handler: mcp_client::refuse_all(),
+    };
+    let client = Client::connect_with(&server, options).await?;
+    let found = tokio::time::timeout_at(deadline, offers(&client))
+        .await
+        .unwrap_or_else(|_| Err(anyhow!("No answer within {} seconds", limit.as_secs())));
+    client.close().await;
+    found
 }
 
 /// What the connected server offers.
@@ -243,7 +249,7 @@ fn skill_name(uri: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{probe, redact, report};
+    use super::{connect_within, probe, redact, report};
     use crate::mcp::{McpCheck, Offered, ServerReport};
     use agent_core::{McpServer, McpTransport};
     use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
@@ -388,6 +394,45 @@ mod tests {
         let server =
             serve(Router::new().route("/mcp", post(|| async { StatusCode::UNAUTHORIZED }))).await;
         assert_eq!(probe(server).await, McpCheck::NeedsAuth);
+    }
+
+    /// A server too slow to list its tools still has its session closed.
+    #[tokio::test]
+    async fn closes_the_session_when_listing_runs_out_of_time() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        async fn handle(Json(msg): Json<Value>) -> axum::response::Response {
+            match msg["method"].as_str() {
+                Some("initialize") => (
+                    [("mcp-session-id", "s1")],
+                    Json(json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                        "protocolVersion": "2025-06-18", "capabilities": {"tools": {}}
+                    }})),
+                )
+                    .into_response(),
+                Some("tools/list") => {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    StatusCode::ACCEPTED.into_response()
+                }
+                Some("server/discover") => StatusCode::NOT_FOUND.into_response(),
+                _ => StatusCode::ACCEPTED.into_response(),
+            }
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let on_delete = closed.clone();
+        let router = Router::new().route(
+            "/mcp",
+            post(handle).delete(move || async move { on_delete.store(true, Ordering::SeqCst) }),
+        );
+        let server = serve(router).await;
+        let err = connect_within(server, std::time::Duration::from_secs(1))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "No answer within 1 seconds");
+        assert!(closed.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
