@@ -326,18 +326,7 @@ impl crate::wire::Encoder for Encoder {
                     return false;
                 }
                 if let Some(held) = self.held.remove(&index) {
-                    let kind = match held.kind {
-                        CallKindTag::Custom => CallKind::Custom { input: held.input },
-                        _ => {
-                            let v: Value =
-                                serde_json::from_str(&held.input).unwrap_or_else(|_| json!({}));
-                            CallKind::LocalShell {
-                                command: v["command"].clone(),
-                                workdir: v["workdir"].clone(),
-                                timeout_ms: v["timeout_ms"].clone(),
-                            }
-                        }
-                    };
+                    let kind = CallKind::from_input(held.kind, held.input);
                     out.push(Self::delta(
                         held.block,
                         json!({"type": "input_json_delta",
