@@ -29,6 +29,7 @@ use tokio::sync::watch;
 use protocol::{LEGACY, MODERN};
 
 mod errors;
+use errors::Unreachable;
 pub use errors::{HttpStatus, NeedsAuth, RpcError};
 
 /// Answers a request the server sends the client (`elicitation/create`):
@@ -194,7 +195,7 @@ impl Client {
                     Ok(value) => Ok(value),
                     // The process is gone; say why.
                     Err(_) if rpc.is_closed() => Err(exited(exit.clone()).await),
-                    Err(err) => Err(errors::from_rpc(&err)),
+                    Err(err) => Err(errors::from_rpc(err)),
                 },
                 Transport::Http(http) => http.request(id, method, params).await,
             }
@@ -394,8 +395,8 @@ fn exit_reason(code: Option<i32>, stderr: &str) -> String {
 /// Why a stdio server stopped talking, once its process has said.
 async fn exited(mut exit: watch::Receiver<Option<String>>) -> anyhow::Error {
     match tokio::time::timeout(Duration::from_secs(5), exit.wait_for(Option::is_some)).await {
-        Ok(Ok(reason)) => anyhow!("{}", reason.as_deref().unwrap_or("Exited")),
-        _ => anyhow!("The server stopped answering"),
+        Ok(Ok(reason)) => Unreachable(reason.as_deref().unwrap_or("Exited").to_string()).into(),
+        _ => Unreachable("The server stopped answering".into()).into(),
     }
 }
 
@@ -454,10 +455,10 @@ impl Http {
                 req = req.header("Mcp-Name", protocol::header_value_encode(&name));
             }
         }
-        let response =
-            self.with_headers(req).send().await.map_err(|e| {
-                anyhow!("Couldn't connect: {}", anyhow::Error::from(e).root_cause())
-            })?;
+        let response = self.with_headers(req).send().await.map_err(|e| {
+            let cause = anyhow::Error::from(e);
+            Unreachable(format!("Couldn't connect: {}", cause.root_cause()))
+        })?;
         let status = response.status().as_u16();
         if matches!(status, 401 | 403) {
             return Err(NeedsAuth { status }.into());

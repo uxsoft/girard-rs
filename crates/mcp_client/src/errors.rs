@@ -1,7 +1,7 @@
 //! How a server can fail a request, and what a failed `server/discover`
 //! says about the protocol era it speaks.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use serde_json::Value;
 
 use crate::protocol::{self, MODERN};
@@ -52,6 +52,19 @@ impl std::fmt::Display for HttpStatus {
 
 impl std::error::Error for HttpStatus {}
 
+/// The server can't be reached, or its process is gone: whatever it is
+/// asked next can't get through either.
+#[derive(Debug)]
+pub(crate) struct Unreachable(pub(crate) String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
 /// `401 Unauthorized`, as reqwest names it.
 fn status(code: u16) -> String {
     reqwest::StatusCode::from_u16(code).map_or_else(|_| code.to_string(), |s| s.to_string())
@@ -94,8 +107,8 @@ pub(crate) fn outcome(msg: &Value) -> Result<Value> {
 }
 
 /// An [`agent_core::rpc`] error as an [`RpcError`] when it carries the
-/// server's JSON-RPC error.
-pub(crate) fn from_rpc(err: &anyhow::Error) -> anyhow::Error {
+/// server's JSON-RPC error; any other error as it is, its context kept.
+pub(crate) fn from_rpc(err: anyhow::Error) -> anyhow::Error {
     match err
         .chain()
         .find_map(|e| e.downcast_ref::<agent_core::rpc::RpcError>())
@@ -106,7 +119,7 @@ pub(crate) fn from_rpc(err: &anyhow::Error) -> anyhow::Error {
             data: rpc.data.clone(),
         }
         .into(),
-        None => anyhow!("{}", err.root_cause()),
+        None => err,
     }
 }
 
@@ -125,8 +138,8 @@ fn modern_error(err: &anyhow::Error) -> Option<RpcError> {
 }
 
 /// What a `server/discover` `answer` shows (`None`: it timed out): the
-/// result of a server of the stateless revision, `None` for one that only
-/// speaks the handshake, or why the server can't be used.
+/// result of a server of the stateless revision, `None` for one to try the
+/// handshake with, or why the server can't be used.
 pub(crate) fn discovered(answer: Option<Result<Value>>) -> Result<Option<Value>> {
     let Some(answer) = answer else {
         return Ok(None);
@@ -140,7 +153,7 @@ pub(crate) fn discovered(answer: Option<Result<Value>>) -> Result<Option<Value>>
             Ok(Some(result))
         }
         Ok(_) => Ok(None),
-        Err(err) if err.is::<NeedsAuth>() => Err(err),
+        Err(err) if err.is::<NeedsAuth>() || err.is::<Unreachable>() => Err(err),
         Err(err) => match modern_error(&err) {
             // It speaks the stateless revision, but not ours.
             Some(rpc) if rpc.code == protocol::UNSUPPORTED_VERSION => {
@@ -156,10 +169,9 @@ pub(crate) fn discovered(answer: Option<Result<Value>>) -> Result<Option<Value>>
                 bail!("It speaks MCP {supported}, which Girard doesn't yet")
             }
             Some(rpc) => bail!("{}", rpc.message),
-            // It answered, with an error of the handshake era.
-            None if err.is::<RpcError>() || err.is::<HttpStatus>() => Ok(None),
-            // It couldn't answer at all, such as having exited.
-            None => Err(err),
+            // Anything else is the handshake era's: an error, a body that
+            // isn't JSON-RPC, no body at all or a stream closed unanswered.
+            None => Ok(None),
         },
     }
 }
