@@ -1,5 +1,5 @@
 //! Signing in to the user's Entra app: the authorization code flow with
-//! PKCE on a `http://localhost` redirect, as [`crate::mcp_oauth`] does for
+//! PKCE on a `http://localhost` redirect, as [`mcp_client::oauth`] does for
 //! MCP servers, at the tenant's v2.0 endpoints. Also turns Entra's AADSTS
 //! errors into what to do about them.
 
@@ -10,7 +10,7 @@ use base64::Engine as _;
 use serde_json::Value;
 
 use super::{GraphConfig, SIGN_IN_SCOPES};
-use crate::mcp_oauth::{self, AuthServer, Grant, PresetClient};
+use mcp_client::oauth::{self as mcp_oauth, AuthServer, Grant, PresetClient};
 
 /// Where Entra signs users of `tenant` in.
 pub fn authority(tenant: &str) -> String {
@@ -147,7 +147,7 @@ pub fn granted_scopes(access_token: &str) -> Option<BTreeSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::Area;
+    use crate::Area;
 
     #[test]
     fn auth_server_is_the_tenants_v2_endpoint() {

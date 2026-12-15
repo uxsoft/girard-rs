@@ -5,8 +5,8 @@
 use serde_json::{Value, json};
 
 use super::{FILES_ALL, arg_str, is_text, list, odata, opt_str, pick, save_download, seg, top};
-use crate::graph::client::{self, Body, Request, json, send};
-use crate::graph::text::{MAX_TEXT_CHARS, cap, html_to_text};
+use crate::client::{self, Body, Request, json, send};
+use crate::text::{MAX_TEXT_CHARS, cap, html_to_text};
 
 /// Files Graph converts to PDF on download.
 const TO_PDF: [&str; 11] = [

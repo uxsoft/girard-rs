@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::{PEOPLE, USERS, arg_str, list, odata, opt_str, page, pick, seg, strings, top};
-use crate::graph::client::{self, Request, json};
+use crate::client::{self, Request, json};
 
 const PERSON: &str = "id,displayName,mail,userPrincipalName,jobTitle,department,officeLocation,businessPhones,mobilePhone";
 

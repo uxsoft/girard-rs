@@ -4,6 +4,7 @@
 //! stateless revision's `server/discover` first and falls back to the
 //! `initialize` handshake, as the spec has clients do.
 
+pub mod oauth;
 pub mod protocol;
 
 use std::{

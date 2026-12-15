@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, oneshot};
 
-use crate::mcp_protocol::{self as protocol, LEGACY};
+use crate::protocol::{self, LEGACY};
 
 mod proxy;
 pub use proxy::{Miss, Proxy, WiderSignIn, is_proxied, proxy};
@@ -627,8 +627,8 @@ enum PageState {
     AlreadyDone,
 }
 
-const PAGE: &str = include_str!("mcp_oauth/page.html");
-const GIRARD_ICON: &str = include_str!("../assets/app/icon.svg");
+const PAGE: &str = include_str!("oauth/page.html");
+const GIRARD_ICON: &str = include_str!("../../girard/assets/app/icon.svg");
 const CHECK_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"#;
 const CROSS_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>"#;
 const LINK_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>"#;
@@ -802,7 +802,7 @@ pub async fn sign_in_wider(
 }
 
 /// [`sign_in`] at an authorization server already known, such as the
-/// Microsoft Graph tools' Entra tenant ([`crate::graph`]).
+/// Microsoft Graph tools' Entra tenant (the `ms_graph` crate).
 pub async fn sign_in_at(
     auth: AuthServer,
     server: &str,

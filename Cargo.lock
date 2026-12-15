@@ -3926,6 +3926,7 @@ dependencies = [
  "mcp_client",
  "merman",
  "model_gateway",
+ "ms_graph",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -6624,9 +6625,13 @@ dependencies = [
  "base64 0.22.1",
  "futures",
  "reqwest",
+ "secrets",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -6876,6 +6881,26 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "ms_graph"
+version = "0.1.55"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "mcp_client",
+ "percent-encoding",
+ "reqwest",
+ "secrets",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

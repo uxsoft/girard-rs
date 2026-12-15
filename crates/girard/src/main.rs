@@ -56,7 +56,7 @@ mod marketplace;
 mod marketplace_settings;
 mod mcp;
 mod mcp_card;
-mod mcp_oauth;
+use mcp_client::oauth as mcp_oauth;
 mod mcp_probe;
 mod mcp_protocol;
 mod mcp_settings;

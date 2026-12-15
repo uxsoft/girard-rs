@@ -8,8 +8,8 @@ use super::{
     addresses, arg_str, is_text, list, opt_bool, opt_str, page, pick, recipients, save_download,
     seg, strings, top,
 };
-use crate::graph::client::{Request, json};
-use crate::graph::text::{MAX_TEXT_CHARS, cap};
+use crate::client::{Request, json};
+use crate::text::{MAX_TEXT_CHARS, cap};
 
 const SUMMARY: &str = "id,subject,from,toRecipients,receivedDateTime,bodyPreview,isRead,flag,\
 hasAttachments,importance,webLink,conversationId";

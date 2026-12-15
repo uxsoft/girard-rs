@@ -8,8 +8,8 @@ use super::{
     address, addresses, arg_str, date_time, list, opt_bool, opt_str, page, pick, recipients, seg,
     strings, top, utc,
 };
-use crate::graph::client::{Request, json};
-use crate::graph::text::{MAX_TEXT_CHARS, cap};
+use crate::client::{Request, json};
+use crate::text::{MAX_TEXT_CHARS, cap};
 
 const SUMMARY: &str = "id,subject,start,end,isAllDay,isCancelled,location,organizer,attendees,\
 isOnlineMeeting,onlineMeeting,responseStatus,showAs,webLink,bodyPreview";

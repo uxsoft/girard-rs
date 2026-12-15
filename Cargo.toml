@@ -28,6 +28,7 @@ codex_harness = { path = "crates/codex_harness" }
 copilot_harness = { path = "crates/copilot_harness" }
 girard_harness = { path = "crates/girard_harness" }
 mcp_client = { path = "crates/mcp_client" }
+ms_graph = { path = "crates/ms_graph" }
 providers = { path = "crates/providers" }
 secrets = { path = "crates/secrets" }
 # The canvas browser; its CEF build is girard's `browser` feature. Built on

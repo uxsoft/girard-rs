@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{arg_str, list, opt_bool, opt_str, page, pick, seg, top};
-use crate::graph::client::{Request, json};
-use crate::graph::text::{cap, html_to_text};
+use crate::client::{Request, json};
+use crate::text::{cap, html_to_text};
 
 /// The longest message text returned, in characters.
 const MAX_MESSAGE_CHARS: usize = 4000;
