@@ -603,9 +603,8 @@ fn disk_space(dir: &std::path::Path) -> Option<DiskSpace> {
         dir = dir.parent()?.to_path_buf();
     }
     let dir = dir.canonicalize().ok()?;
-    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
     disks
-        .list()
         .iter()
         .filter(|d| dir.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
@@ -616,10 +615,11 @@ fn disk_space(dir: &std::path::Path) -> Option<DiskSpace> {
 }
 
 fn total_ram() -> u64 {
-    let sys = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::new().with_memory(sysinfo::MemoryRefreshKind::new().with_ram()),
-    );
-    sys.total_memory()
+    sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing()
+            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+    )
+    .map_or(0, |sys| sys.total_memory())
 }
 
 /// The shared model manager, made on first use, pointed at `host`.

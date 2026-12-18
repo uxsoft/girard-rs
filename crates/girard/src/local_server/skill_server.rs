@@ -95,13 +95,24 @@ fn digest(file: &Path) -> Option<(u64, String)> {
         return Some((size, digest.clone()));
     }
     let bytes = std::fs::read(file).ok()?;
-    let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+    let digest = sha256_digest(&bytes);
     let size = bytes.len() as u64;
     digests
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(file.to_path_buf(), (size, modified, digest.clone()));
     Some((size, digest))
+}
+
+/// `bytes`' SHA-256, as `sha256:` and lowercase hex.
+fn sha256_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::from("sha256:"), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// A skill's `skills/list` entry; `None` when it is too large to offer or a
@@ -197,10 +208,7 @@ mod tests {
             .find(|r| r["uri"] == "skill://alpha/docs/notes.md")
             .unwrap();
         assert_eq!(notes["size"], 5);
-        assert_eq!(
-            notes["digest"],
-            format!("sha256:{:x}", Sha256::digest(b"notes"))
-        );
+        assert_eq!(notes["digest"], super::sha256_digest(b"notes"));
 
         assert_eq!(
             get(&names, "skill://alpha/SKILL.md").unwrap()["skill"]["uri"],

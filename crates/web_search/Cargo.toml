@@ -15,7 +15,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # DuckDuckGo's HTML results page.
-scraper = "0.20"
+scraper = "0.29"
 url = "2"
 
 [dev-dependencies]

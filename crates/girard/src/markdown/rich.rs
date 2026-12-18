@@ -213,36 +213,71 @@ fn fence_is_closed(source: &str) -> bool {
 fn mermaid(source: &str) -> Arc<Diagram> {
     static CACHE: Cache<String, Arc<Diagram>> = LazyLock::new(Default::default);
     cached(&CACHE, &source.to_string(), || {
-        use merman::svg::HostThemePreset;
+        use merman::theme::Appearance;
         Arc::new(Diagram {
             source: source.to_string().into(),
-            light: mermaid_svg(source, HostThemePreset::EditorLight),
-            dark: mermaid_svg(source, HostThemePreset::EditorDark),
+            light: mermaid_svg(source, Appearance::Light),
+            dark: mermaid_svg(source, Appearance::Dark),
         })
     })
 }
 
-fn mermaid_svg(source: &str, preset: merman::svg::HostThemePreset) -> Result<Svg, String> {
-    use merman::svg::{HostTheme, Presentation, SvgOutputPolicy, SvgPipelinePreset};
+/// Mermaid's colors: merman's Studio theme in the slate tones of its former
+/// editor presets, on the view's own background in either appearance.
+const MERMAID_THEME: &str = r##"{
+    "schema_version": 2,
+    "extends": "studio",
+    "appearances": {
+        "light": {
+            "seed": {
+                "canvas": "transparent",
+                "surface": "#F8FAFC",
+                "ink": "#0F172A",
+                "accent": "#2563EB",
+                "callout": "#FFF7ED"
+            },
+            "roles": {
+                "surface.container": "#F1F5F9",
+                "stroke.border": "#94A3B8",
+                "stroke.connector": "#64748B",
+                "stroke.guide": "#CBD5E1",
+                "text.muted": "#475569",
+                "text.callout": "#7C2D12"
+            }
+        },
+        "dark": {
+            "seed": {
+                "canvas": "transparent",
+                "surface": "#111827",
+                "ink": "#E5E7EB",
+                "accent": "#60A5FA",
+                "callout": "#422006"
+            },
+            "roles": {
+                "surface.container": "#1E293B",
+                "stroke.border": "#475569",
+                "stroke.connector": "#94A3B8",
+                "stroke.guide": "#475569",
+                "text.muted": "#CBD5E1",
+                "text.callout": "#FEF3C7"
+            }
+        }
+    }
+}"##;
+
+fn mermaid_svg(source: &str, appearance: merman::theme::Appearance) -> Result<Svg, String> {
+    use merman::svg::SvgPipeline;
+    use merman::theme::{ThemeCompiler, ThemeSelection};
     use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
 
-    let resolved = Presentation::new()
-        .with_theme(HostTheme::from_preset(preset))
-        .resolve();
-    let renderer = Renderer::new().with_engine(resolved.materialize_engine(merman::Engine::new()));
-    let output = SvgOutputPolicy {
+    let theme = ThemeCompiler::new()
+        .compile_json(MERMAID_THEME.as_bytes(), Some(appearance))
+        .map_err(|e| e.to_string())?;
+    let request = SvgRequest::default()
+        .with_native_theme(ThemeSelection::compiled(theme))
         // GPUI draws SVG images with resvg.
-        preset: SvgPipelinePreset::ResvgSafe,
-        // On the view's own background, in either appearance.
-        root_background_color: Some("transparent".into()),
-        ..Default::default()
-    };
-    let request = SvgRequest {
-        pipeline: Some(output.pipeline()),
-        presentation: resolved.render_policy(),
-        ..Default::default()
-    };
-    let output = renderer
+        .with_pipeline(SvgPipeline::resvg_safe());
+    let output = Renderer::new()
         .render(RenderRequest::svg(source, OperationControl::new(), request))
         .map_err(|e| e.to_string())?;
     let RenderOutput::Svg(Some(svg)) = output else {
@@ -253,8 +288,12 @@ fn mermaid_svg(source: &str, preset: merman::svg::HostThemePreset) -> Result<Svg
 
 /// An SVG image and its size, checked to parse.
 fn svg_image(bytes: Vec<u8>) -> Result<Svg, String> {
-    let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default())
-        .map_err(|e| e.to_string())?;
+    let tree = resvg::usvg::Tree::from_data(
+        &bytes,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .map_err(|e| e.to_string())?;
     let size = tree.size();
     if size.width() <= 0. || size.height() <= 0. {
         return Err("The diagram is empty.".into());

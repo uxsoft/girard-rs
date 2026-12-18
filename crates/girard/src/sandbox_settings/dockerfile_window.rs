@@ -15,13 +15,13 @@ pub(super) struct DockerfileWindow {
 }
 
 /// Opens a window titled `title` editing `text`, on the display `opener` is
-/// on, and returns it with its editor.
+/// on; the task gives it with its editor once it is open.
 pub(super) fn open(
     text: String,
     title: String,
     opener: &Window,
     cx: &mut App,
-) -> anyhow::Result<(AnyWindowHandle, Entity<CodeEditor>)> {
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<CodeEditor>)>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             opener.display(cx).map(|display| display.id()),
@@ -37,7 +37,7 @@ pub(super) fn open(
         icon: crate::window_icon(),
         ..Default::default()
     };
-    let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
         crate::design::follow_system_appearance(window);
         let editor = cx.new(|cx| {
             CodeEditor::new(
@@ -49,9 +49,12 @@ pub(super) fn open(
         });
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         cx.new(|_| DockerfileWindow { editor })
-    })?;
-    let editor = view.read(cx).editor.clone();
-    Ok((window, editor))
+    });
+    cx.spawn(async move |cx| {
+        let (window, view) = opening.await?;
+        let editor = cx.update(|cx| view.read(cx).editor.clone());
+        Ok((window, editor))
+    })
 }
 
 impl Render for DockerfileWindow {

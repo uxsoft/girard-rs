@@ -15,9 +15,16 @@ use gpui_kit::*;
 use super::{ComputerUse, ComputerUseEvent, EndReason, hub};
 use crate::design;
 
-/// The pill's window, while one is open.
+/// The pill's window. Windows open asynchronously, so a close can come
+/// while one is still opening: each opening has a number, and only the
+/// latest may stay.
 #[derive(Default)]
-struct Pill(Option<AnyWindowHandle>);
+enum Pill {
+    #[default]
+    Closed,
+    Opening(u64),
+    Open(AnyWindowHandle),
+}
 impl Global for Pill {}
 
 pub fn pill_size() -> Size<Pixels> {
@@ -119,11 +126,14 @@ pub fn exempt<E: InteractiveElement>(element: E) -> E {
 }
 
 fn open_pill(cx: &mut App) {
-    if cx.try_global::<Pill>().is_some_and(|p| p.0.is_some()) {
+    static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !matches!(cx.try_global::<Pill>(), None | Some(Pill::Closed)) {
         return;
     }
+    let opening = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cx.set_global(Pill::Opening(opening));
     let bounds = pill_bounds(cx);
-    let options = |kind| WindowOptions {
+    let options = move |kind| WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: false,
@@ -138,14 +148,11 @@ fn open_pill(cx: &mut App) {
     };
     // Without gpui-component's root (`gpui_kit::open_window`), which fills
     // the window with the theme's background around the pill's round ends.
-    let open = |kind, cx: &mut App| {
-        cx.open_window(options(kind), pill_view)
-            .map(AnyWindowHandle::from)
-    };
+    let open = move |kind, cx: &mut App| cx.open_window(options(kind), pill_view);
     // Above every window: a layer-shell overlay on Wayland where the
     // compositor has one, a pop-up window elsewhere.
     #[cfg(target_os = "linux")]
-    let opened = if super::desktop::Kind::current() == super::desktop::Kind::Wayland {
+    let (kind, fallback) = if super::desktop::Kind::current() == super::desktop::Kind::Wayland {
         use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
         let layer = WindowKind::LayerShell(LayerShellOptions {
             namespace: "girard-computer-use".into(),
@@ -156,22 +163,43 @@ fn open_pill(cx: &mut App) {
             margin: Some((px(12.), px(0.), px(0.), px(0.))),
             keyboard_interactivity: KeyboardInteractivity::None,
         });
-        open(layer, cx).or_else(|_| open(WindowKind::PopUp, cx))
+        (layer, Some(WindowKind::PopUp))
     } else {
-        open(WindowKind::PopUp, cx)
+        (WindowKind::PopUp, None)
     };
     #[cfg(not(target_os = "linux"))]
-    let opened = open(WindowKind::PopUp, cx);
-    match opened {
-        Ok(window) => {
-            #[cfg(target_os = "macos")]
-            window
-                .update(cx, |_, window, _| strip_window_chrome(window))
-                .ok();
-            cx.set_global(Pill(Some(window)))
-        }
-        Err(e) => tracing::warn!("computer use pill: {e:#}"),
-    }
+    let (kind, fallback) = (WindowKind::PopUp, None::<WindowKind>);
+    let first = open(kind, cx);
+    cx.spawn(async move |cx| {
+        let opened = match (first.await, fallback) {
+            (Err(_), Some(kind)) => cx.update(|cx| open(kind, cx)).await,
+            (opened, _) => opened,
+        };
+        cx.update(|cx| match opened {
+            Ok(window) => {
+                let window = AnyWindowHandle::from(window);
+                if !matches!(cx.try_global::<Pill>(), Some(Pill::Opening(o)) if *o == opening) {
+                    // Closed, or opened again, while this one opened.
+                    window
+                        .update(cx, |_, window, _| window.remove_window())
+                        .ok();
+                    return;
+                }
+                #[cfg(target_os = "macos")]
+                window
+                    .update(cx, |_, window, _| strip_window_chrome(window))
+                    .ok();
+                cx.set_global(Pill::Open(window))
+            }
+            Err(e) => {
+                if matches!(cx.try_global::<Pill>(), Some(Pill::Opening(o)) if *o == opening) {
+                    cx.set_global(Pill::Closed);
+                }
+                tracing::warn!("computer use pill: {e:#}")
+            }
+        })
+    })
+    .detach();
 }
 
 /// The pill's window content.
@@ -184,13 +212,16 @@ pub fn pill_view(window: &mut Window, cx: &mut App) -> Entity<PillView> {
 }
 
 fn close_pill(cx: &mut App) {
-    let Some(window) = cx.try_global::<Pill>().and_then(|p| p.0) else {
-        return;
+    let open = match cx.try_global::<Pill>() {
+        Some(Pill::Open(window)) => Some(*window),
+        _ => None,
     };
-    cx.set_global(Pill(None));
-    window
-        .update(cx, |_, window, _| window.remove_window())
-        .ok();
+    cx.set_global(Pill::Closed);
+    if let Some(window) = open {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    }
 }
 
 /// Takes macOS's frame and shadow off the pill's window, whose rounded

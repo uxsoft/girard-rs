@@ -153,7 +153,7 @@ pub fn unix_now() -> i64 {
 
 /// Who this host is, in `Welcome` and `PairAccepted`.
 pub fn host_info() -> PeerInfo {
-    let name = sysinfo::System::host_name().unwrap_or_else(|| "Girard".into());
+    let name = sysinfo::System::host_name().unwrap_or_else(|_| "Girard".into());
     PeerInfo {
         name,
         version: env!("CARGO_PKG_VERSION").into(),

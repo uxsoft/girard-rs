@@ -63,7 +63,7 @@ mod platform {
         time::Duration,
     };
 
-    use zbus::{blocking::Connection, zvariant::Value};
+    use zbus::{Connection, Variant};
 
     pub const SUPPORTED: bool = true;
 
@@ -143,19 +143,19 @@ mod platform {
     fn send(bus: &mut Option<Connection>, count: usize) -> zbus::Result<()> {
         let bus = match bus {
             Some(bus) => bus,
-            None => bus.insert(Connection::session()?),
+            None => bus.insert(zbus::block_on(Connection::session())?),
         };
-        bus.emit_signal(None::<&str>, PATH, INTERFACE, "Update", &update(count))
+        zbus::block_on(bus.emit_signal(None::<&str>, PATH, INTERFACE, "Update", &update(count)))
     }
 
     /// The signal's body: the app, by its desktop entry, and what to show.
-    pub(super) fn update(count: usize) -> (String, HashMap<&'static str, Value<'static>>) {
+    pub(super) fn update(count: usize) -> (String, HashMap<&'static str, Variant<'static>>) {
         let count = i64::try_from(count).unwrap_or(i64::MAX);
         (
             format!("application://{}.desktop", crate::APP_ID),
             HashMap::from([
-                ("count", Value::from(count)),
-                ("count-visible", Value::from(count > 0)),
+                ("count", Variant::from(count)),
+                ("count-visible", Variant::from(count > 0)),
             ]),
         )
     }
@@ -173,16 +173,16 @@ mod tests {
     use std::{sync::mpsc::channel, time::Duration};
 
     use super::platform::{deliver, update};
-    use zbus::zvariant::{DynamicType as _, Value};
+    use zbus::{DynamicType as _, Variant};
 
     #[test]
     fn docks_get_the_desktop_entry_and_the_count() {
         let body = update(3);
         assert_eq!(body.signature().to_string(), "(sa{sv})");
         assert_eq!(body.0, "application://dev.uxsoft.Girard.desktop");
-        assert_eq!(body.1["count"], Value::from(3i64));
-        assert_eq!(body.1["count-visible"], Value::from(true));
-        assert_eq!(update(0).1["count-visible"], Value::from(false));
+        assert_eq!(body.1["count"], Variant::from(3i64));
+        assert_eq!(body.1["count-visible"], Variant::from(true));
+        assert_eq!(update(0).1["count-visible"], Variant::from(false));
     }
 
     #[test]

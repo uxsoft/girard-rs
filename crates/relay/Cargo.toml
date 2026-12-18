@@ -22,18 +22,19 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 axum = { version = "0.8", features = ["ws", "http2"] }
 futures.workspace = true
-getrandom = "0.3"
-sha2 = "0.10"
+getrandom = "0.4"
+sha2 = "0.11"
 serde.workspace = true
 # Its own HTTP client rather than the workspace's native-tls one: APNs
 # needs HTTP/2, so TLS with ALPN, and rustls keeps the static musl build
 # free of OpenSSL.
-reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "rustls-tls-webpki-roots"] }
+# It trusts the system's root certificates (the image's ca-certificates).
+reqwest = { version = "0.13", default-features = false, features = ["json", "http2", "rustls"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 tempfile = "3"
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }

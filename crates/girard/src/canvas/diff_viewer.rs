@@ -853,9 +853,9 @@ fn rows(prepared: &Prepared, collapsed: &HashSet<String>) -> (Vec<Row>, Option<u
         for (h, hunk) in diff.hunks.iter().enumerate() {
             rows.push(Row::Hunk(f, h));
             measure(&rows, hunk.header.len() + 12);
-            for l in 0..hunk.lines.len() {
+            for (l, line) in file.lines[h].iter().enumerate().take(hunk.lines.len()) {
                 rows.push(Row::Line(f, h, l));
-                measure(&rows, file.lines[h][l].text.len() + 16);
+                measure(&rows, line.text.len() + 16);
             }
         }
     }

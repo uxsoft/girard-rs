@@ -7,7 +7,9 @@
 # docs/remote-control.md.
 
 FROM rust:1-alpine AS build
-RUN apk add --no-cache musl-dev
+# reqwest's rustls uses aws-lc-rs: aws-lc-sys compiles its C with cc on
+# x86_64 and aarch64 musl, and falls back to CMake where cc can't.
+RUN apk add --no-cache musl-dev cmake
 WORKDIR /src
 # Only the relay and its protocol crate: the workspace's `crates/*` then
 # matches just these two, so the app's dependencies (GPUI, CEF, git crates)

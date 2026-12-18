@@ -112,10 +112,12 @@ impl Fixture {
             .update(|cx| workspace.read(cx).pending_asks.keys().cloned().collect())
     }
 
-    /// The decision on the card the request showed.
+    /// The decision on the card the request showed, read back if the idle
+    /// session let its transcript go once nothing waited in it.
     fn card(&mut self, request_id: &str) -> Decision {
         let session = self.session.clone();
         self.cx.update(|cx| {
+            session.update(cx, |s, cx| s.ensure_transcript(cx));
             session
                 .read(cx)
                 .record

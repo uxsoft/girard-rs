@@ -914,6 +914,9 @@ added 3 packages in 6s\n";
             cx.update_window(handle.into(), |_, window, cx| {
                 window.click("sandbox-fold-dockerfile", cx);
                 window.render_frame(cx);
+                // A second click while it opens opens no second window.
+                window.click("sandbox-fold-dockerfile", cx);
+                window.render_frame(cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -961,6 +964,23 @@ added 3 packages in 6s\n";
         .unwrap();
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| cx.windows().len()), 1, "Cancel closes it");
+        // Cancelled while the window opens, the window lands and goes.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(edit.clone(), cx);
+            window.render_frame(cx);
+            window.click("sandbox-fold-dockerfile", cx);
+            window.render_frame(cx);
+            window.click("sandbox-cancel", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.windows().len()),
+            1,
+            "a window that opens after Cancel is closed"
+        );
         // The form again, as it was saved.
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -978,6 +998,13 @@ added 3 packages in 6s\n";
             // The mounts are one line until they're opened.
             assert!(window.try_find("sandbox-mount-gitconfig").is_none());
             window.click("sandbox-fold-mounts", cx);
+            window.render_frame(cx);
+            // Open, the mounts run past the bottom of the dialog.
+            window.scroll(
+                "sandbox-fold-mounts",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-260.))),
+                cx,
+            );
             window.render_frame(cx);
             // A mount switched off shows what the agent loses.
             window.click("sandbox-mount-gitconfig", cx);

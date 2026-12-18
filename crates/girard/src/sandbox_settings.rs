@@ -4,7 +4,11 @@
 //! window of its own) and its image build's status, log and controls.
 
 use crate::design::px;
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Side, Sizable as _, Theme,
@@ -68,13 +72,24 @@ struct SandboxForm {
     /// The Dockerfile as the sandbox was saved with it.
     saved_dockerfile: String,
     /// The window the Dockerfile is open in, if it is.
-    dockerfile_window: Option<AnyWindowHandle>,
+    dockerfile_window: DockerfileWindow,
     /// The image build's log is open.
     show_log: bool,
     /// The folded parts that are open.
     open: HashSet<Fold>,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The form's Dockerfile window. Windows open asynchronously, so a click
+/// while one opens must not open another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DockerfileWindow {
+    Closed,
+    /// Opening, numbered so a window that lands after the form moved on
+    /// can tell it is no longer wanted.
+    Opening(u64),
+    Open(AnyWindowHandle),
 }
 
 pub struct SandboxSettings {
@@ -144,7 +159,7 @@ impl SandboxSettings {
             mounts: config.map(|c| c.mounts).unwrap_or_default(),
             dockerfile,
             saved_dockerfile,
-            dockerfile_window: None,
+            dockerfile_window: DockerfileWindow::Closed,
             show_log: false,
             open: HashSet::new(),
             error: None,
@@ -155,8 +170,9 @@ impl SandboxSettings {
 
     /// Closes the form and the Dockerfile's window with it.
     fn close_form(&mut self, cx: &mut App) {
-        let window = self.form.take().and_then(|form| form.dockerfile_window);
-        if let Some(window) = window {
+        // One still opening is removed when it lands: the form is gone.
+        let window = self.form.take().map(|form| form.dockerfile_window);
+        if let Some(DockerfileWindow::Open(window)) = window {
             // Already gone when the user closed it.
             window
                 .update(cx, |_, window, _| window.remove_window())
@@ -170,12 +186,17 @@ impl SandboxSettings {
         let Some(form) = &mut self.form else {
             return;
         };
-        if let Some(open) = form.dockerfile_window
-            && open
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
+        match form.dockerfile_window {
+            DockerfileWindow::Opening(_) => return,
+            DockerfileWindow::Open(open)
+                if open
+                    .update(cx, |_, window, _| window.activate_window())
+                    .is_ok() =>
+            {
+                return;
+            }
+            // Never opened, or the user closed it.
+            DockerfileWindow::Open(_) | DockerfileWindow::Closed => {}
         }
         let name = form.name.read(cx).value().trim().to_string();
         let title = format!(
@@ -186,15 +207,56 @@ impl SandboxSettings {
                 &name
             }
         );
-        let (handle, editor) =
-            match dockerfile_window::open(form.dockerfile.clone(), title, window, cx) {
-                Ok(opened) => opened,
-                Err(err) => {
-                    form.error = Some(format!("Couldn't open the Dockerfile: {err:#}"));
-                    cx.notify();
-                    return;
+        static OPENINGS: AtomicU64 = AtomicU64::new(0);
+        let id = OPENINGS.fetch_add(1, Ordering::Relaxed);
+        form.dockerfile_window = DockerfileWindow::Opening(id);
+        let opening = dockerfile_window::open(form.dockerfile.clone(), title, window, cx);
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let Some(this) = this.upgrade() else {
+                // The settings closed while it opened: nothing else would
+                // close the window.
+                if let Ok((handle, _)) = opened {
+                    handle
+                        .update(cx, |_, window, _| window.remove_window())
+                        .ok();
                 }
+                return;
             };
+            this.update(cx, |this, cx| this.dockerfile_window_opened(id, opened, cx));
+        })
+        .detach();
+    }
+
+    /// Follows the Dockerfile window [`dockerfile_window::open`] opened.
+    fn dockerfile_window_opened(
+        &mut self,
+        id: u64,
+        opened: anyhow::Result<(AnyWindowHandle, Entity<CodeEditor>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let form = self
+            .form
+            .as_mut()
+            .filter(|form| form.dockerfile_window == DockerfileWindow::Opening(id));
+        let Some(form) = form else {
+            // The form closed or was replaced while the window opened.
+            if let Ok((handle, _)) = opened {
+                handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+            return;
+        };
+        let (handle, editor) = match opened {
+            Ok(opened) => opened,
+            Err(err) => {
+                form.dockerfile_window = DockerfileWindow::Closed;
+                form.error = Some(format!("Couldn't open the Dockerfile: {err:#}"));
+                cx.notify();
+                return;
+            }
+        };
         let edited = cx.subscribe(&editor, |this, editor, e: &CodeEditorEvent, cx| {
             let text = editor.read(cx).text(cx);
             let Some(form) = &mut this.form else {
@@ -210,13 +272,16 @@ impl SandboxSettings {
         let Some(form) = &mut self.form else {
             return;
         };
-        form.dockerfile_window = Some(handle);
+        form.dockerfile_window = DockerfileWindow::Open(handle);
         form._subscriptions.push(edited);
     }
 
     #[cfg(test)]
     pub(crate) fn preview_dockerfile_window(&self) -> Option<AnyWindowHandle> {
-        self.form.as_ref().and_then(|form| form.dockerfile_window)
+        match self.form.as_ref()?.dockerfile_window {
+            DockerfileWindow::Open(handle) => Some(handle),
+            DockerfileWindow::Closed | DockerfileWindow::Opening(_) => None,
+        }
     }
 
     #[cfg(test)]

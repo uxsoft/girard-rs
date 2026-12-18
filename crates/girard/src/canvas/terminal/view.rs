@@ -496,6 +496,7 @@ impl TerminalView {
         let lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y,
             ScrollDelta::Pixels(delta) => f32::from(delta.y) / f32::from(layout.cell.height),
+            ScrollDelta::Pages(delta) => delta.y * layout.rows as f32,
         };
         self.scroll_remainder += lines;
         let whole = self.scroll_remainder.trunc();

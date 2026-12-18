@@ -14,13 +14,13 @@ agent_core.workspace = true
 anyhow.workspace = true
 # The OAuth sign-in's loopback redirect and the token-adding proxy.
 axum = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 futures.workspace = true
 reqwest.workspace = true
 secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true

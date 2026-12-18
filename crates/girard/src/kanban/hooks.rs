@@ -486,8 +486,10 @@ fn copy_leaf(leaf: &Leaf, reflinks: &AtomicBool) -> std::io::Result<Copied> {
         copied => copied?,
     };
     // Builds compare times: a copied artifact must not look newer than it is.
-    let modified = filetime::FileTime::from_last_modification_time(meta);
-    if let Err(error) = filetime::set_file_mtime(to, modified) {
+    let kept = meta.modified().and_then(|modified| {
+        std::fs::set_times(to, std::fs::FileTimes::new().set_modified(modified))
+    });
+    if let Err(error) = kept {
         tracing::debug!("Keeping {}'s modification time: {error}", to.display());
     }
     Ok(copied)

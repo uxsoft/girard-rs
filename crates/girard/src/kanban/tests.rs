@@ -1315,8 +1315,8 @@ mod worktree_hooks {
         let tool = target.join("tool");
         std::fs::write(&tool, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let old = filetime::FileTime::from_unix_time(1_600_000_000, 0);
-        filetime::set_file_mtime(&tool, old).unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::set_times(&tool, std::fs::FileTimes::new().set_modified(old)).unwrap();
         std::os::unix::fs::symlink("deps/0/0.rlib", target.join("latest")).unwrap();
         let fifo = std::ffi::CString::new(target.join("pipe").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
@@ -1339,10 +1339,7 @@ mod worktree_hooks {
         }
         let copied_tool = std::fs::metadata(copy.join("tool")).unwrap();
         assert_eq!(copied_tool.permissions().mode() & 0o777, 0o755);
-        assert_eq!(
-            filetime::FileTime::from_last_modification_time(&copied_tool),
-            old
-        );
+        assert_eq!(copied_tool.modified().unwrap(), old);
         assert_eq!(
             std::fs::read_link(copy.join("latest")).unwrap(),
             Path::new("deps/0/0.rlib")
@@ -1765,8 +1762,12 @@ mod git_status {
         commit(&t.worktree, "a.txt", "a\n");
         // Changed to git's eye but not in content, here or since the base:
         // `git diff` would refresh the index and write it.
-        let past = filetime::FileTime::from_unix_time(1_000_000_000, 0);
-        filetime::set_file_mtime(t.worktree.join("file.txt"), past).unwrap();
+        let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::set_times(
+            t.worktree.join("file.txt"),
+            std::fs::FileTimes::new().set_modified(past),
+        )
+        .unwrap();
         let index = text(&t.worktree, &["rev-parse", "--git-path", "index"]).unwrap();
         let index = t.worktree.join(index);
         let written = std::fs::metadata(&index).unwrap().modified().unwrap();

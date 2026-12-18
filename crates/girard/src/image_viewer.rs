@@ -84,7 +84,11 @@ pub fn is_svg(path: &Path) -> bool {
 
 /// The natural size of encoded image `bytes`.
 pub fn bytes_size(bytes: &[u8]) -> Option<Size<f32>> {
-    if let Ok(tree) = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()) {
+    if let Ok(tree) = resvg::usvg::Tree::from_data(
+        bytes,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    ) {
         let s = tree.size();
         return Some(size(s.width(), s.height()));
     }
