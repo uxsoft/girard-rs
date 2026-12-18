@@ -332,7 +332,7 @@ fn browser_preview() {
 /// agents' pages do, from their first document's first script on, after
 /// navigating and in the popups they open. Every page, the user's and
 /// agents', is Google Chrome to sites, in its client hints too, from its
-/// first request on. Needs a display (`xvfb-run -a`) and the girard binary
+/// first request on, and the user's popups keep their referrer. Needs a display (`xvfb-run -a`) and the girard binary
 /// built.
 #[test]
 #[ignore = "requires a display and a built girard binary"]
@@ -347,48 +347,57 @@ fn browser_automation_flag() {
     let Some(mut cx) = browser_test_app() else {
         return;
     };
-    // Each page puts what its first script saw into its title. They come
-    // from a server, which keeps the brands each page's request named:
+    // Each page puts what its first script saw into its title, and the
+    // brands it saw into `firstBrands`. They come
+    // from a server, which keeps the headers each page's request sent:
     // pages can't open data: URLs at the top level.
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
-    let brands_sent = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
-        String,
-        String,
-    >::new()));
-    let server_brands = brands_sent.clone();
+    type Sent = std::collections::HashMap<String, std::collections::HashMap<String, String>>;
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Sent::new()));
+    let server_sent = sent.clone();
     std::thread::spawn(move || {
-        use std::io::{BufRead as _, Write as _};
         for mut stream in server.incoming().map_while(Result::ok) {
-            let mut reader = std::io::BufReader::new(&stream);
-            let mut request = String::new();
-            reader.read_line(&mut request).ok();
-            let name = request.split(' ').nth(1).unwrap_or("/");
-            let name = name.trim_start_matches('/').to_string();
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
-                if let Some((header, value)) = line.split_once(':')
-                    && header.eq_ignore_ascii_case("sec-ch-ua")
-                {
-                    server_brands
-                        .lock()
-                        .unwrap()
-                        .insert(name.clone(), value.trim().to_string());
+            let sent = server_sent.clone();
+            // Chromium opens connections ahead of requests: one thread each.
+            std::thread::spawn(move || {
+                use std::io::{BufRead as _, Write as _};
+                let mut reader = std::io::BufReader::new(&stream);
+                let mut request = String::new();
+                if reader.read_line(&mut request).unwrap_or(0) == 0 {
+                    return;
                 }
-                line.clear();
-            }
-            let body = format!(
-                "<title>{name}</title><script>document.title += ' ' + navigator.webdriver</script>"
-            );
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n\
-                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .ok();
+                let name = request.split(' ').nth(1).unwrap_or("/");
+                let name = name.trim_start_matches('/').to_string();
+                let mut headers = std::collections::HashMap::new();
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    if let Some((header, value)) = line.split_once(':') {
+                        headers.insert(header.to_ascii_lowercase(), value.trim().to_string());
+                    }
+                    line.clear();
+                }
+                sent.lock().unwrap().insert(name.clone(), headers);
+                let body = format!(
+                    "<title>{name}</title><script>document.title += ' ' + navigator.webdriver; \
+                     window.firstBrands = navigator.userAgentData.brands.map(b => b.brand).join()</script>"
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .ok();
+            });
         }
     });
+    let header = |name: &str, header: &str| {
+        sent.lock()
+            .unwrap()
+            .get(name)
+            .and_then(|headers| headers.get(header).cloned())
+    };
     let url = |name: &str| format!("http://127.0.0.1:{port}/{name}");
     let popups = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let _popups = cx.update(|cx| {
@@ -406,18 +415,14 @@ fn browser_automation_flag() {
         wait_for_title(cx, None, page, &format!("{name} {automated}"));
         let now = evaluate(cx, None, page, "navigator.webdriver");
         assert_eq!(now, json!(automated), "{name}");
-        let sent = brands_sent.lock().unwrap().get(name).cloned();
+        let brands_sent = header(name, "sec-ch-ua");
         assert!(
-            sent.as_deref()
+            brands_sent
+                .as_deref()
                 .is_some_and(|b| b.contains("\"Google Chrome\"")),
-            "{name} sent sec-ch-ua {sent:?}"
+            "{name} sent sec-ch-ua {brands_sent:?}"
         );
-        let brands = evaluate(
-            cx,
-            None,
-            page,
-            "navigator.userAgentData.brands.map(b => b.brand).join()",
-        );
+        let brands = evaluate(cx, None, page, "window.firstBrands");
         assert!(
             brands.as_str().is_some_and(|b| b.contains("Google Chrome")),
             "{name} has brands {brands}"
@@ -448,7 +453,8 @@ fn browser_automation_flag() {
     }
     let opened = poll_until(&mut cx, None, 300, |_| popups.borrow().len() == 2);
     assert!(opened, "two popups opened");
-    let popups = popups.borrow().clone();
+    let popups_seen = popups;
+    let popups = popups_seen.borrow().clone();
     for (owner, popup) in popups {
         let name = if owner.is_some() {
             "agent-popup"
@@ -457,6 +463,29 @@ fn browser_automation_flag() {
         };
         check(&mut cx, &popup, name);
     }
+    // Held for its client hints, a person's popup still comes from its
+    // opener, which sign-in providers check.
+    assert_eq!(header("user-popup", "referer"), Some(url("user")));
+    assert_eq!(header("agent-popup", "referer"), Some(url("agent-next")));
+    // Another site's popup too (localhost is another site than 127.0.0.1),
+    // which gets the opener's origin only.
+    let expression = format!("window.open('http://localhost:{port}/user-site-popup') !== null");
+    let open = cx.update(|cx| {
+        user.read(cx).devtools_call(
+            "Runtime.evaluate",
+            json!({ "expression": expression, "userGesture": true, "returnByValue": true }),
+            cx,
+        )
+    });
+    cx.update(|cx| cx.background_spawn(open).detach());
+    let opened = poll_until(&mut cx, None, 300, |_| popups_seen.borrow().len() == 3);
+    assert!(opened, "the other site's popup opened");
+    let site_popup = popups_seen.borrow()[2].1.clone();
+    check(&mut cx, &site_popup, "user-site-popup");
+    assert_eq!(
+        header("user-site-popup", "referer"),
+        Some(format!("http://127.0.0.1:{port}/"))
+    );
     cx.update(|cx| hub::hub(cx).update(cx, |hub, _| hub.shutdown(Duration::from_secs(3))));
 }
 
