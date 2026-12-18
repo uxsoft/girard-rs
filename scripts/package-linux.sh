@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Builds the Linux release files in target/dist: a tarball of the /usr tree,
-# a .deb (needs cargo-deb) and an AppImage (downloads linuxdeploy if needed).
+# Builds the Linux release files in target/dist: a tarball, a .deb (needs
+# cargo-deb) and an AppImage (downloads linuxdeploy if needed).
+#
+# The tarball holds girard-<v>-linux-<arch>/{bin,lib,share}, a prefix to copy
+# under /usr or ~/.local. With bin/ at its top, mise's github: backend
+# (`mise use -g github:uxsoft/girard-rs`) puts bin/girard on PATH as it is.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(scripts/version.sh)
@@ -12,20 +16,23 @@ mkdir -p "$dist" "$tools"
 
 cargo build --release --locked -p girard
 
-# Tarball: girard-<v>-linux-<arch>/usr/...
+# stage <prefix>: the app's files under <prefix>, the binary stripped.
+stage() {
+  rm -rf "$1"
+  scripts/install-files.sh "$1" target/release/girard
+  strip --strip-unneeded "$1/lib/girard/girard"
+}
+
+# Tarball: girard-<v>-linux-<arch>/{bin,lib,share}
 name="girard-$version-linux-$arch"
-stage="target/stage/$name"
-rm -rf "$stage"
-scripts/install-files.sh "$stage/usr" target/release/girard
-strip --strip-unneeded "$stage/usr/lib/girard/girard"
+stage "target/stage/$name"
 tar -C target/stage -czf "$dist/$name.tar.gz" "$name"
 echo "$dist/$name.tar.gz"
 
-# The .deb packs the same tree (see [package.metadata.deb]).
-rm -rf target/stage/deb
-cp -a "$stage" target/stage/deb
-
-# .deb, from [package.metadata.deb] in crates/girard/Cargo.toml.
+# The .deb and the AppImage pack a /usr tree (the .deb's from
+# [package.metadata.deb] in crates/girard/Cargo.toml).
+usr=target/stage/deb/usr
+stage "$usr"
 case "$arch" in x86_64) deb_arch=amd64 ;; aarch64) deb_arch=arm64 ;; *) deb_arch=$arch ;; esac
 cargo deb -p girard --no-build --output "$dist/girard_${version}_$deb_arch.deb"
 
@@ -38,7 +45,8 @@ if [[ ! -x "$linuxdeploy" ]]; then
 fi
 appdir="target/stage/Girard.AppDir"
 rm -rf "$appdir"
-cp -a "$stage" "$appdir"
+mkdir -p "$appdir"
+cp -a "$usr" "$appdir/usr"
 # appimagetool looks for the AppStream file under its older name.
 cp "$appdir/usr/share/metainfo/$id.metainfo.xml" "$appdir/usr/share/metainfo/$id.appdata.xml"
 icon="target/stage/$id.png"

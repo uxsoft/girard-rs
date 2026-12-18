@@ -4,8 +4,8 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 description = "Run coding agents side by side"
-homepage = "https://github.com/uxsoft/girard"
-repository = "https://github.com/uxsoft/girard"
+homepage = "https://github.com/uxsoft/girard-rs"
+repository = "https://github.com/uxsoft/girard-rs"
 
 [features]
 default = ["browser"]
