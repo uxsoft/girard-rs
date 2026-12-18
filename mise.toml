@@ -1,5 +1,5 @@
 [tools]
-rust = { version = "1.99", components = "clippy,rustfmt" }
+rust = { version = "latest", components = "clippy,rustfmt" }
 claude = "latest"
 "npm:@openai/codex" = "latest"
 "npm:@github/copilot" = "latest"
