@@ -73,6 +73,7 @@ mod perf;
 mod pinned_models;
 mod plan_text;
 mod plugins;
+mod power;
 mod processes;
 mod project_analytics;
 mod provider_hub;

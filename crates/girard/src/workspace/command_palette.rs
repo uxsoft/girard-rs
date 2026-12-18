@@ -341,6 +341,13 @@ fn target_icon(target: &Target) -> Icon {
             PaletteAction::AddProjectFromFolder => Icon::new(Lucide::FolderPlus),
             PaletteAction::CloneFromGitHub => Icon::new(IconName::Github),
             PaletteAction::NewProjectFromIdea => Icon::new(Lucide::Lightbulb),
+            PaletteAction::PowerWhenDone(crate::power::PowerAction::Sleep) => {
+                Icon::new(Lucide::Moon)
+            }
+            PaletteAction::PowerWhenDone(crate::power::PowerAction::ShutDown) => {
+                Icon::new(Lucide::Power)
+            }
+            PaletteAction::CancelPowerWhenDone => Icon::new(Lucide::X),
         },
     }
 }
@@ -598,8 +605,16 @@ impl Workspace {
         let current = self.palette_project(cx).map(|p| p.id.clone());
         let in_session = self.active.is_some() && self.settings.active_board.is_none();
 
-        let mut entries =
-            vec![action(PaletteAction::OpenSettings, "Open settings").keys(&[OPEN_SETTINGS_KEY])];
+        let mut entries = Vec::new();
+        if let Some((armed, counting)) = self.power_armed() {
+            entries.push(Entry::new(
+                Target::Action(PaletteAction::CancelPowerWhenDone),
+                format!("Cancel {} when agents are done", armed.verb()),
+                if counting { "Counting down" } else { "Armed" },
+            ));
+        }
+        entries
+            .push(action(PaletteAction::OpenSettings, "Open settings").keys(&[OPEN_SETTINGS_KEY]));
         if let Some(project) = &current {
             let entry = Entry::new(
                 Target::Action(PaletteAction::NewTicket {
@@ -687,6 +702,16 @@ impl Workspace {
         ));
         entries.push(action(PaletteAction::CloneFromGitHub, "Clone from GitHub…"));
         entries.push(action(PaletteAction::NewProjectFromIdea, "New project…"));
+        // Armed, it shows how to stop it among the first actions, which an
+        // empty query lists only so many of.
+        if crate::power::supported() && self.power_armed().is_none() {
+            for armed in crate::power::PowerAction::ALL {
+                entries.push(action(
+                    PaletteAction::PowerWhenDone(armed),
+                    &format!("{} when agents are done", armed.label()),
+                ));
+            }
+        }
 
         // Sessions of tickets are listed as their ticket.
         let ticket_sessions: HashSet<&str> = self
@@ -866,6 +891,8 @@ impl Workspace {
                 PaletteAction::AddProjectFromFolder => self.new_project_from_folder(window, cx),
                 PaletteAction::CloneFromGitHub => self.open_clone_dialog(window, cx),
                 PaletteAction::NewProjectFromIdea => self.open_new_project_dialog(window, cx),
+                PaletteAction::PowerWhenDone(armed) => self.arm_power(armed, window, cx),
+                PaletteAction::CancelPowerWhenDone => self.disarm_power(true, window, cx),
             },
         }
     }

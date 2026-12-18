@@ -230,6 +230,8 @@ pub struct Workspace {
     stop_armed: Option<Task<()>>,
     /// Alive while the question before quitting shows.
     quit_question: std::rc::Weak<()>,
+    /// "Sleep / shut down when agents are done", while armed.
+    power: Option<power::PowerArm>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -450,6 +452,7 @@ impl Workspace {
             shown_session: None,
             stop_armed: None,
             quit_question: Default::default(),
+            power: None,
             _subscriptions: subs,
         };
         this.migrate_home_brief(cx);
@@ -1374,6 +1377,7 @@ mod main_view;
 use main_view::MainPane;
 #[cfg(all(test, target_os = "linux"))]
 mod perf_bench;
+mod power;
 mod processes;
 mod project_settings;
 mod projects;

@@ -962,6 +962,13 @@ impl Session {
         self.end_wait.is_some()
     }
 
+    /// Whether a message the user sent waits to go out, outside the queue:
+    /// for the previous process to end or for the container being prepared.
+    /// The session isn't busy yet, but will be.
+    pub fn send_pending(&self) -> bool {
+        self.end_wait.is_some() || self.container_preparing_now()
+    }
+
     /// Whether the agent is at work: in a turn, or running tasks in the
     /// background whose results it will act on. Messages still go out right
     /// away while only background tasks run.
