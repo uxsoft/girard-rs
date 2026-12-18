@@ -22,6 +22,17 @@ impl ChecksWait {
     pub(in crate::workspace) fn waiting(&self, id: &str) -> bool {
         self.scheduled.contains(id)
     }
+
+    /// Whether any ticket's next check is scheduled.
+    pub(in crate::workspace) fn any_waiting(&self) -> bool {
+        !self.scheduled.is_empty()
+    }
+
+    /// Makes ticket `id` wait for its next check.
+    #[cfg(test)]
+    pub(in crate::workspace) fn preview_waiting(&mut self, id: &str) {
+        self.scheduled.insert(id.to_string());
+    }
 }
 
 impl Workspace {

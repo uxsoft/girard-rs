@@ -326,6 +326,11 @@ impl Workspace {
         tickets
     }
 
+    /// Whether autopilot has a next step to take on `project`'s board.
+    pub(in crate::workspace) fn autopilot_next_step(&self, project: &str, cx: &App) -> bool {
+        decide(&self.autopilot_snapshot(project, cx)).is_some()
+    }
+
     /// A ticket operation (preparing, merging) or board move runs for `id`.
     fn ticket_operating(&self, id: &str) -> bool {
         self.workflow.ticket_operations.contains(id)

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 
 /// A setup running for a ticket.
+#[derive(Default)]
 pub(in crate::workspace) struct SetupRun {
     cancel: Arc<AtomicBool>,
 }

@@ -21,9 +21,13 @@ const SECTION_LIMIT: usize = 25;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteAction {
     OpenSettings,
-    NewTicket { project: String },
+    NewTicket {
+        project: String,
+    },
     NewAutomation,
-    RunAutomation { id: String },
+    RunAutomation {
+        id: String,
+    },
     OpenCanvasTool(CanvasTool),
     OpenKanban,
     MoveTicketToNextStage,
@@ -35,6 +39,10 @@ pub(crate) enum PaletteAction {
     AddProjectFromFolder,
     CloneFromGitHub,
     NewProjectFromIdea,
+    /// Arms sleeping or shutting down once every agent is done.
+    PowerWhenDone(crate::power::PowerAction),
+    /// Disarms it.
+    CancelPowerWhenDone,
 }
 
 /// Where a palette entry goes, or what it does.
@@ -108,6 +116,8 @@ impl Target {
                 PaletteAction::AddProjectFromFolder => "action:add-project".into(),
                 PaletteAction::CloneFromGitHub => "action:clone".into(),
                 PaletteAction::NewProjectFromIdea => "action:new-project-idea".into(),
+                PaletteAction::PowerWhenDone(action) => format!("action:power:{}", action.key()),
+                PaletteAction::CancelPowerWhenDone => "action:power:cancel".into(),
             },
         }
     }
