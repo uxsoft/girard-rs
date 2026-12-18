@@ -15,6 +15,7 @@ mod agents;
 mod analytics;
 mod browser;
 mod canvas;
+mod readme;
 mod remote;
 mod settings;
 mod shell;

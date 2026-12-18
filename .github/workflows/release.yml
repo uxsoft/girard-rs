@@ -75,6 +75,7 @@ jobs:
           echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
       - run: scripts/bundle-macos.sh release
       - run: scripts/dmg-macos.sh
+      - run: scripts/tarball-macos.sh
       - uses: actions/upload-artifact@v7
         with:
           name: dist-macos
