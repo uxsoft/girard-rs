@@ -5212,7 +5212,7 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/uxsoft/gpui-web?rev=6d897933035b96d48a14bfe9e87a3bcf616aed20#6d897933035b96d48a14bfe9e87a3bcf616aed20"
+source = "git+https://github.com/uxsoft/gpui-web?rev=42f2e4dd19ccc2cb923e9858b95dcc6b55712291#42f2e4dd19ccc2cb923e9858b95dcc6b55712291"
 dependencies = [
  "anyhow",
  "async-channel",

@@ -330,8 +330,10 @@ fn browser_preview() {
 /// With remote debugging on, as the app has it, the user's pages don't say
 /// they're automated (bot checks turn the user away when they do), and
 /// agents' pages do, from their first document's first script on, after
-/// navigating and in the popups they open. Needs a display (`xvfb-run -a`)
-/// and the girard binary built.
+/// navigating and in the popups they open. Every page, the user's and
+/// agents', is Google Chrome to sites, in its client hints too, from its
+/// first request on. Needs a display (`xvfb-run -a`) and the girard binary
+/// built.
 #[test]
 #[ignore = "requires a display and a built girard binary"]
 fn browser_automation_flag() {
@@ -346,20 +348,37 @@ fn browser_automation_flag() {
         return;
     };
     // Each page puts what its first script saw into its title. They come
-    // from a server: pages can't open data: URLs at the top level.
+    // from a server, which keeps the brands each page's request named:
+    // pages can't open data: URLs at the top level.
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
+    let brands_sent = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+        String,
+        String,
+    >::new()));
+    let server_brands = brands_sent.clone();
     std::thread::spawn(move || {
         use std::io::{BufRead as _, Write as _};
         for mut stream in server.incoming().map_while(Result::ok) {
+            let mut reader = std::io::BufReader::new(&stream);
             let mut request = String::new();
-            std::io::BufReader::new(&stream)
-                .read_line(&mut request)
-                .ok();
+            reader.read_line(&mut request).ok();
             let name = request.split(' ').nth(1).unwrap_or("/");
+            let name = name.trim_start_matches('/').to_string();
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if let Some((header, value)) = line.split_once(':')
+                    && header.eq_ignore_ascii_case("sec-ch-ua")
+                {
+                    server_brands
+                        .lock()
+                        .unwrap()
+                        .insert(name.clone(), value.trim().to_string());
+                }
+                line.clear();
+            }
             let body = format!(
-                "<title>{}</title><script>document.title += ' ' + navigator.webdriver</script>",
-                name.trim_start_matches('/')
+                "<title>{name}</title><script>document.title += ' ' + navigator.webdriver</script>"
             );
             write!(
                 stream,
@@ -387,6 +406,22 @@ fn browser_automation_flag() {
         wait_for_title(cx, None, page, &format!("{name} {automated}"));
         let now = evaluate(cx, None, page, "navigator.webdriver");
         assert_eq!(now, json!(automated), "{name}");
+        let sent = brands_sent.lock().unwrap().get(name).cloned();
+        assert!(
+            sent.as_deref()
+                .is_some_and(|b| b.contains("\"Google Chrome\"")),
+            "{name} sent sec-ch-ua {sent:?}"
+        );
+        let brands = evaluate(
+            cx,
+            None,
+            page,
+            "navigator.userAgentData.brands.map(b => b.brand).join()",
+        );
+        assert!(
+            brands.as_str().is_some_and(|b| b.contains("Google Chrome")),
+            "{name} has brands {brands}"
+        );
     };
     let open = |cx: &mut HeadlessAppContext, owner: Owner, name: &str| {
         let url = url(name);
@@ -431,7 +466,9 @@ fn browser_automation_flag() {
 /// and the girard binary built. Screenshots go to target/cloudflare-probe.
 /// `GIRARD_PROBE_URL` picks the challenge, `GIRARD_PROBE_CLICK=x,y` where to
 /// click in the page (find it in before.png; without it the probe stops
-/// there) and `GIRARD_PROBE_SCRIPT` a fingerprint script of your own.
+/// there), `GIRARD_PROBE_SCRIPT` a fingerprint script of your own and
+/// `GIRARD_PROBE_AFTER` a script to run on the challenge's page once it
+/// has loaded (a site's own API calls, say).
 #[test]
 #[ignore = "requires Vulkan, a display, the network and a built girard binary"]
 fn cloudflare_probe() {
@@ -444,8 +481,11 @@ fn cloudflare_probe() {
         .map(|path| std::fs::read_to_string(path).unwrap())
         .unwrap_or_else(|_| {
             "({ webdriver: navigator.webdriver, ua: navigator.userAgent, \
-             screen: [screen.width, screen.height], inner: [innerWidth, innerHeight], \
-             outer: [outerWidth, outerHeight] })"
+             brands: navigator.userAgentData.brands, \
+             screen: [screen.width, screen.height], \
+             available: [screen.availWidth, screen.availHeight], \
+             inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight], \
+             position: [screenX, screenY], dpr: devicePixelRatio })"
                 .into()
         });
     let click_at = std::env::var("GIRARD_PROBE_CLICK").ok().map(|at| {
@@ -517,6 +557,10 @@ fn cloudflare_probe() {
     navigate(&mut cx, &challenge);
     settle(&mut cx, window, 120);
     eprintln!("challenge title: {:?}", title(&mut cx));
+    if let Ok(after) = std::env::var("GIRARD_PROBE_AFTER") {
+        let seen = evaluate(&mut cx, window, &page, &after);
+        eprintln!("after: {seen}");
+    }
     screenshot(&mut cx, "before.png");
     let passed = click_at.map(|(x, y)| {
         let origin = cx
