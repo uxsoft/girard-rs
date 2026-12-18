@@ -152,14 +152,15 @@ pub fn render_icon(bytes: &[u8]) -> Result<Vec<u8>> {
         bytes.len() <= 256 * 1024,
         "SVG icons are limited to 256 KiB."
     );
-    let options = resvg::usvg::Options {
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, _, _| None),
+    let resolvers = resvg::usvg::Resolvers {
+        image_href: resvg::usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            resolve_data: Box::new(|_, _, _, _| None),
         },
         ..Default::default()
     };
-    let tree = resvg::usvg::Tree::from_data(bytes, &options).context("Unreadable SVG")?;
+    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default(), &resolvers)
+        .context("Unreadable SVG")?;
     let size = tree.size();
     ensure!(
         size.width() <= 4096. && size.height() <= 4096.,

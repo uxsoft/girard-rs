@@ -12,7 +12,7 @@ doctest = false
 [dependencies]
 agent_core.workspace = true
 anyhow.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 futures.workspace = true
 mcp_client.workspace = true

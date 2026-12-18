@@ -20,7 +20,7 @@ aws-config = "1"
 aws-sdk-bedrock = "1"
 aws-sdk-bedrockruntime = "1"
 aws-types = "1"
-dirs = "6"
+dirs = "7"
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

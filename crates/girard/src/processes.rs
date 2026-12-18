@@ -59,7 +59,8 @@ impl ProcessInfo {
 
 /// Reads the process table, keeping what it learned between scans.
 pub struct Scanner {
-    system: System,
+    /// None where the process table can't be read at all.
+    system: Option<System>,
     /// The user namespace Girard runs in; processes in another are in a
     /// container (Linux).
     user_ns: Option<PathBuf>,
@@ -70,7 +71,7 @@ pub struct Scanner {
 impl Default for Scanner {
     fn default() -> Self {
         Self {
-            system: System::new(),
+            system: System::new().ok(),
             user_ns: user_namespace(std::process::id()),
             cpu: false,
         }
@@ -90,7 +91,7 @@ impl Scanner {
     /// The current user's processes, without Girard and its own helpers
     /// (the browser's) or anything in a container. Blocking.
     pub fn scan(&mut self) -> Vec<ProcessInfo> {
-        let kind = ProcessRefreshKind::new()
+        let kind = ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::OnlyIfNotSet)
             .with_environ(UpdateKind::OnlyIfNotSet)
             .with_exe(UpdateKind::OnlyIfNotSet)
@@ -98,12 +99,14 @@ impl Scanner {
             .with_cwd(UpdateKind::Always)
             .with_memory();
         let kind = if self.cpu { kind.with_cpu() } else { kind };
-        self.system
-            .refresh_processes_specifics(ProcessesToUpdate::All, kind);
         // A process's CPU is a share of one core.
         let cores = if self.cpu { self.cores() as f32 } else { 1. };
+        let Some(system) = self.system.as_mut() else {
+            return Vec::new();
+        };
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
         let me = Pid::from_u32(std::process::id());
-        let processes = self.system.processes();
+        let processes = system.processes();
         let user = processes.get(&me).and_then(|p| p.user_id()).cloned();
         let own_exe = std::env::current_exe().ok();
         let below_me = |pid: Pid| {
@@ -160,22 +163,32 @@ impl Scanner {
     /// process's, is measured since the previous refresh (a scan with CPU
     /// counts), so the first reads 0.
     pub fn machine(&mut self) -> Machine {
-        self.system.refresh_cpu_usage();
-        self.system.refresh_memory();
+        let cores = self.cores();
+        let Some(system) = self.system.as_mut() else {
+            return Machine {
+                cores,
+                ..Machine::default()
+            };
+        };
+        system.refresh_cpu_usage();
+        system.refresh_memory();
         Machine {
-            cpu: self.system.global_cpu_usage(),
-            memory_used: self.system.used_memory(),
-            memory_total: self.system.total_memory(),
-            cores: self.cores(),
+            cpu: system.global_cpu_usage(),
+            memory_used: system.used_memory(),
+            memory_total: system.total_memory(),
+            cores,
         }
     }
 
     /// The logical cores, which process CPU percentages are shares of.
     fn cores(&mut self) -> usize {
-        if self.system.cpus().is_empty() {
-            self.system.refresh_cpu_usage();
+        let Some(system) = self.system.as_mut() else {
+            return 1;
+        };
+        if system.cpus().is_empty() {
+            system.refresh_cpu_usage();
         }
-        self.system.cpus().len().max(1)
+        system.cpus().len().max(1)
     }
 }
 
@@ -279,7 +292,8 @@ pub fn launched(session: &str, port: u16) -> Vec<Target> {
         p.session.as_deref() == Some(session)
             && scanner
                 .system
-                .process(Pid::from_u32(p.pid))
+                .as_ref()
+                .and_then(|system| system.process(Pid::from_u32(p.pid)))
                 .and_then(|p| env_var(p, "PORT"))
                 .as_ref()
                 == Some(&port)
@@ -306,8 +320,10 @@ pub fn any_in_group(targets: &[Target], group: u32) -> bool {
 /// before their parents, then SIGKILL for whatever is still running after
 /// [`TERM_GRACE`]. Blocking.
 pub fn kill(targets: &[Target]) {
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+    let Ok(mut system) = System::new() else {
+        return;
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
     for process in system.processes().values() {
         if let Some(parent) = process.parent() {
@@ -346,8 +362,11 @@ pub fn kill(targets: &[Target]) {
     let deadline = Instant::now() + TERM_GRACE;
     loop {
         let pids: Vec<Pid> = doomed.iter().map(|(pid, _)| *pid).collect();
-        system
-            .refresh_processes_specifics(ProcessesToUpdate::Some(&pids), ProcessRefreshKind::new());
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&pids),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
         doomed.retain(|(pid, started)| {
             system
                 .process(*pid)

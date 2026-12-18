@@ -50,10 +50,10 @@ impl Instance {
 /// quitting; call once at startup.
 pub fn mark_running() {
     let pid = std::process::id();
-    let mut system = System::new();
+    let mut system = System::new().ok();
     let me = Instance {
         pid,
-        boot: System::boot_time(),
+        boot: System::boot_time().unwrap_or(0),
         start: start_time(&mut system, pid).unwrap_or(0),
     };
     let unclean = sweep(&dir(), &me, |pid| start_time(&mut system, pid));
@@ -85,9 +85,14 @@ pub fn take_unclean() -> bool {
     UNCLEAN.swap(false, Ordering::Relaxed)
 }
 
-fn start_time(system: &mut System, pid: u32) -> Option<u64> {
+fn start_time(system: &mut Option<System>, pid: u32) -> Option<u64> {
+    let system = system.as_mut()?;
     let pid = Pid::from_u32(pid);
-    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), ProcessRefreshKind::new());
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
     system.process(pid).map(|p| p.start_time())
 }
 

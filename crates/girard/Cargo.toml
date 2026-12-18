@@ -19,30 +19,28 @@ anyhow.workspace = true
 # plain text.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 axum = { version = "0.8", features = ["ws"] }
-base64 = "0.22"
+base64 = "0.23"
 # The ignored files a project copies into new ticket worktrees.
 globset = "0.4"
 # Lists a folder's files outside Git repositories.
 ignore = "0.4"
 # Copies them as copy-on-write clones where the file system can.
 reflink-copy = "0.1"
-# Keeps their modification times, so builds don't redo copied artifacts.
-filetime = "0.2"
-imagesize = "0.13"
+imagesize = "0.15"
 # The Markdown parser gpui-kit uses, to find a conversation's images.
 markdown = "1.0.0"
-resvg = "0.46"
+resvg = "0.51"
 # Whether a case-only rename's new name is the file itself.
 same-file = "1"
 secrets.workspace = true
-shlex = "1.3"
+shlex = "2"
 serde.workspace = true
 # Raw values let a header-only save keep the stored transcript as it is.
 serde_json = { workspace = true, features = ["raw_value"] }
 # PKCE code challenges for MCP OAuth sign-in.
-sha2 = "0.10"
+sha2 = "0.11"
 # Line diffs of agents' edits.
-similar = "2"
+similar = "3"
 tokio.workspace = true
 # Finding the commands a marketplace plugin needs on PATH.
 which = "8"
@@ -96,11 +94,11 @@ gpui-component = { version = "0.11", features = [
 # version gpui-component uses.
 tree-sitter = "0.26"
 tree-sitter-containerfile = "0.9"
-dirs = "6"
+dirs = "7"
 # Mermaid diagrams in Markdown, rendered to SVG without a browser.
-merman = { version = "0.8", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape"] }
+merman = { version = "0.12", default-features = false, features = ["all-diagrams", "svg", "layout-dagre", "layout-cytoscape"] }
 # LaTeX math in Markdown, laid out and rendered to SVG.
-latex-rust = "2.1"
+latex-rust = "3"
 open = "5"
 # Decoding `file://` links in Markdown.
 percent-encoding = "2"
@@ -114,21 +112,21 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # The canvas browser's DevTools connection over a websocket where pipes
 # aren't used (Windows), and the remote-control relay socket, which needs
 # TLS for `wss://` (native-tls, as reqwest uses).
-tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 # Remote control: the protocol the phone and the relay speak.
 remote_protocol.workspace = true
 # Remote control: the pairing QR code, drawn with GPUI.
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 # Remote control: fresh push keys.
-getrandom = "0.3"
-croner = "4"
+getrandom = "0.4"
+croner = "5"
 # Unique temporary files for atomic saves.
 tempfile = "3"
 # The usage archive, which keeps deleted tickets' and chats' analytics.
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # The canvas's Processes tool: the process table, with working directories
 # and environments, on every platform.
-sysinfo = { version = "0.31", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 
 [target.'cfg(unix)'.dependencies]
 # Hands the canvas browser its DevTools pipes (fds 3 and 4).
@@ -142,7 +140,7 @@ enigo = { version = "0.6.1", default-features = false, features = ["x11rb"] }
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 # Computer use's screenshots and window list. Not on Linux, where it would
 # bring PipeWire.
-xcap = "0.9.10"
+xcap = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Computer use: keyboard input on the main queue, which macOS 27 requires
@@ -157,12 +155,12 @@ raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Computer use on X11: screenshots, monitors and the window list.
-x11rb = { version = "0.13", features = ["randr"] }
+x11rb = { version = "0.14", features = ["randr"] }
 # Computer use on Wayland: the RemoteDesktop portal for input, the
 # Screenshot portal for screenshots.
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "remote_desktop", "screencast", "screenshot"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "remote_desktop", "screencast", "screenshot"] }
 # The app icon's badge in docks, on the runtime ashpd picks.
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
 [build-dependencies]
 # Embeds the icon in Windows builds (see build.rs); unused elsewhere.

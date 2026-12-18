@@ -66,7 +66,7 @@ impl WaylandDesktop {
                 .select_devices(
                     &session,
                     SelectDevicesOptions::default()
-                        .set_devices(DeviceType::Keyboard | DeviceType::Pointer)
+                        .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
                         .set_persist_mode(PersistMode::ExplicitlyRevoked)
                         .set_restore_token(saved.restore_token.as_deref()),
                 )
@@ -76,8 +76,8 @@ impl WaylandDesktop {
                 .select_sources(
                     &session,
                     SelectSourcesOptions::default()
-                        .set_cursor_mode(CursorMode::Hidden)
-                        .set_sources(ashpd::enumflags2::BitFlags::from(SourceType::Monitor))
+                        .set_cursor_mode(CursorMode::HIDDEN)
+                        .set_sources(SourceType::MONITOR)
                         .set_multiple(true),
                 )
                 .await

@@ -67,9 +67,11 @@ pub fn is_local(host: &str) -> bool {
 
 /// Whether Ollama is installed on this computer, running or not.
 pub fn installed() -> bool {
-    if agent_core::find_tool("ollama", "GIRARD_OLLAMA_PATH").is_some() {
-        return true;
-    }
+    agent_core::find_tool("ollama", "GIRARD_OLLAMA_PATH").is_some() || app_installed()
+}
+
+/// Whether the Ollama app is in its usual place (macOS, Windows).
+fn app_installed() -> bool {
     #[cfg(target_os = "macos")]
     if std::path::Path::new("/Applications/Ollama.app").exists() {
         return true;

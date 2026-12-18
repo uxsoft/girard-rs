@@ -22,6 +22,9 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use keyring_core as keyring;
 
 use anyhow::{Context as _, Result};
 
@@ -108,15 +111,49 @@ pub fn set_file_dir(dir: PathBuf) {
     let _ = dir;
 }
 
+/// The OS keychain's store, once it could be opened; on Linux, the Secret
+/// Service. A failure is tried again on the next call.
+fn native_store() -> keyring::Result<Arc<keyring::CredentialStore>> {
+    static STORE: OnceLock<Arc<keyring::CredentialStore>> = OnceLock::new();
+    if let Some(store) = STORE.get() {
+        return Ok(store.clone());
+    }
+    #[cfg(target_os = "macos")]
+    let store: Arc<keyring::CredentialStore> = apple_native_keyring_store::keychain::Store::new()?;
+    #[cfg(target_os = "windows")]
+    let store: Arc<keyring::CredentialStore> = windows_native_keyring_store::Store::new()?;
+    #[cfg(target_os = "linux")]
+    let store: Arc<keyring::CredentialStore> = zbus_secret_service_keyring_store::Store::new()?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    return Err(keyring::Error::NotSupportedByStore(
+        "no keychain on this platform".to_owned(),
+    ));
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    Ok(STORE.get_or_init(|| store).clone())
+}
+
+/// The kernel keyring, with the item names keyring 3 gave them, so secrets
+/// saved there before still turn up.
+#[cfg(target_os = "linux")]
+fn keyutils_store() -> keyring::Result<Arc<keyring::CredentialStore>> {
+    static STORE: OnceLock<Arc<keyring::CredentialStore>> = OnceLock::new();
+    if let Some(store) = STORE.get() {
+        return Ok(store.clone());
+    }
+    let store: Arc<keyring::CredentialStore> =
+        linux_keyutils_keyring_store::Store::new_with_configuration(
+            &std::collections::HashMap::from([("prefix", "keyring-rs:")]),
+        )?;
+    Ok(STORE.get_or_init(|| store).clone())
+}
+
 fn entry(backend: Backend, service: &str, account: &str) -> keyring::Result<keyring::Entry> {
     #[cfg(target_os = "linux")]
     if backend == Backend::Keyutils {
-        let credential =
-            keyring::keyutils::KeyutilsCredential::new_with_target(None, service, account)?;
-        return Ok(keyring::Entry::new_with_credential(Box::new(credential)));
+        return keyring::Entry::new_in_store(&keyutils_store()?, service, account);
     }
     let _ = backend;
-    keyring::Entry::new(service, account)
+    keyring::Entry::new_in_store(&native_store()?, service, account)
 }
 
 #[cfg(target_os = "linux")]

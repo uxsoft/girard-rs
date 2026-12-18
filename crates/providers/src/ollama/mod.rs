@@ -122,10 +122,11 @@ pub fn context_window(details: &ModelDetails, weights: u64, memory: u64) -> u64 
 pub fn total_memory() -> u64 {
     static MEMORY: OnceLock<u64> = OnceLock::new();
     *MEMORY.get_or_init(|| {
-        let sys = sysinfo::System::new_with_specifics(
-            sysinfo::RefreshKind::new().with_memory(sysinfo::MemoryRefreshKind::new().with_ram()),
-        );
-        sys.total_memory()
+        sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing()
+                .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+        )
+        .map_or(0, |sys| sys.total_memory())
     })
 }
 
