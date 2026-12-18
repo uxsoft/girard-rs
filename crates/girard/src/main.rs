@@ -298,8 +298,12 @@ pub(crate) const APP_ID: &str = "dev.uxsoft.Girard";
 /// The window icon; only X11 takes one from the app, so it is decoded only
 /// there.
 pub(crate) fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    // X11 when no Wayland display is named and an X11 one is, as GPUI picks.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let x11 = gpui_kit::guess_compositor() == "X11";
+    let x11 = {
+        let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        !set("WAYLAND_DISPLAY") && set("DISPLAY")
+    };
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     let x11 = false;
     if !x11 {
@@ -741,15 +745,17 @@ fn main() {
                 ..Default::default()
             };
             perf::mark("window_open");
-            match gpui_kit::open_window(options, cx, |window, cx| {
+            let opened = gpui_kit::open_window(options, cx, |window, cx| {
                 // As soon as GPUI's connection is reachable, before the window
                 // gets input and the browser engine's start can block the main
                 // thread: COSMIC drops a client that leaves its events unread.
                 // Until a window exists the compositor sends next to nothing.
                 gpui_web::keep_reading_display(window);
                 cx.new(|cx| workspace::Workspace::new(window, cx))
-            }) {
-                Ok((window, workspace)) => {
+            });
+            // The window opens asynchronously; the rest waits for it.
+            cx.spawn(async move |cx| match opened.await {
+                Ok((window, workspace)) => cx.update(|cx| {
                     main_window.set(Some(window.window_id()));
                     // Closing the main window quits with it still open, so
                     // the workspace's quit work (saving sessions, closing
@@ -809,13 +815,14 @@ fn main() {
                     register_palette_action(window, &workspace, cx);
                     register_workspace_actions(window, &workspace, cx);
                     register_notification_clicks(window, workspace, cx);
-                }
-                Err(err) => {
+                }),
+                Err(err) => cx.update(|cx| {
                     tracing::error!("failed to open window: {err:#}");
                     crash::mark_quitting();
                     cx.quit();
-                }
-            }
+                }),
+            })
+            .detach();
             cx.activate(true);
         });
 }

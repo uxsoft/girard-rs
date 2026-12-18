@@ -579,8 +579,10 @@ fn the_review_card_keeps_time_without_redrawing_for_its_spinner() {
         }
         count(cx) - before
     };
-    // A frame's worth of slack at either end.
-    let each_second = SECONDS - 1..=SECONDS + 1;
+    // A frame's worth of slack at either end, and a little more above: a
+    // spinner step that lands just after a tick of the clock can draw the
+    // card once more. Drawn for each step it would be about 50.
+    let each_second = SECONDS - 1..=SECONDS + 2;
 
     let diff = serde_json::json!({"command": "git diff master"});
     arrive(&mut cx, review_step("Bash", diff, false));

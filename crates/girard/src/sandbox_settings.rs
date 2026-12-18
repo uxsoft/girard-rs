@@ -186,15 +186,32 @@ impl SandboxSettings {
                 &name
             }
         );
-        let (handle, editor) =
-            match dockerfile_window::open(form.dockerfile.clone(), title, window, cx) {
-                Ok(opened) => opened,
-                Err(err) => {
-                    form.error = Some(format!("Couldn't open the Dockerfile: {err:#}"));
-                    cx.notify();
-                    return;
-                }
-            };
+        let opening = dockerfile_window::open(form.dockerfile.clone(), title, window, cx);
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |this, cx| this.dockerfile_window_opened(opened, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Follows the Dockerfile window [`dockerfile_window::open`] opened.
+    fn dockerfile_window_opened(
+        &mut self,
+        opened: anyhow::Result<(AnyWindowHandle, Entity<CodeEditor>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let (handle, editor) = match opened {
+            Ok(opened) => opened,
+            Err(err) => {
+                form.error = Some(format!("Couldn't open the Dockerfile: {err:#}"));
+                cx.notify();
+                return;
+            }
+        };
         let edited = cx.subscribe(&editor, |this, editor, e: &CodeEditorEvent, cx| {
             let text = editor.read(cx).text(cx);
             let Some(form) = &mut this.form else {

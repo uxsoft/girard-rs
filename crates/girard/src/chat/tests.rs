@@ -365,7 +365,7 @@ fn plan_ui_preview() {
 #[gpui_kit::test]
 fn typing_reuses_transcript_but_session_and_viewport_changes_refresh_it(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (handle, fixture) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -390,8 +390,20 @@ fn typing_reuses_transcript_but_session_and_viewport_changes_refresh_it(cx: &mut
                 })
             },
         )
-        .unwrap()
     });
+    // The window opens on a later turn of the loop.
+    cx.run_until_parked();
+    let (handle, fixture) = {
+        use std::future::Future as _;
+        let mut opening = std::pin::pin!(opening);
+        let std::task::Poll::Ready(opened) = opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        else {
+            panic!("the window didn't open");
+        };
+        opened.unwrap()
+    };
     let (session, composer) = cx.update(|cx| {
         let f = fixture.read(cx);
         (f.session.clone(), f.composer.clone())

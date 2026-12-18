@@ -208,10 +208,7 @@ mod tests {
             .find(|r| r["uri"] == "skill://alpha/docs/notes.md")
             .unwrap();
         assert_eq!(notes["size"], 5);
-        assert_eq!(
-            notes["digest"],
-            super::sha256_digest(b"notes")
-        );
+        assert_eq!(notes["digest"], super::sha256_digest(b"notes"));
 
         assert_eq!(
             get(&names, "skill://alpha/SKILL.md").unwrap()["skill"]["uri"],

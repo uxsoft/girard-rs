@@ -62,11 +62,11 @@ providers.workspace = true
 bedrock.workspace = true
 web_search.workspace = true
 # On gpui-fast, longbridge's retained-mode GPUI (docs/gpui-fast-evaluation.md).
-gpui-kit = { version = "0.11", features = ["gpui-fast"] }
+gpui-kit = { version = "1", features = ["gpui-fast"] }
 # The canvas browser: Chromium (CEF) under the window.
 gpui_web.workspace = true
 # Same crate gpui-kit uses; enables syntax highlighting in Markdown code blocks.
-gpui-component = { version = "0.11", features = [
+gpui-component = { version = "1", features = [
     "gpui-fast",
     "tree-sitter-bash",
     "tree-sitter-c",
@@ -92,7 +92,7 @@ gpui-component = { version = "0.11", features = [
 # Dockerfile highlighting in the code editor; gpui-component has no
 # grammar for it. tree-sitter turns its grammar into a language, at the
 # version gpui-component uses.
-tree-sitter = "0.26"
+tree-sitter = "0.27"
 tree-sitter-containerfile = "0.9"
 dirs = "7"
 # Mermaid diagrams in Markdown, rendered to SVG without a browser.
@@ -142,6 +142,10 @@ enigo = { version = "0.6.1", default-features = false, features = ["x11rb"] }
 # bring PipeWire.
 xcap = "0.10"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# build.rs embeds the app's own manifest, the one Chromium expects.
+gpui-fast-platform = { version = "=0.1.23", features = ["windows-manifest-provided-by-host"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Computer use: keyboard input on the main queue, which macOS 27 requires
 # for reading the keyboard layout.
@@ -170,10 +174,10 @@ winresource = "0.1"
 # Two Girards talk through a real relay in the workspace's tests.
 relay = { path = "../relay" }
 secrets = { workspace = true, features = ["test-support"] }
-gpui-kit = { version = "0.11", features = ["test-support", "gpui-fast"] }
+gpui-kit = { version = "1", features = ["test-support", "gpui-fast"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
-gpui-wgpu = { package = "gpui-fast-wgpu", version = "=0.1.19" }
+gpui-wgpu = { package = "gpui-fast-wgpu", version = "=0.1.23" }
 
 # `cargo deb -p girard` (scripts/package-linux.sh), from the tree
 # scripts/install-files.sh stages in target/stage/deb.
