@@ -151,4 +151,46 @@ import Testing
         blank.other[0] = "\n "
         #expect(!blank.isAnswered(0))
     }
+
+    @Test func sendsACodeReviewAsLeft() async throws {
+        let (card, fake, _) = try await model(requestId: Fixtures.reviewRequest, session: Fixtures.windowsSession)
+        guard case .review(let review) = card.card else {
+            Issue.record("expected a review card")
+            return
+        }
+        #expect(card.isPending && card.canAnswer)
+        var draft = ReviewDraft(findings: review.findings)
+        #expect(draft.checkedCount == 2)
+        draft.toggle(1)
+        draft.setText("Sign after stamping the version.", of: 0)
+        let added = draft.add()
+        draft.setText("  Add a CI job for Windows.  ", of: added)
+        await card.respond(.review(findings: draft.findings, send: true))
+        #expect(card.outcome == .answered)
+        #expect(
+            await fake.calls.last
+                == .cardRespond(
+                    sessionId: Fixtures.windowsSession, requestId: Fixtures.reviewRequest,
+                    answer: .review(
+                        findings: [
+                            ReviewFinding(checked: true, text: "Sign after stamping the version.", severity: "high"),
+                            ReviewFinding(
+                                checked: false, text: "`build.ps1` ignores a failed `cargo build`.", severity: "medium"),
+                            ReviewFinding(checked: false, text: "Rename `bundle_win` to `bundle_windows`.", severity: "low"),
+                            ReviewFinding(checked: true, text: "Add a CI job for Windows."),
+                        ], send: true)))
+    }
+
+    @Test func reviewDrafts() {
+        var draft = ReviewDraft(findings: [ReviewFinding(checked: true, text: "A")])
+        let blank = draft.add()
+        // An empty finding is neither counted nor sent.
+        #expect(draft.checkedCount == 1)
+        #expect(draft.findings == [ReviewFinding(checked: true, text: "A")])
+        // Only the phone's own findings come off.
+        draft.remove(0)
+        draft.remove(blank)
+        #expect(draft.rows.map(\.id) == [0])
+        #expect(AttentionItem.answersWithSheet(.review))
+    }
 }

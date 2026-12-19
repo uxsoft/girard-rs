@@ -12,6 +12,11 @@ public struct Fixtures: Sendable {
     public var tickets: [TicketSummary]
     /// Each session's transcript, by session id.
     public var transcripts: [String: [RemoteItem]]
+    /// What each ticket asks for, by ticket id; tickets missing here say
+    /// ``defaultDescription``.
+    public var descriptions: [String: String]
+    /// What `session.options` answers for every session.
+    public var options: SessionOptions
 
     public static let permissionRequest = "perm-1"
     public static let questionRequest = "question-1"
@@ -33,12 +38,16 @@ public struct Fixtures: Sendable {
     /// A ticket whose moves the desktop refuses.
     public static let blockedTicket = "t-attempts"
     public static let blockedMessage = "The ticket can't move to Code review yet"
+    /// The review checklist in the Windows ticket's chat.
+    public static let reviewRequest = "review:1"
+    public static let defaultDescription = "Do what the title says."
 
     /// Everything as of `now`.
     public init(now: Date = Date()) {
         let ms = { (minutesAgo: Double) in Int64((now.timeIntervalSince1970 - minutesAgo * 60) * 1000) }
         projects = [
-            ProjectSummary(id: "p-girard", name: "girard", folder: "girard"),
+            ProjectSummary(
+                id: "p-girard", name: "girard", folder: "girard", orchestratorSessionId: Self.orchestratorSession),
             ProjectSummary(id: "p-infra", name: "infra", folder: "infra"),
         ]
         sessions = [
@@ -179,12 +188,46 @@ public struct Fixtures: Sendable {
                             6. Tests for indexing, ranking and the backfill.
                             """, decision: .pending)),
             ],
+            Self.windowsSession: [
+                .user(.init(text: "Build and sign the Windows release.")),
+                .review(
+                    .init(
+                        requestId: Self.reviewRequest, reviewer: "Claude Code",
+                        findings: [
+                            ReviewFinding(
+                                checked: true, text: "The installer is signed before the version is stamped.",
+                                severity: "high"),
+                            ReviewFinding(
+                                checked: true, text: "`build.ps1` ignores a failed `cargo build`.", severity: "medium"),
+                            ReviewFinding(checked: false, text: "Rename `bundle_win` to `bundle_windows`.", severity: "low"),
+                        ], decision: .pending)),
+            ],
             Self.exportSession: [
                 .user(.init(text: "Add Export as Markdown to the session menu.")),
                 .assistant(text: "Looking at how transcripts are saved."),
                 .tool(.init(id: "t3", name: "Read", summary: "crates/girard/src/store.rs", running: true)),
             ],
         ]
+        descriptions = [
+            "t-themes": "Let users pick a colour theme in Settings › Appearance, with light and dark variants.",
+            Self.commentsTicket: "Comment on single lines of a diff, and send the comments to the agent.",
+        ]
+        options = SessionOptions(
+            models: [
+                ModelOption(provider: "anthropic", providerName: "Anthropic", id: "opus", name: "Opus 5.5"),
+                ModelOption(provider: "anthropic", providerName: "Anthropic", id: "sonnet", name: "Sonnet 5.5"),
+            ],
+            model: ModelRef(provider: "anthropic", id: "opus"),
+            modes: [
+                ModeOption(id: "plan", label: "Plan"),
+                ModeOption(id: "acceptEdits", label: "Accept edits", description: "Edits files without asking"),
+                ModeOption(id: "bypassPermissions", label: "Bypass"),
+            ], mode: "acceptEdits")
+    }
+
+    /// What ticket `id` asks for.
+    public func description(_ id: String) -> String {
+        descriptions[id] ?? Self.defaultDescription
     }
 
     /// The session's summary.

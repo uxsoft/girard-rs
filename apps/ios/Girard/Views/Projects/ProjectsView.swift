@@ -10,9 +10,10 @@ struct ProjectRef: Hashable {
 /// Every project on every computer.
 struct ProjectsView: View {
     @Environment(AppModel.self) private var app
+    @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 OfflineBanners()
                     .listRowBackground(Color.clear)
@@ -21,7 +22,9 @@ struct ProjectsView: View {
                     Section {
                         ForEach(host.projects, id: \.id) { project in
                             NavigationLink(value: ProjectRef(hostId: host.id, projectId: project.id)) {
-                                ProjectRow(name: project.name, host: host, projectId: project.id)
+                                ProjectRow(
+                                    name: project.name, host: host, projectId: project.id,
+                                    openOrchestrator: orchestrator(of: project, on: host))
                             }
                         }
                         if host.sessions.values.contains(where: { $0.projectId == nil }) {
@@ -62,10 +65,21 @@ struct ProjectsView: View {
     }
 }
 
+extension ProjectsView {
+    /// Opens the project's Orchestrator session, if the computer lists one.
+    func orchestrator(of project: ProjectSummary, on host: HostModel) -> (() -> Void)? {
+        guard let id = project.orchestratorSessionId, host.sessions[id] != nil else { return nil }
+        let ref = SessionRef(hostId: host.id, sessionId: id)
+        return { path.append(ref) }
+    }
+}
+
 struct ProjectRow: View {
     let name: String
     let host: HostModel
     let projectId: String?
+    /// Opens the project's Orchestrator, when it has one.
+    var openOrchestrator: (() -> Void)? = nil
 
     var body: some View {
         let sessions = host.sessions(in: projectId)
@@ -82,6 +96,20 @@ struct ProjectRow: View {
                     .foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 0)
+            if let open = openOrchestrator {
+                Button(action: open) {
+                    Label("Orchestrator", systemImage: "bubble.left")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.foreground)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(Theme.secondary, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Open \(name)’s Orchestrator")
+            }
             if waiting > 0 {
                 Text("\(waiting)")
                     .font(.caption.weight(.bold))

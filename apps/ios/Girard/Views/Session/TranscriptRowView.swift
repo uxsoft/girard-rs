@@ -18,6 +18,8 @@ struct TranscriptRowView: View {
             ToolRow(tool: tool)
         case .permission, .question, .plan, .elicitation:
             InlineCard(item: row.item, transcript: transcript)
+        case .review(let review):
+            ReviewInlineCard(review: review, transcript: transcript)
         case .result(let result):
             ResultRow(result: result)
         case .notice(let level, let text):
@@ -295,6 +297,75 @@ struct InlineCard: View {
             if case .failed(let message) = card.outcome {
                 app.cardError = message
             }
+        }
+    }
+}
+
+/// A code review in the transcript: how many findings, and while it
+/// waits, the button to the checklist.
+struct ReviewInlineCard: View {
+    let review: RemoteItem.Review
+    let transcript: TranscriptModel
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                IconTile(systemName: "eye", size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(ReviewText.title(review)).font(.callout.weight(.semibold)).foregroundStyle(Theme.foreground)
+                    Text(ReviewText.subtitle(review)).font(.footnote).foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            if let first = review.findings.first {
+                Text(first.text)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.foreground)
+                    .lineLimit(2)
+            }
+            if pending {
+                Button(transcript.canWrite ? "Review findings" : "See findings") {
+                    app.openCard(
+                        host: transcript.host, sessionId: transcript.sessionId, requestId: review.requestId,
+                        transcript: transcript)
+                }
+                .buttonStyle(CompactButtonStyle(kind: .primary))
+                .disabled(transcript.answering.contains(review.requestId))
+            } else {
+                Text(ReviewText.decided(review)).font(.footnote).foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(12)
+        .cardSurface(waiting: pending)
+        .overlay {
+            if !pending {
+                RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.border)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(ReviewText.title(review))
+    }
+
+    private var pending: Bool { review.decision == .pending }
+}
+
+enum ReviewText {
+    static func title(_ review: RemoteItem.Review) -> String {
+        let count = review.findings.count
+        return count == 1 ? "Code review: 1 finding" : "Code review: \(count) findings"
+    }
+
+    static func subtitle(_ review: RemoteItem.Review) -> String {
+        let checked = review.findings.filter(\.checked).count
+        return "From \(review.reviewer) · \(checked) checked"
+    }
+
+    static func decided(_ review: RemoteItem.Review) -> String {
+        switch review.decision {
+        case .allowed, .allowedAlways: "Sent to the agent"
+        case .denied, .cancelled: "Dismissed"
+        case .pending, .unknown: "Answered"
         }
     }
 }

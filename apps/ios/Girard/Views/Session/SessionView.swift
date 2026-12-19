@@ -20,14 +20,17 @@ struct SessionDestination: View {
 struct SessionView: View {
     @Environment(AppModel.self) private var app
     @State private var model: TranscriptModel
+    @State private var controls: SessionControls
     @State private var anchor: UInt32?
+    @State private var showingTicket: String?
 
     init(host: HostModel, sessionId: String) {
-        _model = State(initialValue: TranscriptModel(host: host, sessionId: sessionId))
+        self.init(model: TranscriptModel(host: host, sessionId: sessionId))
     }
 
     init(model: TranscriptModel) {
         _model = State(initialValue: model)
+        _controls = State(initialValue: SessionControls(host: model.host, sessionId: model.sessionId))
     }
 
     var body: some View {
@@ -79,6 +82,10 @@ struct SessionView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    SessionControlsMenu(controls: controls)
+                    if let ticketId = model.summary?.ticketId {
+                        Button("Ticket details", systemImage: "doc.text") { showingTicket = ticketId }
+                    }
                     Button("Copy title", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = model.summary?.title
                     }
@@ -91,6 +98,20 @@ struct SessionView: View {
             }
         }
         .task { await model.open() }
+        .task(id: "\(model.summary?.model ?? "")|\(model.summary?.mode ?? "")|\(model.host.generation)") {
+            await controls.load()
+        }
+        .sheet(item: Binding(get: { showingTicket.map(TicketSheetId.init) }, set: { showingTicket = $0?.id })) { ticket in
+            NavigationStack {
+                TicketDetailView(host: model.host, ticketId: ticket.id)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { showingTicket = nil }
+                        }
+                    }
+            }
+            .presentationBackground(Theme.surface)
+        }
         .onDisappear {
             let model = model
             Task { await model.close() }
@@ -105,6 +126,9 @@ struct SessionView: View {
         }
         parts.append(Format.kind(session.kind))
         parts.append(Format.harness(session.harness))
+        if let model = session.model, !model.isEmpty {
+            parts.append(model)
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -159,7 +183,22 @@ struct Composer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if model.canWrite {
+                if !model.photos.isEmpty {
+                    PickedPhotosRow(photos: $model.photos)
+                }
                 HStack(alignment: .bottom, spacing: 4) {
+                    AddPhotoButton(remaining: PhotoPrep.maxImages - model.photos.count) { photo in
+                        if model.canAddPhoto {
+                            model.photos.append(photo)
+                        }
+                    } label: {
+                        Image(systemName: "camera")
+                            .font(.system(size: 17))
+                            .foregroundStyle(model.canAddPhoto ? Theme.foreground : Theme.muted)
+                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Add a picture")
                     TextField("Steer or reply…", text: $model.draft, axis: .vertical)
                         .lineLimit(1...5)
                         .font(.body)
@@ -208,5 +247,74 @@ struct Composer: View {
         .padding(.bottom, 8)
         .background(Theme.bar)
         .overlay(alignment: .top) { Divider().overlay(Theme.border) }
+    }
+}
+
+private struct TicketSheetId: Identifiable {
+    let id: String
+}
+
+/// The ⋯ menu's Model and Mode sections: the session's choices, each
+/// checked, disabled with the reason when the computer keeps them fixed.
+struct SessionControlsMenu: View {
+    let controls: SessionControls
+
+    var body: some View {
+        if let options = controls.options {
+            if !options.models.isEmpty {
+                Section("Model") {
+                    if let locked = options.modelLocked {
+                        Text(locked)
+                    }
+                    Menu(currentModel(options), systemImage: "cpu") {
+                        ForEach(controls.providers, id: \.name) { provider in
+                            Section(provider.name) {
+                                ForEach(provider.models, id: \.self) { model in
+                                    Button {
+                                        Task { await controls.choose(model: model.ref) }
+                                    } label: {
+                                        if options.model == model.ref {
+                                            Label(model.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(model.name)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .disabled(options.modelLocked != nil || !controls.canChange)
+                }
+            }
+            if !options.modes.isEmpty {
+                Section("Mode") {
+                    if let locked = options.modeLocked {
+                        Text(locked)
+                    }
+                    ForEach(options.modes, id: \.self) { mode in
+                        Button {
+                            Task { await controls.choose(mode: mode.id) }
+                        } label: {
+                            if options.mode == mode.id {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
+                            if !mode.description.isEmpty {
+                                Text(mode.description)
+                            }
+                        }
+                        .disabled(options.modeLocked != nil || !controls.canChange)
+                    }
+                }
+            }
+        } else if let error = controls.error {
+            Text(error)
+        }
+    }
+
+    private func currentModel(_ options: SessionOptions) -> String {
+        guard let current = options.model else { return "Default model" }
+        return options.models.first { $0.ref == current }?.name ?? current.id
     }
 }

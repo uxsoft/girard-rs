@@ -6,7 +6,7 @@ import Foundation
 // decode as `.unknown`; and methods.
 
 /// The protocol version this package speaks.
-public let protocolVersion = Version(major: 1, minor: 3)
+public let protocolVersion = Version(major: 1, minor: 4)
 
 public struct Version: Codable, Sendable, Equatable {
     public var major: UInt16
@@ -187,7 +187,8 @@ public enum Call: Codable, Sendable, Equatable {
     case sessionSubscribe(sessionId: String, fromIx: UInt32?, limit: UInt32?)
     case sessionUnsubscribe(sessionId: String)
     /// Sends a message as the user; it steers a running turn or starts one.
-    case sessionSend(sessionId: String, text: String)
+    /// Since 1.4 it may carry pictures.
+    case sessionSend(sessionId: String, text: String, images: [ImageUpload] = [])
     /// Like the Stop button.
     case sessionStop(sessionId: String)
     /// Answers a pending card, found by its request id.
@@ -200,6 +201,21 @@ public enum Call: Codable, Sendable, Equatable {
     case deviceSetPush(apnsToken: String?, finished: Bool = false)
     /// Renames this device on the host. Since 1.3.
     case deviceRename(name: String)
+    /// Adds a ticket to the Backlog or To Do. Since 1.4.
+    case ticketCreate(projectId: String, title: String, description: String?, stage: Stage, images: [ImageUpload] = [])
+    /// A ticket's description and attachments. Since 1.4.
+    case ticketGet(ticketId: String)
+    /// One of a ticket's pictures, by name. Since 1.4.
+    case ticketAttachment(ticketId: String, name: String)
+    /// Changes a ticket that hasn't started. Since 1.4.
+    case ticketEdit(
+        ticketId: String, title: String?, description: String?, addImages: [ImageUpload] = [], remove: [String] = [])
+    /// Deletes a ticket with its session, worktree and branch. Since 1.4.
+    case ticketDelete(ticketId: String)
+    /// The models and modes a session can switch to. Since 1.4.
+    case sessionOptions(sessionId: String)
+    /// Switches a session's model or mode. Since 1.4.
+    case sessionConfigure(sessionId: String, model: ModelRef?, mode: String?)
     /// A method this version doesn't know. Only decoding makes it.
     case unknown(method: String)
 
@@ -207,7 +223,8 @@ public enum Call: Codable, Sendable, Equatable {
     public static let methods = [
         "ping", "projects.list", "sessions.list", "attention.list", "session.subscribe",
         "session.unsubscribe", "session.send", "session.stop", "card.respond", "tickets.list",
-        "ticket.move", "device.set_push", "device.rename",
+        "ticket.move", "device.set_push", "device.rename", "ticket.create", "ticket.get", "ticket.attachment",
+        "ticket.edit", "ticket.delete", "session.options", "session.configure",
     ]
 
     public var method: String {
@@ -225,6 +242,13 @@ public enum Call: Codable, Sendable, Equatable {
         case .ticketMove: "ticket.move"
         case .deviceSetPush: "device.set_push"
         case .deviceRename: "device.rename"
+        case .ticketCreate: "ticket.create"
+        case .ticketGet: "ticket.get"
+        case .ticketAttachment: "ticket.attachment"
+        case .ticketEdit: "ticket.edit"
+        case .ticketDelete: "ticket.delete"
+        case .sessionOptions: "session.options"
+        case .sessionConfigure: "session.configure"
         case .unknown(let method): method
         }
     }
@@ -233,9 +257,10 @@ public enum Call: Codable, Sendable, Equatable {
     public var isReadOnly: Bool {
         switch self {
         case .ping, .projectsList, .sessionsList, .attentionList, .sessionSubscribe, .sessionUnsubscribe,
-            .ticketsList, .deviceSetPush, .deviceRename:
+            .ticketsList, .deviceSetPush, .deviceRename, .ticketGet, .ticketAttachment, .sessionOptions:
             true
-        case .sessionSend, .sessionStop, .cardRespond, .ticketMove, .unknown:
+        case .sessionSend, .sessionStop, .cardRespond, .ticketMove, .ticketCreate, .ticketEdit, .ticketDelete,
+            .sessionConfigure, .unknown:
             false
         }
     }
@@ -255,6 +280,9 @@ public enum Call: Codable, Sendable, Equatable {
         case stage
         case apnsToken = "apns_token"
         case finished, name
+        case images, title, description
+        case addImages = "add_images"
+        case remove, model, mode
     }
 
     public init(from decoder: Decoder) throws {
@@ -283,7 +311,8 @@ public enum Call: Codable, Sendable, Equatable {
         case "session.send":
             self = .sessionSend(
                 sessionId: try p.decode(String.self, forKey: .sessionId),
-                text: try p.decode(String.self, forKey: .text))
+                text: try p.decode(String.self, forKey: .text),
+                images: try p.decode([ImageUpload].self, forKey: .images, default: []))
         case "session.stop":
             self = .sessionStop(sessionId: try p.decode(String.self, forKey: .sessionId))
         case "card.respond":
@@ -301,6 +330,35 @@ public enum Call: Codable, Sendable, Equatable {
                 stage: try p.decode(Stage.self, forKey: .stage))
         case "device.rename":
             self = .deviceRename(name: try p.decode(String.self, forKey: .name))
+        case "ticket.create":
+            self = .ticketCreate(
+                projectId: try p.decode(String.self, forKey: .projectId),
+                title: try p.decode(String.self, forKey: .title),
+                description: try p.decodeIfPresent(String.self, forKey: .description),
+                stage: try p.decode(Stage.self, forKey: .stage),
+                images: try p.decode([ImageUpload].self, forKey: .images, default: []))
+        case "ticket.get":
+            self = .ticketGet(ticketId: try p.decode(String.self, forKey: .ticketId))
+        case "ticket.attachment":
+            self = .ticketAttachment(
+                ticketId: try p.decode(String.self, forKey: .ticketId),
+                name: try p.decode(String.self, forKey: .name))
+        case "ticket.edit":
+            self = .ticketEdit(
+                ticketId: try p.decode(String.self, forKey: .ticketId),
+                title: try p.decodeIfPresent(String.self, forKey: .title),
+                description: try p.decodeIfPresent(String.self, forKey: .description),
+                addImages: try p.decode([ImageUpload].self, forKey: .addImages, default: []),
+                remove: try p.decode([String].self, forKey: .remove, default: []))
+        case "ticket.delete":
+            self = .ticketDelete(ticketId: try p.decode(String.self, forKey: .ticketId))
+        case "session.options":
+            self = .sessionOptions(sessionId: try p.decode(String.self, forKey: .sessionId))
+        case "session.configure":
+            self = .sessionConfigure(
+                sessionId: try p.decode(String.self, forKey: .sessionId),
+                model: try p.decodeIfPresent(ModelRef.self, forKey: .model),
+                mode: try p.decodeIfPresent(String.self, forKey: .mode))
         default:
             self = .deviceSetPush(
                 apnsToken: try p.decodeIfPresent(String.self, forKey: .apnsToken),
@@ -325,11 +383,12 @@ public enum Call: Codable, Sendable, Equatable {
             try p.encode(sessionId, forKey: .sessionId)
             try p.encodeIfPresent(fromIx, forKey: .fromIx)
             try p.encodeIfPresent(limit, forKey: .limit)
-        case .sessionUnsubscribe(let sessionId), .sessionStop(let sessionId):
+        case .sessionUnsubscribe(let sessionId), .sessionStop(let sessionId), .sessionOptions(let sessionId):
             try p.encode(sessionId, forKey: .sessionId)
-        case .sessionSend(let sessionId, let text):
+        case .sessionSend(let sessionId, let text, let images):
             try p.encode(sessionId, forKey: .sessionId)
             try p.encode(text, forKey: .text)
+            if !images.isEmpty { try p.encode(images, forKey: .images) }
         case .cardRespond(let sessionId, let requestId, let answer):
             try p.encode(sessionId, forKey: .sessionId)
             try p.encode(requestId, forKey: .requestId)
@@ -350,6 +409,27 @@ public enum Call: Codable, Sendable, Equatable {
             try p.encode(finished, forKey: .finished)
         case .deviceRename(let name):
             try p.encode(name, forKey: .name)
+        case .ticketCreate(let projectId, let title, let description, let stage, let images):
+            try p.encode(projectId, forKey: .projectId)
+            try p.encode(title, forKey: .title)
+            try p.encodeIfPresent(description, forKey: .description)
+            try p.encode(stage, forKey: .stage)
+            if !images.isEmpty { try p.encode(images, forKey: .images) }
+        case .ticketGet(let ticketId), .ticketDelete(let ticketId):
+            try p.encode(ticketId, forKey: .ticketId)
+        case .ticketAttachment(let ticketId, let name):
+            try p.encode(ticketId, forKey: .ticketId)
+            try p.encode(name, forKey: .name)
+        case .ticketEdit(let ticketId, let title, let description, let addImages, let remove):
+            try p.encode(ticketId, forKey: .ticketId)
+            try p.encodeIfPresent(title, forKey: .title)
+            try p.encodeIfPresent(description, forKey: .description)
+            if !addImages.isEmpty { try p.encode(addImages, forKey: .addImages) }
+            if !remove.isEmpty { try p.encode(remove, forKey: .remove) }
+        case .sessionConfigure(let sessionId, let model, let mode):
+            try p.encode(sessionId, forKey: .sessionId)
+            try p.encodeIfPresent(model, forKey: .model)
+            try p.encodeIfPresent(mode, forKey: .mode)
         case .ping, .projectsList, .attentionList, .unknown:
             break
         }
@@ -484,11 +564,18 @@ public enum Reply: Codable, Sendable, Equatable {
     case attention([Attention])
     case snapshot(Snapshot)
     case tickets([TicketSummary])
+    /// The ticket `ticket.create` or `ticket.edit` saved; `notice` says why
+    /// one asked for To Do stayed in the Backlog. Since 1.4.
+    case ticket(TicketSummary, notice: String?)
+    case ticketDetail(TicketDetail)
+    /// A file's contents.
+    case file(name: String, mime: String, data: Data)
+    case sessionOptions(SessionOptions)
     /// A reply from a newer version; the request succeeded.
     case unknown
 
     enum CodingKeys: String, CodingKey {
-        case projects, sessions, items, tickets
+        case projects, sessions, items, tickets, ticket, notice, name, mime, data
     }
 
     public init(from decoder: Decoder) throws {
@@ -501,6 +588,17 @@ public enum Reply: Codable, Sendable, Equatable {
         case "attention": self = .attention(try c.decode([Attention].self, forKey: .items))
         case "snapshot": self = .snapshot(try Snapshot(from: decoder))
         case "tickets": self = .tickets(try c.decode([TicketSummary].self, forKey: .tickets))
+        case "ticket":
+            self = .ticket(
+                try c.decode(TicketSummary.self, forKey: .ticket),
+                notice: try c.decodeIfPresent(String.self, forKey: .notice))
+        case "ticket_detail": self = .ticketDetail(try TicketDetail(from: decoder))
+        case "file":
+            self = .file(
+                name: try c.decode(String.self, forKey: .name),
+                mime: try c.decode(String.self, forKey: .mime),
+                data: try c.decodeBase64(forKey: .data))
+        case "session_options": self = .sessionOptions(try SessionOptions(from: decoder))
         default: self = .unknown
         }
     }
@@ -526,6 +624,21 @@ public enum Reply: Codable, Sendable, Equatable {
         case .tickets(let tickets):
             kind = "tickets"
             try c.encode(tickets, forKey: .tickets)
+        case .ticket(let ticket, let notice):
+            kind = "ticket"
+            try c.encode(ticket, forKey: .ticket)
+            try c.encodeIfPresent(notice, forKey: .notice)
+        case .ticketDetail(let detail):
+            kind = "ticket_detail"
+            try detail.encode(to: encoder)
+        case .file(let name, let mime, let data):
+            kind = "file"
+            try c.encode(name, forKey: .name)
+            try c.encode(mime, forKey: .mime)
+            try c.encodeBase64(data, forKey: .data)
+        case .sessionOptions(let options):
+            kind = "session_options"
+            try options.encode(to: encoder)
         case .unknown: kind = "unknown"
         }
         try encoder.encodeTag("kind", kind)
@@ -641,11 +754,19 @@ public struct ProjectSummary: Codable, Sendable, Equatable {
     public var name: String
     /// The folder's name, not its path.
     public var folder: String
+    /// The project's Orchestrator chat (since 1.4).
+    public var orchestratorSessionId: String?
 
-    public init(id: String, name: String, folder: String) {
+    public init(id: String, name: String, folder: String, orchestratorSessionId: String? = nil) {
         self.id = id
         self.name = name
         self.folder = folder
+        self.orchestratorSessionId = orchestratorSessionId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, folder
+        case orchestratorSessionId = "orchestrator_session_id"
     }
 }
 
@@ -658,6 +779,8 @@ public struct SessionSummary: Codable, Sendable, Equatable {
     /// `claude`, `codex`, `copilot`.
     public var harness: String
     public var model: String?
+    /// The permission mode's id (since 1.4).
+    public var mode: String?
     public var ticketId: String?
     /// Unix milliseconds.
     public var updatedAt: Int64
@@ -666,9 +789,10 @@ public struct SessionSummary: Codable, Sendable, Equatable {
 
     public init(
         id: String, projectId: String? = nil, title: String, kind: SessionKind, status: SessionStatus,
-        harness: String, model: String? = nil, ticketId: String? = nil, updatedAt: Int64,
+        harness: String, model: String? = nil, mode: String? = nil, ticketId: String? = nil, updatedAt: Int64,
         attention: AttentionKind? = nil
     ) {
+        self.mode = mode
         self.id = id
         self.projectId = projectId
         self.title = title
@@ -684,7 +808,7 @@ public struct SessionSummary: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id
         case projectId = "project_id"
-        case title, kind, status, harness, model
+        case title, kind, status, harness, model, mode
         case ticketId = "ticket_id"
         case updatedAt = "updated_at"
         case attention
@@ -865,6 +989,8 @@ public enum RemoteItem: Codable, Sendable, Equatable {
     case elicitation(Elicitation)
     case result(Result)
     case notice(level: NoticeLevel, text: String)
+    /// A code review's findings, answered with ``Answer/review(findings:send:)``. Since 1.4.
+    case review(Review)
     /// Something the protocol doesn't model yet; show its label.
     case other(label: String)
     case unknown
@@ -1060,6 +1186,26 @@ public enum RemoteItem: Codable, Sendable, Equatable {
         }
     }
 
+    public struct Review: Codable, Sendable, Equatable {
+        /// `review:<ix>`, the id `card.respond` takes.
+        public var requestId: String
+        public var reviewer: String
+        public var findings: [ReviewFinding]
+        public var decision: Decision
+
+        public init(requestId: String, reviewer: String, findings: [ReviewFinding], decision: Decision) {
+            self.requestId = requestId
+            self.reviewer = reviewer
+            self.findings = findings
+            self.decision = decision
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case reviewer, findings, decision
+        }
+    }
+
     public struct Result: Codable, Sendable, Equatable {
         public var isError: Bool
         public var text: String?
@@ -1101,6 +1247,7 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             self = .notice(
                 level: try c.decode(NoticeLevel.self, forKey: .level),
                 text: try c.decode(String.self, forKey: .text))
+        case "review": self = .review(try Review(from: decoder))
         case "other": self = .other(label: try c.decode(String.self, forKey: .label))
         default: self = .unknown
         }
@@ -1141,6 +1288,9 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             kind = "notice"
             try c.encode(level, forKey: .level)
             try c.encode(text, forKey: .text)
+        case .review(let review):
+            kind = "review"
+            try review.encode(to: encoder)
         case .other(let label):
             kind = "other"
             try c.encode(label, forKey: .label)
@@ -1228,9 +1378,12 @@ public enum Answer: Codable, Sendable, Equatable {
     /// `feedback` goes to the agent with a rejection.
     case plan(approve: Bool, mode: String?, feedback: String?)
     case elicitation(action: ElicitationAction, content: JSONValue?)
+    /// The findings as the user left them: the checked ones go to the agent
+    /// with `send`; without it nothing is sent. Since 1.4.
+    case review(findings: [ReviewFinding], send: Bool)
 
     enum CodingKeys: String, CodingKey {
-        case choice, message, answers, approve, mode, feedback, action, content
+        case choice, message, answers, approve, mode, feedback, action, content, findings, send
     }
 
     public init(from decoder: Decoder) throws {
@@ -1251,6 +1404,10 @@ public enum Answer: Codable, Sendable, Equatable {
             self = .elicitation(
                 action: try c.decode(ElicitationAction.self, forKey: .action),
                 content: try c.decodeNullable(forKey: .content))
+        case "review":
+            self = .review(
+                findings: try c.decode([ReviewFinding].self, forKey: .findings),
+                send: try c.decode(Bool.self, forKey: .send))
         case let kind:
             throw DecodingError.dataCorruptedError(
                 forKey: .choice, in: c, debugDescription: "unknown answer kind \(kind)")
@@ -1277,8 +1434,186 @@ public enum Answer: Codable, Sendable, Equatable {
             kind = "elicitation"
             try c.encode(action, forKey: .action)
             try c.encodeIfPresent(content, forKey: .content)
+        case .review(let findings, let send):
+            kind = "review"
+            try c.encode(findings, forKey: .findings)
+            try c.encode(send, forKey: .send)
         }
         try encoder.encodeTag("kind", kind)
+    }
+}
+
+/// One code review finding.
+public struct ReviewFinding: Codable, Sendable, Equatable, Hashable {
+    public var checked: Bool
+    public var text: String
+    /// `high`, `medium` or `low`.
+    public var severity: String?
+
+    public init(checked: Bool, text: String, severity: String? = nil) {
+        self.checked = checked
+        self.text = text
+        self.severity = severity
+    }
+}
+
+/// A picture sent from the device.
+public struct ImageUpload: Codable, Sendable, Equatable {
+    /// `image/jpeg` or `image/png`.
+    public var mime: String
+    public var data: Data
+
+    public init(mime: String, data: Data) {
+        self.mime = mime
+        self.data = data
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mime, data
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mime = try c.decode(String.self, forKey: .mime)
+        data = try c.decodeBase64(forKey: .data)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(mime, forKey: .mime)
+        try c.encodeBase64(data, forKey: .data)
+    }
+}
+
+/// The answer to `ticket.get`.
+public struct TicketDetail: Codable, Sendable, Equatable {
+    public var ticket: TicketSummary
+    /// Markdown; what the ticket's agent is asked to do.
+    public var description: String
+    public var attachments: [AttachmentInfo]
+    /// Whether `ticket.edit` takes it: it hasn't started.
+    public var editable: Bool
+    /// Why `ticket.delete` would be refused right now.
+    public var deleteBlock: String?
+
+    public init(
+        ticket: TicketSummary, description: String, attachments: [AttachmentInfo] = [], editable: Bool,
+        deleteBlock: String? = nil
+    ) {
+        self.ticket = ticket
+        self.description = description
+        self.attachments = attachments
+        self.editable = editable
+        self.deleteBlock = deleteBlock
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ticket, description, attachments, editable
+        case deleteBlock = "delete_block"
+    }
+}
+
+public struct AttachmentInfo: Codable, Sendable, Equatable, Hashable {
+    public var name: String
+    /// Whether `ticket.attachment` serves it.
+    public var image: Bool
+
+    public init(name: String, image: Bool) {
+        self.name = name
+        self.image = image
+    }
+}
+
+/// A model, by its provider.
+public struct ModelRef: Codable, Sendable, Equatable, Hashable {
+    public var provider: String
+    public var id: String
+
+    public init(provider: String, id: String) {
+        self.provider = provider
+        self.id = id
+    }
+}
+
+/// The answer to `session.options`.
+public struct SessionOptions: Codable, Sendable, Equatable {
+    public var models: [ModelOption]
+    public var model: ModelRef?
+    public var modes: [ModeOption]
+    public var mode: String
+    /// Why the model can't change here, such as an agent preset setting it.
+    public var modelLocked: String?
+    /// Why the mode can't change here, such as a ticket planning.
+    public var modeLocked: String?
+
+    public init(
+        models: [ModelOption], model: ModelRef? = nil, modes: [ModeOption], mode: String, modelLocked: String? = nil,
+        modeLocked: String? = nil
+    ) {
+        self.models = models
+        self.model = model
+        self.modes = modes
+        self.mode = mode
+        self.modelLocked = modelLocked
+        self.modeLocked = modeLocked
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case models, model, modes, mode
+        case modelLocked = "model_locked"
+        case modeLocked = "mode_locked"
+    }
+}
+
+public struct ModelOption: Codable, Sendable, Equatable, Hashable {
+    public var provider: String
+    public var providerName: String
+    public var id: String
+    public var name: String
+
+    public init(provider: String, providerName: String, id: String, name: String) {
+        self.provider = provider
+        self.providerName = providerName
+        self.id = id
+        self.name = name
+    }
+
+    public var ref: ModelRef { ModelRef(provider: provider, id: id) }
+
+    enum CodingKeys: String, CodingKey {
+        case provider
+        case providerName = "provider_name"
+        case id, name
+    }
+}
+
+public struct ModeOption: Codable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var label: String
+    public var description: String
+
+    public init(id: String, label: String, description: String = "") {
+        self.id = id
+        self.label = label
+        self.description = description
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, description
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        description = try c.decode(String.self, forKey: .description, default: "")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(label, forKey: .label)
+        if !description.isEmpty { try c.encode(description, forKey: .description) }
     }
 }
 

@@ -1,8 +1,9 @@
 # Girard for iOS
 
 A SwiftUI app that controls a Girard desktop through the relay: what needs
-you, live transcripts, replies, permission/question/plan cards, Stop, and the
-Kanban board. The architecture, protocol and threat model are in
+you, live transcripts, replies with pictures, permission/question/plan and
+code review cards, a session's model and mode, Stop, and the Kanban board,
+where tickets can be added, read, edited and deleted. The architecture, protocol and threat model are in
 [`docs/remote-control.md`](../../docs/remote-control.md); the screens are on
 the design canvases linked from [`DESIGN.md`](../../DESIGN.md).
 
@@ -19,6 +20,28 @@ reading the board again shortly after each change since an event's
 `can_move_to` may lag. A card's ⋯ offers exactly `can_move_to`; moves that
 skip code review are red and confirmed, and a refused move shows the
 computer's reason. Devices that can only watch get no ⋯.
+
+Since protocol 1.4:
+
+- **New ticket.** ＋ in the board's header opens a sheet: title, description,
+  up to 4 pictures, Backlog or To Do (the shown column when it's one of
+  those). A ticket meant for To Do that stayed in Backlog says why.
+- **Ticket details.** A ticket without a session opens its details
+  (`ticket.get`): description, pictures fetched one by one
+  (`ticket.attachment`), Edit while it hasn't started, Move to…, and Delete
+  with what it removes, disabled with the computer's reason when it can't.
+  A session's ⋯ has "Ticket details" too.
+- **Code review.** A review in the transcript, or in Needs you, opens a
+  checklist: check or uncheck, reword, add findings, then Send the checked
+  ones to the agent or Dismiss.
+- **Model and mode.** A session's ⋯ lists the models and modes
+  `session.options` offers, checked, and disabled with the reason when the
+  computer keeps them fixed.
+- **Pictures.** The composer's camera button takes a photo or picks up to 4
+  from the library; `PhotoPrep` downsizes each to 2048 px as JPEG so they
+  stay well under the message limit.
+- **Orchestrator.** A project with an Orchestrator session has a pill on its
+  row in Projects that opens it.
 
 ## Layout
 
