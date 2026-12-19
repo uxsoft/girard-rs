@@ -214,23 +214,62 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (refusals, task) = self.start_ticket_deletion(ids, cx);
+        for refusal in refusals {
+            window.push_notification(refusal, cx);
+        }
+        let Some(task) = task else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let results = task.await;
+            this.update_in(cx, |this, window, cx| {
+                for (ticket, result) in results {
+                    let id = ticket.id.clone();
+                    let outcome = this.finish_ticket_deletion(ticket, result, cx);
+                    for note in outcome.notes {
+                        window.push_notification(note, cx);
+                    }
+                    if let Some(error) = outcome.error
+                        && let Some(ticket) = this.workflow.ticket(&id).cloned()
+                    {
+                        this.notify_ticket_error(&ticket, error, window, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Starts deleting tickets `ids`: why those that can't go now stay, and
+    /// the background work deleting the rest, each with its result.
+    pub(in crate::workspace) fn start_ticket_deletion(
+        &mut self,
+        ids: &[String],
+        cx: &mut Context<Self>,
+    ) -> (Vec<String>, Option<Task<Vec<DeletionResult>>>) {
         // All are checked before any is marked busy, which would block the
         // rest of its project.
+        let mut refusals = Vec::new();
         let mut ready = Vec::new();
         for id in ids {
             let Some(ticket) = self.workflow.ticket(id).cloned() else {
                 continue;
             };
             if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
-                window.push_notification(format!("“{}”: {reason}", ticket.title), cx);
+                refusals.push(format!("“{}”: {reason}", ticket.title));
                 continue;
             }
-            if let Some(job) = self.begin_ticket_deletion(ticket, window, cx) {
-                ready.push(job);
+            match self.begin_ticket_deletion(ticket, cx) {
+                Ok(Some(job)) => ready.push(job),
+                Ok(None) => {}
+                Err(error) => refusals.push(error),
             }
         }
         if ready.is_empty() {
-            return;
+            return (refusals, None);
         }
         for (ticket, _, _) in &ready {
             self.workflow.ticket_operations.insert(ticket.id.clone());
@@ -246,18 +285,8 @@ impl Workspace {
                 })
                 .collect::<Vec<_>>()
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let results = task.await;
-            this.update_in(cx, |this, window, cx| {
-                for (ticket, result) in results {
-                    this.finish_ticket_deletion(ticket, result, window, cx);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
         cx.notify();
+        (refusals, Some(task))
     }
 
     /// Marks `ticket` as being deleted and takes what the archive keeps of
@@ -265,16 +294,16 @@ impl Workspace {
     fn begin_ticket_deletion(
         &mut self,
         mut ticket: Ticket,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(Ticket, ProjectRecord, crate::archive::ArchiveEntry)> {
-        let project = self.project(&ticket.project_id).cloned()?;
+    ) -> Result<Option<(Ticket, ProjectRecord, crate::archive::ArchiveEntry)>, String> {
+        let Some(project) = self.project(&ticket.project_id).cloned() else {
+            return Ok(None);
+        };
         ticket.deletion_pending = true;
         ticket.error = None;
-        if let Err(error) = ticket.save() {
-            window.push_notification(format!("Cannot start deletion: {error:#}"), cx);
-            return None;
-        }
+        ticket
+            .save()
+            .map_err(|error| format!("Cannot start deletion: {error:#}"))?;
         if let Some(session) = self.ticket_session(&ticket, cx) {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
         }
@@ -284,16 +313,18 @@ impl Workspace {
         // Its analytics are kept before anything is deleted.
         let entry = self.ticket_archive_entry(&ticket, cx);
         self.replace_ticket(ticket.clone());
-        Some((ticket, project, entry))
+        Ok(Some((ticket, project, entry)))
     }
 
-    fn finish_ticket_deletion(
+    /// Drops a deleted ticket and its sessions, or keeps why its deletion
+    /// failed on it.
+    pub(in crate::workspace) fn finish_ticket_deletion(
         &mut self,
         mut ticket: Ticket,
         result: anyhow::Result<()>,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> DeletionOutcome {
+        let mut outcome = DeletionOutcome::default();
         self.workflow.ticket_operations.remove(&ticket.id);
         match result {
             Ok(()) => {
@@ -304,7 +335,11 @@ impl Workspace {
                 self.workflow.tickets.retain(|t| t.id != ticket.id);
                 self.workflow.pending_board_moves.remove(&ticket.id);
                 self.workflow.background_tickets.remove(&ticket.id);
-                self.save_board_order(&ticket.project_id, None, window, cx);
+                if let Err(error) = self.store_board_order(&ticket.project_id, None, cx) {
+                    outcome
+                        .notes
+                        .push(format!("Cannot save board order: {error:#}"));
+                }
                 self.workflow.merge_assisting.remove(&ticket.id);
                 if self.settings.active_session.as_deref().is_some_and(gone) {
                     self.settings.active_session = None;
@@ -318,17 +353,29 @@ impl Workspace {
                 let message =
                     format!("Deletion failed: {error:#}. Retry deletion to finish cleanup.");
                 ticket.error = Some(message.clone());
-                self.notify_ticket_error(&ticket, message, window, cx);
+                outcome.error = Some(message);
                 if let Err(save_error) = ticket.save() {
-                    window.push_notification(
-                        format!("Cannot save deletion error: {save_error:#}"),
-                        cx,
-                    );
+                    outcome
+                        .notes
+                        .push(format!("Cannot save deletion error: {save_error:#}"));
                 }
                 if let Some(saved) = self.workflow.ticket_mut(&ticket.id) {
                     *saved = ticket;
                 }
             }
         }
+        outcome
     }
+}
+
+/// A ticket the background deleted, or tried to.
+pub(in crate::workspace) type DeletionResult = (Ticket, anyhow::Result<()>);
+
+/// How finishing a deletion went.
+#[derive(Default)]
+pub(in crate::workspace) struct DeletionOutcome {
+    /// Why the deletion failed; the ticket keeps it as its error.
+    pub error: Option<String>,
+    /// Problems worth telling the user that didn't stop it.
+    pub notes: Vec<String>,
 }

@@ -89,7 +89,9 @@ fn loaded_vectors(source: &str) -> Vec<String> {
         }
     }
     for test in source.split("@Test(").skip(1) {
-        let Some((attribute, body)) = test.split_once(')') else { continue };
+        let Some((attribute, body)) = test.split_once(')') else {
+            continue;
+        };
         // Up to the next test, which is this one's function and nothing else.
         let body = body.split("@Test").next().unwrap_or(body);
         if attribute.contains("arguments:") && body.contains("Vectors.load(") {
@@ -103,8 +105,14 @@ fn loaded_vectors(source: &str) -> Vec<String> {
 fn every_vector_is_loaded_by_a_swift_test() {
     let mut files = Vec::new();
     swift_files(&repository().join("apps/ios/GirardKit/Tests"), &mut files);
-    let sources: Vec<String> = files.iter().map(|path| strip_comments(&read(path))).collect();
-    let loaded: Vec<String> = sources.iter().flat_map(|source| loaded_vectors(source)).collect();
+    let sources: Vec<String> = files
+        .iter()
+        .map(|path| strip_comments(&read(path)))
+        .collect();
+    let loaded: Vec<String> = sources
+        .iter()
+        .flat_map(|source| loaded_vectors(source))
+        .collect();
 
     let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
     let mut vectors = 0;
@@ -123,7 +131,9 @@ fn every_vector_is_loaded_by_a_swift_test() {
     assert!(vectors > 0, "no vectors in {}", testdata.display());
 
     assert!(
-        sources.iter().any(|source| source.contains("\"crates/remote_protocol/testdata\"")),
+        sources
+            .iter()
+            .any(|source| source.contains("\"crates/remote_protocol/testdata\"")),
         "GirardKit's tests no longer read the vectors from crates/remote_protocol/testdata"
     );
 }
@@ -137,7 +147,9 @@ fn jobs(workflow: &str) -> Vec<(String, Vec<&str>)> {
         if !line.starts_with(' ') && !line.is_empty() {
             in_jobs = line.trim_end() == "jobs:";
         } else if in_jobs {
-            if let Some(name) = line.strip_prefix("  ").and_then(|rest| rest.strip_suffix(':'))
+            if let Some(name) = line
+                .strip_prefix("  ")
+                .and_then(|rest| rest.strip_suffix(':'))
                 && !name.starts_with([' ', '#'])
             {
                 jobs.push((name.to_owned(), Vec::new()));

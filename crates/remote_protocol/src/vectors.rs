@@ -279,6 +279,7 @@ fn session() -> SessionSummary {
         status: SessionStatus::NeedsInput,
         harness: "claude".into(),
         model: Some("claude-opus-5-5".into()),
+        mode: Some("acceptEdits".into()),
         ticket_id: Some("t1".into()),
         updated_at: 1_800_000_000_000,
         attention: Some(AttentionKind::Permission),
@@ -377,6 +378,23 @@ fn items() -> Vec<RemoteItem> {
             level: NoticeLevel::Warning,
             text: "Context is 90% full".into(),
         },
+        RemoteItem::Review {
+            request_id: "review:12".into(),
+            reviewer: "Claude Code".into(),
+            findings: vec![
+                ReviewFinding {
+                    checked: true,
+                    text: "The redirect drops the query string".into(),
+                    severity: Some("high".into()),
+                },
+                ReviewFinding {
+                    checked: false,
+                    text: "Rename `route` to `resolve`".into(),
+                    severity: None,
+                },
+            ],
+            decision: Decision::Pending,
+        },
         RemoteItem::Other {
             label: "Worktree setup".into(),
         },
@@ -411,6 +429,11 @@ fn messages(f: &Fixture) -> Value {
         id: "p1".into(),
         name: "Girard".into(),
         folder: "girard".into(),
+        orchestrator_session_id: Some("5b1c0a8e-0000-4000-8000-000000000002".into()),
+    };
+    let image = || ImageUpload {
+        mime: "image/jpeg".into(),
+        data: vec![0xff, 0xd8, 0xff, 0xe0],
     };
     let calls = vec![
         Call::Ping,
@@ -430,6 +453,7 @@ fn messages(f: &Fixture) -> Value {
         Call::SessionSend {
             session_id: session().id,
             text: "Looks good, go on".into(),
+            images: vec![image()],
         },
         Call::SessionStop {
             session_id: session().id,
@@ -480,6 +504,53 @@ fn messages(f: &Fixture) -> Value {
         },
         Call::DeviceRename {
             name: "Jan's iPhone".into(),
+        },
+        Call::CardRespond {
+            session_id: session().id,
+            request_id: "review:12".into(),
+            answer: Answer::Review {
+                findings: vec![ReviewFinding {
+                    checked: true,
+                    text: "Keep the query string in the redirect".into(),
+                    severity: Some("high".into()),
+                }],
+                send: true,
+            },
+        },
+        Call::TicketCreate {
+            project_id: "p1".into(),
+            title: "Answer reviews from the phone".into(),
+            description: Some("The findings checklist, on iOS.".into()),
+            stage: Stage::Todo,
+            images: vec![image()],
+        },
+        Call::TicketGet {
+            ticket_id: "t1".into(),
+        },
+        Call::TicketAttachment {
+            ticket_id: "t1".into(),
+            name: "screenshot.jpg".into(),
+        },
+        Call::TicketEdit {
+            ticket_id: "t1".into(),
+            title: None,
+            description: Some("Also on iPad.".into()),
+            add_images: vec![],
+            remove: vec!["screenshot.jpg".into()],
+        },
+        Call::TicketDelete {
+            ticket_id: "t1".into(),
+        },
+        Call::SessionOptions {
+            session_id: session().id,
+        },
+        Call::SessionConfigure {
+            session_id: session().id,
+            model: Some(ModelRef {
+                provider: "anthropic".into(),
+                id: "claude-sonnet-5-5".into(),
+            }),
+            mode: Some("plan".into()),
         },
     ];
     let mut controller = vec![
@@ -561,6 +632,67 @@ fn messages(f: &Fixture) -> Value {
             14,
             ErrorCode::Conflict,
             "The ticket can't move to Code review yet",
+        )),
+        response(Response::ok(
+            18,
+            Reply::Ticket {
+                ticket: TicketSummary {
+                    stage: Stage::Backlog,
+                    ..ticket()
+                },
+                notice: Some("Connect a provider to plan tickets.".into()),
+            },
+        )),
+        response(Response::ok(
+            19,
+            Reply::TicketDetail(TicketDetail {
+                ticket: ticket(),
+                description: "Keep the query string when redirecting.".into(),
+                attachments: vec![AttachmentInfo {
+                    name: "screenshot.jpg".into(),
+                    image: true,
+                }],
+                editable: false,
+                delete_block: Some("Stop the agent first".into()),
+            }),
+        )),
+        response(Response::ok(
+            20,
+            Reply::File {
+                name: "screenshot.jpg".into(),
+                mime: "image/jpeg".into(),
+                data: vec![0xff, 0xd8, 0xff, 0xe0],
+            },
+        )),
+        response(Response::ok(
+            23,
+            Reply::SessionOptions(SessionOptions {
+                models: vec![ModelOption {
+                    provider: "anthropic".into(),
+                    provider_name: "Anthropic".into(),
+                    id: "claude-opus-5-5".into(),
+                    name: "Opus 5.5".into(),
+                }],
+                model: Some(ModelRef {
+                    provider: "anthropic".into(),
+                    id: "claude-opus-5-5".into(),
+                }),
+                modes: vec![
+                    ModeOption {
+                        id: "plan".into(),
+                        label: "Plan".into(),
+                        description: String::new(),
+                    },
+                    ModeOption {
+                        id: "acceptEdits".into(),
+                        label: "Accept edits".into(),
+                        description: "Edits files without asking".into(),
+                    },
+                ],
+                mode: "acceptEdits".into(),
+                model_locked: Some("Set by agent “Reviewer”".into()),
+                mode_locked: None,
+            }),
         )),
         event(Event::ProjectsChanged {
             projects: vec![project],

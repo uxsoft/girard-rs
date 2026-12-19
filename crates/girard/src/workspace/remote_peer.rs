@@ -36,11 +36,13 @@ const MAX_TEXT: usize = 100_000;
 /// Changes are sent at most this often.
 const EVENTS_EVERY: Duration = Duration::from_millis(250);
 
-fn refuse(code: ErrorCode, message: impl Into<String>) -> RemoteResult {
+pub(super) fn refuse(code: ErrorCode, message: impl Into<String>) -> RemoteResult {
     Err((code, message.into()))
 }
 
-enum RemoteReply {
+// Short-lived: one per request, moved straight to its answer.
+#[allow(clippy::large_enum_variant)]
+pub(super) enum RemoteReply {
     Now(RemoteResult),
     Later(oneshot::Receiver<RemoteResult>),
 }
@@ -109,6 +111,7 @@ struct TicketMark {
 fn open(item: &ChatItem) -> bool {
     match item {
         ChatItem::Tool { result, .. } => result.is_none(),
+        ChatItem::ReviewFindings { decision, .. } => *decision == Decision::Pending,
         item => item.is_pending(),
     }
 }
@@ -201,8 +204,12 @@ impl Workspace {
                 }
                 Ok(Reply::Done)
             }
-            Call::SessionSend { session_id, text } => {
-                self.remote_send(&device, &session_id, &text, cx)
+            Call::SessionSend {
+                session_id,
+                text,
+                images,
+            } => {
+                return self.remote_send_with_images(device, session_id, text, images, cx);
             }
             Call::SessionStop { session_id } => self.remote_stop(&device, &session_id, cx),
             Call::CardRespond {
@@ -227,6 +234,53 @@ impl Workspace {
             Call::TicketMove { ticket_id, stage } => {
                 return self.remote_move(device, &ticket_id, stage, cx);
             }
+            Call::TicketCreate {
+                project_id,
+                title,
+                description,
+                stage,
+                images,
+            } => {
+                return self.remote_ticket_create(
+                    device,
+                    project_id,
+                    title,
+                    description,
+                    stage,
+                    images,
+                    cx,
+                );
+            }
+            Call::TicketGet { ticket_id } => self.remote_ticket_get(&ticket_id, cx),
+            Call::TicketAttachment { ticket_id, name } => {
+                return self.remote_ticket_attachment(&ticket_id, &name, cx);
+            }
+            Call::TicketEdit {
+                ticket_id,
+                title,
+                description,
+                add_images,
+                remove,
+            } => {
+                return self.remote_ticket_edit(
+                    device,
+                    ticket_id,
+                    title,
+                    description,
+                    add_images,
+                    remove,
+                    cx,
+                );
+            }
+            Call::TicketDelete { ticket_id } => {
+                return self.remote_ticket_delete(device, &ticket_id, cx);
+            }
+            Call::SessionOptions { session_id } => self.remote_session_options(&session_id, cx),
+            Call::SessionConfigure {
+                session_id,
+                model,
+                mode,
+            } => self.remote_session_configure(&device, &session_id, model, mode, cx),
             // The hub keeps push tokens and names with the devices.
             Call::DeviceSetPush { .. } | Call::DeviceRename { .. } => {
                 refuse(ErrorCode::Internal, "Handled by the host.")
@@ -279,7 +333,7 @@ impl Workspace {
         items
     }
 
-    fn remote_ticket(&self, ticket: &kanban::Ticket, cx: &App) -> rpc::TicketSummary {
+    pub(super) fn remote_ticket(&self, ticket: &kanban::Ticket, cx: &App) -> rpc::TicketSummary {
         let can_move_to = mapping::STAGES
             .into_iter()
             .filter(|&to| {
@@ -353,7 +407,7 @@ impl Workspace {
             items: (first..last)
                 .filter_map(|ix| {
                     let item = items.get(ix)?;
-                    Some(mapping::item(item, busy && ix + 1 == total))
+                    Some(mapping::item_at(ix, item, busy && ix + 1 == total))
                 })
                 .collect(),
         };
@@ -429,7 +483,7 @@ impl Workspace {
             }
             upserts.push(ItemUpsert {
                 ix: ix as u32,
-                item: mapping::item(item, busy && ix + 1 == len),
+                item: mapping::item_at(ix, item, busy && ix + 1 == len),
             });
         }
         sub.rev = items.rev();
@@ -488,7 +542,7 @@ impl Workspace {
     // MARK: Acting
 
     /// Records what `device` did, for Settings › Remote access › Activity.
-    fn remote_log(
+    pub(super) fn remote_log(
         &self,
         device: &RemoteDevice,
         what: &str,
@@ -509,7 +563,7 @@ impl Workspace {
     }
 
     /// A session a device may act on, and its title.
-    fn remote_target(
+    pub(super) fn remote_target(
         &self,
         session_id: &str,
         cx: &App,
@@ -524,31 +578,41 @@ impl Workspace {
         Ok((session, title))
     }
 
-    fn remote_send(
+    pub(super) fn remote_send(
         &mut self,
         device: &RemoteDevice,
         session_id: &str,
         text: &str,
+        attachments: Vec<crate::store::SavedAttachment>,
         cx: &mut Context<Self>,
     ) -> RemoteResult {
         let (session, title) = self.remote_target(session_id, cx)?;
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() && attachments.is_empty() {
             return refuse(ErrorCode::Invalid, "The message is empty.");
         }
         if text.len() > MAX_TEXT {
             return refuse(ErrorCode::Invalid, "The message is too long.");
         }
-        self.deliver_peer_message(
+        let pictures = attachments.len();
+        self.deliver_peer_message_with(
             &session,
             Sender::Remote {
                 device: &device.name,
             },
             text,
+            attachments,
             cx,
         )
         .map_err(|error| (ErrorCode::Unavailable, error))?;
-        self.remote_log(device, "Sent a message", &title, Some(session_id), None, cx);
+        let what = match pictures {
+            0 => "Sent a message".to_string(),
+            n => format!(
+                "Sent a message with {}",
+                crate::text::count(n, "picture", "pictures")
+            ),
+        };
+        self.remote_log(device, &what, &title, Some(session_id), None, cx);
         Ok(Reply::Done)
     }
 
@@ -575,6 +639,11 @@ impl Workspace {
     ) -> RemoteResult {
         let (session, title) = self.remote_target(session_id, cx)?;
         session.update(cx, |s, cx| s.ensure_transcript(cx));
+        if let Some(ix) = mapping::review_index(request_id) {
+            return self.remote_review(
+                device, &session, &title, session_id, request_id, ix, answer, cx,
+            );
+        }
         let s = session.read(cx);
         let Some(ix) = s.record.items.find_request(request_id) else {
             return refuse(ErrorCode::NotFound, "There's no such card.");

@@ -405,7 +405,20 @@ impl Workspace {
         body: &str,
         cx: &mut Context<Self>,
     ) -> Result<Delivery, String> {
-        let message = peer_message(from, body);
+        self.deliver_peer_message_with(target, from, body, Vec::new(), cx)
+    }
+
+    /// [`Self::deliver_peer_message`] with pictures or files attached.
+    pub(super) fn deliver_peer_message_with(
+        &self,
+        target: &Entity<Session>,
+        from: Sender,
+        body: &str,
+        attachments: Vec<crate::store::SavedAttachment>,
+        cx: &mut Context<Self>,
+    ) -> Result<Delivery, String> {
+        let mut message = peer_message(from, body);
+        message.attachments = attachments;
         let spawn = self.spawn_context(target, cx);
         if !target.read(cx).is_busy()
             && let Err(error) = &spawn

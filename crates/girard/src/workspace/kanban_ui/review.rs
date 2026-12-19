@@ -335,6 +335,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Err(error) = self.decide_review(session, item, send, cx) {
+            window.push_notification(error, cx);
+        }
+    }
+
+    /// Sends the checked findings of checklist `item` to the ticket's agent,
+    /// or dismisses them. Returns whether they were sent; an error says what
+    /// went wrong, with nothing decided when the message couldn't go.
+    pub(in crate::workspace) fn decide_review(
+        &mut self,
+        session: &Entity<Session>,
+        item: usize,
+        send: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
         let Some((id, push)) = self
             .workflow
             .ticket_of_session(session.read(cx).id())
@@ -345,24 +360,18 @@ impl Workspace {
                 (t.id.clone(), push)
             })
         else {
-            return;
+            return Err("This chat no longer has a ticket.".into());
         };
         let checked = session.update(cx, |s, cx| {
             s.ensure_transcript(cx);
             s.checked_findings(item)
         });
         let Some((reviewer, items)) = checked else {
-            return;
+            return Err("There's no such review.".into());
         };
         let send = send && !items.is_empty();
         if send {
-            let ctx = match self.spawn_context(session, cx) {
-                Ok(ctx) => ctx,
-                Err(error) => {
-                    window.push_notification(error, cx);
-                    return;
-                }
-            };
+            let ctx = self.spawn_context(session, cx)?;
             session.update(cx, |s, cx| {
                 s.settle_review(item, Decision::Allowed, cx);
                 s.send(
@@ -378,13 +387,19 @@ impl Workspace {
         } else {
             session.update(cx, |s, cx| s.settle_review(item, Decision::Denied, cx));
         }
-        self.settle_review(&id, send, window, cx);
+        self.settle_review(&id, send, cx)?;
+        Ok(send)
     }
 
     /// Records the end of the ticket's review: sent to its agent, or dismissed.
-    fn settle_review(&mut self, id: &str, sent: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn settle_review(
+        &mut self,
+        id: &str,
+        sent: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let Some(t) = self.ticket_mut(id) else {
-            return;
+            return Ok(());
         };
         if let Some(review) = &mut t.review {
             review.status = if sent {
@@ -394,10 +409,11 @@ impl Workspace {
             };
             review.held = None;
         }
-        if let Err(error) = t.save() {
-            window.push_notification(format!("Cannot save the code review: {error:#}"), cx);
-        }
+        let saved = t
+            .save()
+            .map_err(|error| format!("Cannot save the code review: {error:#}"));
         cx.notify();
+        saved
     }
 
     /// Moving on to Merging dismisses findings still waiting for the user.
@@ -425,7 +441,9 @@ impl Workspace {
         {
             session.update(cx, |s, cx| s.settle_review(ix, Decision::Denied, cx));
         }
-        self.settle_review(id, false, window, cx);
+        if let Err(error) = self.settle_review(id, false, cx) {
+            window.push_notification(error, cx);
+        }
     }
 
     /// Opens the reviewer's conversation of the ticket `session` works on.
