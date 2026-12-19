@@ -15,14 +15,15 @@
   <developer id="dev.uxsoft">
     <name>uxsoft</name>
   </developer>
-  <url type="homepage">https://github.com/uxsoft/girard</url>
-  <url type="bugtracker">https://github.com/uxsoft/girard/issues</url>
+  <url type="homepage">https://github.com/uxsoft/girard-rs</url>
+  <url type="bugtracker">https://github.com/uxsoft/girard-rs/issues</url>
   <launchable type="desktop-id">dev.uxsoft.Girard.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <categories>
     <category>Development</category>
   </categories>
   <releases>
+    <release version="0.1.61" date="2026-12-18"/>
     <release version="0.1.60" date="2026-12-18"/>
     <release version="0.1.59" date="2026-12-18"/>
     <release version="0.1.58" date="2026-12-18"/>

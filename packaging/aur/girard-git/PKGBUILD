@@ -4,7 +4,7 @@ pkgver=@VERSION@
 pkgrel=1
 pkgdesc="Run coding agents side by side (built from git)"
 arch=(x86_64 aarch64)
-url="https://github.com/uxsoft/girard"
+url="https://github.com/uxsoft/girard-rs"
 license=(Apache-2.0)
 # The second line is Chromium's (the canvas browser).
 depends=(git glibc gcc-libs openssl libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland fontconfig
@@ -15,7 +15,7 @@ optdepends=('nodejs: the Codex and Copilot CLIs')
 provides=(girard)
 conflicts=(girard girard-bin)
 options=(!lto)
-source=("girard::git+https://github.com/uxsoft/girard.git")
+source=("girard::git+https://github.com/uxsoft/girard-rs.git")
 sha256sums=('SKIP')
 
 pkgver() {
