@@ -5,6 +5,8 @@
 # The tarball holds girard-<v>-linux-<arch>/{bin,lib,share}, a prefix to copy
 # under /usr or ~/.local. With bin/ at its top, mise's github: backend
 # (`mise use -g github:uxsoft/girard-rs`) puts bin/girard on PATH as it is.
+#
+# `package-linux.sh tarball` builds only the tarball.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(scripts/version.sh)
@@ -28,6 +30,7 @@ name="girard-$version-linux-$arch"
 stage "target/stage/$name"
 tar -C target/stage -czf "$dist/$name.tar.gz" "$name"
 echo "$dist/$name.tar.gz"
+if [[ "${1:-}" == tarball ]]; then exit 0; fi
 
 # The .deb and the AppImage pack a /usr tree (the .deb's from
 # [package.metadata.deb] in crates/girard/Cargo.toml).

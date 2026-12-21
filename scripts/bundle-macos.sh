@@ -80,7 +80,7 @@ sign() {
     codesign --force --options runtime --timestamp --entitlements "$entitlements" \
       --sign "$APPLE_SIGNING_IDENTITY" "$1"
   else
-    codesign --force --entitlements "$entitlements" --sign - "$1" >/dev/null 2>&1 || true
+    codesign --force --entitlements "$entitlements" --sign - "$1"
   fi
 }
 for lib in "$frameworks/Chromium Embedded Framework.framework/Libraries/"*.dylib; do
@@ -91,4 +91,6 @@ for helper in "$frameworks/"*Helper*.app; do
   sign "$helper"
 done
 sign "$app"
+# Apple Silicon kills a process whose signature is broken.
+codesign --verify --deep --strict "$app"
 echo "$app"

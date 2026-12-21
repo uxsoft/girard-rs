@@ -84,11 +84,13 @@ Every push to master is released as the next patch version: `.github/workflows/b
 
 `mise run release 1.2.3` bumps the workspace version by hand (for a new minor or major version; without a version it bumps the patch), adds the AppStream release entry, commits and tags `v1.2.3`. `git push --follow-tags` then starts `.github/workflows/release.yml`, which:
 
-1. builds the DMG and tarball on macOS (signed and notarized) and the tarball, `.deb` and AppImage on Ubuntu 22.04,
+1. builds the tarball and DMG on macOS and the tarball, `.deb` and AppImage on Ubuntu 22.04,
 2. publishes them with `SHA256SUMS` as a GitHub Release,
 3. pushes `Casks/girard.rb` to [uxsoft/homebrew-tap](https://github.com/uxsoft/homebrew-tap) and publishes `girard-bin` and `girard-git` to the AUR.
 
-It needs these repository secrets:
+A release needs only the two tarballs, the files mise installs, and no secrets. Without the Developer ID secrets the macOS app is signed ad hoc and there is no DMG or cask: Gatekeeper blocks an unsigned download from a browser or Homebrew, but not one from mise. A `.deb` or AppImage that fails to build is left out, and the cask and AUR steps are skipped without their secrets.
+
+These repository secrets turn on the rest:
 
 | Secret | For |
 |---|---|
