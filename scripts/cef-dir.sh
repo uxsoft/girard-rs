@@ -6,9 +6,15 @@
 set -euo pipefail
 profile="${1:-release}"
 cd "$(dirname "$0")/.."
-output=$(ls -td target/"$profile"/build/cef-dll-sys-*/output 2>/dev/null | head -1)
+# The build script's output: build/cef-dll-sys/<hash>/run/stdout in the
+# build-dir layout Cargo 1.100 made the default, build/cef-dll-sys-<hash>/output
+# before it. The newest run wins.
+shopt -s nullglob
+outputs=(target/"$profile"/build/cef-dll-sys/*/run/stdout target/"$profile"/build/cef-dll-sys-*/output)
+shopt -u nullglob
 dir=""
-if [[ -n "$output" ]]; then
+if (( ${#outputs[@]} )); then
+  output=$(ls -td "${outputs[@]}" | head -1)
   dir=$(sed -n 's/^cargo:\{1,2\}metadata=CEF_DIR=//p' "$output" | tail -1)
 fi
 if [[ -z "$dir" || ! -d "$dir" ]]; then

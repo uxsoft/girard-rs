@@ -193,10 +193,20 @@ fn cef_distribution(dir: &Path, candidates: &[PathBuf]) -> anyhow::Result<PathBu
     if let Some(cef) = candidates.iter().find(|p| p.join(CEF_FRAMEWORK).is_dir()) {
         return Ok(cef.clone());
     }
-    fs::read_dir(dir.join("build"))?
+    // OUT_DIR is build/cef-dll-sys/<hash>/out in the build-dir layout Cargo
+    // 1.100 made the default, build/cef-dll-sys-<hash>/out before it.
+    let new_layout = fs::read_dir(dir.join("build/cef-dll-sys"))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path());
+    let old_layout = fs::read_dir(dir.join("build"))?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().starts_with("cef-dll-sys-"))
-        .filter_map(|e| fs::read_dir(e.path().join("out")).ok())
+        .map(|e| e.path());
+    new_layout
+        .chain(old_layout)
+        .filter_map(|build| fs::read_dir(build.join("out")).ok())
         .flatten()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
@@ -324,6 +334,17 @@ mod tests {
         );
         assert_eq!(cef_distribution(dir.path(), &[empty]).unwrap(), downloaded);
         assert!(cef_distribution(&dir.path().join("nothing"), &[]).is_err());
+    }
+
+    #[test]
+    fn cef_distribution_finds_the_cargo_1_100_build_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let downloaded = dir.path().join("build/cef-dll-sys/0123abcd/out/cef_macos");
+        fs::create_dir_all(downloaded.join(CEF_FRAMEWORK)).unwrap();
+        // The library unit's directory has an out/ too, without CEF.
+        fs::create_dir_all(dir.path().join("build/cef-dll-sys/4567ef01/out")).unwrap();
+
+        assert_eq!(cef_distribution(dir.path(), &[]).unwrap(), downloaded);
     }
 
     #[test]
