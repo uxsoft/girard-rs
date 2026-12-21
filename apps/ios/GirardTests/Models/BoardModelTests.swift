@@ -229,6 +229,17 @@ import Testing
                     stage: .todo, images: [photo.upload])))
     }
 
+    @Test func picturesFitWhatTheTicketHasRoomFor() {
+        var draft = TicketDraft()
+        #expect(draft.room(kept: 0) == PhotoPrep.maxImages)
+        #expect(draft.room(kept: 18) == 2)
+        draft.photos = [PickedPhoto(upload: ImageUpload(mime: "image/png", data: Data()))]
+        #expect(draft.room(kept: 0) == PhotoPrep.maxImages - 1)
+        #expect(draft.room(kept: 18) == 1)
+        #expect(draft.room(kept: 20) == 0)
+        #expect(draft.room(kept: 25) == 0)
+    }
+
     @Test func aViewOnlyDeviceAddsNothing() async throws {
         let (board, fake) = try await board(role: .view)
         var draft = TicketDraft()

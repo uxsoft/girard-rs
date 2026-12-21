@@ -7,7 +7,7 @@
 use futures::channel::oneshot;
 use remote_protocol::rpc::{self, Answer, ErrorCode, ImageUpload, Reply};
 
-use super::kanban_ui::MoveOrigin;
+use super::kanban_ui::{MoveOrigin, ReviewDecided};
 use super::peer_tickets::edit_refusal;
 use super::remote_peer::{RemoteReply, refuse};
 use super::*;
@@ -38,15 +38,6 @@ const MAX_FINDING: usize = 20_000;
 type AfterImages =
     Box<dyn FnOnce(&mut Workspace, Vec<SavedImage>, &mut Context<Workspace>) -> RemoteResult>;
 
-/// The extension a picture of `mime` is saved with.
-fn image_ext(mime: &str) -> Option<&'static str> {
-    match mime {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        _ => None,
-    }
-}
-
 /// The type of the picture at `path`, by its extension.
 fn image_mime(path: &std::path::Path) -> &'static str {
     match path
@@ -71,7 +62,7 @@ fn check_images(images: &[ImageUpload]) -> Checked<()> {
         ));
     }
     for image in images {
-        if image_ext(&image.mime).is_none() {
+        if !matches!(image.mime.as_str(), "image/jpeg" | "image/png") {
             return Err((ErrorCode::Invalid, "Send pictures as JPEG or PNG.".into()));
         }
         if image.data.len() > MAX_IMAGE_BYTES {
@@ -87,12 +78,13 @@ fn check_images(images: &[ImageUpload]) -> Checked<()> {
     Ok(())
 }
 
-/// Saves pictures where chat keeps them.
+/// Saves pictures where chat keeps them, as a pasted one is: by the format
+/// their bytes are in rather than the one declared, in a size models take.
 fn save_images(images: &[ImageUpload]) -> Result<Vec<SavedImage>, String> {
     images
         .iter()
         .map(|image| {
-            crate::store::save_image_bytes(&image.data, image_ext(&image.mime).unwrap_or("png"))
+            crate::attachments::prepare_image(&image.data)
                 .map_err(|error| format!("Cannot read a picture: {error:#}"))
         })
         .collect()
@@ -231,12 +223,13 @@ impl Workspace {
             .iter()
             .filter(|f| f.checked && !f.text.is_empty())
             .count();
-        if !session.update(cx, |s, cx| s.edit_review(ix, |f| *f = items, cx)) {
-            return refuse(ErrorCode::Conflict, "This review was already answered.");
-        }
-        let sent = self
-            .decide_review(session, ix, send, cx)
+        let ReviewDecided { sent, unsaved } = self
+            .decide_review(session, ix, Some(items), send, cx)
             .map_err(|error| (ErrorCode::Unavailable, error))?;
+        // The answer stands all the same, so the device isn't told it failed.
+        if let Some(error) = unsaved {
+            tracing::warn!("answering a code review from a device: {error}");
+        }
         let mark = RemoteMark {
             device: device.name.clone(),
             at: chrono::Utc::now(),
@@ -423,24 +416,33 @@ impl Workspace {
             let ticket = self
                 .editable_ticket(&ticket.project_id, &ticket.id)
                 .map_err(|error| (ErrorCode::Conflict, error))?;
-            if let Some(name) = remove
-                .iter()
-                .find(|name| !ticket.attachments.iter().any(|a| &a.name == *name))
-            {
-                return Err((
-                    ErrorCode::NotFound,
-                    format!("No file named “{name}” is attached."),
-                ));
+            // A name given twice is the same file.
+            let mut names: Vec<String> = Vec::new();
+            for name in remove {
+                if !ticket.attachments.iter().any(|a| a.name == name) {
+                    return Err((
+                        ErrorCode::NotFound,
+                        format!("No file named “{name}” is attached."),
+                    ));
+                }
+                if !names.contains(&name) {
+                    names.push(name);
+                }
             }
-            if ticket.attachments.len() - remove.len() + add_images.len() > MAX_ATTACHMENTS {
+            let kept = ticket
+                .attachments
+                .iter()
+                .filter(|a| !names.contains(&a.name))
+                .count();
+            if kept + add_images.len() > MAX_ATTACHMENTS {
                 return Err((
                     ErrorCode::Invalid,
                     format!("A ticket can carry up to {MAX_ATTACHMENTS} attachments."),
                 ));
             }
-            Ok((ticket.project_id, title, description))
+            Ok((ticket.project_id, title, description, names))
         })();
-        let (project_id, title, description) = match checked {
+        let (project_id, title, description, remove) = match checked {
             Ok(checked) => checked,
             Err(error) => return RemoteReply::Now(Err(error)),
         };
@@ -556,13 +558,16 @@ impl Workspace {
             .collect()
     }
 
-    fn remote_modes(&self, session: &Session, cx: &App) -> Vec<rpc::ModeOption> {
-        let setup = &session.record.setup;
-        let unsupported = self
-            .hub
-            .read(cx)
-            .unsupported_modes(&setup.provider, setup.model.as_deref());
-        harnesses::modes_for(setup.harness, &unsupported)
+    /// The modes `session` could be in with `provider`'s `model`.
+    fn remote_modes(
+        &self,
+        session: &Session,
+        provider: &str,
+        model: Option<&str>,
+        cx: &App,
+    ) -> Vec<rpc::ModeOption> {
+        let unsupported = self.hub.read(cx).unsupported_modes(provider, model);
+        harnesses::modes_for(session.record.setup.harness, &unsupported)
             .into_iter()
             .map(|m| rpc::ModeOption {
                 id: m.id,
@@ -584,7 +589,7 @@ impl Workspace {
                 provider: setup.provider.clone(),
                 id,
             }),
-            modes: self.remote_modes(s, cx),
+            modes: self.remote_modes(s, &setup.provider, setup.model.as_deref(), cx),
             mode: setup.mode.clone(),
             model_locked,
             mode_locked,
@@ -621,19 +626,32 @@ impl Workspace {
         };
         let mode = match mode {
             None => None,
-            Some(mode) if session.read(cx).record.setup.mode == mode => None,
+            // It's in that mode already; a new model may not take it, though.
+            Some(mode)
+                if session.read(cx).record.setup.mode == mode
+                    && (model.is_none() || mode_locked.is_some()) =>
+            {
+                None
+            }
             Some(_) if mode_locked.is_some() => {
                 return refuse(ErrorCode::Forbidden, mode_locked.unwrap_or_default());
             }
             Some(mode) => {
+                let s = session.read(cx);
+                let setup = &s.record.setup;
+                // The mode has to suit the model it will run with.
+                let (provider, id) = match &model {
+                    Some(choice) => (choice.provider.as_str(), Some(choice.id.as_str())),
+                    None => (setup.provider.as_str(), setup.model.as_deref()),
+                };
                 let Some(option) = self
-                    .remote_modes(session.read(cx), cx)
+                    .remote_modes(s, provider, id, cx)
                     .into_iter()
                     .find(|m| m.id == mode)
                 else {
-                    return refuse(ErrorCode::Invalid, "There's no such mode.");
+                    return refuse(ErrorCode::Invalid, "The model has no such mode.");
                 };
-                Some(option)
+                (option.id != setup.mode).then_some(option)
             }
         };
         if let Some(choice) = model {

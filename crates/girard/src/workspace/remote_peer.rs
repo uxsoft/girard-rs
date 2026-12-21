@@ -12,7 +12,7 @@
 //! devices. [`Workspace::remote_call`] is the only way in, and it has no
 //! call for any of that: keep it so.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -25,7 +25,7 @@ use crate::{
     kanban::{self, Stage},
     local_server::Sender,
     remote::{self, RemoteDevice, RemoteInbound, RemoteRequest, RemoteResult, mapping},
-    store::{ChatItem, Decision, RemoteMark},
+    store::{ChatItem, Decision, RemoteMark, ReviewItem},
 };
 
 /// A snapshot without `limit` has this many items, the latest.
@@ -65,8 +65,9 @@ struct RemoteSub {
     rev: u64,
     len: usize,
     /// Rows sent while they could still change: pending cards and tools
-    /// without a result.
-    open: BTreeSet<usize>,
+    /// without a result. A checklist can be edited while it waits, so its
+    /// findings are kept as sent.
+    open: BTreeMap<usize, Option<Vec<ReviewItem>>>,
 }
 
 /// What devices were last told, as cheap marks of what a summary is made
@@ -113,6 +114,14 @@ fn open(item: &ChatItem) -> bool {
         ChatItem::Tool { result, .. } => result.is_none(),
         ChatItem::ReviewFindings { decision, .. } => *decision == Decision::Pending,
         item => item.is_pending(),
+    }
+}
+
+/// What of an open row can change before it closes: a checklist's findings.
+fn editable(item: &ChatItem) -> Option<Vec<ReviewItem>> {
+    match item {
+        ChatItem::ReviewFindings { findings, .. } => Some(findings.clone()),
+        _ => None,
     }
 }
 
@@ -415,7 +424,7 @@ impl Workspace {
             .iter()
             .enumerate()
             .filter(|(_, item)| open(item))
-            .map(|(ix, _)| ix)
+            .map(|(ix, item)| (ix, editable(item)))
             .collect();
         let rev = items.rev();
         let channel = device.channel;
@@ -465,21 +474,22 @@ impl Workspace {
             sub.len.saturating_sub(1)
         };
         let mut rows: BTreeSet<usize> = (start..len).collect();
-        rows.extend(sub.open.iter().copied().filter(|&ix| ix < len));
+        rows.extend(sub.open.keys().copied().filter(|&ix| ix < len));
         let busy = s.is_busy();
         let mut upserts = Vec::new();
-        let mut still_open = BTreeSet::new();
+        let mut still_open = BTreeMap::new();
         for ix in rows {
             let Some(item) = items.get(ix) else {
                 continue;
             };
-            let was_open = sub.open.contains(&ix);
             if open(item) {
-                still_open.insert(ix);
-            }
-            // Rows open before that are still the same need not go again.
-            if ix < start && was_open && open(item) {
-                continue;
+                let now = editable(item);
+                // Rows open before that are still the same need not go again.
+                let same = sub.open.get(&ix) == Some(&now);
+                still_open.insert(ix, now);
+                if ix < start && same {
+                    continue;
+                }
             }
             upserts.push(ItemUpsert {
                 ix: ix as u32,

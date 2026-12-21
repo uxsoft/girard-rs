@@ -387,7 +387,8 @@ Requests reach the GPUI app the way agent tools do:
   - `session.stop` calls `Session::request_stop`.
   - `card.respond` finds the card with `Transcript::find_request` and calls the decision
     methods in `session/decisions.rs`. A card already answered is a `conflict`.
-  - A message's pictures are saved as the desktop saves pasted ones and ride on the queued
+  - A message's pictures are saved as the desktop saves pasted ones (`prepare_image`: the format
+    is read from the bytes, and one over 2000 px or 3.75 MB is scaled down) and ride on the queued
     message (`deliver_peer_message_with`).
   - A code review's answer is written with `Session::edit_review`, then decided by
     `decide_review`, the window-less core of the desktop's Send and Dismiss.

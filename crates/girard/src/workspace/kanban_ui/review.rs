@@ -9,6 +9,14 @@ use crate::{
     store::{ChatPresentation, Decision, ReviewItem},
 };
 
+/// How answering a review checklist went.
+pub(in crate::workspace) struct ReviewDecided {
+    /// Whether findings went to the agent, rather than being dismissed.
+    pub sent: bool,
+    /// Why the ticket couldn't be saved. The answer stands all the same.
+    pub unsaved: Option<String>,
+}
+
 impl Workspace {
     pub(in crate::workspace) fn reviewer_session(
         &self,
@@ -335,21 +343,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.decide_review(session, item, send, cx) {
+        let error = match self.decide_review(session, item, None, send, cx) {
+            Ok(decided) => decided.unsaved,
+            Err(error) => Some(error),
+        };
+        if let Some(error) = error {
             window.push_notification(error, cx);
         }
     }
 
     /// Sends the checked findings of checklist `item` to the ticket's agent,
-    /// or dismisses them. Returns whether they were sent; an error says what
-    /// went wrong, with nothing decided when the message couldn't go.
+    /// or dismisses them. `edited` replaces the checklist's findings first.
+    /// On an error nothing was decided or changed.
     pub(in crate::workspace) fn decide_review(
         &mut self,
         session: &Entity<Session>,
         item: usize,
+        edited: Option<Vec<ReviewItem>>,
         send: bool,
         cx: &mut Context<Self>,
-    ) -> Result<bool, String> {
+    ) -> Result<ReviewDecided, String> {
         let Some((id, push)) = self
             .workflow
             .ticket_of_session(session.read(cx).id())
@@ -369,9 +382,19 @@ impl Workspace {
         let Some((reviewer, items)) = checked else {
             return Err("There's no such review.".into());
         };
+        let items = match &edited {
+            Some(edited) => review::checked(edited),
+            None => items,
+        };
         let send = send && !items.is_empty();
-        if send {
-            let ctx = self.spawn_context(session, cx)?;
+        // What can fail comes before anything changes.
+        let ctx = send.then(|| self.spawn_context(session, cx)).transpose()?;
+        if let Some(edited) = edited
+            && !session.update(cx, |s, cx| s.edit_review(item, |f| *f = edited, cx))
+        {
+            return Err("This review was already answered.".into());
+        }
+        if let Some(ctx) = ctx {
             session.update(cx, |s, cx| {
                 s.settle_review(item, Decision::Allowed, cx);
                 s.send(
@@ -387,8 +410,10 @@ impl Workspace {
         } else {
             session.update(cx, |s, cx| s.settle_review(item, Decision::Denied, cx));
         }
-        self.settle_review(&id, send, cx)?;
-        Ok(send)
+        Ok(ReviewDecided {
+            sent: send,
+            unsaved: self.settle_review(&id, send, cx).err(),
+        })
     }
 
     /// Records the end of the ticket's review: sent to its agent, or dismissed.

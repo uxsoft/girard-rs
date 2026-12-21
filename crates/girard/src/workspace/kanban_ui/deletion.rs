@@ -104,6 +104,9 @@ impl Workspace {
         if ticket.remote {
             return Some("Started on another computer; close its issue on GitHub to remove it");
         }
+        if self.project(&ticket.project_id).is_none() {
+            return Some("Its project isn't open in Girard");
+        }
         if self.setup_running(&ticket.id) {
             return Some(super::SETUP_RUNNING);
         }
@@ -263,8 +266,7 @@ impl Workspace {
                 continue;
             }
             match self.begin_ticket_deletion(ticket, cx) {
-                Ok(Some(job)) => ready.push(job),
-                Ok(None) => {}
+                Ok(job) => ready.push(job),
                 Err(error) => refusals.push(error),
             }
         }
@@ -295,9 +297,12 @@ impl Workspace {
         &mut self,
         mut ticket: Ticket,
         cx: &mut Context<Self>,
-    ) -> Result<Option<(Ticket, ProjectRecord, crate::archive::ArchiveEntry)>, String> {
+    ) -> Result<(Ticket, ProjectRecord, crate::archive::ArchiveEntry), String> {
         let Some(project) = self.project(&ticket.project_id).cloned() else {
-            return Ok(None);
+            return Err(format!(
+                "“{}”: its project isn't open in Girard",
+                ticket.title
+            ));
         };
         ticket.deletion_pending = true;
         ticket.error = None;
@@ -313,7 +318,7 @@ impl Workspace {
         // Its analytics are kept before anything is deleted.
         let entry = self.ticket_archive_entry(&ticket, cx);
         self.replace_ticket(ticket.clone());
-        Ok(Some((ticket, project, entry)))
+        Ok((ticket, project, entry))
     }
 
     /// Drops a deleted ticket and its sessions, or keeps why its deletion

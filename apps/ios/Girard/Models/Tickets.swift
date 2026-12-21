@@ -24,7 +24,14 @@ struct TicketDraft: Equatable, Sendable {
     var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     var trimmedDescription: String { description.trimmingCharacters(in: .whitespacesAndNewlines) }
     var isValid: Bool { !trimmedTitle.isEmpty && trimmedTitle.count <= 500 }
-    var canAddPhoto: Bool { photos.count < PhotoPrep.maxImages }
+    /// Most attachments the computer keeps on a ticket.
+    static let maxAttachments = 20
+
+    /// How many more pictures fit, with `kept` attachments staying on the
+    /// ticket: as many as one call and the ticket itself carry.
+    func room(kept: Int) -> Int {
+        max(0, min(PhotoPrep.maxImages, Self.maxAttachments - kept) - photos.count)
+    }
 
     /// A new ticket's draft, in the shown column if a phone adds there.
     init(column: Stage? = nil) {

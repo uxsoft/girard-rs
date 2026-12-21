@@ -37,8 +37,13 @@ struct TicketEditorSheet: View {
         return attachments.filter { !draft.removed.contains($0.name) }
     }
 
-    private var remaining: Int {
-        PhotoPrep.maxImages - draft.photos.count
+    private var remaining: Int { draft.room(kept: kept.count) }
+
+    private var photoLabel: String {
+        if remaining > 0 { return "Add a picture" }
+        return kept.count + draft.photos.count >= TicketDraft.maxAttachments
+            ? "A ticket carries up to \(TicketDraft.maxAttachments) files"
+            : "Up to \(PhotoPrep.maxImages) at a time"
     }
 
     var body: some View {
@@ -78,13 +83,11 @@ struct TicketEditorSheet: View {
                         }
                     }
                     AddPhotoButton(remaining: remaining) { photo in
-                        if draft.canAddPhoto {
+                        if remaining > 0 {
                             draft.photos.append(photo)
                         }
                     } label: {
-                        Label(
-                            remaining > 0 ? "Add a picture" : "Up to \(PhotoPrep.maxImages) at a time",
-                            systemImage: "photo.badge.plus")
+                        Label(photoLabel, systemImage: "photo.badge.plus")
                     }
                 }
                 if isCreate {

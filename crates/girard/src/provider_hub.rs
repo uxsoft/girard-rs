@@ -217,6 +217,17 @@ impl ProviderHub {
         );
     }
 
+    /// Connects `provider_id` as [`Self::seed_usage_preview`] does, with `models`.
+    #[cfg(test)]
+    pub(crate) fn seed_models(&mut self, provider_id: &str, models: Vec<agent_core::ModelInfo>) {
+        self.seed_usage_preview(provider_id);
+        if let Some(ProviderStatus::Connected(conn)) = self.status.get_mut(provider_id)
+            && let Some(conn) = Arc::get_mut(conn)
+        {
+            conn.models = models;
+        }
+    }
+
     /// A Claude Max plan part-way through its week, with what its use would
     /// cost at API prices.
     #[cfg(test)]

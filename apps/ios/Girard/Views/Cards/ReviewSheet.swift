@@ -71,6 +71,12 @@ struct ReviewSheet: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+            .onChange(of: card.findings) { old, new in
+                // Edited on the computer meanwhile: follow it, unless edited here too.
+                if draft == ReviewDraft(findings: old) {
+                    draft = ReviewDraft(findings: new)
+                }
+            }
             .confirmationDialog(
                 "Dismiss this review?", isPresented: $confirmingDismiss, titleVisibility: .visible
             ) {

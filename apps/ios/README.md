@@ -38,7 +38,7 @@ Since protocol 1.4:
   `session.options` offers, checked, and disabled with the reason when the
   computer keeps them fixed.
 - **Pictures.** The composer's camera button takes a photo or picks up to 4
-  from the library; `PhotoPrep` downsizes each to 2048 px as JPEG so they
+  from the library; `PhotoPrep` downsizes each to 2000 px as JPEG so they
   stay well under the message limit.
 - **Orchestrator.** A project with an Orchestrator session has a pill on its
   row in Projects that opens it.

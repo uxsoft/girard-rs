@@ -1954,3 +1954,293 @@ fn a_device_sends_pictures_with_a_message() {
         ErrorCode::NotFound
     );
 }
+
+/// A picture in `format`.
+fn picture(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(width, height))
+        .write_to(&mut out, format)
+        .unwrap();
+    out.into_inner()
+}
+
+#[::core::prelude::v1::test]
+fn a_file_named_twice_is_removed_once() {
+    let seed = Seed::new();
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start(&[&phone]);
+    let d = rig.connect(&phone, 1);
+    let Reply::Ticket { ticket, .. } = rig.ok(
+        d,
+        Call::TicketCreate {
+            project_id: seed.project.id.clone(),
+            title: "Photo".into(),
+            description: None,
+            stage: rpc::Stage::Backlog,
+            images: vec![upload()],
+        },
+    ) else {
+        panic!("expected a ticket");
+    };
+    rig.ok(
+        d,
+        Call::TicketEdit {
+            ticket_id: ticket.id.clone(),
+            title: None,
+            description: None,
+            add_images: vec![],
+            remove: vec!["Photo.png".into(); 2],
+        },
+    );
+    assert!(rig.ticket(&ticket.id).unwrap().attachments.is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn a_devices_pictures_are_stored_by_their_bytes_in_a_size_models_take() {
+    let seed = Seed::new();
+    let id = seed.session("Busy", vec![user("Go")]);
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start(&[&phone]);
+    let d = rig.connect(&phone, 1);
+    let session = rig.session(&id);
+    rig.cx
+        .update(|cx| session.update(cx, |s, cx| s.preview_arrive(assistant("Working"), cx)));
+    let images = [
+        picture(8, 8, image::ImageFormat::Jpeg),
+        picture(4000, 100, image::ImageFormat::Png),
+    ]
+    .map(|data| rpc::ImageUpload {
+        mime: "image/png".into(),
+        data,
+    });
+    rig.ok(
+        d,
+        Call::SessionSend {
+            session_id: id.clone(),
+            text: "Look".into(),
+            images: images.into(),
+        },
+    );
+    let queued = rig.cx.update(|cx| session.read(cx).queue.last().cloned());
+    let sent = queued.expect("a queued message").attachments;
+    let agent_core::Attachment::Image { media_type, .. } = sent[0].to_agent() else {
+        panic!("expected a picture");
+    };
+    assert_eq!(media_type, "image/jpeg");
+    let store::SavedAttachment::Image(large) = &sent[1] else {
+        panic!("expected a picture");
+    };
+    assert_eq!((large.width, large.height), (2000, 50));
+}
+
+#[::core::prelude::v1::test]
+fn a_mode_has_to_suit_the_model_set_with_it() {
+    let seed = Seed::new();
+    let id = seed.session("Chat", vec![user("Hi")]);
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start(&[&phone]);
+    let modes = harnesses::modes_for(agent_core::HarnessKind::Codex, &[]);
+    let other = modes.iter().find(|m| m.id != "auto").unwrap().id.clone();
+    let mut picky = agent_core::ModelInfo::new("picky", "Picky");
+    picky.unsupported_modes = vec![other.clone()];
+    let models = vec![agent_core::ModelInfo::new("gpt-5.4", "GPT-5.4"), picky];
+    let workspace = rig.workspace.clone();
+    rig.cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            w.hub
+                .update(cx, |h, _| h.seed_models(providers::CHATGPT_ID, models))
+        })
+    });
+    let d = rig.connect(&phone, 1);
+    let session = rig.session(&id);
+    let configure = |model: Option<&str>, mode: &str| Call::SessionConfigure {
+        session_id: id.clone(),
+        model: model.map(|id| rpc::ModelRef {
+            provider: providers::CHATGPT_ID.into(),
+            id: id.into(),
+        }),
+        mode: Some(mode.into()),
+    };
+    let current = |rig: &mut Rig| {
+        rig.cx.update(|cx| {
+            let setup = &session.read(cx).record.setup;
+            (setup.model.clone().unwrap(), setup.mode.clone())
+        })
+    };
+    // Refused, with nothing changed; also when it's in that mode already.
+    assert_eq!(
+        rig.error(d, configure(Some("picky"), &other)),
+        ErrorCode::Invalid
+    );
+    assert_eq!(current(&mut rig), ("gpt-5.4".into(), "auto".into()));
+    rig.ok(d, configure(None, &other));
+    assert_eq!(
+        rig.error(d, configure(Some("picky"), &other)),
+        ErrorCode::Invalid
+    );
+    assert_eq!(current(&mut rig), ("gpt-5.4".into(), other.clone()));
+    // One that suits it goes through with the model.
+    rig.ok(d, configure(Some("picky"), "auto"));
+    assert_eq!(current(&mut rig), ("picky".into(), "auto".into()));
+    // And back, to a mode only the model being switched to takes.
+    rig.ok(d, configure(Some("gpt-5.4"), &other));
+    assert_eq!(current(&mut rig), ("gpt-5.4".into(), other));
+}
+
+/// A ticket with a review waiting in its chat: its session, the
+/// checklist's item, and the answer sending one reworded finding.
+fn waiting_review(rig: &mut Rig, ticket: &Ticket) -> (Entity<Session>, usize, Call) {
+    let session = rig.session(&ticket.session_id);
+    let ix = rig.cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            s.add_review_findings("Codex".into(), findings(), cx);
+            s.pending_review().unwrap()
+        })
+    });
+    let call = Call::CardRespond {
+        session_id: ticket.session_id.clone(),
+        request_id: format!("review:{ix}"),
+        answer: Answer::Review {
+            findings: vec![rpc::ReviewFinding {
+                checked: true,
+                text: "Reworded".into(),
+                severity: None,
+            }],
+            send: true,
+        },
+    };
+    (session, ix, call)
+}
+
+fn reviewed_ticket(seed: &Seed) -> Ticket {
+    let mut ticket = seed.ticket("Reviewed", Stage::CodeReview);
+    ticket.prepared = true;
+    ticket.save().unwrap();
+    ticket
+}
+
+fn checklist(
+    rig: &mut Rig,
+    session: &Entity<Session>,
+    ix: usize,
+) -> (Vec<store::ReviewItem>, Decision) {
+    rig.cx
+        .update(|cx| match session.read(cx).record.items.get(ix) {
+            Some(ChatItem::ReviewFindings {
+                findings, decision, ..
+            }) => (findings.clone(), *decision),
+            _ => panic!("no checklist"),
+        })
+}
+
+#[::core::prelude::v1::test]
+fn a_review_that_cant_be_sent_keeps_the_desktops_checklist() {
+    let seed = Seed::new();
+    let ticket = reviewed_ticket(&seed);
+    let phone = paired(IPHONE, Role::Full);
+    // No provider is connected.
+    let mut rig = Rig::start(&[&phone]);
+    let d = rig.connect(&phone, 1);
+    let (session, ix, call) = waiting_review(&mut rig, &ticket);
+    assert_eq!(rig.error(d, call), ErrorCode::Unavailable);
+    assert_eq!(
+        checklist(&mut rig, &session, ix),
+        (findings(), Decision::Pending)
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_review_sent_is_logged_even_when_its_ticket_cant_be_saved() {
+    let seed = Seed::new();
+    let ticket = reviewed_ticket(&seed);
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start(&[&phone]);
+    rig.connect_provider();
+    let d = rig.connect(&phone, 1);
+    let (session, ix, call) = waiting_review(&mut rig, &ticket);
+    rig.cx
+        .update(|cx| session.update(cx, |s, cx| s.preview_arrive(assistant("Working"), cx)));
+    // A folder where the ticket's file goes can't be written over.
+    let file = store::data_dir()
+        .join("tickets")
+        .join(format!("{}.json", ticket.id));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    assert_eq!(rig.ok(d, call), Reply::Done);
+    assert_eq!(checklist(&mut rig, &session, ix).1, Decision::Allowed);
+    assert!(rig.cx.update(|cx| {
+        let marks = &session.read(cx).record.remote_marks;
+        marks.contains_key(&format!("review:{ix}"))
+    }));
+    assert!(
+        rig.activity()
+            .contains(&format!("Sent 1 review finding to the agent · {IPHONE}"))
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_device_hears_why_a_closed_projects_ticket_stays() {
+    let seed = Seed::new();
+    let ticket = seed.ticket("Orphan", Stage::Backlog);
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start(&[&phone]);
+    let d = rig.connect(&phone, 1);
+    let workspace = rig.workspace.clone();
+    rig.cx
+        .update(|cx| workspace.update(cx, |w, _| w.projects.clear()));
+    let response = rig.call(
+        d,
+        Call::TicketDelete {
+            ticket_id: ticket.id.clone(),
+        },
+    );
+    let error = response.error.expect("a refusal");
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.message, "Its project isn't open in Girard");
+    assert!(rig.ticket(&ticket.id).is_some());
+}
+
+#[::core::prelude::v1::test]
+fn a_checklist_edited_on_the_desktop_reaches_a_device_further_down() {
+    let seed = Seed::new();
+    let ticket = reviewed_ticket(&seed);
+    let phone = paired(IPHONE, Role::Full);
+    let mut rig = Rig::start(&[&phone]);
+    let d = rig.connect(&phone, 1);
+    let (session, ix, _) = waiting_review(&mut rig, &ticket);
+    rig.cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.preview_arrive(user("Hold on"), cx);
+            s.preview_arrive(assistant("Sure."), cx);
+        })
+    });
+    rig.ok(
+        d,
+        Call::SessionSubscribe {
+            session_id: ticket.session_id.clone(),
+            from_ix: None,
+            limit: None,
+        },
+    );
+    let review_in = move |e: &rpc::Event| match e {
+        rpc::Event::Items { upserts, .. } => Some(upserts.iter().find_map(|u| match &u.item {
+            RemoteItem::Review { findings, .. } if u.ix == ix as u32 => Some(findings.clone()),
+            _ => None,
+        })),
+        _ => None,
+    };
+    rig.cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.edit_review(ix, |f| f[0].checked = false, cx);
+        })
+    });
+    let edited = rig
+        .event(d, "the edited checklist", review_in)
+        .expect("the review is sent again");
+    assert!(!edited[0].checked);
+    // Unchanged, it isn't sent along with the rows after it.
+    rig.cx
+        .update(|cx| session.update(cx, |s, cx| s.preview_arrive(assistant("Done."), cx)));
+    assert_eq!(rig.event(d, "the next row", review_in), None);
+}

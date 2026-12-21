@@ -2,12 +2,12 @@ import Foundation
 import GirardKit
 import UIKit
 
-/// Readies a picture for the computer: at most 2048 px on its long side,
-/// as JPEG, so four fit in one message with room to spare.
+/// Readies a picture for the computer: at most 2000 px on its long side,
+/// as JPEG (the computer scales down larger ones), so four fit in one message with room to spare.
 enum PhotoPrep {
     /// What the computer takes with one message or ticket.
     static let maxImages = 4
-    static let maxSide: CGFloat = 2048
+    static let maxSide: CGFloat = 2000
     static let quality: CGFloat = 0.8
 
     /// The picture in `data` (any format UIKit reads), downsized.
