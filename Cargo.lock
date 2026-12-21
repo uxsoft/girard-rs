@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "agent_core"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1372,7 +1372,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bedrock"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "bench"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -2008,7 +2008,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "claude_harness"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "codex_harness"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "copilot_auth"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -2252,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "copilot_harness"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -3875,7 +3875,7 @@ checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 
 [[package]]
 name = "girard"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "alacritty_terminal",
@@ -3953,7 +3953,7 @@ dependencies = [
 
 [[package]]
 name = "girard_harness"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -5212,7 +5212,7 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/uxsoft/gpui-web?rev=6d897933035b96d48a14bfe9e87a3bcf616aed20#6d897933035b96d48a14bfe9e87a3bcf616aed20"
+source = "git+https://github.com/uxsoft/gpui-web?rev=58b402108d4d2d4cee9ef1d7ea514e537db33695#58b402108d4d2d4cee9ef1d7ea514e537db33695"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6735,7 +6735,7 @@ dependencies = [
 
 [[package]]
 name = "mcp_client"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -7288,7 +7288,7 @@ dependencies = [
 
 [[package]]
 name = "model_gateway"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -7315,7 +7315,7 @@ dependencies = [
 
 [[package]]
 name = "ms_graph"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -8961,7 +8961,7 @@ dependencies = [
 
 [[package]]
 name = "providers"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -9465,7 +9465,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "relay"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "anyhow",
  "axum",
@@ -9489,7 +9489,7 @@ dependencies = [
 
 [[package]]
 name = "remote_protocol"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "chacha20poly1305",
  "data-encoding",
@@ -10132,7 +10132,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -12462,7 +12462,7 @@ dependencies = [
 
 [[package]]
 name = "web_search"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "anyhow",
  "reqwest 0.13.5",
