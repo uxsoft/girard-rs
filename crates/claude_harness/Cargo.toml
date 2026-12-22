@@ -18,9 +18,3 @@ tokio.workspace = true
 futures.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-tracing-subscriber.workspace = true
-copilot_auth.workspace = true
-model_gateway.workspace = true
-providers.workspace = true

@@ -143,8 +143,6 @@ pub enum Route {
     Native,
     /// Through Girard's local gateway, speaking this wire format.
     Gateway(WireApi),
-    /// Straight to the provider's endpoint with its API key.
-    Direct(WireApi),
     /// The harness runs inside Girard and calls the provider through the
     /// gateway's in-process client.
     InProcess,
@@ -483,7 +481,7 @@ mod tests {
             (
                 CopilotCli,
                 OpenAiCompatible,
-                Some(Route::Direct(ChatCompletions)),
+                Some(Route::Gateway(ChatCompletions)),
             ),
             // Local models go through the gateway on every harness, so it
             // can size the model's context window and repair its errors.

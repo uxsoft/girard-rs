@@ -2,30 +2,23 @@
 //!
 //! macOS asks for access to each keychain item separately, and asks again
 //! whenever the app's code signature changes, as it does with every ad hoc
-//! signed build. One item means a new build asks once. Secrets saved in
-//! their own items before the vault are moved into it when first read.
+//! signed build. One item means a new build asks once.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-/// Where the vault and the secrets from before it are kept.
+/// Where the vault is kept.
 pub(crate) trait Backing {
     /// The vault's contents; `None` before anything was saved in it.
     fn read_vault(&self) -> Result<Option<String>>;
     fn write_vault(&self, contents: &str) -> Result<()>;
-    /// A secret kept in its own item, from before the vault.
-    fn load_item(&self, service: &str, account: &str) -> Result<Option<String>>;
-    /// Removes a secret's own item; a missing one is fine.
-    fn clear_item(&self, service: &str, account: &str) -> Result<()>;
 }
 
 /// Secrets by service, then account.
 type Entries = BTreeMap<String, BTreeMap<String, String>>;
-
-type Key = (String, String);
 
 const VERSION: u32 = 1;
 
@@ -41,10 +34,6 @@ struct State {
     /// is kept so lookups don't ask again after a denied prompt. Saving, a
     /// deliberate act, reads it again.
     entries: Option<Result<Entries, String>>,
-    /// Secrets whose own item was already looked at, or removed.
-    checked: HashSet<Key>,
-    /// Secrets whose own item couldn't be read, so it isn't asked for again.
-    unreadable: HashMap<Key, String>,
 }
 
 pub(crate) struct Vault<B> {
@@ -65,46 +54,11 @@ impl<B: Backing> Vault<B> {
     /// The secret stored for `service` / `account`, if any.
     pub(crate) fn get(&self, service: &str, account: &str) -> Result<Option<String>> {
         let mut state = self.lock();
-        if let Some(secret) = self
+        Ok(self
             .loaded(&mut state)?
             .get(service)
             .and_then(|a| a.get(account))
-        {
-            return Ok(Some(secret.clone()));
-        }
-        let key = (service.to_owned(), account.to_owned());
-        if let Some(err) = state.unreadable.get(&key) {
-            return Err(anyhow!("{err}"));
-        }
-        if !state.checked.insert(key.clone()) {
-            return Ok(None);
-        }
-        let secret = match self.backing.load_item(service, account) {
-            Ok(Some(secret)) => secret,
-            Ok(None) => return Ok(None),
-            Err(err) => {
-                let err = format!("{err:#}");
-                state.unreadable.insert(key, err.clone());
-                return Err(anyhow!(err));
-            }
-        };
-        match self.update(&mut state, |entries| {
-            insert(entries, service, account, &secret)
-        }) {
-            Ok(()) => {
-                if let Err(err) = self.backing.clear_item(service, account) {
-                    tracing::warn!("{err:#}");
-                }
-            }
-            Err(err) => {
-                tracing::warn!("{err:#}");
-                // Kept for this run; the next one moves it again.
-                if let Some(Ok(entries)) = &mut state.entries {
-                    insert(entries, service, account, &secret);
-                }
-            }
-        }
-        Ok(Some(secret))
+            .cloned())
     }
 
     /// Stores `secret`; an empty one removes the entry.
@@ -116,16 +70,10 @@ impl<B: Backing> Vault<B> {
         self.reloaded(&mut state)?;
         self.update(&mut state, |entries| {
             insert(entries, service, account, secret)
-        })?;
-        // The vault entry takes precedence; the old item only lingers.
-        if let Err(err) = self.forget_item(&mut state, service, account) {
-            tracing::warn!("{err:#}");
-        }
-        Ok(())
+        })
     }
 
-    /// Removes the entry, and the secret's own item so it can't come back;
-    /// a missing one is fine.
+    /// Removes the entry; a missing one is fine.
     pub(crate) fn remove(&self, service: &str, account: &str) -> Result<()> {
         let mut state = self.lock();
         self.reloaded(&mut state)?;
@@ -138,8 +86,7 @@ impl<B: Backing> Vault<B> {
                 entries.remove(service);
             }
             removed
-        })?;
-        self.forget_item(&mut state, service, account)
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -193,19 +140,6 @@ impl<B: Backing> Vault<B> {
         state.entries = Some(Ok(file.entries));
         Ok(())
     }
-
-    /// Removes the secret's own item, unless that was already done or it
-    /// turned out to be missing.
-    fn forget_item(&self, state: &mut State, service: &str, account: &str) -> Result<()> {
-        let key = (service.to_owned(), account.to_owned());
-        if state.checked.contains(&key) && !state.unreadable.contains_key(&key) {
-            return Ok(());
-        }
-        self.backing.clear_item(service, account)?;
-        state.unreadable.remove(&key);
-        state.checked.insert(key);
-        Ok(())
-    }
 }
 
 fn parse(contents: &str) -> Result<File> {
@@ -223,7 +157,6 @@ fn insert(entries: &mut Entries, service: &str, account: &str, secret: &str) -> 
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -235,25 +168,12 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         vault: Mutex<Option<String>>,
-        items: Mutex<HashMap<(String, String), String>>,
         vault_reads: AtomicUsize,
-        item_reads: AtomicUsize,
         fail_reads: Mutex<bool>,
         fail_writes: Mutex<bool>,
-        fail_items: Mutex<bool>,
     }
 
     impl Fake {
-        fn item(&self, service: &str, account: &str) -> Option<String> {
-            let key = (service.to_owned(), account.to_owned());
-            self.items.lock().unwrap().get(&key).cloned()
-        }
-
-        fn add_item(&self, service: &str, account: &str, secret: &str) {
-            let key = (service.to_owned(), account.to_owned());
-            self.items.lock().unwrap().insert(key, secret.to_owned());
-        }
-
         fn vault(&self) -> Option<String> {
             self.vault.lock().unwrap().clone()
         }
@@ -274,20 +194,6 @@ mod tests {
                 return Err(anyhow!("can't write"));
             }
             *self.vault.lock().unwrap() = Some(contents.to_owned());
-            Ok(())
-        }
-
-        fn load_item(&self, service: &str, account: &str) -> Result<Option<String>> {
-            self.item_reads.fetch_add(1, Ordering::SeqCst);
-            if *self.fail_items.lock().unwrap() {
-                return Err(anyhow!("item denied"));
-            }
-            Ok(self.item(service, account))
-        }
-
-        fn clear_item(&self, service: &str, account: &str) -> Result<()> {
-            let key = (service.to_owned(), account.to_owned());
-            self.items.lock().unwrap().remove(&key);
             Ok(())
         }
     }
@@ -324,45 +230,6 @@ mod tests {
             assert_eq!(thread.join().unwrap(), None);
         }
         assert_eq!(fake.vault_reads.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn moves_old_items_into_the_vault() {
-        let (fake, vault) = vault();
-        fake.add_item("svc", "acct", "old");
-        assert_eq!(vault.get("svc", "acct").unwrap().as_deref(), Some("old"));
-        assert_eq!(fake.item("svc", "acct"), None);
-        assert!(fake.vault().unwrap().contains("old"));
-        let item_reads = fake.item_reads.load(Ordering::SeqCst);
-        assert_eq!(vault.get("svc", "acct").unwrap().as_deref(), Some("old"));
-        assert_eq!(fake.item_reads.load(Ordering::SeqCst), item_reads);
-        // A new process finds it in the vault.
-        let next = Vault::new(fake.clone());
-        assert_eq!(next.get("svc", "acct").unwrap().as_deref(), Some("old"));
-        assert_eq!(fake.item_reads.load(Ordering::SeqCst), item_reads);
-    }
-
-    #[test]
-    fn looks_for_a_missing_item_once() {
-        let (fake, vault) = vault();
-        for _ in 0..3 {
-            assert_eq!(vault.get("svc", "acct").unwrap(), None);
-        }
-        assert_eq!(fake.item_reads.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn keeps_an_unreadable_item_unread() {
-        let (fake, vault) = vault();
-        fake.add_item("svc", "acct", "old");
-        *fake.fail_items.lock().unwrap() = true;
-        assert!(vault.get("svc", "acct").is_err());
-        assert!(vault.get("svc", "acct").is_err());
-        assert_eq!(fake.item_reads.load(Ordering::SeqCst), 1);
-        // Saving a new value replaces it.
-        vault.set("svc", "acct", "new").unwrap();
-        assert_eq!(fake.item("svc", "acct"), None);
-        assert_eq!(vault.get("svc", "acct").unwrap().as_deref(), Some("new"));
     }
 
     #[test]
@@ -410,15 +277,13 @@ mod tests {
     }
 
     #[test]
-    fn removes_entries_and_old_items() {
+    fn removes_entries() {
         let (fake, vault) = vault();
         vault.set("svc", "acct", "s3cret").unwrap();
         vault.set("svc", "acct", "").unwrap();
         assert_eq!(vault.get("svc", "acct").unwrap(), None);
-        fake.add_item("svc", "other", "old");
         vault.remove("svc", "other").unwrap();
-        assert_eq!(fake.item("svc", "other"), None);
-        assert_eq!(Vault::new(fake.clone()).get("svc", "other").unwrap(), None);
+        assert_eq!(Vault::new(fake.clone()).get("svc", "acct").unwrap(), None);
         assert_eq!(
             fake.vault().as_deref(),
             Some(r#"{"version":1,"entries":{}}"#)

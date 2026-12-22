@@ -39,7 +39,6 @@ impl Provider for ChatGptProvider {
                 detail,
                 models: server.models().await?,
                 upstream: None,
-                direct: None,
                 env: Vec::new(),
             }))
         })

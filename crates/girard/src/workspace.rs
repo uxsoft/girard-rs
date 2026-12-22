@@ -455,7 +455,6 @@ impl Workspace {
             power: None,
             _subscriptions: subs,
         };
-        this.migrate_home_brief(cx);
         let graph = crate::graph::hub(cx);
         this._subscriptions
             .push(cx.observe(&graph, |this, _, cx| this.microsoft_365_changed(cx)));

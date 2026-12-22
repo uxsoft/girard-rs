@@ -114,21 +114,12 @@ impl Provider for CopilotProvider {
                 .await
                 .context("Could not list Copilot models")?;
             let env = vec![("COPILOT_GITHUB_TOKEN".into(), oauth)];
-            let mut models = picker_models(&all);
-            // The CLI catalog exposes account-specific effort levels missing from some /models responses.
-            if let Ok(efforts) = copilot_harness::model_efforts(&env).await {
-                for model in &mut models {
-                    if model.effort.is_none() {
-                        model.effort = efforts.get(&model.id).cloned();
-                    }
-                }
-            }
+            let models = picker_models(&all);
             Ok(Some(Connection {
                 account: user.login,
                 detail: token.sku.clone().map(|s| plan_label(&s)),
                 models,
                 upstream: Some(Arc::new(CopilotUpstream::new(session))),
-                direct: None,
                 // Copilot CLI uses the same account as Girard.
                 env,
             }))

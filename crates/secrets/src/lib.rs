@@ -40,7 +40,7 @@ const VAULT_ACCOUNT: &str = "secrets";
 #[cfg(target_os = "macos")]
 static VAULT: LazyLock<vault::Vault<Keychain>> = LazyLock::new(|| vault::Vault::new(Keychain));
 
-/// The vault in the keychain, with each secret's own item from before it.
+/// The vault in the keychain.
 #[cfg(target_os = "macos")]
 struct Keychain;
 
@@ -52,14 +52,6 @@ impl vault::Backing for Keychain {
 
     fn write_vault(&self, contents: &str) -> Result<()> {
         save_exact(VAULT_SERVICE, VAULT_ACCOUNT, contents)
-    }
-
-    fn load_item(&self, service: &str, account: &str) -> Result<Option<String>> {
-        item_load(service, account)
-    }
-
-    fn clear_item(&self, service: &str, account: &str) -> Result<()> {
-        item_clear(service, account)
     }
 }
 
@@ -230,44 +222,7 @@ fn with_backend<T>(op: impl Fn(Backend) -> keyring::Result<T>) -> keyring::Resul
     result
 }
 
-/// Where a secret saved under another backend may be waiting: in the kernel
-/// keyring from before `systemd-creds` was used, or in a `systemd-creds` file
-/// from before a Secret Service was installed.
-#[cfg(target_os = "linux")]
-fn stranded_in(backend: Backend) -> Option<Backend> {
-    match backend {
-        Backend::Native => Some(Backend::Creds),
-        Backend::Creds => Some(Backend::Keyutils),
-        Backend::Keyutils => None,
-    }
-}
-
-/// Moves a secret found in [`stranded_in`] to the current backend.
-#[cfg(target_os = "linux")]
-fn rescue_stranded(service: &str, account: &str) -> Option<String> {
-    let source = stranded_in(backend())?;
-    let secret = match get(source, service, account) {
-        Ok(secret) => secret,
-        Err(keyring::Error::NoEntry) => return None,
-        Err(err) => {
-            tracing::warn!("Couldn't read {service} from {source:?}: {err}");
-            return None;
-        }
-    };
-    match save_exact(service, account, &secret) {
-        Ok(()) => {
-            if let Err(err) = delete(source, service, account) {
-                tracing::warn!("Couldn't remove {service} from {source:?}: {err}");
-            }
-        }
-        Err(err) => tracing::warn!("{err:#}"),
-    }
-    Some(secret)
-}
-
-/// The secret stored for `service` / `account`, if any. A secret only found
-/// in its own item (macOS), or in a fallback store used earlier, is moved to
-/// where it belongs now.
+/// The secret stored for `service` / `account`, if any.
 pub fn load(service: &str, account: &str) -> Result<Option<String>> {
     #[cfg(feature = "test-support")]
     if let Some(store) = memory() {
@@ -276,7 +231,7 @@ pub fn load(service: &str, account: &str) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
     return VAULT.get(service, account);
     #[cfg(not(target_os = "macos"))]
-    item_load(service, account)
+    load_exact(service, account)
 }
 
 /// Stores `secret`; an empty one removes the entry.
@@ -297,8 +252,7 @@ pub fn save(service: &str, account: &str, secret: &str) -> Result<()> {
     item_save(service, account, secret)
 }
 
-/// Removes the entry, and any stranded one so [`load`] can't bring it back;
-/// a missing one is fine.
+/// Removes the entry; a missing one is fine.
 pub fn clear(service: &str, account: &str) -> Result<()> {
     #[cfg(feature = "test-support")]
     if let Some(store) = memory() {
@@ -308,7 +262,7 @@ pub fn clear(service: &str, account: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     return VAULT.remove(service, account);
     #[cfg(not(target_os = "macos"))]
-    item_clear(service, account)
+    clear_exact(service, account)
 }
 
 /// Secrets kept in memory instead of the keychain, once
@@ -336,19 +290,6 @@ fn key(service: &str, account: &str) -> (String, String) {
     (service.to_owned(), account.to_owned())
 }
 
-/// The secret kept in its own item for `service` / `account`, moved there
-/// from a fallback store used earlier if only found there.
-fn item_load(service: &str, account: &str) -> Result<Option<String>> {
-    if let Some(secret) = load_exact(service, account)? {
-        return Ok(Some(secret));
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(secret) = rescue_stranded(service, account) {
-        return Ok(Some(secret));
-    }
-    Ok(None)
-}
-
 fn load_exact(service: &str, account: &str) -> Result<Option<String>> {
     match with_backend(|b| get(b, service, account)) {
         Ok(secret) => Ok(Some(secret)),
@@ -361,7 +302,7 @@ fn load_exact(service: &str, account: &str) -> Result<Option<String>> {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn item_save(service: &str, account: &str, secret: &str) -> Result<()> {
     if secret.is_empty() {
-        return item_clear(service, account);
+        return clear_exact(service, account);
     }
     save_exact(service, account, secret)
 }
@@ -369,20 +310,6 @@ fn item_save(service: &str, account: &str, secret: &str) -> Result<()> {
 fn save_exact(service: &str, account: &str, secret: &str) -> Result<()> {
     with_backend(|b| set(b, service, account, secret))
         .with_context(|| format!("Couldn't save {service} to the keychain"))
-}
-
-/// Removes the secret's own item, and any stranded one so [`item_load`]
-/// can't bring it back; a missing one is fine.
-fn item_clear(service: &str, account: &str) -> Result<()> {
-    clear_exact(service, account)?;
-    #[cfg(target_os = "linux")]
-    if let Some(source) = stranded_in(backend()) {
-        match delete(source, service, account) {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(err) => tracing::warn!("Couldn't remove {service} from {source:?}: {err}"),
-        }
-    }
-    Ok(())
 }
 
 fn clear_exact(service: &str, account: &str) -> Result<()> {
@@ -413,21 +340,5 @@ mod tests {
         super::clear(service, account).unwrap();
         assert_eq!(super::load(service, account).unwrap(), None);
         println!("persistent: {}", super::is_persistent());
-    }
-
-    /// Touches the real keychain: `cargo test -p secrets -- --ignored`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore]
-    fn moves_items_into_the_vault() {
-        let (service, account) = (&format!("{SERVICE_PREFIX}test"), "vault");
-        super::item_save(service, account, "old").unwrap();
-        assert_eq!(
-            super::load(service, account).unwrap().as_deref(),
-            Some("old")
-        );
-        assert_eq!(super::load_exact(service, account).unwrap(), None);
-        super::clear(service, account).unwrap();
-        assert_eq!(super::load(service, account).unwrap(), None);
     }
 }

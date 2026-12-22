@@ -334,7 +334,6 @@ impl Provider for BedrockProvider {
                     self.session.clone(),
                     &models,
                 ))),
-                direct: None,
                 env: Vec::new(),
             }))
         })

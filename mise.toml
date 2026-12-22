@@ -60,7 +60,7 @@ description = "Build target/dist/girard-<version>-macos-<arch>.tar.gz, the archi
 depends = ["dmg"]
 run = "scripts/tarball-macos.sh"
 [tasks.package-linux]
-description = "Build the Linux tarball, .deb and AppImage into target/dist"
+description = "Build the Linux tarball into target/dist"
 run = "scripts/package-linux.sh"
 [tasks.release]
 description = "Bump the version (the patch without x.y.z), commit and tag a release: mise run release [x.y.z]"

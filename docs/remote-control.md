@@ -3,18 +3,13 @@
 How a phone, or later another Girard, controls Girard on a desktop: through a relay you host,
 with every session encrypted end to end so the relay is never trusted with what it carries.
 
-Status (2026-12-11): the protocol contract is implemented and tested
-([`crates/remote_protocol`](../crates/remote_protocol)); the relay
-([`crates/relay`](../crates/relay)) authenticates, splices, enforces its limits and delivers
-pushes (APNs `direct`, or `forward` to another relay); the desktop host
-([`crates/girard/src/remote`](../crates/girard/src/remote)) connects, pairs devices, keeps the
-device list, answers every v1 method and sends sealed pushes; the iOS app's protocol, crypto,
-relay client and keychain package (`apps/ios/GirardKit`) is built and tested against every
-vector, and the app itself
-([`apps/ios`](../apps/ios/README.md)) pairs, shows what needs you, sessions, transcripts, cards
-and each project's board, and its notification extension opens sealed pushes. Girard also
-controls other Girards ([`crates/girard/src/remote/client`](../crates/girard/src/remote/client), "Girard as a
-controller" below). The Backlog tickets "Relay: …", "Desktop: …" and "iOS: …" build the rest.
+What is built: the protocol contract ([`crates/remote_protocol`](../crates/remote_protocol)); the
+relay ([`crates/relay`](../crates/relay)), which authenticates, splices, enforces its limits and
+delivers pushes (APNs `direct`, or `forward` to another relay); the desktop host
+([`crates/girard/src/remote`](../crates/girard/src/remote)); the iOS app
+([`apps/ios`](../apps/ios/README.md)) and its package `apps/ios/GirardKit`; and Girard controlling
+other Girards ([`crates/girard/src/remote/client`](../crates/girard/src/remote/client), "Girard as a
+controller" below).
 
 Designs:
 - Desktop (Settings › Remote access, pairing, remote actions in the transcript):

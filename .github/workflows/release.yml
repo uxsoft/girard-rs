@@ -1,12 +1,11 @@
 # Builds the release files on a v* tag, publishes them as a GitHub Release,
-# updates the Homebrew cask (uxsoft/homebrew-tap) and the AUR packages, and
+# updates the Homebrew cask (uxsoft/homebrew-tap) and the AUR package, and
 # pushes the relay's image (ghcr.io/uxsoft/girard-relay:<version>, :latest).
 #
 # The macOS and Linux tarballs, which mise installs, are what a release needs.
 # The rest never holds it up: the DMG and the cask need the Developer ID
 # secrets (Gatekeeper blocks an unsigned download; mise's carry no quarantine
-# flag), the cask and the AUR packages their own, and a failing .deb or
-# AppImage is left out.
+# flag), and the cask and the AUR package their own.
 # A tag push or a dispatch on a v* tag (bump.yml's, on every push to master)
 # publishes. Run it by hand on a branch for a dry run: it builds and uploads
 # the files as workflow artifacts, builds the relay image, and publishes
@@ -120,13 +119,7 @@ jobs:
         with:
           install_args: rust
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deb
-      - run: scripts/package-linux.sh tarball
-      - name: Build the .deb and AppImage
-        continue-on-error: true
-        run: scripts/package-linux.sh
+      - run: scripts/package-linux.sh
       - uses: actions/upload-artifact@v7
         with:
           name: dist-linux
@@ -264,7 +257,7 @@ jobs:
           if [[ -n "$AUR_SSH_PRIVATE_KEY" ]]; then
             echo "aur=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Not updating the AUR packages: they need AUR_SSH_PRIVATE_KEY"
+            echo "::notice::Not updating the AUR package: it needs AUR_SSH_PRIVATE_KEY"
           fi
 
   homebrew:
@@ -295,9 +288,6 @@ jobs:
     if: needs.release.outputs.aur == 'true'
     needs: [version, release]
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        package: [girard-bin, girard-git]
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -305,8 +295,8 @@ jobs:
           path: packaging-out
       - uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
         with:
-          pkgname: ${{ matrix.package }}
-          pkgbuild: packaging-out/aur/${{ matrix.package }}/PKGBUILD
+          pkgname: girard-bin
+          pkgbuild: packaging-out/aur/girard-bin/PKGBUILD
           commit_username: ${{ secrets.AUR_USERNAME }}
           commit_email: ${{ secrets.AUR_EMAIL }}
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

@@ -23,9 +23,6 @@ pub struct HarnessSpec {
     /// harness (a user-configured CLI, say) only has to name the one it
     /// speaks.
     pub gateway_wire: Option<WireApi>,
-    /// The wire format it speaks to an OpenAI-compatible endpoint directly,
-    /// without the gateway.
-    pub direct_wire: Option<WireApi>,
     /// The effort levels the CLI takes.
     pub effort_levels: &'static [&'static str],
     /// The CLI only takes an effort for models that name a default one.
@@ -57,7 +54,6 @@ const CLAUDE_CODE: HarnessSpec = HarnessSpec {
     native: Some(ProviderKind::ClaudeSubscription),
     in_process: false,
     gateway_wire: Some(WireApi::Messages),
-    direct_wire: None,
     effort_levels: &["low", "medium", "high", "xhigh", "max"],
     effort_needs_default: false,
     // The newest Opus.
@@ -75,7 +71,6 @@ const CODEX: HarnessSpec = HarnessSpec {
     native: Some(ProviderKind::ChatGpt),
     in_process: false,
     gateway_wire: Some(WireApi::Responses),
-    direct_wire: None,
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: true,
     preferred_family: None,
@@ -91,10 +86,8 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     npm_package: "@github/copilot",
     native: Some(ProviderKind::Copilot),
     in_process: false,
-    // Copilot CLI takes one OpenAI-compatible endpoint; the gateway is one,
-    // and is the only way it reaches a provider it can't call directly.
+    // Copilot CLI takes one OpenAI-compatible endpoint: the gateway.
     gateway_wire: Some(WireApi::ChatCompletions),
-    direct_wire: Some(WireApi::ChatCompletions),
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: true,
     preferred_family: None,
@@ -111,7 +104,6 @@ const GIRARD: HarnessSpec = HarnessSpec {
     native: None,
     in_process: true,
     gateway_wire: None,
-    direct_wire: None,
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: false,
     preferred_family: Some(ClaudeFamily::Opus),
@@ -187,11 +179,6 @@ impl HarnessSpec {
         if self.in_process {
             return provider.serves_gateway().then_some(Route::InProcess);
         }
-        if provider.serves_directly()
-            && let Some(wire) = self.direct_wire
-        {
-            return Some(Route::Direct(wire));
-        }
         if provider.serves_gateway() {
             return self.gateway_wire.map(Route::Gateway);
         }
@@ -212,11 +199,6 @@ impl ProviderKind {
                 | Self::Ollama
                 | Self::AnthropicApi
         )
-    }
-
-    /// Harnesses can reach the provider's endpoint with its API key.
-    pub fn serves_directly(self) -> bool {
-        self == Self::OpenAiCompatible
     }
 }
 

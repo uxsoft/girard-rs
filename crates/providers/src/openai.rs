@@ -77,7 +77,6 @@ impl Provider for OpenAiCompatibleProvider {
                 detail: None,
                 models: listed.iter().map(ListedModel::model_info).collect(),
                 upstream: Some(upstream),
-                direct: Some((self.config.base_url.clone(), key)),
                 env: Vec::new(),
             }))
         })
@@ -335,7 +334,6 @@ impl Provider for DevProvider {
                     "dev",
                     models.iter().map(ListedModel::upstream_model).collect(),
                 ))),
-                direct: Some((self.base_url.clone(), "dev".into())),
                 env: Vec::new(),
             }))
         })

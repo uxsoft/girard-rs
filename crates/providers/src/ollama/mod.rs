@@ -213,7 +213,6 @@ impl Provider for OllamaProvider {
                 detail: (!version.is_empty()).then(|| format!("v{version}")),
                 models: listed.iter().map(ListedModel::model_info).collect(),
                 upstream: Some(upstream),
-                direct: None,
                 env: Vec::new(),
             }))
         })

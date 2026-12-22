@@ -284,7 +284,6 @@ impl Provider for ClaudeProvider {
                 detail,
                 models,
                 upstream: None,
-                direct: None,
                 env: Vec::new(),
             }))
         })

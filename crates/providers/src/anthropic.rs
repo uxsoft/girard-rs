@@ -86,7 +86,6 @@ impl Provider for AnthropicProvider {
                 detail: None,
                 models: listed.iter().map(ListedModel::model_info).collect(),
                 upstream: Some(upstream),
-                direct: None,
                 env: Vec::new(),
             }))
         })

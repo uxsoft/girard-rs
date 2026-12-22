@@ -2,9 +2,6 @@
 //! Protocol (`copilot --acp --stdio`). ACP tool kinds are mapped onto Claude
 //! Code's tool names so the chat view renders them the same way.
 
-mod models;
-pub use models::model_efforts;
-
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,

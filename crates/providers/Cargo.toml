@@ -22,7 +22,6 @@ copilot_auth.workspace = true
 bedrock.workspace = true
 model_gateway.workspace = true
 codex_harness.workspace = true
-copilot_harness.workspace = true
 secrets.workspace = true
 reqwest.workspace = true
 bytes = "1"

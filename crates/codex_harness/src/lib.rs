@@ -113,7 +113,6 @@ impl Harness for CodexHarness {
     fn normalize_mode(&self, mode: &str) -> String {
         match mode {
             m if MODES.iter().any(|x| x.id == m) => m,
-            "bypass_permissions" => "full-access",
             _ => "auto",
         }
         .to_string()

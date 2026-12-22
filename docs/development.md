@@ -40,8 +40,6 @@ mise run test             # unit tests, with cargo-nextest (docs/testing.md)
 mise run fake-upstream    # offline fake Anthropic API on :8765
 mise run dev              # app wired to the fake upstream (no sign-in needed)
 mise run perf <base-ref>  # headless benches on <base-ref> and this tree, compared in target/perf/compare.md
-cargo run -p claude_harness --example claude_smoke -- --fake http://127.0.0.1:8765   # headless harness test
-cargo run -p claude_harness --example claude_smoke -- --model claude-sonnet-4.5       # same, live via Copilot
 ```
 
 [docs/testing.md](testing.md) covers running the tests: nextest, one crate or test at a time, the opt-in suites, and the shared build caches (sccache and one CEF download) that keep new worktrees from building everything again.
@@ -66,17 +64,17 @@ The icon's source is `crates/girard/assets/app/icon.svg`. `mise run icons` (need
 
 - **macOS**: `mise run bundle` builds `Girard.app` with `AppIcon.icns`, made from `icon-macos-1024.png`. A plain `cargo run` runs from the generated `target/<profile>/Girard Dev.app`, which has no icon, so it shows the generic one.
 - **Windows**: `build.rs` embeds `icon.ico` in the executable. That covers Explorer, the taskbar and the window.
-- **Linux**: the window's app id is `dev.uxsoft.Girard`, and desktops look the icon up through the matching `.desktop` file. `scripts/install-files.sh <prefix> <binary>` lays out the binary, desktop entry, AppStream metainfo and icons. The packages and `girard-git` use it, and `mise run install-linux` uses it to install under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
+- **Linux**: the window's app id is `dev.uxsoft.Girard`, and desktops look the icon up through the matching `.desktop` file. `scripts/install-files.sh <prefix> <binary>` lays out the binary, desktop entry, AppStream metainfo and icons. The tarball and the AUR package use it, and `mise run install-linux` uses it to install under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
 
 Release files are built by:
 
 - `mise run dmg`: `target/dist/Girard-<v>-macos-arm64.dmg`. Set `APPLE_SIGNING_IDENTITY` to sign with a Developer ID (hardened runtime), and `APPLE_API_KEY_PATH`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER_ID` to notarize and staple. Without them, the app is signed ad hoc.
 - `mise run tarball-macos`: `target/dist/girard-<v>-macos-arm64.tar.gz`, `Girard.app` with a `bin/girard` launcher next to it, for mise.
-- `mise run package-linux`: in `target/dist`, the tarball (`girard-<v>-linux-x86_64/{bin,lib,share}`, a prefix to copy under `/usr` or `~/.local`), the `.deb` (needs `cargo install cargo-deb`) and the AppImage (downloads `linuxdeploy` into `target/tools`).
+- `mise run package-linux`: in `target/dist`, the tarball (`girard-<v>-linux-x86_64/{bin,lib,share}`, a prefix to copy under `/usr` or `~/.local`).
 
 The two tarballs are what `mise use -g github:uxsoft/girard-rs` installs. mise's `github:` backend picks the asset whose name matches the OS and architecture and puts its top-level `bin/` on PATH, so keep the `girard-<v>-<os>-<arch>.tar.gz` names and that layout.
 
-The Homebrew cask and the AUR PKGBUILDs are templates in `packaging/`. `scripts/render-packaging.sh` fills in the version and checksums.
+The Homebrew cask and the AUR PKGBUILD are templates in `packaging/`. `scripts/render-packaging.sh` fills in the version and checksums.
 
 ## Releasing
 
@@ -84,11 +82,11 @@ Every push to master is released as the next patch version: `.github/workflows/b
 
 `mise run release 1.2.3` bumps the workspace version by hand (for a new minor or major version; without a version it bumps the patch), adds the AppStream release entry, commits and tags `v1.2.3`. `git push --follow-tags` then starts `.github/workflows/release.yml`, which:
 
-1. builds the tarball and DMG on macOS and the tarball, `.deb` and AppImage on Ubuntu 22.04,
+1. builds the tarball and DMG on macOS and the tarball on Ubuntu 22.04,
 2. publishes them with `SHA256SUMS` as a GitHub Release,
-3. pushes `Casks/girard.rb` to [uxsoft/homebrew-tap](https://github.com/uxsoft/homebrew-tap) and publishes `girard-bin` and `girard-git` to the AUR.
+3. pushes `Casks/girard.rb` to [uxsoft/homebrew-tap](https://github.com/uxsoft/homebrew-tap) and publishes `girard-bin` to the AUR.
 
-A release needs only the two tarballs, the files mise installs, and no secrets. Without the Developer ID secrets the macOS app is signed ad hoc and there is no DMG or cask: Gatekeeper blocks an unsigned download from a browser or Homebrew, but not one from mise. A `.deb` or AppImage that fails to build is left out, and the cask and AUR steps are skipped without their secrets.
+A release needs only the two tarballs, the files mise installs, and no secrets. Without the Developer ID secrets the macOS app is signed ad hoc and there is no DMG or cask: Gatekeeper blocks an unsigned download from a browser or Homebrew, but not one from mise. The cask and AUR steps are skipped without their secrets.
 
 These repository secrets turn on the rest:
 

@@ -2012,15 +2012,11 @@ version = "0.1.64"
 dependencies = [
  "agent_core",
  "anyhow",
- "copilot_auth",
  "futures",
- "model_gateway",
- "providers",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -2095,15 +2091,11 @@ version = "0.1.64"
 dependencies = [
  "agent_core",
  "anyhow",
- "copilot_auth",
  "futures",
- "model_gateway",
- "providers",
  "serde_json",
  "shlex 2.0.1",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2260,7 +2252,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -8971,7 +8962,6 @@ dependencies = [
  "chrono",
  "codex_harness",
  "copilot_auth",
- "copilot_harness",
  "futures",
  "model_gateway",
  "reqwest 0.13.5",

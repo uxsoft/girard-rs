@@ -66,7 +66,7 @@ impl ModelInfo {
     ) -> Option<EffortCapabilities> {
         let route = route(harness, provider)?;
         let mut caps = self.effort.clone()?;
-        if let Route::Gateway(wire) | Route::Direct(wire) = route
+        if let Route::Gateway(wire) = route
             && !self.wires.contains(&wire)
             && !self.wires.contains(&WireApi::ChatCompletions)
         {

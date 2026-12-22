@@ -19,9 +19,7 @@ girard
 | Platform | How |
 |---|---|
 | macOS (Apple Silicon) | `brew install --cask uxsoft/tap/girard`, or open the `.dmg` and drag Girard to Applications. |
-| Ubuntu 22.04+ / Debian | Download `girard_<version>_amd64.deb`, then run `sudo apt install ./girard_<version>_amd64.deb`. |
-| Arch | `yay -S girard-bin` (prebuilt) or `yay -S girard-git` (built from source). |
-| Any x86_64 Linux | `Girard-<version>-x86_64.AppImage`. Run it directly. For the app menu and dock icon, integrate it with a tool such as Gear Lever. |
+| Arch | `yay -S girard-bin`. |
 
 Every file is on the [Releases page](https://github.com/uxsoft/girard-rs/releases).
 

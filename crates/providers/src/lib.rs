@@ -76,8 +76,6 @@ pub struct Connection {
     pub models: Vec<ModelInfo>,
     /// Served through the gateway, for [`Route::Gateway`].
     pub upstream: Option<Arc<dyn Upstream>>,
-    /// Base URL and API key, for [`Route::Direct`].
-    pub direct: Option<(String, String)>,
     /// Environment for harnesses using the provider natively.
     pub env: Vec<(String, String)>,
 }
@@ -219,15 +217,6 @@ pub(crate) fn catalog_effort(
     }
 }
 
-/// Whether a harness reaching the provider over `route` can use `model`.
-pub fn usable(route: Route, model: &ModelInfo) -> bool {
-    match route {
-        // The gateway translates between every wire format it serves.
-        Route::Native | Route::Gateway(_) | Route::InProcess => true,
-        Route::Direct(wire) => model.wires.is_empty() || model.wires.contains(&wire),
-    }
-}
-
 /// Model for Claude Code's background work when `model` is a Claude model.
 fn small_model(models: &[ModelInfo], model: Option<&str>) -> Option<String> {
     claude_family(model?)?;
@@ -323,12 +312,6 @@ pub fn launch(
             };
             (binding, Vec::new())
         }
-        Route::Direct(wire) => {
-            let Some((base, key)) = conn.direct.clone() else {
-                bail!("{} has no endpoint to connect to directly", provider.name());
-            };
-            (endpoint(base, key, wire), Vec::new())
-        }
     })
 }
 
@@ -340,20 +323,6 @@ mod tests {
         let mut m = ModelInfo::new(id, id);
         m.wires = wires.to_vec();
         m
-    }
-
-    #[test]
-    fn filters_models_by_route() {
-        let gemini = model("gemini", &[WireApi::ChatCompletions]);
-        let gpt = model("gpt", &[WireApi::Responses]);
-        let any = model("x", &[]);
-        assert!(usable(Route::Gateway(WireApi::Messages), &gemini));
-        // Claude Code reaches a Responses-only model through the gateway.
-        assert!(usable(Route::Gateway(WireApi::Messages), &gpt));
-        assert!(usable(Route::Gateway(WireApi::ChatCompletions), &gpt));
-        assert!(!usable(Route::Direct(WireApi::ChatCompletions), &gpt));
-        assert!(usable(Route::Direct(WireApi::ChatCompletions), &any));
-        assert!(usable(Route::Native, &gpt));
     }
 
     #[test]
@@ -432,7 +401,6 @@ mod tests {
             detail: None,
             models: models(&["claude-sonnet-5"]),
             upstream: Some(upstream),
-            direct: None,
             env: vec![("NATIVE".into(), "1".into())],
         };
         let keys = |harness, kind, upstream: &Arc<dyn Upstream>, model| {
@@ -511,7 +479,6 @@ mod tests {
                 "",
                 Vec::new(),
             ))),
-            direct: None,
             env: Vec::new(),
         };
         for (harness, wire) in [
