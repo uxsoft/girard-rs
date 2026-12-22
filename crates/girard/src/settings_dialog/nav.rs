@@ -290,6 +290,18 @@ impl SettingsDialog {
                 let (status, warn) = crate::remote::status(cx);
                 (Some(status), warn.then_some(Badge::Warning))
             }
+            Section::Marketplace => {
+                let updates = crate::hub::try_get::<crate::skill_install::SkillUpdates>(cx)
+                    .map_or(0, |u| u.read(cx).count());
+                if updates == 0 {
+                    return (None, None);
+                }
+                let status = format!(
+                    "{} available",
+                    crate::text::count(updates, "skill update", "skill updates")
+                );
+                (Some(status), Some(Badge::Count(updates)))
+            }
             _ => (None, None),
         }
     }

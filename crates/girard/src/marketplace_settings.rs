@@ -1,9 +1,11 @@
 //! The "Marketplace" settings tab: ready-made MCP servers from the
 //! marketplace repository, added in a click or after entering their keys,
-//! and agent CLI plugins, installed with each CLI's own plugin manager
-//! ([`plugin_rows`]).
+//! agent CLI plugins, installed with each CLI's own plugin manager
+//! ([`plugin_rows`]), and Agent Skills copied into the global skills, kept
+//! up to date with their releases ([`skill_rows`]).
 
 mod plugin_rows;
+mod skill_rows;
 
 use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
@@ -24,6 +26,7 @@ use crate::mcp::{McpHub, McpKind};
 use crate::plugins;
 pub(crate) use plugin_rows::PluginFilter;
 use plugin_rows::PluginForm;
+use skill_rows::SkillState;
 
 /// A server was added; Settings shows it under MCP servers.
 pub enum MarketplaceEvent {
@@ -55,6 +58,7 @@ struct AddForm {
 pub(crate) enum Kind {
     Servers,
     Plugins,
+    Skills,
 }
 
 /// Which servers the list shows.
@@ -153,6 +157,7 @@ pub struct MarketplaceSettings {
     plugin_filter: PluginFilter,
     form: Option<AddForm>,
     plugin_form: Option<PluginForm>,
+    skill_state: SkillState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,6 +173,9 @@ impl MarketplaceSettings {
         });
         // Added servers show as added.
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
+        // Versions found upstream show on the skills.
+        let updates = crate::skill_install::updates(cx);
+        let updated = cx.observe(&updates, |_, _, cx| cx.notify());
         Self {
             hub,
             kind: Kind::Servers,
@@ -183,7 +191,8 @@ impl MarketplaceSettings {
             plugin_filter: PluginFilter::All,
             form: None,
             plugin_form: None,
-            _subscriptions: vec![searched, observe],
+            skill_state: SkillState::default(),
+            _subscriptions: vec![searched, observe, updated],
         }
     }
 
@@ -195,6 +204,7 @@ impl MarketplaceSettings {
         let placeholder = match kind {
             Kind::Servers => "Search servers",
             Kind::Plugins => "Search plugins",
+            Kind::Skills => "Search skills",
         };
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
@@ -257,27 +267,40 @@ impl MarketplaceSettings {
         cx.spawn(async move |this, cx| {
             let dir = marketplace::dir();
             if this.read_with(cx, |this, _| this.entries.is_empty())? {
-                let (cached, plugins) = cx
+                let (cached, plugins, skills) = cx
                     .background_executor()
                     .spawn({
                         let dir = dir.clone();
-                        async move { (marketplace::load(&dir), marketplace::load_plugins(&dir)) }
+                        async move {
+                            (
+                                marketplace::load(&dir),
+                                marketplace::load_plugins(&dir),
+                                marketplace::load_skills(&dir),
+                            )
+                        }
                     })
                     .await;
                 this.update(cx, |this, cx| {
                     this.entries = cached;
                     this.plugins = plugins;
+                    this.skill_state.entries = skills;
                     cx.notify();
                 })?;
             }
             let synced = cx
                 .background_executor()
                 .spawn(async move {
-                    marketplace::sync(&dir, force)
-                        .map(|_| (marketplace::load(&dir), marketplace::load_plugins(&dir)))
+                    let synced = marketplace::sync(&dir, force);
+                    // The cached skills still show when the sync failed.
+                    let skills = marketplace::load_skills(&dir);
+                    (
+                        synced.map(|_| (marketplace::load(&dir), marketplace::load_plugins(&dir))),
+                        skills,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
+                let (synced, skills) = synced;
                 match synced {
                     Ok((entries, plugins)) => {
                         this.entries = entries;
@@ -286,6 +309,7 @@ impl MarketplaceSettings {
                     }
                     Err(err) => this.sync = SyncState::Failed(format!("{err:#}")),
                 }
+                this.set_skills(skills, cx);
                 // Asked even when the sync failed: the cached plugins show.
                 this.check_plugins(cx);
                 cx.notify();
@@ -696,14 +720,28 @@ impl Render for MarketplaceSettings {
                     .on_click(
                         cx.listener(|this, _, window, cx| this.set_kind(Kind::Plugins, window, cx)),
                     ),
+            )
+            .child(
+                crate::design::segment("market-kind-skills", self.kind == Kind::Skills, cx)
+                    .label("Skills")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.set_kind(Kind::Skills, window, cx)),
+                    ),
             );
         let intro = match self.kind {
             Kind::Servers => "Ready-made MCP servers. Added ones appear under MCP servers.",
             Kind::Plugins => {
                 "Plugins add hooks and commands to Claude Code, Codex and Copilot CLI, also outside Girard."
             }
+            Kind::Skills => {
+                "Skills for every agent in Girard, kept up to date with their releases. They stay on this computer."
+            }
         };
-        let busy = syncing || (self.kind == Kind::Plugins && self.checking);
+        let skill_checking = crate::hub::try_get::<crate::skill_install::SkillUpdates>(cx)
+            .is_some_and(|u| u.read(cx).checking());
+        let busy = syncing
+            || (self.kind == Kind::Plugins && self.checking)
+            || (self.kind == Kind::Skills && skill_checking);
         let mut list = v_flex()
             .gap_3()
             .child(
@@ -737,13 +775,20 @@ impl Render for MarketplaceSettings {
                             .tooltip(match self.kind {
                                 Kind::Servers => "Check for new servers",
                                 Kind::Plugins => "Check for new plugins and what is installed",
+                                Kind::Skills => "Check for new skills and updates",
                             })
                             .loading(busy)
                             .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.kind == Kind::Skills {
+                                    crate::skill_install::updates(cx)
+                                        .update(cx, |u, cx| u.check(false, cx));
+                                }
+                                this.refresh(true, cx)
+                            })),
                     ),
             );
-        if self.kind == Kind::Plugins {
+        if self.kind != Kind::Servers {
             if let SyncState::Failed(err) = &self.sync {
                 list = list.child(
                     div()
@@ -752,6 +797,9 @@ impl Render for MarketplaceSettings {
                         .whitespace_normal()
                         .child(format!("Couldn't update the marketplace · {err}")),
                 );
+            }
+            if self.kind == Kind::Skills {
+                return list.child(self.render_skills(&query, syncing, &theme, cx));
             }
             return list.child(self.render_plugins(&query, syncing, &theme, window, cx));
         }

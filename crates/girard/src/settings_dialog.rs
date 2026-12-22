@@ -302,6 +302,9 @@ impl SettingsDialog {
         let added = cx.subscribe(&marketplace, |this, _, _, cx| {
             this.select(Section::McpServers, cx)
         });
+        // Skill updates found upstream show on the Marketplace's badge.
+        let updates = crate::skill_install::updates(cx);
+        let updated = cx.observe(&updates, |_, _, cx| cx.notify());
         let local = local_models::LocalModelsForm::new(&hub, window, cx);
         Self {
             hub,
@@ -328,8 +331,15 @@ impl SettingsDialog {
             workspace: None,
             analytics: None,
             disk: None,
-            _subscriptions: vec![observe, search, added, nav_change],
+            _subscriptions: vec![observe, search, added, nav_change, updated],
         }
+    }
+
+    /// Shows the Marketplace's skills, where updates are.
+    pub(crate) fn open_marketplace_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(Section::Marketplace, cx);
+        self.marketplace
+            .update(cx, |m, cx| m.show_skills(window, cx));
     }
 
     /// Lets Analytics and Disk usage read `workspace`.

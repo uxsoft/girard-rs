@@ -1142,16 +1142,34 @@ impl Workspace {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_dialog(window, cx);
+    }
+
+    /// Opens Settings on the Marketplace's skills, for a skill update's
+    /// notification.
+    pub fn open_marketplace_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        let view = self.open_settings_dialog(window, cx);
+        view.update(cx, |view, cx| view.open_marketplace_skills(window, cx));
+    }
+
+    fn open_settings_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsDialog> {
         let workspace = cx.entity().downgrade();
         let view = cx.new(|cx| {
             SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx)
                 .with_workspace(workspace)
         });
+        let shown = view.clone();
         window.open_movable_dialog(cx, "Settings", move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(crate::settings_dialog::WIDTH))
-                .child(view.clone())
+                .child(shown.clone())
         });
+        view
     }
 }
 
