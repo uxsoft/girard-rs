@@ -102,13 +102,26 @@ reaches it through Girard's gateway:
   files and is deleted with it.
 - **The server.** `OLLAMA_HOST`, read as Ollama's own CLI reads it, else
   `localhost:11434`.
-- **Auto mode.** Claude Code refuses its own auto mode for models it doesn't
-  know. For `(Claude Code, Ollama)` (`providers::auto_by_girard`) Girard runs
+- **Auto mode.** Claude Code's own auto mode needs a Claude model and the
+  server-side `safeguards` check (its local classifier fallback, opted into
+  with `CLAUDE_CODE_AUTO_MODE_SERVER=0`, is being retired). On every gateway
+  upstream that doesn't answer that check (`Upstream::answers_safeguards`:
+  Ollama, Copilot, OpenAI-compatible, a custom Anthropic endpoint, Bedrock
+  once it refuses) `providers::auto_by_girard` holds: Girard runs
   Claude Code in `acceptEdits`, reports it as Auto, and reviews each
   permission request with the session's own model
   (`session/auto_review.rs`). Allowed and denied requests are answered at
   once; uncertain ones, errors and timeouts become the usual card, as does
-  one whose session left auto mode while it was reviewed. Codex keeps
+  one whose session left auto mode while it was reviewed. Review requests
+  carry `x-girard-initiator: agent`, so Copilot doesn't bill them as premium
+  requests, and go again without a strict `response_format` if the upstream
+  refuses one. An upstream that refuses `safeguards` for a model (Bedrock,
+  Anthropic's API on an older model or key) gets the request again without
+  them and their beta, and keeps the refusal for an hour
+  (`Upstream::refused_safeguards`). Since whether Girard reviews depends on the
+  model and on those refusals, a session whose next message's spawn context
+  says otherwise restarts its idle process first (`restart_if_reviewer_changed`).
+  Codex keeps
   its own `auto_review` reviewer, which runs on the same local model through
   the gateway; Copilot CLI's autopilot works on any model.
 - **Web search.** As on every gateway provider, the harnesses' own search

@@ -737,7 +737,8 @@ async fn upstreams_that_dont_review_never_get_safeguards() {
 }
 
 /// A provider that says it reviews but refuses `safeguards` costs one retry
-/// per model; the field is left off from then on and the request succeeds.
+/// per model; once it keeps the refusal the field is left off from then on,
+/// and the request succeeds.
 #[tokio::test]
 async fn repairs_and_learns_an_upstream_refusing_safeguards() {
     let reply = json!({"id": "msg_1", "type": "message", "content": [],
@@ -751,7 +752,10 @@ async fn repairs_and_learns_an_upstream_refusing_safeguards() {
     )
     .await;
     let gateway = start().await.unwrap();
-    gateway.set_upstream("up", Arc::new(Reviewing(upstream.clone())));
+    gateway.set_upstream(
+        "up",
+        Arc::new(Refusing(upstream.clone(), Mutex::new(Vec::new()))),
+    );
     let url = format!("{}/v1/messages", gateway.anthropic_base("up"));
 
     for _ in 0..2 {
@@ -1325,4 +1329,140 @@ fn the_client_tells_the_agents_requests_from_the_users() {
         }],
     ));
     assert_eq!(crate::initiator_of(&req), "agent");
+}
+
+/// A [`WireFake`] that records the initiator of each request it is sent.
+struct Initiators(Arc<WireFake>, Mutex<Vec<String>>);
+
+impl Upstream for Initiators {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+        self.0.credentials()
+    }
+
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        self.0.models()
+    }
+
+    fn request_headers(&self, initiator: &str) -> Vec<(String, String)> {
+        self.1.lock().unwrap().push(initiator.to_string());
+        Vec::new()
+    }
+}
+
+/// Girard's auto mode reviewer ends its request with a user message, yet
+/// says it acts for the agent; without the header the messages decide.
+#[tokio::test]
+async fn a_declared_initiator_wins_over_the_messages() {
+    let reply = json!({"id": "c1", "object": "chat.completion", "model": "gpt-5",
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": "ok"}}]});
+    let fake = WireFake::start(CHAT_PATH, "gpt-5", None, reply, Vec::new()).await;
+    let upstream = Arc::new(Initiators(fake, Mutex::new(Vec::new())));
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("up", upstream.clone());
+    let url = format!("{}/chat/completions", gateway.openai_base("up"));
+    let body = json!({"model": "gpt-5", "messages": [{"role": "user", "content": "review"}]});
+    for declared in [Some("agent"), Some("bogus"), None] {
+        let mut req = reqwest::Client::new()
+            .post(&url)
+            .bearer_auth(&gateway.secret)
+            .json(&body);
+        if let Some(value) = declared {
+            req = req.header(agent_core::gateway_headers::INITIATOR, value);
+        }
+        let status = req.send().await.unwrap().status();
+        assert!(status.is_success(), "{declared:?}: {status}");
+    }
+    assert_eq!(*upstream.1.lock().unwrap(), ["agent", "user", "user"]);
+}
+
+/// An upstream that reviews tool calls until it is told it refused
+/// `safeguards` for a model, as Bedrock and Anthropic's own keep track.
+struct Refusing(Arc<WireFake>, Mutex<Vec<String>>);
+
+impl Upstream for Refusing {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+        self.0.credentials()
+    }
+
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        self.0.models()
+    }
+
+    fn answers_safeguards(&self, model: &str) -> bool {
+        !self.1.lock().unwrap().iter().any(|m| m == model)
+    }
+
+    fn refused_safeguards(&self, model: &str) {
+        self.1.lock().unwrap().push(model.to_string());
+    }
+}
+
+/// An upstream that turns `safeguards` down doesn't fail the turn: the
+/// request goes again without them and their beta, and the upstream learns
+/// it refused them for the model, so its sessions get Girard's reviewer.
+#[tokio::test]
+async fn a_refused_safeguard_is_left_off_and_reported() {
+    let reply = json!({"id": "msg_1", "type": "message", "content": [],
+                       "stop_reason": "end_turn",
+                       "usage": {"input_tokens": 3, "output_tokens": 5}});
+    let fake = WireFake::start(
+        MESSAGES_PATH,
+        "claude-sonnet-4-5",
+        Some("safeguards"),
+        reply.clone(),
+        Vec::new(),
+    )
+    .await;
+    let upstream = Arc::new(Refusing(fake.clone(), Mutex::new(Vec::new())));
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("up", upstream.clone());
+    let url = format!("{}/v1/messages", gateway.anthropic_base("up"));
+    let (status, text) = post_with_beta(
+        url,
+        &gateway.secret,
+        "dangerous-tool-use-2026-09-03",
+        safeguard_request(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let sent = fake.requests.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].get("safeguards").is_some());
+    assert!(sent[1].get("safeguards").is_none());
+    assert_eq!(*upstream.1.lock().unwrap(), ["claude-sonnet-4-5"]);
+}
+
+#[test]
+fn safeguard_betas_go_with_their_field() {
+    use super::forward::{refuses_safeguards, without_safeguard_betas};
+    let headers = vec![
+        ("anthropic-version", HeaderValue::from_static("2023-06-01")),
+        (
+            "anthropic-beta",
+            HeaderValue::from_static("context-1m-2025-08-07, dangerous-tool-use-2026-10-15"),
+        ),
+        (
+            "anthropic-beta",
+            HeaderValue::from_static("dangerous-tool-use-2026-09-03"),
+        ),
+    ];
+    let kept: Vec<(&str, String)> = without_safeguard_betas(headers)
+        .into_iter()
+        .map(|(n, v)| (n, v.to_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("anthropic-version", "2023-06-01".to_string()),
+            ("anthropic-beta", "context-1m-2025-08-07".to_string()),
+        ]
+    );
+    assert!(refuses_safeguards(
+        "safeguards: Extra inputs are not permitted"
+    ));
+    assert!(refuses_safeguards(
+        "Unexpected value(s) `dangerous-tool-use-2026-09-03` for the `anthropic-beta` header"
+    ));
+    assert!(!refuses_safeguards("max_tokens: field required"));
 }

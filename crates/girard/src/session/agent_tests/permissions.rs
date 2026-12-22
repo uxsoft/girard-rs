@@ -612,3 +612,59 @@ fn leaving_auto_mode_hands_a_reviewed_request_to_the_user(cx: &mut TestAppContex
     );
     session.update(cx, |s, cx| s.stop(cx));
 }
+
+/// Whether Girard reviews auto mode depends on the model and on what the
+/// upstream last answered, so a message whose spawn context says otherwise
+/// than the running process restarts it first: launched for Claude Code's
+/// own auto mode, it would otherwise go on without any check.
+#[gpui_kit::test]
+fn a_changed_reviewer_restarts_the_process(cx: &mut TestAppContext) {
+    use crate::session::auto_review::{Reviewer, Verdict};
+    let (temp, _data) = data_dir();
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let native = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let reviewed = SpawnContext {
+        auto_review: Some(Reviewer::Fixed(|_| Verdict::Ask("Unsure.".into()))),
+        ..fake_spawn(HarnessKind::ClaudeCode, &observed)
+    };
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let record = SessionRecord::new(
+        &project,
+        AgentSetup {
+            harness: HarnessKind::ClaudeCode,
+            provider: "bedrock".into(),
+            model: Some("answers".into()),
+            mode: "auto".into(),
+            ..Default::default()
+        },
+    );
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.send("First", &native, cx);
+        s.handle_event(result(false), cx);
+        // Same reviewer: the process goes on.
+        s.send("Second", &native, cx);
+        s.handle_event(result(false), cx);
+    });
+    {
+        let o = observed.lock().unwrap();
+        assert_eq!((o.requests.len(), o.kills), (1, 0));
+        assert!(!o.requests[0].auto_by_girard);
+    }
+    session.update(cx, |s, cx| {
+        s.set_model("bedrock".into(), "refuses".into(), cx);
+        s.send("Third", &reviewed, cx);
+        s.handle_event(result(false), cx);
+    });
+    {
+        let o = observed.lock().unwrap();
+        assert_eq!((o.requests.len(), o.kills), (2, 1));
+        assert!(o.requests[1].auto_by_girard);
+        assert_eq!(o.messages, ["First", "Second", "Third"]);
+    }
+    // And back.
+    session.update(cx, |s, cx| s.send("Fourth", &native, cx));
+    let o = observed.lock().unwrap();
+    assert_eq!((o.requests.len(), o.kills), (3, 2));
+    assert!(!o.requests[2].auto_by_girard);
+}

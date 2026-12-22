@@ -3,7 +3,7 @@
 //! harness. Not the Claude subscription, whose sign-in belongs to Claude
 //! Code (see `agent_core::ProviderKind::serves_gateway`).
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use agent_core::{EffortCapabilities, ProviderKind, models::claude_family};
 use anyhow::{Context as _, Result};
@@ -15,6 +15,7 @@ use crate::{
     Connection, ListedModel, Provider,
     openai::{clear_key, load_key},
     registry::EndpointConfig,
+    safeguards::SafeguardRefusals,
 };
 
 /// Anthropic's API, where the `/v1/...` paths hang off.
@@ -25,9 +26,17 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Whether `base_url` is Anthropic's own API, which speaks Messages rather
 /// than OpenAI's formats.
 pub fn is_anthropic(base_url: &str) -> bool {
-    let rest = base_url.split_once("://").map_or(base_url, |(_, r)| r);
-    rest.split('/')
-        .next()
+    let with_scheme = if base_url.contains("://") {
+        base_url.trim().to_string()
+    } else {
+        format!("https://{}", base_url.trim())
+    };
+    reqwest::Url::parse(&with_scheme)
+        .ok()
+        .and_then(|url| {
+            url.host_str()
+                .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+        })
         .is_some_and(|host| host == "api.anthropic.com")
 }
 
@@ -80,6 +89,7 @@ impl Provider for AnthropicProvider {
                 base: base.clone(),
                 key,
                 models: listed.iter().map(ListedModel::upstream_model).collect(),
+                safeguard_refusals: SafeguardRefusals::default(),
             });
             Ok(Some(Connection {
                 account: "API key".into(),
@@ -148,6 +158,9 @@ struct AnthropicUpstream {
     base: String,
     key: String,
     models: Vec<UpstreamModel>,
+    /// Models Anthropic refused `safeguards` for (an older model, or a key
+    /// without their beta): the gateway retried without them.
+    safeguard_refusals: SafeguardRefusals,
 }
 
 impl Upstream for AnthropicUpstream {
@@ -166,6 +179,18 @@ impl Upstream for AnthropicUpstream {
 
     fn serves_unlisted(&self, path: &str) -> bool {
         path == MESSAGES_PATH
+    }
+
+    /// Anthropic's own API reviews auto mode's tool calls, unless it
+    /// recently refused to for `model`; another endpoint speaking its API
+    /// may not, so Girard reviews there.
+    fn answers_safeguards(&self, model: &str) -> bool {
+        is_anthropic(&self.base) && !self.safeguard_refusals.active(model, Instant::now())
+    }
+
+    fn refused_safeguards(&self, model: &str) {
+        tracing::info!("Anthropic refused safeguards for {model}");
+        self.safeguard_refusals.record(model, Instant::now());
     }
 }
 
@@ -195,5 +220,34 @@ mod tests {
         assert!(is_anthropic("https://api.anthropic.com"));
         assert!(is_anthropic("https://api.anthropic.com/v1"));
         assert!(!is_anthropic("https://openrouter.ai/api/v1"));
+        // However the host is written.
+        for base in [
+            "https://api.anthropic.com:443",
+            "https://API.Anthropic.com/v1",
+            "https://api.anthropic.com./v1",
+            "api.anthropic.com",
+        ] {
+            assert!(is_anthropic(base), "{base}");
+        }
+        assert!(!is_anthropic("https://api.anthropic.com.evil.example"));
+        assert!(!is_anthropic("https://user@evil.example/api.anthropic.com"));
+    }
+
+    /// Anthropic's own API answers `safeguards` until it refuses them for a
+    /// model; another endpoint speaking its API isn't taken to.
+    #[test]
+    fn answers_safeguards_on_anthropics_api_until_refused() {
+        let upstream = |base: &str| AnthropicUpstream {
+            base: base.into(),
+            key: "k".into(),
+            models: Vec::new(),
+            safeguard_refusals: SafeguardRefusals::default(),
+        };
+        let own = upstream(ANTHROPIC_API_BASE);
+        assert!(own.answers_safeguards("claude-opus-5-5"));
+        own.refused_safeguards("claude-haiku-4-5");
+        assert!(!own.answers_safeguards("claude-haiku-4-5"));
+        assert!(own.answers_safeguards("claude-opus-5-5"));
+        assert!(!upstream("https://llm.example.com").answers_safeguards("claude-opus-5-5"));
     }
 }

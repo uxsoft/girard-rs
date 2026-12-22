@@ -17,13 +17,14 @@ pub mod copilot_auth;
 pub mod ollama;
 mod openai;
 mod registry;
+mod safeguards;
 mod usage;
 
 use std::{fmt, sync::Arc};
 
 use agent_core::{
     Binding, EffortCapabilities, HarnessKind, ModelInfo, ProviderKind, Route, WireApi,
-    models::{ClaudeFamily, claude_family, claude_version, cmp_newest, newest_of},
+    models::{ClaudeFamily, claude_family, newest_of},
 };
 use anyhow::{Result, bail};
 use futures::future::BoxFuture;
@@ -130,12 +131,28 @@ pub trait Provider: Send + Sync {
 }
 
 /// Whether Girard, rather than `harness`, reviews the auto mode's
-/// permission requests on `kind`'s models: Claude Code refuses its own auto
-/// mode for models it doesn't know, which local models are.
-pub fn auto_by_girard(harness: HarnessKind, kind: ProviderKind) -> bool {
-    // Girard's own harness has no reviewer of its own: Girard's answers.
-    harness == HarnessKind::Girard
-        || (harness == HarnessKind::ClaudeCode && kind == ProviderKind::Ollama)
+/// permission requests on `kind`'s models, given whether the upstream
+/// answers Claude Code's `safeguards` for the session's model
+/// ([`upstream_reviews`]). Claude Code's own auto mode needs that server-side
+/// check (its local fallback is being retired) and a Claude model; on any
+/// gateway upstream that doesn't answer it, Girard's reviewer stands in.
+pub fn auto_by_girard(harness: HarnessKind, kind: ProviderKind, upstream_reviews: bool) -> bool {
+    match harness {
+        // Girard's own harness has no reviewer of its own: Girard's answers.
+        HarnessKind::Girard => true,
+        HarnessKind::ClaudeCode => {
+            matches!(agent_core::route(harness, kind), Some(Route::Gateway(_))) && !upstream_reviews
+        }
+        _ => false,
+    }
+}
+
+/// Whether `conn`'s upstream answers Claude Code's auto mode `safeguards`
+/// for `model`.
+pub fn upstream_reviews(conn: &Connection, model: Option<&str>) -> bool {
+    conn.upstream
+        .as_ref()
+        .is_some_and(|u| u.answers_safeguards(model.unwrap_or_default()))
 }
 
 /// How long a usage request may take.
@@ -224,40 +241,6 @@ fn small_model(models: &[ModelInfo], model: Option<&str>) -> Option<String> {
     newest_of(models, ClaudeFamily::Haiku).map(|m| m.id.clone())
 }
 
-/// Model for Claude Code's own auto mode classifier requests: the newest
-/// Sonnet that it takes for the job. It ignores a request for Sonnet 5.5, and
-/// doesn't support auto mode on Sonnets before 4.6.
-fn classifier_model(models: &[ModelInfo]) -> Option<String> {
-    models
-        .iter()
-        .filter(|m| claude_family(&m.id) == Some(ClaudeFamily::Sonnet))
-        .filter(|m| claude_version(&m.id).is_some_and(|v| v >= (4, 6) && v != (5, 5)))
-        .max_by(|a, b| cmp_newest(&a.id, &b.id))
-        .map(|m| m.id.clone())
-}
-
-/// Environment for Claude Code on the gateway, with `reviews` saying whether
-/// the upstream reviews auto mode's tool calls for the session's model.
-///
-/// Where it doesn't, tell Claude Code not to ask, so it doesn't warn that the
-/// gateway made the session ineligible. Its own classifier requests, which are
-/// billed as usage, then go to a Sonnet rather than to whatever the session
-/// runs on. Not on Bedrock: it lists models the account may have no access to,
-/// and Claude Code denies every action it checks when the model pinned here
-/// can't be invoked, where its default falls back to the session's model.
-fn auto_mode_env(kind: ProviderKind, reviews: bool, models: &[ModelInfo]) -> Vec<(String, String)> {
-    let mut env = Vec::new();
-    if !reviews {
-        env.push(("CLAUDE_CODE_AUTO_MODE_SERVER".into(), "0".into()));
-        if kind != ProviderKind::Bedrock
-            && let Some(model) = classifier_model(models)
-        {
-            env.push(("CLAUDE_CODE_AUTO_MODE_MODEL".into(), model));
-        }
-    }
-    env
-}
-
 /// How to launch `harness` against `provider`'s `model`.
 pub fn launch(
     harness: HarnessKind,
@@ -291,16 +274,7 @@ pub fn launch(
                 WireApi::Messages => gateway.anthropic_base(provider.id()),
                 _ => gateway.openai_base(provider.id()),
             };
-            let env = if harness == HarnessKind::ClaudeCode {
-                let reviews = conn
-                    .upstream
-                    .as_ref()
-                    .is_some_and(|u| u.answers_safeguards(model.unwrap_or_default()));
-                auto_mode_env(provider.kind(), reviews, &conn.models)
-            } else {
-                Vec::new()
-            };
-            (endpoint(base, gateway.secret.clone(), wire), env)
+            (endpoint(base, gateway.secret.clone(), wire), Vec::new())
         }
         Route::InProcess => {
             if !gateway.is_some_and(|g| g.has_upstream(provider.id())) {
@@ -382,12 +356,12 @@ mod tests {
         }
     }
 
-    /// Only Claude Code on the gateway gets the auto mode settings: a native
-    /// session talks to Anthropic, and the other harnesses have no auto mode.
-    /// The opt-out goes by the session's model, as what a provider reviews
-    /// is found out per model.
+    /// No gateway session is told to skip Claude Code's server-side check
+    /// (Girard reviews where nothing answers it); a native one keeps its
+    /// connection's environment. Whether the upstream reviews goes by the
+    /// session's model, as what a provider reviews is found out per model.
     #[tokio::test]
-    async fn launch_sets_auto_mode_env_only_for_claude_code_on_the_gateway() {
+    async fn launch_leaves_auto_mode_to_the_server_or_girard() {
         let gateway = model_gateway::start().await.unwrap();
         gateway.set_upstream(
             "fake",
@@ -425,24 +399,23 @@ mod tests {
         ));
         let reviewing: Arc<dyn Upstream> = Arc::new(FakeUpstream { refused: "refused" });
 
-        assert_eq!(
-            keys(HarnessKind::ClaudeCode, ProviderKind::Copilot, &plain, None),
-            [
-                "CLAUDE_CODE_AUTO_MODE_SERVER",
-                "CLAUDE_CODE_AUTO_MODE_MODEL"
-            ]
-        );
-        let bedrock = |model| {
-            keys(
-                HarnessKind::ClaudeCode,
-                ProviderKind::Bedrock,
-                &reviewing,
-                model,
-            )
-        };
-        assert!(bedrock(None).is_empty());
-        assert!(bedrock(Some("reviewed")).is_empty());
-        assert_eq!(bedrock(Some("refused")), ["CLAUDE_CODE_AUTO_MODE_SERVER"]);
+        assert!(keys(HarnessKind::ClaudeCode, ProviderKind::Copilot, &plain, None).is_empty());
+        for model in [None, Some("reviewed"), Some("refused")] {
+            assert!(
+                keys(
+                    HarnessKind::ClaudeCode,
+                    ProviderKind::Bedrock,
+                    &reviewing,
+                    model
+                )
+                .is_empty()
+            );
+        }
+        let reviews =
+            |upstream: &Arc<dyn Upstream>, model| upstream_reviews(&conn(upstream.clone()), model);
+        assert!(!reviews(&plain, Some("reviewed")));
+        assert!(reviews(&reviewing, Some("reviewed")));
+        assert!(!reviews(&reviewing, Some("refused")));
         assert_eq!(
             keys(
                 HarnessKind::ClaudeCode,
@@ -459,7 +432,7 @@ mod tests {
     /// its vendor's server-side web search off (Claude Code's
     /// `--disallowedTools=WebSearch`, Codex's `web_search="disabled"`) and
     /// searches with Girard's `web_search` tool. Only Claude Code, which
-    /// refuses its own auto mode for local models, gets Girard's reviewer.
+    /// has no auto mode of its own on them, gets Girard's reviewer.
     #[tokio::test]
     async fn ollama_runs_every_harness_through_the_gateway() {
         let gateway = model_gateway::start().await.unwrap();
@@ -504,76 +477,46 @@ mod tests {
                 panic!("{harness:?}: {binding:?}");
             };
             assert_eq!((got, through), (wire, true), "{harness:?}");
-            if harness == HarnessKind::ClaudeCode {
-                // No Sonnet to pin the classifier to: none is asked for.
-                assert_eq!(
-                    env,
-                    [("CLAUDE_CODE_AUTO_MODE_SERVER".to_string(), "0".to_string())]
-                );
-            }
+            // Claude Code isn't told to skip the server-side check: with
+            // Girard reviewing it never runs in its own auto mode.
+            assert!(env.is_empty(), "{harness:?}: {env:?}");
             assert_eq!(
-                auto_by_girard(harness, ProviderKind::Ollama),
+                auto_by_girard(
+                    harness,
+                    ProviderKind::Ollama,
+                    upstream_reviews(&conn, Some("qwen3:8b"))
+                ),
                 harness == HarnessKind::ClaudeCode
             );
         }
-        assert!(!auto_by_girard(
-            HarnessKind::ClaudeCode,
-            ProviderKind::Copilot
-        ));
     }
 
+    /// Girard reviews for Claude Code wherever the gateway's upstream
+    /// doesn't answer its `safeguards`: Claude Code's own auto mode needs
+    /// that check. A Claude subscription talks to Anthropic, which does, and
+    /// the other harnesses have reviewers of their own.
     #[test]
-    fn pins_the_classifier_to_a_sonnet_claude_code_takes() {
-        let chosen = |ids: &[&str]| classifier_model(&models(ids));
-        assert_eq!(
-            chosen(&["claude-opus-5-5", "claude-sonnet-4-6", "claude-sonnet-5"]).as_deref(),
-            Some("claude-sonnet-5")
-        );
-        assert_eq!(
-            chosen(&["claude-sonnet-5.5", "claude-sonnet-5"]).as_deref(),
-            Some("claude-sonnet-5"),
-            "Claude Code ignores a request for Sonnet 5.5"
-        );
-        assert_eq!(
-            chosen(&["us.anthropic.claude-sonnet-5-20260101-v1:0"]).as_deref(),
-            Some("us.anthropic.claude-sonnet-5-20260101-v1:0")
-        );
-        for none in [
-            &["claude-sonnet-5.5"][..],
-            &["claude-sonnet-4.5"],
-            &["claude-opus-5-5", "gpt-5"],
-            &["sonnet"],
-            &[],
+    fn girard_reviews_where_the_upstream_does_not() {
+        use HarnessKind::*;
+        use ProviderKind::*;
+        for (harness, kind, reviews, want) in [
+            (ClaudeCode, Copilot, false, true),
+            (ClaudeCode, OpenAiCompatible, false, true),
+            (ClaudeCode, Ollama, false, true),
+            (ClaudeCode, Bedrock, false, true),
+            (ClaudeCode, Bedrock, true, false),
+            (ClaudeCode, AnthropicApi, true, false),
+            (ClaudeCode, AnthropicApi, false, true),
+            (ClaudeCode, ClaudeSubscription, false, false),
+            (Codex, Copilot, false, false),
+            (CopilotCli, Ollama, false, false),
+            (Girard, Copilot, true, true),
         ] {
-            assert_eq!(chosen(none), None, "{none:?}");
-        }
-    }
-
-    #[test]
-    fn opts_out_of_server_review_where_nothing_answers_it() {
-        let value = |env: &[(String, String)], key: &str| {
-            env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
-        };
-        let served = models(&["claude-sonnet-5"]);
-        for kind in [ProviderKind::Copilot, ProviderKind::OpenAiCompatible] {
-            let env = auto_mode_env(kind, false, &served);
             assert_eq!(
-                value(&env, "CLAUDE_CODE_AUTO_MODE_SERVER").as_deref(),
-                Some("0")
-            );
-            assert_eq!(
-                value(&env, "CLAUDE_CODE_AUTO_MODE_MODEL").as_deref(),
-                Some("claude-sonnet-5")
+                auto_by_girard(harness, kind, reviews),
+                want,
+                "{harness:?} on {kind:?}, upstream reviews: {reviews}"
             );
         }
-        // Nothing to set while the provider reviews.
-        assert!(auto_mode_env(ProviderKind::Bedrock, true, &served).is_empty());
-        // Bedrock's listing doesn't show the account can invoke the Sonnet.
-        let env = auto_mode_env(ProviderKind::Bedrock, false, &served);
-        assert_eq!(
-            value(&env, "CLAUDE_CODE_AUTO_MODE_SERVER").as_deref(),
-            Some("0")
-        );
-        assert_eq!(value(&env, "CLAUDE_CODE_AUTO_MODE_MODEL"), None);
     }
 }
