@@ -3,7 +3,7 @@
 //! block on an unlock prompt: run it off the UI thread.
 
 use anyhow::{Context as _, Result};
-use remote_protocol::{HostId, NoiseKeypair, RelayKey, b64, unb64_32};
+use remote_protocol::{DeviceId, HostId, NoiseKeypair, RelayKey, b64, unb64_32};
 
 /// The keychain service for everything remote control keeps there.
 pub fn service() -> String {
@@ -13,14 +13,18 @@ pub fn service() -> String {
 const NOISE: &str = "noise";
 const RELAY: &str = "relay";
 
-/// The host's Noise static key and relay key.
+/// A Noise static key and a relay key: the host's, or this computer's as a
+/// controller of other Girards.
 #[derive(Clone)]
-pub struct HostKeys {
+pub struct RemoteKeys {
     pub noise: NoiseKeypair,
     pub relay: RelayKey,
 }
 
-impl HostKeys {
+/// The host's keys.
+pub type HostKeys = RemoteKeys;
+
+impl RemoteKeys {
     pub fn generate() -> Self {
         Self {
             noise: NoiseKeypair::generate(),
@@ -28,30 +32,60 @@ impl HostKeys {
         }
     }
 
+    /// The id a host is known by.
     pub fn host_id(&self) -> HostId {
         HostId::from_relay_public(&self.relay.public())
     }
+
+    /// The id the computers a controller controls know it by.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn device_id(&self) -> DeviceId {
+        DeviceId::from_relay_public(&self.relay.public())
+    }
+}
+
+/// What to do when only one of the two keys is in the keychain.
+pub(crate) enum OnePresent {
+    /// Make both anew.
+    Replace,
+    /// Fail with this message, rather than cut off whoever is paired.
+    Refuse(&'static str),
+}
+
+/// The keys kept under `service`, made and saved the first time; `what`
+/// names them in errors.
+pub(crate) fn load_or_create_in(
+    service: &str,
+    what: &str,
+    one_present: OnePresent,
+) -> Result<RemoteKeys> {
+    let noise = load_key(service, NOISE)?;
+    let relay = load_key(service, RELAY)?;
+    match (noise, relay, one_present) {
+        (Some(noise), Some(relay), _) => {
+            return Ok(RemoteKeys {
+                noise: NoiseKeypair::from_private(noise),
+                relay: RelayKey::from_seed(relay),
+            });
+        }
+        (Some(_), None, OnePresent::Refuse(why)) | (None, Some(_), OnePresent::Refuse(why)) => {
+            anyhow::bail!("{why} ({service})")
+        }
+        _ => {}
+    }
+    // Both anew: an id is derived from the relay key, and paired peers know
+    // both halves, so replacing only one would strand them anyway.
+    let keys = RemoteKeys::generate();
+    secrets::save(service, NOISE, &b64(&keys.noise.private))
+        .with_context(|| format!("saving the {what} key"))?;
+    secrets::save(service, RELAY, &b64(&keys.relay.seed()))
+        .with_context(|| format!("saving the {what} key"))?;
+    Ok(keys)
 }
 
 /// The host's keys, made and saved the first time.
 pub fn load_or_create() -> Result<HostKeys> {
-    let service = service();
-    let noise = load_key(&service, NOISE)?;
-    let relay = load_key(&service, RELAY)?;
-    if let (Some(noise), Some(relay)) = (noise, relay) {
-        return Ok(HostKeys {
-            noise: NoiseKeypair::from_private(noise),
-            relay: RelayKey::from_seed(relay),
-        });
-    }
-    // Both anew: a host id is derived from the relay key, and paired devices
-    // know both halves, so replacing only one would strand them anyway.
-    let keys = HostKeys::generate();
-    secrets::save(&service, NOISE, &b64(&keys.noise.private))
-        .context("saving the remote-control key")?;
-    secrets::save(&service, RELAY, &b64(&keys.relay.seed()))
-        .context("saving the remote-control key")?;
-    Ok(keys)
+    load_or_create_in(&service(), "remote-control", OnePresent::Replace)
 }
 
 fn push_account(device_id: &str) -> String {

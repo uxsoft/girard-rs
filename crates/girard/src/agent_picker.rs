@@ -506,36 +506,21 @@ fn custom_layout(
             }
         }
     }
-    let pinned = pins
-        .iter()
-        .filter_map(|pin| {
-            models
-                .iter()
-                .find(|m| m.provider_id == pin.provider && m.model.id == pin.model)
-                .cloned()
-        })
-        .collect();
+    let pinned = pinned_models::pinned_items(&models, pins, |m| {
+        (m.provider_id.as_str(), m.model.id.as_str())
+    });
     let rank = |id: &str| order.iter().position(|o| o == id).unwrap_or(order.len());
-    let mut providers: Vec<(String, CustomProvider)> = Vec::new();
-    for model in models {
-        match providers
-            .iter_mut()
-            .find(|(id, _)| *id == model.provider_id)
-        {
-            Some((_, provider)) => provider.models.push(model),
-            None => providers.push((
-                model.provider_id.clone(),
-                CustomProvider {
-                    name: model.provider_name.clone(),
-                    models: vec![model],
-                },
-            )),
-        }
-    }
+    let mut providers = pinned_models::by_provider(models, |m| m.provider_id.as_str());
     providers.sort_by_key(|(id, _)| rank(id));
     CustomLayout {
         pinned,
-        providers: providers.into_iter().map(|(_, p)| p).collect(),
+        providers: providers
+            .into_iter()
+            .map(|(_, models)| CustomProvider {
+                name: models[0].provider_name.clone(),
+                models,
+            })
+            .collect(),
     }
 }
 

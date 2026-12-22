@@ -14,6 +14,7 @@ pub mod pairing;
 pub mod push;
 mod secure;
 pub mod settings;
+pub mod socket;
 #[cfg(test)]
 pub mod test_phone;
 

@@ -5,6 +5,7 @@
 //! messages) or a websocket. Both feed the same dispatcher, which needs no
 //! particular executor.
 
+use agent_core::Locked as _;
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +17,8 @@ use futures::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 
 /// A command the browser answered with an error, or couldn't answer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{message}")]
 pub struct CdpError {
     pub code: i64,
     pub message: String,
@@ -30,14 +32,6 @@ impl CdpError {
         }
     }
 }
-
-impl std::fmt::Display for CdpError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for CdpError {}
 
 /// Delivered messages: every event, and the replies to forwarded commands.
 #[cfg(test)]
@@ -159,7 +153,7 @@ impl Cdp {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.state.locked()
     }
 
     pub fn is_closed(&self) -> bool {

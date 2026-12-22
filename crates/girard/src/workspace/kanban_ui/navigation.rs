@@ -43,7 +43,7 @@ impl Workspace {
         record.project_orchestrator = true;
         record.title = "Orchestrator".into();
         if let Err(error) = store::save_session(&record) {
-            window.push_notification(format!("Cannot save Orchestrator: {error:#}"), cx);
+            crate::notices::report_failure(window, "save Orchestrator", &error, cx);
             return None;
         }
         let id = record.id.clone();
@@ -208,7 +208,7 @@ impl Workspace {
                     before = t.attachments.clone();
                 }
                 if let Err(error) = ticket.save() {
-                    window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+                    crate::notices::report_failure(window, "save ticket", &error, cx);
                     return;
                 }
                 view.update(cx, |dialog, _| dialog.mark_saved(&ticket.attachments));
@@ -256,7 +256,7 @@ impl Workspace {
         let setup = self.new_ticket_defaults(cx);
         let ticket = Ticket::new(self.project(project)?, title, String::new(), setup);
         if let Err(error) = ticket.save() {
-            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+            crate::notices::report_failure(window, "save ticket", &error, cx);
             return None;
         }
         let id = ticket.id.clone();
@@ -309,7 +309,7 @@ impl Workspace {
             setup.effort = None;
         }
         if let Err(error) = ticket.save() {
-            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+            crate::notices::report_failure(window, "save ticket", &error, cx);
             return;
         }
         if let Some(t) = self.workflow.ticket_mut(id) {

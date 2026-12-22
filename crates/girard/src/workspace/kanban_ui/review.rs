@@ -120,7 +120,7 @@ impl Workspace {
             record.cwd = ticket.worktree.clone();
             record.review_of = Some(ticket.id.clone());
             if let Err(error) = store::save_session(&record) {
-                window.push_notification(format!("Cannot create reviewer session: {error:#}"), cx);
+                crate::notices::report_failure(window, "create reviewer session", &error, cx);
                 return;
             }
             let session = cx.new(|cx| Session::new(record, cx));
@@ -134,7 +134,7 @@ impl Workspace {
         };
         t.review = Some(Review::running(session_id));
         if let Err(error) = t.save() {
-            window.push_notification(format!("Cannot save the code review: {error:#}"), cx);
+            crate::notices::report_failure(window, "save the code review", &error, cx);
             return;
         }
         let plan = self
@@ -289,7 +289,7 @@ impl Workspace {
             review.held = Some((reviewer, items));
         }
         if let Err(error) = t.save() {
-            window.push_notification(format!("Cannot save the code review: {error:#}"), cx);
+            crate::notices::report_failure(window, "save the code review", &error, cx);
         }
         self.deliver_review(&ticket.id, cx);
         self.schedule_autopilot(&ticket.project_id, window, cx);

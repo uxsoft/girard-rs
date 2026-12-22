@@ -180,7 +180,8 @@ pub(crate) fn join_and(items: &[impl AsRef<str>]) -> String {
     }
 }
 
-/// `512 B`, `1.5 KB`, `12 MB`, `1.4 GB`: binary units, a tenth below ten.
+/// `512 B`, `1.5 KB`, `3 MB`, `12 MB`, `1.4 GB`: binary units, with a tenth
+/// below ten.
 pub(crate) fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
@@ -191,7 +192,10 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
     }
     match unit {
         0 => format!("{bytes} B"),
-        _ if value < 10. => format!("{value:.1} {}", UNITS[unit]),
+        _ if value < 10. => {
+            let tenths = format!("{value:.1}");
+            format!("{} {}", tenths.trim_end_matches(".0"), UNITS[unit])
+        }
         _ => format!("{value:.0} {}", UNITS[unit]),
     }
 }
@@ -270,6 +274,7 @@ mod tests {
         assert_eq!(human_bytes(512), "512 B");
         assert_eq!(human_bytes(1_536), "1.5 KB");
         assert_eq!(human_bytes(520 << 20), "520 MB");
+        assert_eq!(human_bytes(3 << 20), "3 MB");
         assert_eq!(human_bytes(9_600 << 20), "9.4 GB");
         assert_eq!(duration_ms(65_000), "1m 05s");
         assert_eq!(human_tokens(950), "950");

@@ -3,9 +3,10 @@
 //! answers without one; the model may rewrite its own transcript between
 //! rounds, and the meter after each tool result tells it what it has used.
 
+use agent_core::Locked as _;
 use std::{
     path::PathBuf,
-    sync::{Arc, PoisonError},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -71,8 +72,7 @@ impl Ctx {
         }
         let session = self
             .log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .parent()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned());
@@ -91,19 +91,12 @@ impl Ctx {
     }
 
     pub fn record(&self, model: &str, usage: &ir::Usage) {
-        let log = self
-            .log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        self.meter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record(model, usage, Some(&log));
+        let log = self.log.locked().clone();
+        self.meter.locked().record(model, usage, Some(&log));
     }
 
     pub fn meter(&self) -> std::sync::MutexGuard<'_, Meter> {
-        self.meter.lock().unwrap_or_else(PoisonError::into_inner)
+        self.meter.locked()
     }
 }
 
@@ -527,18 +520,8 @@ impl Agent {
             model: self.ctx.shared.live().model,
             wire: Some(self.transcript.wire),
             meter: self.ctx.meter().snapshot(),
-            allow: env
-                .allow
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .cloned()
-                .collect(),
-            todos: env
-                .todos
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+            allow: env.allow.locked().iter().cloned().collect(),
+            todos: env.todos.locked().clone(),
         };
         let written = serde_json::to_vec_pretty(&state)
             .map_err(anyhow::Error::from)
@@ -592,11 +575,7 @@ impl Agent {
             .ctx
             .hooks("SessionStart", None, json!({"source": "startup"}))
             .await;
-        self.ctx
-            .session_context
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(outcome.context);
+        self.ctx.session_context.locked().extend(outcome.context);
     }
 
     fn builtin_commands() -> Vec<SlashCommand> {
@@ -706,13 +685,7 @@ impl Agent {
                 let why = format!("A hook blocked the prompt: {why}");
                 return self.emit_result(Instant::now(), 0, Totals::default(), Some(why));
             }
-            let started = std::mem::take(
-                &mut *self
-                    .ctx
-                    .session_context
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner),
-            );
+            let started = std::mem::take(&mut *self.ctx.session_context.locked());
             for extra in submitted.context.into_iter().chain(started) {
                 input.text.push_str(&format!("\n\n{extra}"));
             }
@@ -734,20 +707,14 @@ impl Agent {
             *meter = Meter::default();
             meter.start();
         }
-        *self
-            .ctx
-            .env
-            .todos
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = json!([]);
+        *self.ctx.env.todos.locked() = json!([]);
         self.session_id = uuid::Uuid::new_v4().to_string();
         self.session_dir = self.session_dir.with_file_name(&self.session_id);
         self.transcript = Transcript::new(
             self.session_dir.join("transcript.json"),
             self.transcript.wire,
         );
-        *self.ctx.log.lock().unwrap_or_else(PoisonError::into_inner) =
-            self.session_dir.join("usage.jsonl");
+        *self.ctx.log.locked() = self.session_dir.join("usage.jsonl");
         self.ctx.shared.emit(Event::ConversationReset);
         self.emit_init();
         self.finish_gate();

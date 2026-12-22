@@ -1,6 +1,7 @@
 //! Every page of every canvas scope, each scope in a profile of its own, and
 //! the DevTools connection agents reach them through.
 
+use agent_core::Locked as _;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -154,7 +155,7 @@ impl BrowserHub {
                     return;
                 };
                 if let Some(target) = page.read(cx).target_id() {
-                    let mut owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut owners = self.owners.locked();
                     owners.set(target.clone(), owner);
                 }
             }
@@ -178,10 +179,7 @@ impl BrowserHub {
             }
             WebViewEvent::Closed => {
                 if let Some(target) = page.read(cx).target_id() {
-                    self.owners
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&target);
+                    self.owners.locked().remove(&target);
                 }
                 self.pages.retain(|e| e.page.entity_id() != id);
                 cx.emit(HubEvent::Closed { page: id });

@@ -1,6 +1,7 @@
 //! The embedded browser as agents see it: one DevTools connection to
 //! Chromium, who owns each page, and a way for an agent to open a page.
 
+use agent_core::Locked as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -71,14 +72,14 @@ impl BrowserHost {
                 .await
                 .map_err(|_| anyhow!("Girard is closing"))?
                 .map_err(|e| anyhow!(e))?;
-            let mut owners = owners.lock().unwrap_or_else(|e| e.into_inner());
+            let mut owners = owners.locked();
             owners.set(target.clone(), Owner::Session(session));
             Ok(target)
         }
     }
 
     pub fn owners(&self) -> std::sync::MutexGuard<'_, Owners> {
-        self.owners.lock().unwrap_or_else(|e| e.into_inner())
+        self.owners.locked()
     }
 
     pub fn client(&self) -> ClientGuard {

@@ -202,11 +202,11 @@ pub struct Workspace {
     /// Wake-up calls sessions scheduled for themselves.
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
-    wakeup_retries: HashMap<String, wakeups::WakeupRetry>,
+    wakeup_retries: HashMap<String, crate::wakeups::Retry>,
     /// Agents that run on a schedule, each in a chat of its own.
     automations: Entity<crate::automations::AutomationStore>,
     /// Failed starts of due runs, by automation id.
-    automation_retries: HashMap<String, automations::AutomationRetry>,
+    automation_retries: HashMap<String, crate::wakeups::Retry>,
     /// Home's brief and the user's to-do list.
     home: Entity<crate::home::HomeStore>,
     home_setup: home_setup::HomeSetup,

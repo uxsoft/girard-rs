@@ -13,6 +13,7 @@ mod chatgpt;
 mod claude;
 pub use claude::{sign_in_expiry, subscription_access_token};
 mod copilot;
+pub mod copilot_auth;
 pub mod ollama;
 mod openai;
 mod registry;

@@ -1,5 +1,6 @@
 //! The coding-agent CLIs Girard can drive, and whether they're installed.
 
+use agent_core::Locked as _;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -59,9 +60,7 @@ fn checked_version() -> &'static std::sync::Mutex<Option<CheckedVersion>> {
 /// older binary can't overwrite a newer one's.
 fn claude_version_of(binary: &std::path::Path) -> Option<(u32, u32, u32)> {
     let modified = std::fs::metadata(binary).and_then(|m| m.modified()).ok();
-    let mut checked = checked_version()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut checked = checked_version().locked();
     if let Some(c) = checked.as_ref()
         && c.binary == binary
         && c.modified == modified

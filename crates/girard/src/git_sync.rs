@@ -15,23 +15,12 @@ use crate::github::with_account_repair;
 
 /// Local commits and the remote branch changed the same lines. The aborted
 /// rebase leaves the local commits in place to be rebased in a chat.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("local commits conflict with origin/{branch}. Resolve them in a chat.")]
 pub struct SyncConflict {
     pub branch: String,
     pub remote: String,
 }
-
-impl std::fmt::Display for SyncConflict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "local commits conflict with origin/{}. Resolve them in a chat.",
-            self.branch
-        )
-    }
-}
-
-impl std::error::Error for SyncConflict {}
 
 /// A fingerprint of the uncommitted changes; `None` when the tree is clean.
 pub fn dirty_fingerprint(path: &Path) -> Result<Option<u64>> {

@@ -8,10 +8,11 @@
 //!
 //! Everything here spawns processes: run it on the tokio runtime.
 
+use agent_core::Locked as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use agent_core::HarnessKind;
@@ -337,7 +338,7 @@ fn records_path() -> PathBuf {
 }
 
 fn update_records(change: impl FnOnce(&mut Records)) -> Result<()> {
-    let _lock = RECORDS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _lock = RECORDS_LOCK.locked();
     let mut records: Records = store::read_json(&records_path()).unwrap_or_default();
     change(&mut records);
     store::write_json(&records_path(), &records).context("Saving the plugin records")
@@ -364,7 +365,7 @@ fn forget_added(kind: HarnessKind, marketplace: &str) -> Result<()> {
 }
 
 fn girard_added(kind: HarnessKind, marketplace: &str) -> bool {
-    let _lock = RECORDS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _lock = RECORDS_LOCK.locked();
     store::read_json::<Records>(&records_path()).is_some_and(|r| {
         r.added
             .get(kind.id())

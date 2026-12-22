@@ -3,9 +3,10 @@
 //! buttons to end a process, a group or every orphan. Reloaded while shown.
 
 use crate::design::px;
+use agent_core::Locked as _;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -128,10 +129,7 @@ impl ProcessesView {
             let groups = cx
                 .background_executor()
                 .spawn(async move {
-                    let found = scanner
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .scan();
+                    let found = scanner.locked().scan();
                     processes::group(found, &context.resolved())
                 })
                 .await;

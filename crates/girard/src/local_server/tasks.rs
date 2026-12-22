@@ -3,6 +3,7 @@
 //! returns at once and the harness polls with `tasks/get`, so a question
 //! left for hours doesn't run into the harness's tool timeout.
 
+use agent_core::Locked as _;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -130,7 +131,7 @@ impl TaskStore {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Task>> {
-        self.tasks.lock().unwrap_or_else(|e| e.into_inner())
+        self.tasks.locked()
     }
 }
 

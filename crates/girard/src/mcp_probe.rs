@@ -7,13 +7,10 @@ use std::time::Duration;
 
 use agent_core::McpServer;
 use anyhow::{Result, anyhow};
-use mcp_client::{Client, Launch, NeedsAuth, Options};
+use mcp_client::{Client, Launch, NeedsAuth, Options, protocol};
 use serde_json::{Value, json};
 
-use crate::{
-    mcp::{McpCheck, Offered, ServerReport},
-    mcp_protocol as protocol,
-};
+use crate::mcp::{McpCheck, Offered, ServerReport};
 
 /// Generous, since `npx -y` downloads the package on its first run, and a
 /// server that never answers `server/discover` waits out

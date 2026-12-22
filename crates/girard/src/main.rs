@@ -58,7 +58,6 @@ mod mcp;
 mod mcp_card;
 use mcp_client::oauth as mcp_oauth;
 mod mcp_probe;
-mod mcp_protocol;
 mod mcp_settings;
 mod memory_watch;
 mod model_picker;

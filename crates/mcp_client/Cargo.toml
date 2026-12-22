@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 agent_core.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 # The OAuth sign-in's loopback redirect and the token-adding proxy.
 axum = "0.8"
 base64 = "0.23"

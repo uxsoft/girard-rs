@@ -50,7 +50,7 @@ description = "Build the relay's container image as girard-relay"
 run = "docker build -f crates/relay/Dockerfile -t girard-relay ."
 [tasks.login]
 description = "CLI device-flow login (stores the GitHub token in the keychain)"
-run = "cargo run -p copilot_auth --example login"
+run = "cargo run -p providers --example copilot_login"
 [tasks.dmg]
 description = "Build target/dist/Girard-<version>-macos-<arch>.dmg (macOS; signs and notarizes when the APPLE_* variables are set)"
 depends = ["bundle"]

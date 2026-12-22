@@ -601,7 +601,7 @@ impl Render for ChangeRelayDialog {
                                 let url = this.text(cx);
                                 let result = this.hub.update(cx, |hub, cx| hub.set_relay(url, cx));
                                 if let Err(err) = result {
-                                    window.push_notification(format!("Couldn't save: {err:#}"), cx);
+                                    crate::notices::report_failure(window, "save", &err, cx);
                                 }
                                 window.close_dialog(cx);
                             })),

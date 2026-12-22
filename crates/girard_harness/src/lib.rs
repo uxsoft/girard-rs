@@ -19,6 +19,7 @@ mod subagent;
 mod tools;
 mod transcript;
 
+use agent_core::Locked as _;
 use std::{
     path::PathBuf,
     sync::{
@@ -283,12 +284,9 @@ async fn start(
     ));
     let mut meter = meter::Meter::default();
     if let Some(saved) = &saved {
-        env.allow
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(saved.allow.iter().cloned());
+        env.allow.locked().extend(saved.allow.iter().cloned());
         if !saved.todos.is_null() {
-            *env.todos.lock().unwrap_or_else(PoisonError::into_inner) = saved.todos.clone();
+            *env.todos.locked() = saved.todos.clone();
         }
         meter = saved.meter.clone();
     }

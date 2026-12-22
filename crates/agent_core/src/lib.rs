@@ -15,6 +15,7 @@ mod harness_spec;
 pub mod http;
 pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
+mod locked;
 mod mcp;
 pub mod models;
 pub mod patch;
@@ -23,6 +24,7 @@ pub mod read_only;
 pub mod rpc;
 pub mod sse;
 mod tools;
+pub use locked::Locked;
 
 use std::path::PathBuf;
 

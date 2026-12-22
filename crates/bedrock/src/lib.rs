@@ -12,8 +12,9 @@ mod body;
 mod profiles;
 pub mod sso;
 
+use agent_core::Locked as _;
 use std::{
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
     time::{Duration, SystemTime},
 };
 
@@ -69,20 +70,13 @@ const CREDENTIALS_MARGIN: Duration = Duration::from_secs(300);
 /// A failed Bedrock call, with the HTTP status its AWS error code stands
 /// for, so the gateway can answer a harness with the status it would have
 /// had from Anthropic rather than a blanket 502.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct ServiceError {
     /// `None` when the call never got an answer (a network failure).
     pub status: Option<u16>,
     pub message: String,
 }
-
-impl std::fmt::Display for ServiceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ServiceError {}
 
 /// One AWS profile and region. Credentials are resolved lazily and cached by
 /// the SDK, which refreshes them from the CLI's SSO cache as they expire.
@@ -165,10 +159,7 @@ impl Session {
     /// Drops the cached verdict on the credentials, after signing in or out
     /// changed them behind the SDK's back.
     pub fn forget_credentials(&self) {
-        *self
-            .valid_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self.valid_until.locked() = None;
     }
 
     /// Whether the profile's credentials resolve right now. Any failure here
@@ -177,10 +168,7 @@ impl Session {
     async fn credentials_valid(&self) -> bool {
         use aws_sdk_bedrock::config::ProvideCredentials as _;
         let now = SystemTime::now();
-        let cached = *self
-            .valid_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let cached = *self.valid_until.locked();
         if cached.is_some_and(|until| now < until) {
             return true;
         }
@@ -201,10 +189,7 @@ impl Session {
                 (false, None)
             }
         };
-        *self
-            .valid_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = until.filter(|until| *until > now);
+        *self.valid_until.locked() = until.filter(|until| *until > now);
         valid
     }
 

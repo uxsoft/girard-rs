@@ -54,16 +54,9 @@ impl std::error::Error for HttpStatus {}
 
 /// The server can't be reached, or its process is gone: whatever it is
 /// asked next can't get through either.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
 pub(crate) struct Unreachable(pub(crate) String);
-
-impl std::fmt::Display for Unreachable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Unreachable {}
 
 /// `401 Unauthorized`, as reqwest names it.
 fn status(code: u16) -> String {
@@ -71,20 +64,13 @@ fn status(code: u16) -> String {
 }
 
 /// A JSON-RPC error a server answered with.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct RpcError {
     pub code: i64,
     pub message: String,
     pub data: Value,
 }
-
-impl std::fmt::Display for RpcError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for RpcError {}
 
 impl RpcError {
     fn of(err: &Value) -> Self {

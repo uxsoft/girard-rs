@@ -197,7 +197,7 @@ impl McpSettings {
                             .hub
                             .update(cx, |h, cx| h.set_enabled(&toggle_id, *checked, cx))
                         {
-                            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+                            crate::notices::report_failure(window, "save", &err, cx);
                         }
                     })),
             )

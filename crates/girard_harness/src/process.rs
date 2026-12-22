@@ -2,10 +2,11 @@
 //! at once, from the UI thread, by changing [`Shared`] state the agent reads
 //! between steps, or by handing the agent a [`Command`].
 
+use agent_core::Locked as _;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -108,36 +109,32 @@ pub struct Shared {
     pub actor_done: AtomicBool,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Shared {
     pub fn emit(&self, event: Event) {
         let _ = self.events.unbounded_send(event);
     }
 
     pub fn live(&self) -> Live {
-        lock(&self.live).clone()
+        self.live.locked().clone()
     }
 
     pub fn set_live(&self, f: impl FnOnce(&mut Live)) {
-        f(&mut lock(&self.live));
+        f(&mut self.live.locked());
     }
 
     pub fn gate(&self) -> std::sync::MutexGuard<'_, Gate> {
-        lock(&self.gate)
+        self.gate.locked()
     }
 
     /// The token Stop cancels: the running turn's, or, before it begins,
     /// that of the turn just asked for.
     pub fn turn_token(&self) -> CancelToken {
-        lock(&self.cancel).clone()
+        self.cancel.locked().clone()
     }
 
     /// Makes `token`, of the command the agent starts, the one Stop cancels.
     pub fn install(&self, token: &CancelToken) {
-        *lock(&self.cancel) = token.clone();
+        *self.cancel.locked() = token.clone();
     }
 
     /// Asks the agent for a turn, with a token of its own. `now`, when no
@@ -153,17 +150,17 @@ impl Shared {
     }
 
     pub fn cancel_turn(&self) {
-        lock(&self.cancel).cancel();
+        self.cancel.locked().cancel();
     }
 
     pub fn wait_permission(&self, id: &str) -> oneshot::Receiver<PermissionDecision> {
         let (tx, rx) = oneshot::channel();
-        lock(&self.permissions).insert(id.to_string(), tx);
+        self.permissions.locked().insert(id.to_string(), tx);
         rx
     }
 
     pub fn forget_permission(&self, id: &str) {
-        lock(&self.permissions).remove(id);
+        self.permissions.locked().remove(id);
     }
 
     pub fn wait_elicitation(
@@ -171,17 +168,17 @@ impl Shared {
         id: &str,
     ) -> oneshot::Receiver<(ElicitationAction, Option<Value>)> {
         let (tx, rx) = oneshot::channel();
-        lock(&self.elicitations).insert(id.to_string(), tx);
+        self.elicitations.locked().insert(id.to_string(), tx);
         rx
     }
 
     pub fn set_context(&self, usage: ContextUsage) {
-        *lock(&self.context) = Some(usage.clone());
+        *self.context.locked() = Some(usage.clone());
         self.emit(Event::ContextUsage(usage));
     }
 
     pub fn add_background(&self, task: BackgroundTask, token: CancelToken) {
-        let mut tasks = lock(&self.background);
+        let mut tasks = self.background.locked();
         tasks.push((task, token));
         self.emit(Event::BackgroundTasks(
             tasks.iter().map(|(t, _)| t.clone()).collect(),
@@ -190,7 +187,7 @@ impl Shared {
 
     /// Takes `id` off the running tasks; its description, if it was one.
     pub fn end_background(&self, id: &str) -> Option<BackgroundTask> {
-        let mut tasks = lock(&self.background);
+        let mut tasks = self.background.locked();
         let ix = tasks.iter().position(|(t, _)| t.id == id)?;
         let (task, _) = tasks.remove(ix);
         self.emit(Event::BackgroundTasks(
@@ -200,7 +197,7 @@ impl Shared {
     }
 
     pub fn stop_background(&self, ids: &[String]) {
-        for (task, token) in lock(&self.background).iter() {
+        for (task, token) in self.background.locked().iter() {
             if ids.contains(&task.id) {
                 token.cancel();
             }
@@ -270,7 +267,7 @@ impl AgentProcess for GirardProcess {
     }
 
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
-        if let Some(tx) = lock(&self.shared.permissions).remove(request_id) {
+        if let Some(tx) = self.shared.permissions.locked().remove(request_id) {
             let _ = tx.send(decision);
         }
     }
@@ -281,7 +278,7 @@ impl AgentProcess for GirardProcess {
         action: ElicitationAction,
         content: Option<Value>,
     ) {
-        if let Some(tx) = lock(&self.shared.elicitations).remove(request_id) {
+        if let Some(tx) = self.shared.elicitations.locked().remove(request_id) {
             let _ = tx.send((action, content));
         }
     }
@@ -306,7 +303,7 @@ impl AgentProcess for GirardProcess {
     }
 
     fn request_context_usage(&self) -> bool {
-        let usage = lock(&self.shared.context).clone();
+        let usage = self.shared.context.locked().clone();
         match usage {
             Some(usage) => self.shared.emit(Event::ContextUsage(usage)),
             None => self
@@ -327,7 +324,10 @@ impl AgentProcess for GirardProcess {
             return;
         }
         self.shared.cancel_turn();
-        let running: Vec<String> = lock(&self.shared.background)
+        let running: Vec<String> = self
+            .shared
+            .background
+            .locked()
             .iter()
             .map(|(t, _)| t.id.clone())
             .collect();

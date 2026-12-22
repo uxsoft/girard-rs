@@ -66,7 +66,7 @@ impl Workspace {
         });
         ticket.error = None;
         if let Err(error) = ticket.save() {
-            window.push_notification(format!("Cannot start worktree setup: {error:#}"), cx);
+            crate::notices::report_failure(window, "start worktree setup", &error, cx);
             return;
         }
         self.replace_ticket(ticket.clone());
@@ -202,7 +202,7 @@ impl Workspace {
             });
         }
         if let Err(error) = saved {
-            window.push_notification(format!("Cannot save worktree setup: {error:#}"), cx);
+            crate::notices::report_failure(window, "save worktree setup", &error, cx);
         }
         match end.error {
             Some(error) => window.push_notification(format!("“{}”: {error}", ticket.title), cx),
@@ -243,7 +243,7 @@ impl Workspace {
         let saved = ticket.save();
         let ticket = ticket.clone();
         if let Err(error) = saved {
-            window.push_notification(format!("Cannot save worktree setup: {error:#}"), cx);
+            crate::notices::report_failure(window, "save worktree setup", &error, cx);
             return;
         }
         if let Some(session) = self.ticket_session(&ticket, cx) {
@@ -279,7 +279,7 @@ impl Workspace {
         }
         ticket.skip_teardown = true;
         if let Err(error) = ticket.save() {
-            window.push_notification(format!("Cannot save ticket: {error:#}"), cx);
+            crate::notices::report_failure(window, "save ticket", &error, cx);
             return;
         }
         let (deleting, stage) = (ticket.deletion_pending, ticket.stage);
@@ -357,7 +357,7 @@ impl Workspace {
                 };
                 t.initial_sent = true;
                 if let Err(error) = t.save() {
-                    window.push_notification(format!("Cannot save send intent: {error:#}"), cx);
+                    crate::notices::report_failure(window, "save send intent", &error, cx);
                     return;
                 }
                 let message = kanban::ticket_message(t, prompt);

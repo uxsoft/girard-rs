@@ -1,6 +1,7 @@
 //! The paired devices, in `~/.girard/remote/devices.json`. Their push keys
 //! are in the keychain ([`super::keys`]), never here.
 
+use agent_core::Locked as _;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -83,7 +84,7 @@ impl Devices {
     /// order.
     pub fn save_as(&self, path: &std::path::Path, generation: u64) -> Result<()> {
         static WRITTEN: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
-        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut written = WRITTEN.locked();
         let ix = match written.iter().position(|(p, _)| p == path) {
             Some(ix) => ix,
             None => {

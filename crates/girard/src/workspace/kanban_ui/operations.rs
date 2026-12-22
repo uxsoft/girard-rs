@@ -123,7 +123,7 @@ impl Workspace {
             live.setup.effort = effort;
         }
         if let Err(error) = live.save() {
-            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+            crate::notices::report_failure(window, "save ticket", &error, cx);
         }
         let ticket = live.clone();
         self.request_issue_sync(&ticket.project_id, cx);
@@ -185,7 +185,7 @@ impl Workspace {
                     .unwrap_or_else(|| "plan".into());
             }
             if let Err(error) = store::save_session(&record) {
-                window.push_notification(format!("Cannot create ticket session: {error:#}"), cx);
+                crate::notices::report_failure(window, "create ticket session", &error, cx);
                 return;
             }
             let session = cx.new(|cx| Session::new(record, cx));

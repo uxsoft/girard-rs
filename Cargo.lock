@@ -213,6 +213,7 @@ dependencies = [
  "serde_json",
  "shlex 2.0.1",
  "similar 3.3.0",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
@@ -1383,6 +1384,7 @@ dependencies = [
  "dirs 7.0.0",
  "futures",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2226,20 +2228,6 @@ dependencies = [
  "serde_json",
  "time",
  "url",
-]
-
-[[package]]
-name = "copilot_auth"
-version = "0.1.64"
-dependencies = [
- "agent_core",
- "anyhow",
- "reqwest 0.13.5",
- "secrets",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -3926,6 +3914,7 @@ dependencies = [
  "similar 3.3.0",
  "sysinfo 0.40.5",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
@@ -3949,7 +3938,6 @@ dependencies = [
  "agent_core",
  "anyhow",
  "axum",
- "base64 0.23.1",
  "futures",
  "landlock",
  "libc",
@@ -6738,6 +6726,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
@@ -7289,6 +7278,7 @@ dependencies = [
  "futures",
  "reqwest 0.13.5",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
@@ -8961,7 +8951,6 @@ dependencies = [
  "bytes",
  "chrono",
  "codex_harness",
- "copilot_auth",
  "futures",
  "model_gateway",
  "reqwest 0.13.5",
@@ -8971,6 +8960,7 @@ dependencies = [
  "serde_json",
  "sysinfo 0.40.5",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",

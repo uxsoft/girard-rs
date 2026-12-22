@@ -29,19 +29,12 @@ pub struct CallOpts {
 
 /// Why a call failed, with the HTTP status the upstream (or the gateway)
 /// answered.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{message} ({status})")]
 pub struct SendError {
     pub status: u16,
     pub message: String,
 }
-
-impl std::fmt::Display for SendError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({})", self.message, self.status)
-    }
-}
-
-impl std::error::Error for SendError {}
 
 impl SendError {
     fn new(status: u16, message: impl Into<String>) -> Self {

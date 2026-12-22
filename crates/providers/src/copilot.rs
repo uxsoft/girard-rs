@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use crate::copilot_auth::CopilotSession;
 use agent_core::{ModelInfo, ProviderKind};
 use anyhow::{Context as _, Result};
-use copilot_auth::CopilotSession;
 use futures::future::BoxFuture;
 use model_gateway::{CHAT_PATH, Upstream, UpstreamCredentials, UpstreamModel};
 
@@ -36,7 +36,7 @@ impl Upstream for CopilotUpstream {
             let tok = self.session.token().await?;
             Ok(UpstreamCredentials {
                 api_base: tok.api_base(),
-                headers: copilot_auth::consts::copilot_api_headers(&tok.token)
+                headers: crate::copilot_auth::consts::copilot_api_headers(&tok.token)
                     .into_iter()
                     .map(|(k, v)| (k.to_string(), v))
                     .collect(),
@@ -51,11 +51,12 @@ impl Upstream for CopilotUpstream {
                 return Ok(models.clone());
             }
             let tok = self.session.token().await?;
-            let models: Vec<UpstreamModel> = copilot_auth::list_models(self.session.http(), &tok)
-                .await?
-                .iter()
-                .map(|m| ListedModel::from(m).upstream_model())
-                .collect();
+            let models: Vec<UpstreamModel> =
+                crate::copilot_auth::list_models(self.session.http(), &tok)
+                    .await?
+                    .iter()
+                    .map(|m| ListedModel::from(m).upstream_model())
+                    .collect();
             *guard = Some(models.clone());
             Ok(models)
         })
@@ -99,18 +100,19 @@ impl Provider for CopilotProvider {
 
     fn connect(&self) -> BoxFuture<'_, Result<Option<Connection>>> {
         Box::pin(async move {
-            let Some(oauth) = crate::blocking(copilot_auth::store::load_oauth_token).await? else {
+            let Some(oauth) = crate::blocking(crate::copilot_auth::store::load_oauth_token).await?
+            else {
                 return Ok(None);
             };
-            let http = copilot_auth::http_client();
-            let user = copilot_auth::fetch_user(&http, &oauth)
+            let http = crate::copilot_auth::http_client();
+            let user = crate::copilot_auth::fetch_user(&http, &oauth)
                 .await
                 .context("GitHub sign-in is no longer valid")?;
             let session = Arc::new(CopilotSession::new(http.clone(), oauth.clone()));
             let token = session.token().await.context(
                 "Could not get a Copilot token — does this account have a Copilot subscription?",
             )?;
-            let all = copilot_auth::list_models(&http, &token)
+            let all = crate::copilot_auth::list_models(&http, &token)
                 .await
                 .context("Could not list Copilot models")?;
             let env = vec![("COPILOT_GITHUB_TOKEN".into(), oauth)];
@@ -128,11 +130,12 @@ impl Provider for CopilotProvider {
 
     fn usage(&self) -> BoxFuture<'_, Result<Option<Usage>>> {
         Box::pin(async move {
-            let Some(oauth) = crate::blocking(copilot_auth::store::load_oauth_token).await? else {
+            let Some(oauth) = crate::blocking(crate::copilot_auth::store::load_oauth_token).await?
+            else {
                 return Ok(None);
             };
-            let http = copilot_auth::http_client();
-            let request = copilot_auth::fetch_quota(&http, &oauth);
+            let http = crate::copilot_auth::http_client();
+            let request = crate::copilot_auth::fetch_quota(&http, &oauth);
             let quota = tokio::time::timeout(USAGE_TIMEOUT, request)
                 .await
                 .context("GitHub took too long to answer")?
@@ -145,24 +148,26 @@ impl Provider for CopilotProvider {
 
     fn login(&self, prompt: PromptFn) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let http = copilot_auth::http_client();
-            let code = copilot_auth::start_device_flow(&http).await?;
+            let http = crate::copilot_auth::http_client();
+            let code = crate::copilot_auth::start_device_flow(&http).await?;
             prompt(LoginPrompt::DeviceCode {
                 url: code.verification_uri.clone(),
                 code: code.user_code.clone(),
             });
-            let token = copilot_auth::poll_device_flow(&http, &code).await?;
-            crate::blocking(move || copilot_auth::store::save_oauth_token(&token)).await
+            let token = crate::copilot_auth::poll_device_flow(&http, &code).await?;
+            crate::blocking(move || crate::copilot_auth::store::save_oauth_token(&token)).await
         })
     }
 
     fn logout(&self) -> BoxFuture<'_, Result<()>> {
-        Box::pin(crate::blocking(copilot_auth::store::clear_oauth_token))
+        Box::pin(crate::blocking(
+            crate::copilot_auth::store::clear_oauth_token,
+        ))
     }
 }
 
-impl From<&copilot_auth::Model> for ListedModel {
-    fn from(m: &copilot_auth::Model) -> Self {
+impl From<&crate::copilot_auth::Model> for ListedModel {
+    fn from(m: &crate::copilot_auth::Model) -> Self {
         Self {
             id: m.id.clone(),
             name: m.display_name().to_string(),
@@ -181,7 +186,7 @@ impl From<&copilot_auth::Model> for ListedModel {
     }
 }
 
-fn picker_models(all: &[copilot_auth::Model]) -> Vec<ModelInfo> {
+fn picker_models(all: &[crate::copilot_auth::Model]) -> Vec<ModelInfo> {
     let mut models: Vec<ModelInfo> = all
         .iter()
         .filter(|m| m.is_enabled() && m.model_picker_enabled)
@@ -214,7 +219,7 @@ mod tests {
 
     #[test]
     fn picks_enabled_models_and_default() {
-        let all: Vec<copilot_auth::Model> = serde_json::from_value(serde_json::json!([
+        let all: Vec<crate::copilot_auth::Model> = serde_json::from_value(serde_json::json!([
             {"id": "claude-sonnet-5", "name": "Claude Sonnet 5", "model_picker_enabled": true,
              "supported_endpoints": ["/v1/messages", "/chat/completions"]},
             {"id": "claude-sonnet-4.5", "name": "Claude Sonnet 4.5", "model_picker_enabled": true},
@@ -237,7 +242,7 @@ mod tests {
 
     #[test]
     fn drops_duplicate_ids_wherever_they_sort() {
-        let all: Vec<copilot_auth::Model> = serde_json::from_value(serde_json::json!([
+        let all: Vec<crate::copilot_auth::Model> = serde_json::from_value(serde_json::json!([
             {"id": "claude-sonnet-5", "name": "A", "model_picker_enabled": true},
             {"id": "gpt-5", "name": "B", "model_picker_enabled": true},
             {"id": "claude-sonnet-5", "name": "C", "model_picker_enabled": true},
@@ -250,7 +255,7 @@ mod tests {
     #[test]
     fn effort_capabilities_are_provider_data_not_model_names() {
         let info = |json| {
-            let m: copilot_auth::Model = serde_json::from_value(json).unwrap();
+            let m: crate::copilot_auth::Model = serde_json::from_value(json).unwrap();
             ListedModel::from(&m).model_info()
         };
         let known = info(serde_json::json!({

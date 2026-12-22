@@ -17,14 +17,6 @@ const TICK: std::time::Duration = std::time::Duration::from_secs(15);
 /// usually just Girard still starting.
 const NOTIFY_AFTER_ATTEMPTS: u32 = 3;
 
-/// Deliveries of a wake-up call that failed so far.
-#[derive(Default)]
-pub(super) struct WakeupRetry {
-    attempts: u32,
-    next_try: Option<DateTime<Utc>>,
-    notified: bool,
-}
-
 impl Workspace {
     /// Checks for due wake-up calls for as long as the workspace lives. Uses
     /// the wall clock, so sleep and restarts only delay them.
@@ -259,9 +251,7 @@ with cancel_wakeup first."
         let mut notify = false;
         for w in due {
             let retry = self.wakeup_retries.entry(w.id.clone()).or_default();
-            retry.attempts += 1;
-            retry.next_try = Some(now + wakeups::retry_delay(retry.attempts));
-            if retry.attempts >= NOTIFY_AFTER_ATTEMPTS && !retry.notified {
+            if retry.failed(now) >= NOTIFY_AFTER_ATTEMPTS && !retry.notified {
                 retry.notified = true;
                 notify = true;
             }

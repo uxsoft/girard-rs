@@ -4,6 +4,7 @@
 //! explained afterwards.
 
 #[cfg(target_os = "linux")]
+use agent_core::Locked as _;
 use std::collections::HashMap;
 
 #[cfg(target_os = "linux")]
@@ -23,9 +24,7 @@ pub fn start() {
         loop {
             tokio::time::sleep(INTERVAL).await;
             let scanner = scanner.clone();
-            let scan = tokio::task::spawn_blocking(move || {
-                report(&mut scanner.lock().unwrap_or_else(|e| e.into_inner()))
-            });
+            let scan = tokio::task::spawn_blocking(move || report(&mut scanner.locked()));
             if let Err(err) = scan.await {
                 tracing::warn!("memory watch failed: {err}");
             }

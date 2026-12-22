@@ -2,11 +2,12 @@
 //! on stderr, so a run that ended without a panic (killed for memory, say)
 //! still leaves something to read. The file is rotated by size.
 
+use agent_core::Locked as _;
 use std::{
     fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
 };
 
 use crate::store;
@@ -112,7 +113,7 @@ impl State {
 
 impl Write for &LogFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.locked();
         if state.len > MAX_BYTES
             && let Err(err) = state.rotate()
         {
@@ -126,11 +127,7 @@ impl Write for &LogFile {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .file
-            .flush()
+        self.state.locked().file.flush()
     }
 }
 

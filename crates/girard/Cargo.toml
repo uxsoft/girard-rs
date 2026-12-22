@@ -15,6 +15,7 @@ browser = ["gpui_web/cef"]
 
 [dependencies]
 anyhow.workspace = true
+thiserror.workspace = true
 # HTML on the clipboard when copying conversation text; GPUI writes only
 # plain text.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }

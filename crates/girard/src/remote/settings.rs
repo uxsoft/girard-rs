@@ -5,7 +5,7 @@ use crate::design::px;
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme,
     button::ButtonVariants as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -53,7 +53,7 @@ impl RemoteSettings {
     fn report(result: anyhow::Result<()>, window: &mut Window, cx: &mut App) {
         if let Err(err) = result {
             tracing::warn!("remote: {err:#}");
-            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+            crate::notices::report_failure(window, "save", &err, cx);
         }
     }
 

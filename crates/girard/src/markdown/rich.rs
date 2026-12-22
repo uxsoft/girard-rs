@@ -3,6 +3,7 @@
 //! in a conversation, images and diagrams that open in the image viewer.
 
 use crate::design::px;
+use agent_core::Locked as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher as _};
@@ -91,11 +92,11 @@ fn cached<K: Eq + std::hash::Hash + Clone, V: Clone>(
     key: &K,
     compute: impl FnOnce() -> V,
 ) -> V {
-    if let Some(value) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+    if let Some(value) = cache.locked().get(key) {
         return value.clone();
     }
     let value = compute();
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = cache.locked();
     if cache.len() >= CACHE_LIMIT {
         cache.clear();
     }

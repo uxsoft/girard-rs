@@ -5,9 +5,10 @@
 //! `plugins/<id>/` holds a `plugin.json` naming a plugin marketplace, which
 //! [`crate::plugins`] installs with each CLI's own plugin manager.
 
+use agent_core::Locked as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use agent_core::HarnessKind;
@@ -184,15 +185,12 @@ static LAST_SYNC: Mutex<Option<Instant>> = Mutex::new(None);
 /// Brings the clone in `dir` up to date with the marketplace, unless it
 /// was synced in the last few minutes and isn't `force`d. Blocks on Git.
 pub fn sync(dir: &Path, force: bool) -> Result<()> {
-    let fresh = LAST_SYNC
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .is_some_and(|at| at.elapsed() < FRESH);
+    let fresh = LAST_SYNC.locked().is_some_and(|at| at.elapsed() < FRESH);
     if fresh && !force && dir.join(".git").exists() {
         return Ok(());
     }
     sync_from(dir, REPO_URL)?;
-    *LAST_SYNC.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    *LAST_SYNC.locked() = Some(Instant::now());
     Ok(())
 }
 

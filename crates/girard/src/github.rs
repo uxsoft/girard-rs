@@ -205,19 +205,12 @@ async fn token_for(account: &Account) -> Result<String> {
 
 /// A `gh` call that failed: gh's message, and the HTTP status it names
 /// (`… (HTTP 404)`) when the API answered.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct GhError {
     pub status: Option<u16>,
     message: String,
 }
-
-impl std::fmt::Display for GhError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for GhError {}
 
 impl GhError {
     fn new(stderr: &[u8]) -> Self {

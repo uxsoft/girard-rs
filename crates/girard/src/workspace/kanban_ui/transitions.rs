@@ -402,7 +402,7 @@ impl Workspace {
             };
             t.initial_sent = true;
             if let Err(error) = t.save() {
-                window.push_notification(format!("Cannot save ticket: {error:#}"), cx);
+                crate::notices::report_failure(window, "save ticket", &error, cx);
                 return;
             }
             session.update(cx, |s, cx| s.send(text, &ctx, cx));
@@ -470,7 +470,7 @@ impl Workspace {
         let prompt = match kanban::merge_prompt(&project, &ticket) {
             Ok(prompt) => prompt,
             Err(error) => {
-                window.push_notification(format!("Cannot start merge: {error:#}"), cx);
+                crate::notices::report_failure(window, "start merge", &error, cx);
                 return;
             }
         };

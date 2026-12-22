@@ -2,9 +2,10 @@
 //! loop (Wayland's, once its connection broke: 40 MB a second) would
 //! otherwise rotate away everything that led up to it.
 
+use agent_core::Locked as _;
 use std::{
     io::{self, Write},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -79,9 +80,7 @@ where
             inner,
             state: Mutex::new(State::default()),
         });
-        ALL.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(shared.clone());
+        ALL.locked().push(shared.clone());
         Self(shared)
     }
 }
@@ -136,11 +135,7 @@ impl<'a, M: MakeWriter<'a>> Drop for Event<'a, M> {
             return;
         }
         let shared = self.shared;
-        let out = shared
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .line(&self.buf, Instant::now());
+        let out = shared.state.locked().line(&self.buf, Instant::now());
         // Written outside the lock, so one thread's slow write doesn't hold
         // up every other thread's logging; lines of two threads may swap.
         if !out.is_empty() {

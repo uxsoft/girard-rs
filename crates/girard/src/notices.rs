@@ -1,5 +1,6 @@
 //! Warnings settings panes show: secrets that only last until reboot, and a
-//! settings file that couldn't be read.
+//! settings file that couldn't be read; and the notification for a failed
+//! action.
 
 use crate::design::px;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Theme, h_flex};
@@ -50,4 +51,16 @@ pub fn file_warning(error: &str, theme: &Theme) -> AnyElement {
         )
         .child(div().flex_1().min_w_0().child(error.to_string()))
         .into_any_element()
+}
+
+/// Tells the user an action failed: "Couldn't {what}: {error}", with the
+/// error's causes.
+pub fn report_failure(
+    window: &mut Window,
+    what: &str,
+    error: impl std::fmt::Display,
+    cx: &mut App,
+) {
+    use gpui_kit::component::WindowExt as _;
+    window.push_notification(format!("Couldn't {what}: {error:#}"), cx);
 }

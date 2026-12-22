@@ -77,7 +77,7 @@ impl Workspace {
         ticket.flagged = flagged;
         if let Err(error) = ticket.save() {
             ticket.flagged = !flagged;
-            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+            crate::notices::report_failure(window, "save ticket", &error, cx);
         }
         cx.notify();
     }

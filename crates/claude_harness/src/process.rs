@@ -1,3 +1,4 @@
+use agent_core::Locked as _;
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
@@ -439,10 +440,7 @@ impl ClaudeProcess {
             match parse_line(line) {
                 Some(Parsed::Event(ev @ Event::Result(_))) => {
                     let consumed = consumed_messages(line);
-                    let ends = reader_turn
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .finished(consumed.as_deref());
+                    let ends = reader_turn.locked().finished(consumed.as_deref());
                     if ends {
                         let _ = out_tx.unbounded_send(ev);
                     } else {
@@ -455,7 +453,7 @@ impl ClaudeProcess {
                     }
                     let version = cli_version(line);
                     let began = {
-                        let mut turn = reader_turn.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut turn = reader_turn.locked();
                         turn.reports_consumed =
                             version.is_some_and(|v| v >= REPORTS_CONSUMED_SINCE);
                         turn.began()
@@ -616,7 +614,7 @@ impl ClaudeProcess {
     pub fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
         // Held while sending, so the running turn's result can't slip in
         // between.
-        let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut turn = self.turn.locked();
         let mut message = user_message(text, attachments);
         if let Some(id) = turn.send(text.trim_start().starts_with('/')) {
             message["uuid"] = json!(id);
@@ -632,7 +630,7 @@ impl ClaudeProcess {
             return false;
         }
         // Held while sending, so the turn's result can't slip in between.
-        let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut turn = self.turn.locked();
         let Some(id) = turn.steer() else {
             return false;
         };
@@ -688,11 +686,7 @@ impl ClaudeProcess {
     /// Stops the turn, and the messages steered into it that it hasn't
     /// taken in yet.
     pub fn interrupt(&self) {
-        self.turn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .steered
-            .clear();
+        self.turn.locked().steered.clear();
         self.control(json!({ "subtype": "interrupt", "cancel_queued": true }));
     }
 
@@ -717,10 +711,7 @@ impl ClaudeProcess {
     /// Answered with [`Event::ContextUsage`] or [`Event::ContextUsageFailed`].
     pub fn request_context_usage(&self) {
         // Hold the lock so the reply can't arrive before its id is recorded.
-        let mut ids = self
-            .context_requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut ids = self.context_requests.locked();
         ids.insert(self.control(json!({ "subtype": "get_context_usage" })));
     }
 

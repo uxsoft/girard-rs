@@ -390,7 +390,7 @@ impl Workspace {
         use crate::agents::icons;
         let folder = store::project_dir(project_id);
         if let Err(error) = icons::write_folder_icon(&folder, &change) {
-            window.push_notification(format!("Could not save the icon: {error:#}"), cx);
+            crate::notices::report_failure(window, "save the icon", &error, cx);
         }
         match icons::read_folder_icon(&folder) {
             (Some(icon), _) => {
@@ -399,7 +399,7 @@ impl Workspace {
             (None, error) => {
                 self.project_icons.remove(project_id);
                 if let Some(error) = error {
-                    window.push_notification(format!("Could not show the icon: {error}"), cx);
+                    crate::notices::report_failure(window, "show the icon", &error, cx);
                 }
             }
         }
@@ -747,12 +747,12 @@ impl Workspace {
             .then(|| self.session_archive_entry(&session, cx));
         if let Err(error) = crate::archive::upsert(entry.as_slice()) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
-            window.push_notification(format!("Cannot keep the session's usage: {error:#}"), cx);
+            crate::notices::report_failure(window, "keep the session's usage", &error, cx);
             return;
         }
         if let Err(error) = store::delete_session(&id) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
-            window.push_notification(format!("Could not delete session: {error:#}"), cx);
+            crate::notices::report_failure(window, "delete session", &error, cx);
             return;
         }
         if self.forget_session(&session, &id, cx) {
@@ -865,7 +865,7 @@ impl Workspace {
         // The old one goes first, so a restart never finds two.
         if let Err(error) = store::delete_session(&id) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
-            window.push_notification(format!("Could not reset the Orchestrator: {error:#}"), cx);
+            crate::notices::report_failure(window, "reset the Orchestrator", &error, cx);
             return;
         }
         let active = self.forget_session(&session, &id, cx);

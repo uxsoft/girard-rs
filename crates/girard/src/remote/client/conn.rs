@@ -20,7 +20,8 @@ use super::core::{ClientCore, ClientEvent, Out, Purpose, connect_url};
 use super::hosts::PairedHost;
 use super::keys::ControllerKeys;
 use crate::remote::RemoteResult;
-use crate::remote::host::{backoff, unix_now};
+use crate::remote::host::unix_now;
+use crate::remote::socket::{backoff, friendly, jitter};
 
 /// From the UI to a computer's socket task.
 pub enum Command {
@@ -60,12 +61,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a request waits for its answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn jitter() -> f64 {
-    let mut b = [0u8; 4];
-    let _ = getrandom::fill(&mut b);
-    u32::from_le_bytes(b) as f64 / u32::MAX as f64
-}
-
 fn frame_out(out: Out) -> Option<Message> {
     match out {
         Out::Control(control) => serde_json::to_string(&control).ok().map(Message::text),
@@ -104,7 +99,7 @@ pub async fn pair(
     let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
         .await
         .map_err(|_| "The relay didn't answer.".to_string())?
-        .map_err(|e| crate::remote::host::friendly(&format!("{e}")))?;
+        .map_err(|e| friendly(&format!("{e}")))?;
     let (mut sink, mut stream) = ws.split();
     let mut core = ClientCore::new(
         keys,
@@ -130,7 +125,7 @@ pub async fn pair(
                 );
             }
             Some(Ok(_)) => Vec::new(),
-            Some(Err(err)) => return Err(crate::remote::host::friendly(&format!("{err}"))),
+            Some(Err(err)) => return Err(friendly(&format!("{err}"))),
         };
         for out in outs {
             match out {
@@ -174,7 +169,7 @@ pub async fn pair(
                     if let Some(message) = frame_out(out)
                         && let Err(err) = sink.send(message).await
                     {
-                        return Err(crate::remote::host::friendly(&format!("{err}")));
+                        return Err(friendly(&format!("{err}")));
                     }
                 }
             }
@@ -239,7 +234,7 @@ pub async fn run(
                     Served::Lost { unreachable, why } => (unreachable, why),
                 }
             }
-            Ok(Err(err)) => (false, crate::remote::host::friendly(&format!("{err}"))),
+            Ok(Err(err)) => (false, friendly(&format!("{err}"))),
             Err(_) => (false, "The relay didn't answer.".to_string()),
         };
         tracing::info!("remote: connection to {} lost: {why}", host.host_id);

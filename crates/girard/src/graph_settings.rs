@@ -129,13 +129,13 @@ impl GraphSettings {
 
     fn set_area(&mut self, area: Area, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = self.hub.update(cx, |hub, cx| hub.set_area(area, on, cx)) {
-            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+            crate::notices::report_failure(window, "save", &err, cx);
         }
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = self.hub.update(cx, |hub, cx| hub.reset(cx)) {
-            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+            crate::notices::report_failure(window, "save", &err, cx);
         }
         for input in [&self.tenant, &self.client_id] {
             input.update(cx, |i, cx| i.set_value("", window, cx));

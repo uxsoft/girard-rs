@@ -112,7 +112,7 @@ impl Workspace {
                     if let InputEvent::PressEnter { .. } = event {
                         let text = input.read(cx).value().to_string();
                         if let Err(e) = this.home.update(cx, |h, cx| h.add(&text, None, cx)) {
-                            window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+                            crate::notices::report_failure(window, "save the to-do", &e, cx);
                             return;
                         }
                         input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -166,7 +166,7 @@ impl Workspace {
         };
         let text = edit.input.read(cx).value().to_string();
         if let Err(e) = self.home.update(cx, |h, cx| h.edit(&edit.id, &text, cx)) {
-            window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+            crate::notices::report_failure(window, "save the to-do", &e, cx);
         }
         cx.notify();
     }
@@ -614,7 +614,7 @@ register once; Girard walks you through it.",
                         .home
                         .update(cx, |h, cx| h.add(&item.title, Some(source), cx))
                     {
-                        window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+                        crate::notices::report_failure(window, "save the to-do", &e, cx);
                     }
                 })
             };
@@ -816,7 +816,7 @@ register once; Girard walks you through it.",
                 let id = id.clone();
                 move |this, _, window, cx| {
                     if let Err(e) = this.home.update(cx, |h, cx| h.toggle(&id, cx)) {
-                        window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+                        crate::notices::report_failure(window, "save the to-do", &e, cx);
                     }
                 }
             }));
@@ -861,8 +861,7 @@ register once; Girard walks you through it.",
                     .tooltip("Remove")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Err(e) = this.home.update(cx, |h, cx| h.remove(&id, cx)) {
-                            window
-                                .push_notification(format!("Couldn't remove the to-do: {e:#}"), cx);
+                            crate::notices::report_failure(window, "remove the to-do", &e, cx);
                         }
                     })),
             );

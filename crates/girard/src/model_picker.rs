@@ -146,32 +146,24 @@ fn layout(choices: &[ModelChoice], pins: &[PinnedModel], selected: Option<(&str,
             .iter()
             .find(|c| c.provider_id == provider && c.model.id == model)
     };
-    let mut top: Vec<ModelChoice> = pins
-        .iter()
-        .filter_map(|pin| find(&pin.provider, &pin.model))
-        .cloned()
-        .collect();
+    let mut top = pinned_models::pinned_items(choices, pins, |c| {
+        (c.provider_id.as_str(), c.model.id.as_str())
+    });
     if let Some(current) = selected.and_then(|(provider, model)| find(provider, model))
         && !top.contains(current)
     {
         top.push(current.clone());
     }
-    let mut groups: Vec<(String, Group)> = Vec::new();
-    for choice in choices {
-        match groups.last_mut() {
-            Some((id, group)) if *id == choice.provider_id => group.models.push(choice.clone()),
-            _ => groups.push((
-                choice.provider_id.clone(),
-                Group {
-                    provider_name: choice.provider_name.clone(),
-                    models: vec![choice.clone()],
-                },
-            )),
-        }
-    }
+    let groups = pinned_models::by_provider(choices.iter().cloned(), |c| c.provider_id.as_str());
     Layout {
         top,
-        groups: groups.into_iter().map(|(_, group)| group).collect(),
+        groups: groups
+            .into_iter()
+            .map(|(_, models)| Group {
+                provider_name: models[0].provider_name.clone(),
+                models,
+            })
+            .collect(),
     }
 }
 

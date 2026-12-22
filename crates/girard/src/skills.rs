@@ -3,6 +3,7 @@
 //! context. Which ones are switched off, and the Git remote the folder syncs
 //! with, are kept in `skills.json`, so skills added later start on.
 
+use agent_core::Locked as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -586,7 +587,7 @@ impl SkillHub {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut worker = worker.locked();
                     sync::run(&folder, &mut worker, fetch, force)
                 })
                 .await;
@@ -630,7 +631,7 @@ impl SkillHub {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let _worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    let _worker = worker.locked();
                     sync::connect(&folder, &attempt)
                 })
                 .await;
@@ -695,7 +696,7 @@ impl SkillHub {
         let folder = dir();
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+            let mut worker = worker.locked();
             if let Err(error) = sync::before_quit(&folder, &mut worker) {
                 tracing::warn!("Cannot sync skills on quit: {error:#}");
             }

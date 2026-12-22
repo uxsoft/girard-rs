@@ -1,6 +1,7 @@
 //! What paired devices did, for Settings › Remote access › Activity: one
 //! JSON line per entry in `~/.girard/remote/activity.jsonl`, kept 30 days.
 
+use agent_core::Locked as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -41,7 +42,7 @@ pub struct ActivityEntry {
 /// The entries of the last 30 days, newest first. Older ones are dropped
 /// from the file.
 pub fn load(path: &Path, now: i64) -> Vec<ActivityEntry> {
-    let _file = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let _file = FILE.locked();
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -74,7 +75,7 @@ pub fn load(path: &Path, now: i64) -> Vec<ActivityEntry> {
 
 /// Appends `entry` to the file at `path`.
 pub fn append(path: &Path, entry: &ActivityEntry) {
-    let _file = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let _file = FILE.locked();
     let result = (|| -> anyhow::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
