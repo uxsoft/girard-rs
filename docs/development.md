@@ -77,7 +77,7 @@ The Homebrew cask and the AUR PKGBUILD are templates in `packaging/`. `scripts/r
 
 ## Releasing
 
-Every push to master is released as the next patch version: `.github/workflows/bump.yml` runs `scripts/release.sh`, pushes its commit and tag, and starts the release on the tag. Pushes of a `Release v…` commit aren't bumped again.
+Every push to master that passes `.github/workflows/check.yml`'s Linux jobs (clippy, the tests and the relay image) is released as the next patch version: `.github/workflows/bump.yml` runs the check, then `scripts/release.sh`, pushes its commit and tag, and starts the release on the tag. Pushes of a `Release v…` commit aren't bumped again. The same Linux jobs run on pull requests; the macOS and Windows checks run only when started by hand.
 
 `mise run release 1.2.3` bumps the workspace version by hand (for a new minor or major version; without a version it bumps the patch), adds the AppStream release entry, commits and tags `v1.2.3`. `git push --follow-tags` then starts `.github/workflows/release.yml`, which:
 
