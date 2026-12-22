@@ -38,7 +38,7 @@ pub(crate) enum PaletteAction {
     FocusComposer,
     AddProjectFromFolder,
     CloneFromGitHub,
-    NewProjectFromIdea,
+    NewProject,
     /// Arms sleeping or shutting down once every agent is done.
     PowerWhenDone(crate::power::PowerAction),
     /// Disarms it.
@@ -115,7 +115,9 @@ impl Target {
                 PaletteAction::FocusComposer => "action:focus-composer".into(),
                 PaletteAction::AddProjectFromFolder => "action:add-project".into(),
                 PaletteAction::CloneFromGitHub => "action:clone".into(),
-                PaletteAction::NewProjectFromIdea => "action:new-project-idea".into(),
+                // Kept from when New Project started from an idea: saved
+                // palette recents refer to this key.
+                PaletteAction::NewProject => "action:new-project-idea".into(),
                 PaletteAction::PowerWhenDone(action) => format!("action:power:{}", action.key()),
                 PaletteAction::CancelPowerWhenDone => "action:power:cancel".into(),
             },

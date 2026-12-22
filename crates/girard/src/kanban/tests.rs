@@ -1452,9 +1452,6 @@ fn local_tickets_follow_the_local_branch() {
     assert!(prompt.contains("no remote"));
     assert!(!prompt.contains("on remote"));
     assert!(prompt.contains("<girard_merge_ready/>"));
-    let idea = project_idea_message("An app", None);
-    assert!(idea.contains("without a remote"));
-    assert!(!idea.contains("can only start"));
     std::fs::write(t.worktree.join("feature.txt"), "ticket").unwrap();
     git(&t.worktree, &["add", "."]).unwrap();
     git(&t.worktree, &["commit", "-m", "Ticket work"]).unwrap();
