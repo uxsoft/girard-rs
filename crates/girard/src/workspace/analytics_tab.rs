@@ -719,9 +719,9 @@ impl Workspace {
             .map(|s| &s.read(cx).record)
             .filter(|r| {
                 r.project_id.is_none()
-                    && r.automation_id.is_none()
-                    && !r.skills_sync
-                    && r.review_of.is_none()
+                    && r.automation_id().is_none()
+                    && !r.is_skills_sync()
+                    && r.review_of().is_none()
             })
             .map(|r| SessionInput {
                 source: Some(analytics::Source::Chats),

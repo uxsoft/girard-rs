@@ -271,7 +271,7 @@ impl Workspace {
 
     /// Whether `session` can have an agent: reviewers get no tools.
     pub(super) fn takes_agent(session: &Session) -> bool {
-        session.record.review_of.is_none() && !session.read_only()
+        session.record.review_of().is_none() && !session.read_only()
     }
 
     /// Gives `session` agent `id`'s harness, model and effort, and its

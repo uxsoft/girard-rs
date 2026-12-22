@@ -875,12 +875,12 @@ impl Workspace {
                     SessionEvent::TurnFinished => {
                         let id = session.read(cx).id().to_string();
                         this.end_computer_use(&id, crate::computer_use::EndReason::TurnEnded, cx);
-                        if session.read(cx).record.review_of.is_some() {
+                        if session.read(cx).record.review_of().is_some() {
                             this.review_turn_finished(session, window, cx);
                         }
                         this.ticket_turn_finished(session, window, cx);
                         // The skills chat may have finished a rebase: sync again.
-                        if session.read(cx).record.skills_sync {
+                        if session.read(cx).record.is_skills_sync() {
                             crate::skills::hub(cx).update(cx, |h, cx| h.refresh(cx));
                         }
                     }
@@ -934,7 +934,7 @@ impl Workspace {
                     // The Kanban flow hands a reviewer's findings to its
                     // ticket as a checklist instead.
                     SessionEvent::FindingsReported => {
-                        if session.read(cx).record.review_of.is_none() {
+                        if session.read(cx).record.review_of().is_none() {
                             this.show_findings(session, None, cx)
                         }
                     }

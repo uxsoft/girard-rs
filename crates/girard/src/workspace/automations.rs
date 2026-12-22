@@ -325,7 +325,7 @@ impl Workspace {
             crate::agents::apply(agent_id, config, &mut record.setup);
         }
         record.project_id = project_id.clone();
-        record.automation_id = Some(id.clone());
+        record.role = crate::store::SessionRole::Automation(id.clone());
         record.title = form.name.clone();
         let now = Utc::now();
         let mut automation = Automation {
@@ -604,7 +604,7 @@ mod tests {
                     w.project_sessions(&project.id, cx).iter().all(|s| s
                         .read(cx)
                         .record
-                        .automation_id
+                        .automation_id()
                         .is_none())
                 );
                 w.settings.ui.sidebar_unfolded.clear();
@@ -621,7 +621,7 @@ mod tests {
                     restored
                         .records
                         .iter()
-                        .filter(|r| r.automation_id.is_some())
+                        .filter(|r| r.automation_id().is_some())
                         .count(),
                     2
                 );

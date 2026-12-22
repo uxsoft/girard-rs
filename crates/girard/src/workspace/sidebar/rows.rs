@@ -821,7 +821,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .text_color(theme.muted_foreground)
                     .into_any_element()
-            } else if s.record.project_orchestrator {
+            } else if s.record.is_orchestrator() {
                 Icon::new(Lucide::House)
                     .size(px(design::ROW_ICON))
                     .flex_shrink_0()

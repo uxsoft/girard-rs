@@ -17,7 +17,7 @@ fn kanban_ui_preview() {
     let mut project = ProjectRecord::new("Girard".into(), temp.path().into());
     project.target_branch = Some("main".into());
     let mut orchestrator = SessionRecord::new(&project, AgentSetup::default());
-    orchestrator.project_orchestrator = true;
+    orchestrator.role = crate::store::SessionRole::Orchestrator;
     orchestrator.title = "Orchestrator".into();
     project.orchestrator_session_id = Some(orchestrator.id.clone());
     store::save_session(&orchestrator).unwrap();
@@ -419,7 +419,7 @@ fn kanban_ui_preview() {
                     let orchestrator = w
                         .sessions
                         .iter()
-                        .find(|s| s.read(cx).record.project_orchestrator)
+                        .find(|s| s.read(cx).record.is_orchestrator())
                         .unwrap()
                         .clone();
                     let mut linked_orchestrator = ticket.clone();
@@ -1037,7 +1037,10 @@ fn code_review_moves_and_findings() {
 
             // The reviewer stays out of the project's session list.
             let mut reviewer = SessionRecord::new(&project, setup.clone());
-            reviewer.review_of = Some(id.clone());
+            reviewer.role = crate::store::SessionRole::Reviewer {
+ ticket: id.clone(),
+ done: false,
+};
             reviewer.cwd = ticket.worktree.clone();
             // Codex's review, as it renders its findings.
             reviewer.items.push(store::ChatItem::Assistant {
@@ -1574,7 +1577,7 @@ fn resetting_the_orchestrator_replaces_it_unless_merging() {
         let fresh = w.session_by_id(&new, cx).unwrap();
         assert_eq!(w.active.as_ref(), Some(&fresh));
         let record = &fresh.read(cx).record;
-        assert!(record.project_orchestrator);
+        assert!(record.is_orchestrator());
         assert_eq!(record.title, "Orchestrator");
         assert!(record.items.is_empty());
         assert_eq!(record.harness_session_id, None);
@@ -1626,7 +1629,10 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
     };
     let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
     reviewer.title = "Review: Review me".into();
-    reviewer.review_of = Some(ticket.id.clone());
+    reviewer.role = crate::store::SessionRole::Reviewer {
+        ticket: ticket.id.clone(),
+        done: false,
+    };
     reviewer.items = crate::transcript::Transcript::from(vec![footer.clone(), footer]);
     store::save_session(&reviewer).unwrap();
     ticket.review = Some(Review::running(reviewer.id.clone()));
@@ -1652,7 +1658,7 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
         let reviewer = w.session_by_id(&reviewer_id, cx).expect("kept");
         let r = &reviewer.read(cx).record;
         assert!(
-            r.review_done && !r.workflow_blocked,
+            r.review_done() && !r.workflow_blocked,
             "read-only, not detached"
         );
         assert!(
@@ -1925,7 +1931,7 @@ fn ticket_attachments_preview() {
     let mut project = ProjectRecord::new("Girard".into(), temp.path().into());
     project.target_branch = Some("main".into());
     let mut orchestrator = SessionRecord::new(&project, AgentSetup::default());
-    orchestrator.project_orchestrator = true;
+    orchestrator.role = crate::store::SessionRole::Orchestrator;
     orchestrator.title = "Orchestrator".into();
     project.orchestrator_session_id = Some(orchestrator.id.clone());
     store::save_session(&orchestrator).unwrap();

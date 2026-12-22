@@ -30,7 +30,7 @@ fn effort_ui_preview() {
                             effort: None,
                         },
                     );
-                    record.project_orchestrator = true;
+                    record.role = crate::store::SessionRole::Orchestrator;
                     record.title = "Model effort".into();
                     let mut ticket = Ticket::new(
                         &project,
@@ -446,7 +446,7 @@ fn skills_ui_preview() {
     let folder = store::ProjectRecord::new("Skills sync".into(), skills::dir());
     let mut chat = store::SessionRecord::new(&folder, store::AgentSetup::default());
     chat.project_id = None;
-    chat.skills_sync = true;
+    chat.role = crate::store::SessionRole::SkillsSync;
     chat.title = "Skills sync".into();
     store::save_session(&chat).unwrap();
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {

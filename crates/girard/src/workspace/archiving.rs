@@ -79,11 +79,11 @@ impl Workspace {
         };
         let sessions = self.sessions.iter().filter(|s| {
             let r = &s.read(cx).record;
-            let ours = match &r.automation_id {
+            let ours = match r.automation_id() {
                 Some(a) => automations.contains(a),
                 None => r.project_id.as_deref() == Some(project_id),
             };
-            ours && r.review_of.is_none() && !ticket_session(&r.id) && r.started()
+            ours && r.review_of().is_none() && !ticket_session(&r.id) && r.started()
         });
         tickets
             .iter()

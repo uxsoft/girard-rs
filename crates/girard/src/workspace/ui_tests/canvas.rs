@@ -16,7 +16,7 @@ fn canvas_ui_preview() {
         let mut cx = preview_cx(mode);
         let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
             let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-            record.project_orchestrator = true;
+            record.role = crate::store::SessionRole::Orchestrator;
             record.title = "Orchestrator".into();
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
@@ -511,7 +511,7 @@ fn diff_preview() {
         let mut cx = preview_cx(mode);
         let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
             let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-            record.project_orchestrator = true;
+            record.role = crate::store::SessionRole::Orchestrator;
             record.title = "Orchestrator".into();
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
@@ -613,7 +613,7 @@ fn files_preview() {
         let mut cx = preview_cx(mode);
         let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
             let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-            record.project_orchestrator = true;
+            record.role = crate::store::SessionRole::Orchestrator;
             record.title = "Orchestrator".into();
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
@@ -725,7 +725,9 @@ fn todos_ui_preview() {
             .map(|(ix, title)| {
                 let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
                 record.title = title.into();
-                record.project_orchestrator = ix == 0;
+                if ix == 0 {
+                    record.role = crate::store::SessionRole::Orchestrator;
+                }
                 record.updated_at = now - chrono::Duration::minutes(10 - ix as i64);
                 record
             })

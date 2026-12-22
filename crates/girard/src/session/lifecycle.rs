@@ -216,7 +216,7 @@ impl Session {
             cx.emit(SessionEvent::ModeChanged);
         }
         let mut env = spawn.env.clone();
-        if self.record.review_of.is_some()
+        if self.record.review_of().is_some()
             && self.record.setup.harness == agent_core::HarnessKind::ClaudeCode
         {
             let (name, value) = crate::kanban::review::CLAUDE_REVIEW_ENV;

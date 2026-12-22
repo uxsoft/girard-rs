@@ -312,7 +312,7 @@ pub fn generate(dir: &Path, spec: &Spec) -> Fixture {
     let mut sessions = 0;
     for project in &mut projects {
         let mut orchestrator = SessionRecord::new(project, setup.clone());
-        orchestrator.project_orchestrator = true;
+        orchestrator.role = crate::store::SessionRole::Orchestrator;
         orchestrator.title = "Orchestrator".into();
         project.orchestrator_session_id = Some(orchestrator.id.clone());
         let items = transcript(&mut rng, 40, false);

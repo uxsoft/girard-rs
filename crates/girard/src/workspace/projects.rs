@@ -43,8 +43,8 @@ impl Workspace {
             .filter(|s| {
                 let r = &s.read(cx).record;
                 r.project_id.as_deref() == Some(project_id)
-                    && r.automation_id.is_none()
-                    && r.review_of.is_none()
+                    && r.automation_id().is_none()
+                    && r.review_of().is_none()
             })
             .cloned()
             .collect();
@@ -747,7 +747,7 @@ impl Workspace {
             (r.id.clone(), r.project_id.clone())
         };
         // A code review left without its ticket was counted with the ticket.
-        let entry = (session.read(cx).record.review_of.is_none())
+        let entry = (session.read(cx).record.review_of().is_none())
             .then(|| self.session_archive_entry(&session, cx));
         if let Err(error) = crate::archive::upsert(entry.as_slice()) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
@@ -892,7 +892,7 @@ impl Workspace {
 /// the project's, reviewers included, but its automations', which go with
 /// their automation.
 fn removed_with_project(record: &SessionRecord, project_id: &str) -> bool {
-    record.project_id.as_deref() == Some(project_id) && record.automation_id.is_none()
+    record.project_id.as_deref() == Some(project_id) && record.automation_id().is_none()
 }
 
 /// Moves those of `paths` that exist to the Trash in the background, and
@@ -992,10 +992,13 @@ mod tests {
         let session = SessionRecord::new(&project, AgentSetup::default());
         assert!(removed_with_project(&session, &project.id));
         let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
-        reviewer.review_of = Some("ticket".into());
+        reviewer.role = crate::store::SessionRole::Reviewer {
+            ticket: "ticket".into(),
+            done: false,
+        };
         assert!(removed_with_project(&reviewer, &project.id));
         let mut automation = SessionRecord::new(&project, AgentSetup::default());
-        automation.automation_id = Some("a".into());
+        automation.role = crate::store::SessionRole::Automation("a".into());
         assert!(!removed_with_project(&automation, &project.id));
         let elsewhere = SessionRecord::new(&other, AgentSetup::default());
         assert!(!removed_with_project(&elsewhere, &project.id));

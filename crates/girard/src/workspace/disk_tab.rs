@@ -705,9 +705,9 @@ impl Workspace {
                 let ticket = self.workflow.tickets.iter().find(|t| {
                     t.session_id == r.id
                         || t.review.as_ref().is_some_and(|v| v.session_id == r.id)
-                        || r.review_of.as_deref() == Some(t.id.as_str())
+                        || r.review_of() == Some(t.id.as_str())
                 });
-                let project_id = match (&r.automation_id, ticket) {
+                let project_id = match (r.automation_id(), ticket) {
                     (_, Some(t)) => Some(t.project_id.clone()),
                     (Some(a), None) => automations.get(a).cloned().flatten(),
                     (None, None) => r.project_id.clone(),
@@ -749,8 +749,8 @@ impl Workspace {
     fn old_chat_candidate(&self, session: &Entity<Session>, cx: &App) -> bool {
         let s = session.read(cx);
         let r = &s.record;
-        r.review_of.is_none()
-            && !r.skills_sync
+        r.review_of().is_none()
+            && !r.is_skills_sync()
             && !r.flagged
             && !self.session_is_orchestrator(s)
             && s.deletion_idle()

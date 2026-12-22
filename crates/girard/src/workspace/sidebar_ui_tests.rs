@@ -328,7 +328,9 @@ fn seed(
         let mut record = store::SessionRecord::new(project, store::AgentSetup::default());
         record.title = title.into();
         record.updated_at = now - chrono::Duration::minutes(ix as i64 * 7);
-        record.project_orchestrator = orchestrator;
+        if orchestrator {
+            record.role = crate::store::SessionRole::Orchestrator;
+        }
         record.flagged = title == "Processes tool design";
         if done {
             record.ticket = Some(TicketPhase::Done);
@@ -379,7 +381,7 @@ fn automation(
         next_run_at: None,
     };
     automation.reschedule(now);
-    record.automation_id = Some(automation.id.clone());
+    record.role = crate::store::SessionRole::Automation(automation.id.clone());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, _| s.preview_status(status));
     w.sessions.push(session);
@@ -748,7 +750,7 @@ fn the_app_icon_counts_what_needs_you() {
             let mut record =
                 store::SessionRecord::new(&w.projects[0], store::AgentSetup::default());
             record.project_id = None;
-            record.skills_sync = true;
+            record.role = crate::store::SessionRole::SkillsSync;
             let session = cx.new(|cx| Session::new(record, cx));
             session.update(cx, |s, _| s.preview_status(Status::NeedsInput));
             w.sessions.push(session);
@@ -816,7 +818,10 @@ fn the_app_icon_counts_what_needs_you() {
             );
             reviewed.session_id = ticket.read(cx).id().to_string();
             reviewed.review = Some(crate::kanban::Review::running(record.id.clone()));
-            record.review_of = Some(reviewed.id.clone());
+            record.role = crate::store::SessionRole::Reviewer {
+                ticket: reviewed.id.clone(),
+                done: false,
+            };
             w.workflow.tickets.push(reviewed);
             let reviewer = cx.new(|cx| Session::new(record, cx));
             reviewer.update(cx, |s, _| s.preview_status(Status::NeedsInput));
@@ -2009,7 +2014,10 @@ fn code_reviews_sit_under_their_ticket() {
                 ticket.session_id = ids[title].clone();
                 let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
                 record.title = format!("Review: {title}");
-                record.review_of = Some(ticket.id.clone());
+                record.role = crate::store::SessionRole::Reviewer {
+                    ticket: ticket.id.clone(),
+                    done: false,
+                };
                 ticket.review = Some(crate::kanban::Review::running(record.id.clone()));
                 reviewers.insert(title, record.id.clone());
                 let session = cx.new(|cx| Session::new(record, cx));
@@ -2120,7 +2128,10 @@ fn code_reviews_sit_under_their_ticket() {
                 .clone();
             let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
             record.title = "Review: Removed ticket".into();
-            record.review_of = Some("gone".into());
+            record.role = crate::store::SessionRole::Reviewer {
+                ticket: "gone".into(),
+                done: false,
+            };
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
             cx.notify();

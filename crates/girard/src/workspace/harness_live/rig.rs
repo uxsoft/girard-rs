@@ -213,7 +213,7 @@ impl LiveRig {
                 ..Default::default()
             },
         );
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         let mut extra = Vec::new();
         let mut seeded = Seed {

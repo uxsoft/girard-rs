@@ -163,7 +163,7 @@ impl Girard {
         let chat = SessionRecord::new(&project, setup.clone());
         let mut run = SessionRecord::new(&project, setup.clone());
         run.project_id = None;
-        run.automation_id = Some("triage".into());
+        run.role = crate::store::SessionRole::Automation("triage".into());
         run.cwd = temp.path().join("triage");
         std::fs::create_dir_all(&run.cwd).unwrap();
         let ids = (chat.id.clone(), run.id.clone());

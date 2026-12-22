@@ -28,11 +28,11 @@ impl Workspace {
 
     /// The ticket whose code review `record` is, while it still is.
     pub(in crate::workspace) fn review_ticket(&self, record: &SessionRecord) -> Option<&Ticket> {
-        let id = record.review_of.as_ref()?;
+        let id = record.review_of()?;
         self.workflow
             .tickets
             .iter()
-            .find(|t| &t.id == id && t.review.as_ref().is_some_and(|r| r.session_id == record.id))
+            .find(|t| t.id == id && t.review.as_ref().is_some_and(|r| r.session_id == record.id))
     }
 
     /// A running review whose reviewer stopped without returning findings,
@@ -106,7 +106,7 @@ impl Workspace {
             // A retry starts a fresh conversation, with the reviewer as set now.
             session.update(cx, |s, cx| {
                 s.stop(cx);
-                s.record.review_done = false;
+                s.record.set_review_done(false);
                 s.record.harness_session_id = None;
                 s.record.setup = reviewer.setup();
                 s.save();
@@ -118,7 +118,10 @@ impl Workspace {
             record.id = session_id.clone();
             record.title = format!("Review: {}", ticket.title);
             record.cwd = ticket.worktree.clone();
-            record.review_of = Some(ticket.id.clone());
+            record.role = crate::store::SessionRole::Reviewer {
+                ticket: ticket.id.clone(),
+                done: false,
+            };
             if let Err(error) = store::save_session(&record) {
                 crate::notices::report_failure(window, "create reviewer session", &error, cx);
                 return;
@@ -271,7 +274,7 @@ impl Workspace {
             .collect();
         session.update(cx, |s, cx| {
             s.stop(cx);
-            s.record.review_done = true;
+            s.record.set_review_done(true);
             s.save();
             cx.notify();
         });
@@ -528,7 +531,7 @@ impl Workspace {
         let counting = self.final_usage(&reviewer, cx);
         reviewer.update(cx, |s, cx| {
             s.stop(cx);
-            s.record.review_done = true;
+            s.record.set_review_done(true);
             s.save();
             cx.notify();
         });

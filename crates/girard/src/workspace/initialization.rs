@@ -68,7 +68,7 @@ pub(super) fn restore() -> Restored {
     interrupt_reviews(&mut tickets);
     crate::workspace::kanban_ui::worktree_setup::interrupt_setups(&mut tickets, &mut records);
     for record in &mut records {
-        if record.project_orchestrator {
+        if record.is_orchestrator() {
             record.workflow_blocked = false;
         }
         if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
@@ -80,7 +80,7 @@ pub(super) fn restore() -> Restored {
     }
     if workflow_error.is_some() {
         for record in &mut records {
-            if record.project_id.is_some() && record.automation_id.is_none() {
+            if record.project_id.is_some() && record.automation_id().is_none() {
                 record.workflow_blocked = true;
             }
         }
@@ -111,7 +111,7 @@ fn add_missing_orchestrators(
         .filter(|p| p.orchestrator_session_id.is_none())
     {
         let mut record = SessionRecord::new(project, defaults.clone());
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         if let Err(e) = store::save_session(&record) {
             tracing::warn!("Cannot save Orchestrator: {e:#}");
@@ -164,14 +164,14 @@ fn reviewer_kept(
     tickets: &[crate::kanban::Ticket],
     skipped: &[String],
 ) -> bool {
-    let Some(ticket) = &record.review_of else {
+    let Some(ticket) = record.review_of() else {
         return true;
     };
-    if skipped.contains(ticket) {
+    if skipped.iter().any(|s| s == ticket) {
         return true;
     }
     tickets.iter().any(|t| {
-        &t.id == ticket
+        t.id == ticket
             && t.review
                 .as_ref()
                 .is_some_and(|review| review.session_id == record.id)
@@ -203,9 +203,8 @@ fn restore_automation_sessions(
 ) {
     let automations = crate::automations::load();
     records.retain(|r| {
-        r.automation_id
-            .as_ref()
-            .is_none_or(|id| automations.iter().any(|a| &a.id == id))
+        r.automation_id()
+            .is_none_or(|id| automations.iter().any(|a| a.id == id))
     });
     for automation in &automations {
         if records.iter().any(|r| r.id == automation.session_id) {
@@ -225,7 +224,7 @@ fn restore_automation_sessions(
         let mut recovered = SessionRecord::new(&folder, settings.fallback_setup());
         recovered.id = automation.session_id.clone();
         recovered.project_id = project.map(|p| p.id.clone());
-        recovered.automation_id = Some(automation.id.clone());
+        recovered.role = crate::store::SessionRole::Automation(automation.id.clone());
         recovered.title = automation.name.clone();
         if project.is_none()
             && let Err(e) = std::fs::create_dir_all(&recovered.cwd)
@@ -251,7 +250,10 @@ mod tests {
         let mut ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
         ticket.set_stage(Stage::Done);
         let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
-        reviewer.review_of = Some(ticket.id.clone());
+        reviewer.role = crate::store::SessionRole::Reviewer {
+            ticket: ticket.id.clone(),
+            done: false,
+        };
         let mut replaced = reviewer.clone();
         replaced.id = "replaced".into();
         ticket.review = Some(Review::running(reviewer.id.clone()));
@@ -291,7 +293,10 @@ mod tests {
             let mut ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
             ticket.set_stage(stage);
             let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
-            reviewer.review_of = Some(ticket.id.clone());
+            reviewer.role = crate::store::SessionRole::Reviewer {
+                ticket: ticket.id.clone(),
+                done: false,
+            };
             reviewer.items =
                 crate::transcript::Transcript::from(vec![footer.clone(), footer.clone()]);
             ticket.review = Some(Review::running(reviewer.id.clone()));

@@ -726,11 +726,11 @@ impl Workspace {
                 continue;
             }
             let project = s.record.project_id.as_deref().map(project_name);
-            let detail = if s.record.automation_id.is_some() {
+            let detail = if s.record.automation_id().is_some() {
                 "Automation".to_string()
-            } else if s.record.skills_sync {
+            } else if s.record.is_skills_sync() {
                 "Skills sync".to_string()
-            } else if s.record.project_orchestrator {
+            } else if s.record.is_orchestrator() {
                 match &project {
                     Some(name) => format!("Orchestrator · {name}"),
                     None => "Orchestrator".to_string(),

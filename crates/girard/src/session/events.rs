@@ -473,7 +473,7 @@ in again; the session restarts to load it."
         // A reviewer runs in plan mode only to stay read-only; a plan it
         // proposes, or a question it asks after reporting, would hold the
         // review on a card nobody waits for.
-        if self.record.review_of.is_some()
+        if self.record.review_of().is_some()
             && matches!(req.tool_name.as_str(), "ExitPlanMode" | "AskUserQuestion")
         {
             if let Some(p) = &self.process {

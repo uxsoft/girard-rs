@@ -19,7 +19,7 @@ fn readme_screenshot() {
     let mut project = ProjectRecord::new("girard".into(), temp.path().into());
     project.target_branch = Some("main".into());
     let mut orchestrator = SessionRecord::new(&project, AgentSetup::default());
-    orchestrator.project_orchestrator = true;
+    orchestrator.role = crate::store::SessionRole::Orchestrator;
     orchestrator.title = "Orchestrator".into();
     project.orchestrator_session_id = Some(orchestrator.id.clone());
     store::save_session(&orchestrator).unwrap();

@@ -373,7 +373,7 @@ impl Workspace {
             .map(|s| s.read(cx))
             .filter(|s| {
                 s.record.project_id.as_deref() == Some(project_id)
-                    && s.record.automation_id.is_some()
+                    && s.record.automation_id().is_some()
             })
             .collect();
         let finished = rows
@@ -402,7 +402,7 @@ impl Workspace {
             .sessions
             .iter()
             .map(|s| s.read(cx))
-            .filter(|s| s.record.automation_id.is_some() || s.record.skills_sync)
+            .filter(|s| s.record.automation_id().is_some() || s.record.is_skills_sync())
             .collect();
         Summary {
             finished: runs.iter().filter(|s| finished_unseen(s)).count(),
@@ -552,10 +552,10 @@ impl Workspace {
         let mut reviewers = Vec::new();
         for session in &self.sessions {
             let r = &session.read(cx).record;
-            if r.project_id.as_deref() != Some(project_id) || r.automation_id.is_some() {
+            if r.project_id.as_deref() != Some(project_id) || r.automation_id().is_some() {
                 continue;
             }
-            match r.review_of {
+            match r.review_of() {
                 Some(_) => reviewers.push(session.clone()),
                 None => sessions.push(session.clone()),
             }
@@ -608,7 +608,7 @@ impl Workspace {
         let mut groups = ProjectGroups::default();
         for row in self.project_rows(project_id, cx) {
             let s = row.session.read(cx);
-            if s.record.project_orchestrator && groups.orchestrator.is_none() {
+            if s.record.is_orchestrator() && groups.orchestrator.is_none() {
                 groups.orchestrator = Some(row.session);
                 continue;
             }
@@ -616,7 +616,7 @@ impl Workspace {
             // so the list and the rail's badges tell the same story. A review
             // listed on its own goes with its ticket; one whose ticket is gone
             // stays listed, so it can still be deleted.
-            let done = match s.record.review_of {
+            let done = match s.record.review_of() {
                 Some(_) => self
                     .review_ticket(&s.record)
                     .is_some_and(|t| t.stage == crate::kanban::Stage::Done),

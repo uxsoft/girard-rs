@@ -280,7 +280,7 @@ impl Session {
             self.changed(cx);
             return;
         }
-        if !self.record.project_orchestrator
+        if !self.record.is_orchestrator()
             && self.record.ticket.is_none()
             && self
                 .record

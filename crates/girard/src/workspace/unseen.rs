@@ -8,9 +8,9 @@ impl Workspace {
     /// review, the Home brief or the skills sync, which report elsewhere.
     fn lists_finished(&self, session: &Session) -> bool {
         let r = &session.record;
-        let brief =
-            r.automation_id.is_some() && r.automation_id == self.settings.home.automation_id;
-        r.review_of.is_none() && !r.skills_sync && !brief && !session.read_only()
+        let brief = r.automation_id().is_some()
+            && r.automation_id() == self.settings.home.automation_id.as_deref();
+        r.review_of().is_none() && !r.is_skills_sync() && !brief && !session.read_only()
     }
 
     /// Notes that `session`'s turn finished, unless you see it.

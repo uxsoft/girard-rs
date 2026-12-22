@@ -791,11 +791,11 @@ impl Workspace {
             .iter()
             .filter_map(|s| {
                 let r = &s.read(cx).record;
-                let source = match &r.automation_id {
+                let source = match r.automation_id() {
                     Some(a) if automations.contains(a) => Some(Source::Automations),
                     Some(_) => return None,
                     None if r.project_id.as_deref() != Some(project_id) => return None,
-                    None if r.review_of.is_some() || ticket_session(&r.id) => None,
+                    None if r.review_of().is_some() || ticket_session(&r.id) => None,
                     None => Some(Source::Chats),
                 };
                 Some(SessionInput {

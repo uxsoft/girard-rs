@@ -312,7 +312,10 @@ fn ticket_under_review(project: &crate::store::ProjectRecord) -> (crate::kanban:
     store::save_session(&record).unwrap();
     let mut reviewer = store::SessionRecord::new(project, setup);
     reviewer.title = format!("Review: {title}");
-    reviewer.review_of = Some(ticket.id.clone());
+    reviewer.role = crate::store::SessionRole::Reviewer {
+        ticket: ticket.id.clone(),
+        done: false,
+    };
     ticket.review = Some(Review::running(reviewer.id.clone()));
     store::save_session(&reviewer).unwrap();
     ticket.save().unwrap();

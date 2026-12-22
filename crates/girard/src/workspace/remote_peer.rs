@@ -322,7 +322,7 @@ impl Workspace {
             .sessions
             .iter()
             .map(|s| s.read(cx))
-            .filter(|s| !s.record.skills_sync)
+            .filter(|s| !s.record.is_skills_sync())
             .map(|s| mapping::session_summary(s, self.remote_ticket_of(s.id())))
             .collect();
         sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
@@ -335,7 +335,7 @@ impl Workspace {
             .sessions
             .iter()
             .map(|s| s.read(cx))
-            .filter(|s| !s.record.skills_sync && !s.read_only())
+            .filter(|s| !s.record.is_skills_sync() && !s.read_only())
             .filter_map(mapping::attention)
             .collect();
         items.sort_by_key(|a| std::cmp::Reverse(a.since));
@@ -937,7 +937,7 @@ impl Workspace {
         let mut sessions_changed = false;
         for session in self.sessions.clone() {
             let s = session.read(cx);
-            if s.record.skills_sync {
+            if s.record.is_skills_sync() {
                 continue;
             }
             seen.insert(s.id().to_string());

@@ -104,7 +104,7 @@ fn browser_preview() {
     };
     let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
         let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         let session = cx.new(|cx| Session::new(record, cx));
         w.sessions.push(session.clone());
@@ -531,7 +531,7 @@ fn cloudflare_probe() {
     };
     let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
         let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         let session = cx.new(|cx| Session::new(record, cx));
         w.sessions.push(session.clone());
@@ -681,7 +681,7 @@ fn browser_agent_tools() {
     let mut session_id = String::new();
     let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
         let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         session_id = record.id.clone();
         let session = cx.new(|cx| Session::new(record, cx));
@@ -812,7 +812,7 @@ fn browser_popups() {
     let mut session_id = String::new();
     let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
         let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         session_id = record.id.clone();
         let session = cx.new(|cx| Session::new(record, cx));

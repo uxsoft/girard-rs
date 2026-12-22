@@ -90,7 +90,7 @@ impl Workspace {
             return;
         }
         let s = session.read(cx);
-        if s.read_only() || s.record.skills_sync {
+        if s.read_only() || s.record.is_skills_sync() {
             return;
         }
         let in_view =

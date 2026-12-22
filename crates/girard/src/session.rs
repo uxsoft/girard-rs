@@ -635,7 +635,7 @@ impl Session {
             ticket: r.ticket,
             setup: r.setup.clone(),
             project_id: r.project_id.clone(),
-            project_orchestrator: r.project_orchestrator,
+            project_orchestrator: r.is_orchestrator(),
             workflow_blocked: r.workflow_blocked,
             workflow_running: self.workflow_running,
             preparing_container: self.container_preparing_now(),
@@ -903,7 +903,7 @@ impl Session {
 
     pub fn read_only(&self) -> bool {
         self.deletion_detached
-            || self.record.review_done
+            || self.record.review_done()
             || self.record.workflow_blocked
             || self.record.ticket == Some(TicketPhase::Done)
     }
@@ -1013,7 +1013,7 @@ impl Session {
     pub(crate) fn text_plans(&self) -> bool {
         let harness = harnesses::get(self.record.setup.harness);
         self.record.ticket.is_none()
-            && self.record.review_of.is_none()
+            && self.record.review_of().is_none()
             && !self.record.setup.harness.spec().proposes_plans
             && harness.is_plan_mode(&self.record.setup.mode)
     }

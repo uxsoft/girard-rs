@@ -153,7 +153,7 @@ fn instructions(
         Some(TicketPhase::Implementing) if via_pr => Some(crate::kanban::PR_IMPLEMENT_INSTRUCTIONS),
         Some(TicketPhase::Merging) if via_pr => Some(crate::kanban::MERGE_PR_INSTRUCTIONS),
         Some(TicketPhase::Merging) => Some(crate::kanban::MERGE_INSTRUCTIONS),
-        _ if r.automation_id.is_some() => Some(crate::automations::AUTOMATION_INSTRUCTIONS),
+        _ if r.automation_id().is_some() => Some(crate::automations::AUTOMATION_INSTRUCTIONS),
         _ => None,
     }
 }
@@ -299,12 +299,12 @@ impl Workspace {
         let has_project = r.project_id.is_some();
         // A harness without a question tool of its own gets Girard's.
         let ask_user = !r.setup.harness.spec().asks_questions;
-        let home_brief =
-            r.automation_id.is_some() && r.automation_id == self.settings.home.automation_id;
+        let home_brief = r.automation_id().is_some()
+            && r.automation_id() == self.settings.home.automation_id.as_deref();
         // Every session but a reviewer gets Girard's tools; one without a
         // project only those that don't need one. A reviewer only reads the
         // ticket's worktree, so it gets none.
-        let offers_girard = r.review_of.is_none()
+        let offers_girard = r.review_of().is_none()
             && self.peers.is_some()
             && crate::girard_tools::any_enabled_for(
                 agent_tools,
@@ -341,7 +341,7 @@ impl Workspace {
                 && crate::girard_tools::enabled("ask_user", cx);
         }
         // Chrome DevTools in the canvas browser of the session's project.
-        if r.review_of.is_none()
+        if r.review_of().is_none()
             && has_project
             && crate::girard_tools::enabled(crate::local_server::BROWSER_GROUP, cx)
             && crate::local_server::agent_allows(agent_tools, crate::local_server::BROWSER_GROUP)
@@ -359,7 +359,7 @@ impl Workspace {
                 .is_some_and(|(t, p)| crate::kanban::via_pull_request(p, t));
         ctx.agent_context = instructions(r, phase, via_pr, offers_ask_user).map(str::to_string);
         // The port its worktree scripts get, for the dev servers it starts.
-        if r.review_of.is_none()
+        if r.review_of().is_none()
             && let Some(ticket) = self.workflow.ticket_of_session(&r.id)
         {
             let port = crate::kanban::hooks::port(&ticket.id);

@@ -251,7 +251,7 @@ impl Workspace {
             Some(session) if scope != SHARED_SCOPE => {
                 let record = &session.read(cx).record;
                 // An automation's own folder is named by its id.
-                let (picture, name) = if record.automation_id.is_some() {
+                let (picture, name) = if record.automation_id().is_some() {
                     (Lucide::CalendarClock, record.title.clone())
                 } else {
                     (Lucide::Folder, crate::store::folder_name(&record.cwd))

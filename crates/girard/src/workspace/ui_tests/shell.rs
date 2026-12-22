@@ -27,7 +27,9 @@ fn workspace_ui_preview() {
             crate::store::SessionRecord::new(&project, crate::store::AgentSetup::default());
         session.id = format!("preview-project-session-{ix}");
         session.title = title.into();
-        session.project_orchestrator = ix == 0;
+        if ix == 0 {
+            session.role = crate::store::SessionRole::Orchestrator;
+        }
         crate::store::save_session(&session).unwrap();
     }
     project.orchestrator_session_id = Some("preview-project-session-0".into());
@@ -459,7 +461,7 @@ fn palette_ui_preview() {
                 w.workflow.tickets.push(ticket.clone());
             }
             let mut orchestrator = store::SessionRecord::new(&girard, store::AgentSetup::default());
-            orchestrator.project_orchestrator = true;
+            orchestrator.role = crate::store::SessionRole::Orchestrator;
             orchestrator.title = "Orchestrator".into();
             for record in [record, orchestrator] {
                 let session = w.add_test_session(record, window, cx);

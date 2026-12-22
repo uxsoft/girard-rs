@@ -36,7 +36,7 @@ fn terminal_preview() {
         });
         let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
             let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-            record.project_orchestrator = true;
+            record.role = crate::store::SessionRole::Orchestrator;
             record.title = "Orchestrator".into();
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());

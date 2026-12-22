@@ -201,11 +201,11 @@ pub(super) fn session_menu_row(
                 .size(px(design::ROW_ICON))
                 .text_color(cx.theme().muted_foreground)
                 .into_any_element()
-        } else if s.record.project_orchestrator {
+        } else if s.record.is_orchestrator() {
             Icon::new(Lucide::House)
                 .size(px(design::ROW_ICON))
                 .into_any_element()
-        } else if s.record.skills_sync {
+        } else if s.record.is_skills_sync() {
             Icon::new(Lucide::GitBranch)
                 .size(px(design::ROW_ICON))
                 .into_any_element()

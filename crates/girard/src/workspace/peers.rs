@@ -112,7 +112,11 @@ impl Workspace {
     ) -> Result<Value, String> {
         match call {
             ToolCall::PublishHomeBrief(brief) => {
-                let automation = caller_session.read(cx).record.automation_id.clone();
+                let automation = caller_session
+                    .read(cx)
+                    .record
+                    .automation_id()
+                    .map(str::to_owned);
                 if automation.is_none() || automation != self.settings.home.automation_id {
                     return Err("Only the Home brief automation publishes to Home.".into());
                 }
@@ -371,7 +375,7 @@ impl Workspace {
         let ticket = self.workflow.ticket_of_session(&r.id);
         let kind = if ticket.is_some() {
             "ticket"
-        } else if r.project_orchestrator {
+        } else if r.is_orchestrator() {
             "orchestrator"
         } else {
             "chat"

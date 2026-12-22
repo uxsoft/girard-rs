@@ -159,7 +159,7 @@ fn mcp_card_ui_preview() {
         let (handle, workspace, session) =
             cx.open_workspace_with((1000., 760.), |w, window, cx| {
                 let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-                record.project_orchestrator = true;
+                record.role = crate::store::SessionRole::Orchestrator;
                 record.title = "Orchestrator".into();
                 let session = w.add_test_session(record, window, cx);
                 w.active = Some(session.clone());
@@ -919,7 +919,7 @@ fn project_settings_ui_preview() {
         std::fs::create_dir_all(&other.path).unwrap();
         let mut orchestrator =
             crate::store::SessionRecord::new(&other, crate::store::AgentSetup::default());
-        orchestrator.project_orchestrator = true;
+        orchestrator.role = crate::store::SessionRole::Orchestrator;
         other.orchestrator_session_id = Some(orchestrator.id.clone());
         crate::store::save_session(&orchestrator).unwrap();
         crate::store::save_projects(&[project.clone(), other.clone()]).unwrap();
@@ -935,7 +935,9 @@ fn project_settings_ui_preview() {
                 crate::store::SessionRecord::new(&project, crate::store::AgentSetup::default());
             session.id = id.into();
             session.title = id.into();
-            session.project_orchestrator = id == "in-folder";
+            if id == "in-folder" {
+                session.role = crate::store::SessionRole::Orchestrator;
+            }
             session.cwd = cwd;
             crate::store::save_session(&session).unwrap();
         }

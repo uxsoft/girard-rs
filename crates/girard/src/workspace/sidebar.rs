@@ -137,7 +137,7 @@ impl Workspace {
         self.settings.ui.active_board.is_none()
             && self.active.as_ref().is_some_and(|session| {
                 let record = &session.read(cx).record;
-                record.automation_id.is_some() || record.skills_sync
+                record.automation_id().is_some() || record.is_skills_sync()
             })
     }
 
@@ -232,7 +232,7 @@ impl Workspace {
     /// not.
     pub(super) fn follow_session_into_tree(&mut self, session: &Entity<Session>, cx: &App) {
         let record = &session.read(cx).record;
-        if record.automation_id.is_some() || record.skills_sync {
+        if record.automation_id().is_some() || record.is_skills_sync() {
             return;
         }
         let Some(project) = record.project_id.clone() else {
@@ -240,7 +240,7 @@ impl Workspace {
         };
         // A code review goes with its ticket, so the ticket is what the
         // project reopens.
-        if record.review_of.is_none() {
+        if record.review_of().is_none() {
             self.settings
                 .ui
                 .project_last_session

@@ -505,7 +505,7 @@ impl Workspace {
     pub(in crate::workspace) fn project_orchestrator_busy(&self, project: &str, cx: &App) -> bool {
         self.sessions.iter().any(|s| {
             let s = s.read(cx);
-            s.record.project_orchestrator
+            s.record.is_orchestrator()
                 && s.record.project_id.as_deref() == Some(project)
                 && (s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty())
         })

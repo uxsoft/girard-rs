@@ -40,7 +40,7 @@ impl Workspace {
             return None;
         }
         let mut record = SessionRecord::new(&project, self.defaults(cx));
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         if let Err(error) = store::save_session(&record) {
             crate::notices::report_failure(window, "save Orchestrator", &error, cx);

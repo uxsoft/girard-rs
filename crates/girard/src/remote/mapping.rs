@@ -377,11 +377,11 @@ fn waiting_card(session: &Session) -> Option<(AttentionKind, Option<String>)> {
 /// works on, if any.
 pub fn session_summary(session: &Session, ticket_id: Option<&str>) -> rpc::SessionSummary {
     let record = &session.record;
-    let kind = if record.review_of.is_some() {
+    let kind = if record.review_of().is_some() {
         SessionKind::Review
     } else if ticket_id.is_some() {
         SessionKind::Ticket
-    } else if record.automation_id.is_some() {
+    } else if record.automation_id().is_some() {
         SessionKind::Automation
     } else {
         SessionKind::Chat

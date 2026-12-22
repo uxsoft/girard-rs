@@ -1225,7 +1225,12 @@ fn a_turn_that_ends_out_of_view_is_listed_until_seen() {
         let other = add_session(w, &project, "Other", window, cx);
         let done = add_ticket(w, &project, "Done", Stage::Done, window, cx);
         let review = add_session(w, &project, "Review", window, cx);
-        review.update(cx, |s, _| s.record.review_of = Some("gone".into()));
+        review.update(cx, |s, _| {
+            s.record.role = crate::store::SessionRole::Reviewer {
+                ticket: "gone".into(),
+                done: false,
+            }
+        });
         (other, done, review)
     });
     let unseen =

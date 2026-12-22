@@ -51,7 +51,7 @@ impl Workspace {
             for orchestrator in self
                 .project_sessions(&project.id, cx)
                 .into_iter()
-                .filter(|s| s.read(cx).record.project_orchestrator)
+                .filter(|s| s.read(cx).record.is_orchestrator())
                 .collect::<Vec<_>>()
             {
                 orchestrator.update(cx, |s, cx| {
@@ -146,7 +146,7 @@ impl Workspace {
             let orchestrators = self
                 .project_sessions(&ticket.project_id, cx)
                 .into_iter()
-                .filter(|s| s.read(cx).record.project_orchestrator)
+                .filter(|s| s.read(cx).record.is_orchestrator())
                 .collect::<Vec<_>>();
             for orchestrator in orchestrators {
                 orchestrator.update(cx, |s, cx| {

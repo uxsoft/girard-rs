@@ -124,7 +124,7 @@ impl Workspace {
         let mut line = crate::token_usage::summary(s.record.usage.as_ref()?, prices.as_deref())?;
         let ticket = self.workflow.tickets.iter().find(|t| {
             t.session_id == s.id()
-                || s.record.review_of.as_deref() == Some(t.id.as_str())
+                || s.record.review_of() == Some(t.id.as_str())
                 || t.review.as_ref().is_some_and(|r| r.session_id == s.id())
         });
         if let Some(total) =
@@ -303,7 +303,7 @@ impl Workspace {
         let search_box = self.render_chat_search(&session, cx);
         let s = session.read(cx);
         let busy = s.is_busy();
-        let automation_id = s.record.automation_id.clone();
+        let automation_id = s.record.automation_id().map(str::to_owned);
         let title = s.record.title.clone();
         let s_id = s.id().to_string();
         let cwd = s.record.cwd.clone();

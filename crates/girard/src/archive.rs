@@ -230,7 +230,7 @@ impl ArchiveEntry {
         }
     }
 
-    /// A chat or automation run, by `record.automation_id`.
+    /// A chat or automation run, by `record.automation_id()`.
     pub fn session(record: &SessionRecord, project_name: &str) -> Self {
         let mut usage = BTreeMap::new();
         if let Some(total) = &record.usage {
@@ -238,7 +238,7 @@ impl ArchiveEntry {
         }
         Self {
             id: record.id.clone(),
-            kind: if record.automation_id.is_some() {
+            kind: if record.automation_id().is_some() {
                 Kind::Automation
             } else {
                 Kind::Chat
@@ -860,7 +860,10 @@ mod tests {
         own.id = ticket.session_id.clone();
         own.items = crate::transcript::Transcript::from(vec![footer(at)]);
         let mut reviewer = SessionRecord::new(&project, Default::default());
-        reviewer.review_of = Some(ticket.id.clone());
+        reviewer.role = crate::store::SessionRole::Reviewer {
+            ticket: ticket.id.clone(),
+            done: false,
+        };
         reviewer.items = crate::transcript::Transcript::from(vec![footer(at), footer(at)]);
         ticket.review = Some(crate::kanban::Review::running(reviewer.id.clone()));
 
