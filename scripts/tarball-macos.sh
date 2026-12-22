@@ -34,5 +34,6 @@ printf '%s\n' '#!/bin/sh' \
 chmod 755 "$stage/$name/bin/girard"
 
 rm -f "$tarball"
-tar -C "$stage" -czf "$tarball" "$name"
+# COPYFILE_DISABLE: no ._* files, which would break the app's signature.
+COPYFILE_DISABLE=1 tar -C "$stage" -czf "$tarball" "$name"
 echo "$tarball"
