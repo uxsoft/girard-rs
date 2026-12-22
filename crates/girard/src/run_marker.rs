@@ -20,6 +20,8 @@ fn dir() -> PathBuf {
 
 /// Whether a previous run ended without quitting.
 static UNCLEAN: AtomicBool = AtomicBool::new(false);
+/// Whether another Girard was running when this one started.
+static OTHERS: AtomicBool = AtomicBool::new(false);
 
 /// Which process a marker stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +60,7 @@ pub fn mark_running() {
     };
     let unclean = sweep(&dir(), &me, |pid| start_time(&mut system, pid));
     UNCLEAN.store(unclean, Ordering::Relaxed);
+    OTHERS.store(others_in(&dir(), pid), Ordering::Relaxed);
     if unclean {
         tracing::warn!("an earlier run of Girard didn't quit cleanly");
     }
@@ -78,6 +81,23 @@ pub fn clear_running() {
     {
         tracing::warn!("clear running marker: {err}");
     }
+}
+
+/// Whether another Girard was running when this one started (they share
+/// files such as Chromium's log). Set by [`mark_running`].
+pub fn others_running() -> bool {
+    OTHERS.load(Ordering::Relaxed)
+}
+
+/// Whether `dir`, once swept, holds a marker other than `pid`'s: the
+/// sweep leaves only those of Girards still running.
+fn others_in(dir: &Path, pid: u32) -> bool {
+    let me = pid.to_string();
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy() != me)
+    })
 }
 
 /// Whether a previous run ended without quitting; clears the flag.
@@ -240,6 +260,13 @@ mod tests {
         assert!(!sweep(&dir, &me, running));
         assert!(dir.join("20").exists());
         assert!(!dir.join("30").exists() && !dir.join("garbage").exists());
+        // The live one is another Girard; this run's own marker isn't.
+        assert!(others_in(&dir, me.pid));
+        std::fs::write(dir.join("10"), me.content()).unwrap();
+        std::fs::remove_file(dir.join("20")).unwrap();
+        assert!(!others_in(&dir, me.pid));
+        std::fs::remove_file(dir.join("10")).unwrap();
+        write(&dir, &live);
 
         // Gone this boot, or its pid now someone else's: didn't quit.
         assert!(sweep(&dir, &me, |pid| (pid == 20).then_some(1777)));
