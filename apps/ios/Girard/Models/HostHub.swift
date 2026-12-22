@@ -23,7 +23,7 @@ struct AttentionItem: Identifiable {
 
     /// The kinds the phone answers with a sheet; the rest open the session.
     static func answersWithSheet(_ kind: AttentionKind) -> Bool {
-        [.permission, .question, .plan].contains(kind)
+        [.permission, .question, .plan, .review].contains(kind)
     }
 }
 

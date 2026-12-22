@@ -176,8 +176,11 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
   `{"type":"response","id":7,"ok":{…}}` or `…"error":{"code","message"}`.
 - **Events.** `{"type":"event","event":"items",…}` arrive for whatever the controller subscribed
   to. Since 1.1, `items` carries the transcript's `total`. Since 1.2, `device.set_push` takes
-  `finished`. Since 1.3, a device can rename itself with `device.rename`. Items from that index on are gone,
-  for example after the conversation was rewound, and the controller drops them.
+  `finished`. Since 1.3, a device can rename itself with `device.rename`. Since 1.4, a device can
+  add, read, edit and delete tickets, answer code reviews, switch a session's model and mode, and
+  send pictures; projects carry `orchestrator_session_id` and sessions their `mode`. Items from
+  that index on are gone, for example after the conversation was rewound, and the controller
+  drops them.
 
 | Method | Role | Does |
 |---|---|---|
@@ -188,10 +191,24 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `tickets.list{project_id, stages?}` | view | the board, with the columns each ticket may move to |
 | `device.set_push{apns_token?, finished?}` | view | registers or clears this device's push token, and whether a finished turn pushes too (off when absent); allowed to *view* devices because it only changes how the host reaches that device |
 | `device.rename{name}` | view | renames this device as the desktop's settings and activity show it (1–64 characters, trimmed); the phone uses it when the name is edited while the desktop approves the pairing, and from its settings |
-| `session.send{session_id, text}` | full | sends as the user: steers a running turn or starts one |
+| `ticket.get{ticket_id}` | view | 1.4: `ticket_detail`: the ticket, its description (Markdown), its attachments (`name`, `image`), whether `ticket.edit` takes it, and why `ticket.delete` would be refused (`delete_block`) |
+| `ticket.attachment{ticket_id, name}` | view | 1.4: `file{name, mime, data}`, one attached picture (images only, at most 8 MiB) |
+| `session.options{session_id}` | view | 1.4: `session_options`: the models the session's harness offers (as the desktop's Custom picker), the modes, the current ones, and why either is fixed (`model_locked` when an agent preset sets the model, `mode_locked` while a ticket plans) |
+| `session.send{session_id, text, images?}` | full | sends as the user: steers a running turn or starts one. Since 1.4 with up to 4 pictures (`{mime, data}`, JPEG or PNG, at most 6 MiB each); the text may then be empty |
 | `session.stop{session_id}` | full | the Stop button |
-| `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id |
+| `session.configure{session_id, model?, mode?}` | full | 1.4: switches the model (`{provider, id}`, one `session.options` lists) or the mode; a fixed one is `forbidden` |
+| `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id, or since 1.4 a code review (`review:<ix>`, answer `{kind: "review", findings, send}`) |
 | `ticket.move{ticket_id, stage}` | full | moves a ticket, as dragging it would |
+| `ticket.create{project_id, title, description?, stage, images?}` | full | 1.4: adds a ticket to Backlog or To Do (title ≤ 500 characters, description ≤ 100,000, up to 4 pictures). `ticket{ticket, notice?}`; `notice` says why a ticket meant for To Do stayed in Backlog |
+| `ticket.edit{ticket_id, title?, description?, add_images?, remove?}` | full | 1.4: changes a ticket that hasn't started, as the desktop's edit dialog; `remove` names attachments to drop |
+| `ticket.delete{ticket_id}` | full | 1.4: deletes a ticket as the desktop's Delete does (its session, worktree and branch too), answered once that finishes; refused with the same reason the desktop gives |
+
+**Code reviews.** Since 1.4 a code review's findings are a `review` item (`request_id`
+`review:<ix>`, `reviewer`, `findings: [{checked, text, severity?}]`, `decision`) instead of an
+`other` label, and a pending one is in `attention.list` as `review`. The answer carries the
+findings as the user left them, checked, reworded or added (at most 200, each ≤ 20,000
+characters, none empty): `send: true` sends the checked ones to the agent, as the desktop's Send
+does; `send: false` dismisses the review.
 
 **What remote access can never do,** whatever the role: change settings, add or edit MCP
 servers or secrets, turn on computer use, sign in to providers, or pair or revoke devices. Those
@@ -370,6 +387,17 @@ Requests reach the GPUI app the way agent tools do:
   - `session.stop` calls `Session::request_stop`.
   - `card.respond` finds the card with `Transcript::find_request` and calls the decision
     methods in `session/decisions.rs`. A card already answered is a `conflict`.
+  - A message's pictures are saved as the desktop saves pasted ones (`prepare_image`: the format
+    is read from the bytes, and one over 2000 px or 3.75 MB is scaled down) and ride on the queued
+    message (`deliver_peer_message_with`).
+  - A code review's answer is written with `Session::edit_review`, then decided by
+    `decide_review`, the window-less core of the desktop's Send and Dismiss.
+  - `ticket.create`, `ticket.edit` and `ticket.delete` reuse what the agent tools and the
+    desktop use (`peer_tickets.rs`, `start_ticket_deletion`); uploaded pictures are saved on the
+    background executor and the device is answered after. Everything is in
+    `workspace/remote_actions.rs`.
+  - `session.configure` applies the model with `set_session_model`, which leaves the desktop's
+    last-used model alone, and the mode with `Session::set_mode`.
   - `ticket.move` calls `move_ticket`, which checks and saves the move without a window and
     returns why it refused. The steps that need the window run right after, in the workspace's
     own window, and the device is answered once they finish. A move to Merge changes the stage

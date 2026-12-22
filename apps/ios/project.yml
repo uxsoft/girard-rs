@@ -68,7 +68,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        NSCameraUsageDescription: Girard scans the pairing code your computer shows.
+        NSCameraUsageDescription: Girard scans the pairing code your computer shows, and takes the photos you send to your agents.
         NSFaceIDUsageDescription: Girard asks for Face ID when it opens and before you answer a card.
         CFBundleURLTypes:
           - CFBundleURLName: $(GIRARD_BUNDLE_ID).pair

@@ -92,8 +92,48 @@
             "action"
           ],
           "type": "object"
+        },
+        {
+          "description": "The findings as the user left them: the checked ones go to the\nagent with `send`; without it nothing is sent. Since 1.4.",
+          "properties": {
+            "findings": {
+              "items": {
+                "$ref": "#/$defs/ReviewFinding"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "review",
+              "type": "string"
+            },
+            "send": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "findings",
+            "send"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "AttachmentInfo": {
+      "properties": {
+        "image": {
+          "description": "Whether `ticket.attachment` serves it.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "image"
+      ],
+      "type": "object"
     },
     "Attention": {
       "description": "One thing waiting for the user.",
@@ -733,6 +773,23 @@
         }
       ]
     },
+    "ImageUpload": {
+      "description": "A picture sent from the controller.",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "mime": {
+          "description": "`image/jpeg` or `image/png`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mime",
+        "data"
+      ],
+      "type": "object"
+    },
     "ItemUpsert": {
       "properties": {
         "item": {
@@ -747,6 +804,63 @@
       "required": [
         "ix",
         "item"
+      ],
+      "type": "object"
+    },
+    "ModeOption": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "ModelOption": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "provider_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "provider_name",
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ModelRef": {
+      "description": "A model, by its provider.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "id"
       ],
       "type": "object"
     },
@@ -859,6 +973,13 @@
         },
         "name": {
           "type": "string"
+        },
+        "orchestrator_session_id": {
+          "description": "The project's Orchestrator chat (since 1.4).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1425,6 +1546,39 @@
           "type": "object"
         },
         {
+          "description": "A code review's findings, to choose and edit before they go to the\nticket's agent; answered with [`Answer::Review`]. Since 1.4.",
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "findings": {
+              "items": {
+                "$ref": "#/$defs/ReviewFinding"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "review",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "`review:<ix>`, the id `card.respond` takes.",
+              "type": "string"
+            },
+            "reviewer": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "reviewer",
+            "findings",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Something the protocol doesn't model yet; show its label.",
           "properties": {
             "kind": {
@@ -1567,6 +1721,81 @@
           "required": [
             "kind",
             "tickets"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The ticket `ticket.create` or `ticket.edit` saved. Since 1.4.",
+          "properties": {
+            "kind": {
+              "const": "ticket",
+              "type": "string"
+            },
+            "notice": {
+              "description": "Why a ticket asked for To Do stayed in the Backlog.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ticket": {
+              "$ref": "#/$defs/TicketSummary"
+            }
+          },
+          "required": [
+            "kind",
+            "ticket"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TicketDetail",
+          "properties": {
+            "kind": {
+              "const": "ticket_detail",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file's contents.",
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "file",
+              "type": "string"
+            },
+            "mime": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "mime",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SessionOptions",
+          "properties": {
+            "kind": {
+              "const": "session_options",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         },
@@ -1716,7 +1945,7 @@
           "type": "object"
         },
         {
-          "description": "Sends a message as the user; it steers a running turn or starts one.",
+          "description": "Sends a message as the user; it steers a running turn or starts one.\nSince 1.4 it may carry pictures for the model to see.",
           "properties": {
             "method": {
               "const": "session.send",
@@ -1724,6 +1953,12 @@
             },
             "params": {
               "properties": {
+                "images": {
+                  "items": {
+                    "$ref": "#/$defs/ImageUpload"
+                  },
+                  "type": "array"
+                },
                 "session_id": {
                   "type": "string"
                 },
@@ -1918,6 +2153,247 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "Adds a ticket to the Backlog or To Do. Since 1.4.",
+          "properties": {
+            "method": {
+              "const": "ticket.create",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "images": {
+                  "items": {
+                    "$ref": "#/$defs/ImageUpload"
+                  },
+                  "type": "array"
+                },
+                "project_id": {
+                  "type": "string"
+                },
+                "stage": {
+                  "$ref": "#/$defs/Stage",
+                  "description": "[`Stage::Backlog`] or [`Stage::Todo`]."
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "title",
+                "stage"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A ticket's description and attachments. Since 1.4.",
+          "properties": {
+            "method": {
+              "const": "ticket.get",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "ticket_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ticket_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One of a ticket's pictures, by name. Since 1.4.",
+          "properties": {
+            "method": {
+              "const": "ticket.attachment",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "ticket_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ticket_id",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes a ticket that hasn't started. Since 1.4.",
+          "properties": {
+            "method": {
+              "const": "ticket.edit",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "add_images": {
+                  "items": {
+                    "$ref": "#/$defs/ImageUpload"
+                  },
+                  "type": "array"
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "remove": {
+                  "description": "Names of attachments to take off.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "ticket_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "ticket_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deletes a ticket with its session, worktree and branch, as the\ndesktop's Delete does. Answered once it is gone. Since 1.4.",
+          "properties": {
+            "method": {
+              "const": "ticket.delete",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "ticket_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ticket_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The models and modes a session can switch to. Since 1.4.",
+          "properties": {
+            "method": {
+              "const": "session.options",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Switches a session's model or mode. Since 1.4.",
+          "properties": {
+            "method": {
+              "const": "session.configure",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "model": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ModelRef"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -1967,6 +2443,29 @@
       ],
       "type": "object"
     },
+    "ReviewFinding": {
+      "description": "One code review finding.",
+      "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "severity": {
+          "description": "`high`, `medium` or `low`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "checked",
+        "text"
+      ],
+      "type": "object"
+    },
     "Role": {
       "description": "What a paired device may do.",
       "oneOf": [
@@ -2012,6 +2511,56 @@
       ],
       "type": "string"
     },
+    "SessionOptions": {
+      "description": "The answer to `session.options`.",
+      "properties": {
+        "mode": {
+          "type": "string"
+        },
+        "mode_locked": {
+          "description": "Why the mode can't change here, such as a ticket planning.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_locked": {
+          "description": "Why the model can't change here, such as an agent preset setting it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelOption"
+          },
+          "type": "array"
+        },
+        "modes": {
+          "items": {
+            "$ref": "#/$defs/ModeOption"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "models",
+        "modes",
+        "mode"
+      ],
+      "type": "object"
+    },
     "SessionStatus": {
       "enum": [
         "idle",
@@ -2044,6 +2593,13 @@
         },
         "kind": {
           "$ref": "#/$defs/SessionKind"
+        },
+        "mode": {
+          "description": "The permission mode's id (since 1.4).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "type": [
@@ -2139,6 +2695,42 @@
           "type": "string"
         }
       ]
+    },
+    "TicketDetail": {
+      "description": "The answer to `ticket.get`.",
+      "properties": {
+        "attachments": {
+          "items": {
+            "$ref": "#/$defs/AttachmentInfo"
+          },
+          "type": "array"
+        },
+        "delete_block": {
+          "description": "Why `ticket.delete` would be refused right now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "Markdown; what the ticket's agent is asked to do.",
+          "type": "string"
+        },
+        "editable": {
+          "description": "Whether `ticket.edit` takes it: it hasn't started.",
+          "type": "boolean"
+        },
+        "ticket": {
+          "$ref": "#/$defs/TicketSummary"
+        }
+      },
+      "required": [
+        "ticket",
+        "description",
+        "attachments",
+        "editable"
+      ],
+      "type": "object"
     },
     "TicketSummary": {
       "properties": {

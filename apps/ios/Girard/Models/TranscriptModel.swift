@@ -27,6 +27,8 @@ struct TranscriptRow: Identifiable, Equatable, Sendable {
     /// hasn't caught up with; no second answer goes out for them.
     var answering: Set<String> = []
     var draft = ""
+    /// Pictures going with the next message.
+    var photos: [PickedPhoto] = []
     private(set) var sending = false
     private(set) var sendError: String?
 
@@ -50,8 +52,9 @@ struct TranscriptRow: Identifiable, Equatable, Sendable {
     var isWaiting: Bool { summary?.status == .needsInput }
     var workingSince: Date? { host.workingSince[sessionId] }
     var canSend: Bool {
-        canWrite && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canWrite && !sending && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty)
     }
+    var canAddPhoto: Bool { canWrite && photos.count < PhotoPrep.maxImages }
 
     // MARK: Subscription
 
@@ -196,15 +199,18 @@ struct TranscriptRow: Identifiable, Equatable, Sendable {
 
     func send() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sent = photos
         guard canSend else { return }
         sending = true
         sendError = nil
         defer { sending = false }
         do {
-            _ = try await host.request(.sessionSend(sessionId: sessionId, text: text))
+            _ = try await host.request(.sessionSend(sessionId: sessionId, text: text, images: sent.map(\.upload)))
             if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text {
                 draft = ""
             }
+            let ids = Set(sent.map(\.id))
+            photos.removeAll { ids.contains($0.id) }
         } catch {
             sendError = Self.message(error, host: host.name)
         }

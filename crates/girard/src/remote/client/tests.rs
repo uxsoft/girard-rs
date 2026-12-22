@@ -436,6 +436,7 @@ fn summary() -> SessionSummary {
         status: SessionStatus::Idle,
         harness: "claude".into(),
         model: None,
+        mode: None,
         ticket_id: None,
         updated_at: 0,
         attention: None,

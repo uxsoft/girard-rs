@@ -121,4 +121,38 @@ import Testing
         #expect(!transcript.canWrite)
         #expect(!transcript.canSend)
     }
+
+    @Test func sendsPicturesWithOrWithoutWords() async throws {
+        let (host, connections) = try await connected(count: 3)
+        let fake = try #require(connections.latest(host.id))
+        let transcript = TranscriptModel(host: host, sessionId: Fixtures.loginSession)
+        let photo = PickedPhoto(upload: ImageUpload(mime: "image/jpeg", data: Data([0xFF, 0xD8, 0xFF])))
+        transcript.photos = [photo]
+        // A picture alone is a message.
+        #expect(transcript.canSend)
+        await transcript.send()
+        #expect(transcript.photos.isEmpty)
+        #expect(
+            await fake.calls.last
+                == .sessionSend(sessionId: Fixtures.loginSession, text: "", images: [photo.upload]))
+        transcript.photos = Array(repeating: photo, count: PhotoPrep.maxImages)
+        #expect(!transcript.canAddPhoto)
+    }
+
+    @Test func switchesModeAndModelAsTheComputerOffers() async throws {
+        let (host, connections) = try await connected(count: 3)
+        let fake = try #require(connections.latest(host.id))
+        let controls = SessionControls(host: host, sessionId: Fixtures.loginSession)
+        await controls.load()
+        let options = try #require(controls.options)
+        #expect(options == Fixtures().options)
+        #expect(controls.canChange)
+        #expect(!controls.providers.isEmpty)
+        await controls.choose(mode: "plan")
+        #expect(await fake.calls.contains(.sessionConfigure(sessionId: Fixtures.loginSession, model: nil, mode: "plan")))
+        let model = try #require(options.models.last)
+        await controls.choose(model: model.ref)
+        #expect(
+            await fake.calls.contains(.sessionConfigure(sessionId: Fixtures.loginSession, model: model.ref, mode: nil)))
+    }
 }

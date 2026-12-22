@@ -178,10 +178,31 @@ public final class LoopbackHost: Sendable {
                 })
         case .ticketMove(let ticketId, _) where ticketId == Fixtures.blockedTicket:
             throw HostConnectionError.rpc(RPCError(code: .conflict, message: Fixtures.blockedMessage))
+        case .ticketGet(let ticketId):
+            guard let ticket = fixtures.tickets.first(where: { $0.id == ticketId }) else {
+                throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such ticket."))
+            }
+            let unstarted = ticket.stage == .backlog || ticket.stage == .todo
+            return .ticketDetail(
+                TicketDetail(
+                    ticket: ticket, description: fixtures.description(ticketId), editable: unstarted,
+                    deleteBlock: ticket.stage == .inProgress ? "Stop the agent first" : nil))
+        case .ticketAttachment:
+            throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such attachment."))
+        case .sessionOptions(let sessionId):
+            guard fixtures.session(sessionId) != nil else {
+                throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such session."))
+            }
+            return .sessionOptions(fixtures.options)
         case .unknown(let method):
             throw HostConnectionError.unsupported("Unknown method \(method)")
+        case .ticketCreate(let projectId, let title, _, let stage, _):
+            return .ticket(
+                TicketSummary(
+                    id: "t-new", projectId: projectId, title: title, stage: stage, flagged: false,
+                    canMoveTo: [.todo, .planning]), notice: nil)
         case .sessionUnsubscribe, .sessionSend, .sessionStop, .cardRespond, .ticketMove, .deviceSetPush,
-            .deviceRename:
+            .deviceRename, .ticketEdit, .ticketDelete, .sessionConfigure:
             return .done
         }
     }
@@ -309,9 +330,9 @@ extension LoopbackHost {
                 }
                 devices[key]?.name = name
                 return .done
-            case .sessionSend(let sessionId, let text):
+            case .sessionSend(let sessionId, let text, let images):
                 guard var items = fixtures.transcripts[sessionId] else { return try missing() }
-                items.append(.user(.init(text: text, sender: devices[key]?.name)))
+                items.append(.user(.init(text: text, images: UInt32(images.count), sender: devices[key]?.name)))
                 fixtures.transcripts[sessionId] = items
                 broadcast(
                     .items(
@@ -324,6 +345,55 @@ extension LoopbackHost {
                 return .done
             case .cardRespond(let sessionId, let requestId, let answer):
                 return try respond(sessionId: sessionId, requestId: requestId, answer: answer)
+            case .ticketCreate(let projectId, let title, let description, let stage, _):
+                guard fixtures.projects.contains(where: { $0.id == projectId }) else {
+                    throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such project."))
+                }
+                let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else {
+                    throw HostConnectionError.rpc(RPCError(code: .invalid, message: "Give the ticket a title."))
+                }
+                let ticket = TicketSummary(
+                    id: "t-\(fixtures.tickets.count + 1)", projectId: projectId, title: title, stage: stage,
+                    flagged: false, canMoveTo: stage == .backlog ? [.todo, .planning] : [.backlog, .planning])
+                // New tickets go first in their column.
+                let at = fixtures.tickets.firstIndex { $0.projectId == projectId && $0.stage == stage }
+                fixtures.tickets.insert(ticket, at: at ?? fixtures.tickets.endIndex)
+                fixtures.descriptions[ticket.id] = description ?? ""
+                broadcast(.ticketChanged(ticket: ticket))
+                return .ticket(ticket, notice: nil)
+            case .ticketEdit(let ticketId, let title, let description, _, _):
+                guard let ix = fixtures.tickets.firstIndex(where: { $0.id == ticketId }) else {
+                    throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such ticket."))
+                }
+                guard [.backlog, .todo].contains(fixtures.tickets[ix].stage) else {
+                    throw HostConnectionError.rpc(RPCError(code: .conflict, message: "The ticket has started."))
+                }
+                if let title { fixtures.tickets[ix].title = title }
+                if let description { fixtures.descriptions[ticketId] = description }
+                broadcast(.ticketChanged(ticket: fixtures.tickets[ix]))
+                return .ticket(fixtures.tickets[ix], notice: nil)
+            case .ticketDelete(let ticketId):
+                guard let ticket = fixtures.tickets.first(where: { $0.id == ticketId }) else {
+                    throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such ticket."))
+                }
+                if ticket.stage == .inProgress {
+                    throw HostConnectionError.rpc(RPCError(code: .conflict, message: "Stop the agent first"))
+                }
+                fixtures.tickets.removeAll { $0.id == ticketId }
+                return .done
+            case .sessionConfigure(let sessionId, let model, let mode):
+                guard let ix = fixtures.sessions.firstIndex(where: { $0.id == sessionId }) else { return try missing() }
+                if let model {
+                    fixtures.options.model = model
+                    fixtures.sessions[ix].model = model.id
+                }
+                if let mode {
+                    fixtures.options.mode = mode
+                    fixtures.sessions[ix].mode = mode
+                }
+                broadcast(.sessionChanged(session: fixtures.sessions[ix]))
+                return .done
             default:
                 return try LoopbackHost.answer(call, from: fixtures)
             }
@@ -355,6 +425,10 @@ extension LoopbackHost {
             case (.plan(var card), .plan(let approve, _, _)):
                 card.decision = approve ? .allowed : .denied
                 items[ix] = .plan(card)
+            case (.review(var card), .review(let findings, let send)):
+                card.findings = findings
+                card.decision = send && findings.contains(where: \.checked) ? .allowed : .denied
+                items[ix] = .review(card)
             default:
                 throw HostConnectionError.rpc(RPCError(code: .invalid, message: "That answer doesn't fit the card."))
             }
@@ -387,6 +461,7 @@ extension RemoteItem {
         case .question(let card) where card.decision == .pending: card.requestId
         case .plan(let card) where card.decision == .pending: card.requestId
         case .elicitation(let card) where card.decision == .pending: card.requestId
+        case .review(let card) where card.decision == .pending: card.requestId
         default: nil
         }
     }

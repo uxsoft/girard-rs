@@ -187,8 +187,14 @@ pub enum Call {
     #[serde(rename = "session.unsubscribe")]
     SessionUnsubscribe { session_id: String },
     /// Sends a message as the user; it steers a running turn or starts one.
+    /// Since 1.4 it may carry pictures for the model to see.
     #[serde(rename = "session.send")]
-    SessionSend { session_id: String, text: String },
+    SessionSend {
+        session_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImageUpload>,
+    },
     /// Like the Stop button.
     #[serde(rename = "session.stop")]
     SessionStop { session_id: String },
@@ -221,6 +227,54 @@ pub enum Call {
     /// Renames this device on the host, as its settings show it. Since 1.3.
     #[serde(rename = "device.rename")]
     DeviceRename { name: String },
+    /// Adds a ticket to the Backlog or To Do. Since 1.4.
+    #[serde(rename = "ticket.create")]
+    TicketCreate {
+        project_id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// [`Stage::Backlog`] or [`Stage::Todo`].
+        stage: Stage,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImageUpload>,
+    },
+    /// A ticket's description and attachments. Since 1.4.
+    #[serde(rename = "ticket.get")]
+    TicketGet { ticket_id: String },
+    /// One of a ticket's pictures, by name. Since 1.4.
+    #[serde(rename = "ticket.attachment")]
+    TicketAttachment { ticket_id: String, name: String },
+    /// Changes a ticket that hasn't started. Since 1.4.
+    #[serde(rename = "ticket.edit")]
+    TicketEdit {
+        ticket_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add_images: Vec<ImageUpload>,
+        /// Names of attachments to take off.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+    },
+    /// Deletes a ticket with its session, worktree and branch, as the
+    /// desktop's Delete does. Answered once it is gone. Since 1.4.
+    #[serde(rename = "ticket.delete")]
+    TicketDelete { ticket_id: String },
+    /// The models and modes a session can switch to. Since 1.4.
+    #[serde(rename = "session.options")]
+    SessionOptions { session_id: String },
+    /// Switches a session's model or mode. Since 1.4.
+    #[serde(rename = "session.configure")]
+    SessionConfigure {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<ModelRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+    },
 }
 
 impl Call {
@@ -239,6 +293,13 @@ impl Call {
         "ticket.move",
         "device.set_push",
         "device.rename",
+        "ticket.create",
+        "ticket.get",
+        "ticket.attachment",
+        "ticket.edit",
+        "ticket.delete",
+        "session.options",
+        "session.configure",
     ];
 
     /// Whether a [`Role::View`] device may make this call: reads, and
@@ -254,6 +315,9 @@ impl Call {
                 | Self::SessionSubscribe { .. }
                 | Self::SessionUnsubscribe { .. }
                 | Self::TicketsList { .. }
+                | Self::TicketGet { .. }
+                | Self::TicketAttachment { .. }
+                | Self::SessionOptions { .. }
                 | Self::DeviceSetPush { .. }
                 | Self::DeviceRename { .. }
         )
@@ -309,6 +373,23 @@ pub enum Reply {
     Tickets {
         tickets: Vec<TicketSummary>,
     },
+    /// The ticket `ticket.create` or `ticket.edit` saved. Since 1.4.
+    Ticket {
+        ticket: TicketSummary,
+        /// Why a ticket asked for To Do stayed in the Backlog.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notice: Option<String>,
+    },
+    TicketDetail(TicketDetail),
+    /// A file's contents.
+    File {
+        name: String,
+        mime: String,
+        #[serde(with = "b64_serde")]
+        #[schemars(with = "String")]
+        data: Vec<u8>,
+    },
+    SessionOptions(SessionOptions),
     /// A reply from a newer version; the request succeeded.
     #[serde(other)]
     Unknown,
@@ -378,6 +459,9 @@ pub struct ProjectSummary {
     pub name: String,
     /// The folder's name, not its path.
     pub folder: String,
+    /// The project's Orchestrator chat (since 1.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -392,6 +476,9 @@ pub struct SessionSummary {
     pub harness: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The permission mode's id (since 1.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket_id: Option<String>,
     /// Unix milliseconds.
@@ -597,6 +684,15 @@ pub enum RemoteItem {
         level: NoticeLevel,
         text: String,
     },
+    /// A code review's findings, to choose and edit before they go to the
+    /// ticket's agent; answered with [`Answer::Review`]. Since 1.4.
+    Review {
+        /// `review:<ix>`, the id `card.respond` takes.
+        request_id: String,
+        reviewer: String,
+        findings: Vec<ReviewFinding>,
+        decision: Decision,
+    },
     /// Something the protocol doesn't model yet; show its label.
     Other {
         label: String,
@@ -671,6 +767,92 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<Value>,
     },
+    /// The findings as the user left them: the checked ones go to the
+    /// agent with `send`; without it nothing is sent. Since 1.4.
+    Review {
+        findings: Vec<ReviewFinding>,
+        send: bool,
+    },
+}
+
+/// One code review finding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewFinding {
+    pub checked: bool,
+    pub text: String,
+    /// `high`, `medium` or `low`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+}
+
+/// A picture sent from the controller.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ImageUpload {
+    /// `image/jpeg` or `image/png`.
+    pub mime: String,
+    #[serde(with = "b64_serde")]
+    #[schemars(with = "String")]
+    pub data: Vec<u8>,
+}
+
+/// The answer to `ticket.get`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TicketDetail {
+    pub ticket: TicketSummary,
+    /// Markdown; what the ticket's agent is asked to do.
+    pub description: String,
+    pub attachments: Vec<AttachmentInfo>,
+    /// Whether `ticket.edit` takes it: it hasn't started.
+    pub editable: bool,
+    /// Why `ticket.delete` would be refused right now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_block: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AttachmentInfo {
+    pub name: String,
+    /// Whether `ticket.attachment` serves it.
+    pub image: bool,
+}
+
+/// A model, by its provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelRef {
+    pub provider: String,
+    pub id: String,
+}
+
+/// The answer to `session.options`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionOptions {
+    pub models: Vec<ModelOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    pub modes: Vec<ModeOption>,
+    pub mode: String,
+    /// Why the model can't change here, such as an agent preset setting it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_locked: Option<String>,
+    /// Why the mode can't change here, such as a ticket planning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_locked: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelOption {
+    pub provider: String,
+    pub provider_name: String,
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModeOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -700,6 +882,7 @@ mod tests {
             call: Call::SessionSend {
                 session_id: "s".into(),
                 text: "hi".into(),
+                images: Vec::new(),
             },
         });
         let json = serde_json::to_value(&request).unwrap();
@@ -850,5 +1033,36 @@ mod tests {
             }
             .is_read_only()
         );
+        assert!(
+            Call::TicketGet {
+                ticket_id: "t".into()
+            }
+            .is_read_only()
+        );
+        assert!(
+            Call::SessionOptions {
+                session_id: "s".into()
+            }
+            .is_read_only()
+        );
+        for write in [
+            Call::TicketDelete {
+                ticket_id: "t".into(),
+            },
+            Call::SessionConfigure {
+                session_id: "s".into(),
+                model: None,
+                mode: Some("plan".into()),
+            },
+            Call::TicketCreate {
+                project_id: "p".into(),
+                title: "T".into(),
+                description: None,
+                stage: Stage::Backlog,
+                images: Vec::new(),
+            },
+        ] {
+            assert!(!write.is_read_only(), "{write:?}");
+        }
     }
 }

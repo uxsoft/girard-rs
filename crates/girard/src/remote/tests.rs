@@ -783,6 +783,7 @@ fn a_device_that_only_watches_cant_act() {
         Call::SessionSend {
             session_id: "s".into(),
             text: "hi".into(),
+            images: Vec::new(),
         },
         Call::SessionStop {
             session_id: "s".into(),

@@ -17,6 +17,9 @@ struct CardSheet: View {
                     .presentationDetents([.large])
             case .plan(let card) where model.isPending:
                 PlanSheet(model: model, card: card)
+            case .review(let card) where model.isPending:
+                ReviewSheet(model: model, card: card)
+                    .presentationDetents([.large])
             default:
                 if model.isGone {
                     GoneCard(host: model.host.name)

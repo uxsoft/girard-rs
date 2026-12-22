@@ -20,8 +20,11 @@ struct BoardChoice: Hashable {
 /// from the chips.
 struct BoardsView: View {
     @Environment(AppModel.self) private var app
-    @State private var path: [SessionRef] = []
+    @State private var path = NavigationPath()
     @State private var model: BoardModel?
+    @State private var creating = false
+    /// Why a new ticket stayed in Backlog.
+    @State private var notice: String?
     /// The board picked for the user until they pick one, kept while it's
     /// listed so it doesn't follow whichever computer connects first.
     @State private var fallback: BoardRef?
@@ -31,7 +34,7 @@ struct BoardsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 if let model, model.host.id == current?.hostId, model.projectId == current?.projectId {
-                    BoardColumns(model: model) { path.append($0) }
+                    BoardColumns(model: model, open: { path.append($0) }, openTicket: { path.append($0) })
                 } else {
                     empty
                 }
@@ -41,6 +44,30 @@ struct BoardsView: View {
             .navigationDestination(for: SessionRef.self) { ref in
                 SessionDestination(ref: ref)
             }
+            .navigationDestination(for: TicketRef.self) { ref in
+                TicketDestination(ref: ref)
+            }
+        }
+        .sheet(isPresented: $creating) {
+            if let model {
+                TicketEditorSheet(
+                    kind: .create, draft: TicketDraft(column: model.selected),
+                    projectName: model.host.project(model.projectId)?.name
+                ) { draft in
+                    switch await model.create(draft) {
+                    case .created(_, let why):
+                        notice = why
+                        return nil
+                    case .failed(let message):
+                        return message
+                    }
+                }
+            }
+        }
+        .alert("Added to Backlog", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(notice ?? "")
         }
         .onChange(of: current, initial: true) { _, current in
             if app.settings.boardProject == nil {
@@ -122,6 +149,20 @@ struct BoardsView: View {
                         .lineLimit(1)
                 }
             }
+            if let model, model.host.canWrite, model.host.id == current?.hostId, model.projectId == current?.projectId {
+                Button {
+                    creating = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Theme.onAccent)
+                        .frame(width: 32, height: 32)
+                        .background(Theme.accent, in: Circle())
+                        .frame(width: 44, height: 44)
+                }
+                .disabled(!model.host.status.isConnected)
+                .accessibilityLabel("New ticket")
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 16)
@@ -159,6 +200,7 @@ struct BoardsView: View {
 struct BoardColumns: View {
     @Bindable var model: BoardModel
     let open: (SessionRef) -> Void
+    let openTicket: (TicketRef) -> Void
     @State private var moving: TicketSummary?
     @State private var failure: String?
 
@@ -234,9 +276,12 @@ struct BoardColumns: View {
         .refreshable { await model.refresh() }
     }
 
-    /// Opens the ticket's session, if it has one.
+    /// Opens the ticket's session, or its details before it has one.
     private func opener(_ ticket: TicketSummary) -> (() -> Void)? {
-        guard let session = model.session(for: ticket) else { return nil }
+        guard let session = model.session(for: ticket) else {
+            let ref = TicketRef(hostId: model.host.id, ticketId: ticket.id)
+            return { openTicket(ref) }
+        }
         let ref = SessionRef(hostId: model.host.id, sessionId: session.id)
         return { open(ref) }
     }

@@ -96,14 +96,7 @@ impl Session {
         match self.record.items.get(ix) {
             Some(ChatItem::ReviewFindings {
                 reviewer, findings, ..
-            }) => Some((
-                reviewer.clone(),
-                findings
-                    .iter()
-                    .filter(|f| f.checked && !f.text.trim().is_empty())
-                    .map(|f| f.text.clone())
-                    .collect(),
-            )),
+            }) => Some((reviewer.clone(), review::checked(findings))),
             _ => None,
         }
     }

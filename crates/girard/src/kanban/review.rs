@@ -370,6 +370,15 @@ fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     Some(value.trim())
 }
 
+/// The findings of a checklist that go to the agent: checked, with words.
+pub fn checked(findings: &[crate::store::ReviewItem]) -> Vec<String> {
+    findings
+        .iter()
+        .filter(|f| f.checked && !f.text.trim().is_empty())
+        .map(|f| f.text.clone())
+        .collect()
+}
+
 /// The message that asks the ticket's agent to address `items`.
 /// With `push`, it also asks to commit and push the fixes, for the ticket's
 /// pull request.

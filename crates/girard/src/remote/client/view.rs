@@ -198,7 +198,11 @@ impl RemoteSessionView {
             .update(cx, |c, cx| c.set_value(String::new(), window, cx));
         let kept = text.clone();
         self.call(
-            Call::SessionSend { session_id, text },
+            Call::SessionSend {
+                session_id,
+                text,
+                images: Vec::new(),
+            },
             cx,
             move |this, ok, cx| {
                 this.sending = false;
@@ -568,6 +572,15 @@ impl RemoteSessionView {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(label)
+                .into_any_element(),
+            // The checklist is answered on the computer it runs on.
+            RemoteItem::Review { findings, .. } => div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!(
+                    "Code review: {}",
+                    crate::text::count(findings.len(), "finding", "findings")
+                ))
                 .into_any_element(),
             RemoteItem::Unknown => div().into_any_element(),
         }
