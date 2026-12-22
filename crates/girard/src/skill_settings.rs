@@ -47,7 +47,12 @@ impl SkillSettings {
         let hub = skills::hub(cx);
         // Agents may have saved skills since the hub last looked.
         hub.update(cx, |hub, cx| hub.reload(cx));
-        let observe = cx.observe(&hub, |_, _, cx| cx.notify());
+        // The editor shows a skill whenever there is one to show.
+        let observe = cx.observe_in(&hub, window, |this, _, window, cx| {
+            this.show_first(window, cx);
+            cx.notify();
+        });
+        cx.defer_in(window, |this, window, cx| this.show_first(window, cx));
         let remote = crate::form::input("git@github.com:you/skills.git", "", false, window, cx);
         Self {
             hub,
@@ -385,6 +390,17 @@ impl SkillSettings {
         self.open_form(name, window, cx);
     }
 
+    /// Opens the first skill when the editor is empty and sync is closed.
+    fn show_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() || self.sync_open {
+            return;
+        }
+        let first = self.hub.read(cx).skills().first().map(|s| s.name.clone());
+        if first.is_some() {
+            self.open_form(first, window, cx);
+        }
+    }
+
     fn report(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         self.error = result.err().map(|e| format!("{e:#}"));
         cx.notify();
@@ -472,8 +488,9 @@ impl SkillSettings {
                         .ghost()
                         .when(self.sync_open, |b| b.toggled(true))
                         .tooltip("Sync the skills with a Git repository")
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.sync_open = !this.sync_open;
+                            this.show_first(window, cx);
                             cx.notify();
                         })),
                 ),
@@ -593,6 +610,7 @@ impl SkillSettings {
                             this.open_form(editing.clone(), window, cx)
                         } else {
                             this.form = None;
+                            this.show_first(window, cx);
                             cx.notify();
                         }
                     })),
@@ -611,17 +629,8 @@ impl SkillSettings {
 }
 
 impl Render for SkillSettings {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let first = self.hub.read(cx).skills().first().map(|s| s.name.clone());
-        // The editor shows a skill whenever there is one to show.
-        if self.form.is_none() && !self.sync_open && first.is_some() {
-            cx.defer_in(window, move |this, window, cx| {
-                if this.form.is_none() && !this.sync_open {
-                    this.open_form(first.clone(), window, cx);
-                }
-            });
-        }
         let pane = if self.sync_open {
             div()
                 .flex_1()

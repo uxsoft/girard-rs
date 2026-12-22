@@ -605,6 +605,8 @@ pub fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// Preferences, saved in `settings.json`, with the window's [`UiState`]
+/// and the [`CommandCache`] kept in files of their own.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -619,6 +621,24 @@ pub struct Settings {
     /// created, offered for the next one.
     #[serde(default)]
     pub last_ticket: Option<AgentSetup>,
+    /// Where "Clone from GitHub" puts repositories (default `~/Repos`).
+    #[serde(default)]
+    pub clone_dir: Option<PathBuf>,
+    /// Whether Home is open, and the automation that writes its brief.
+    #[serde(default)]
+    pub home: crate::home::HomeSettings,
+    /// Where the window was left, saved in `ui-state.json`.
+    #[serde(skip)]
+    pub ui: UiState,
+    /// Saved in `commands.json`.
+    #[serde(skip)]
+    pub commands: CommandCache,
+}
+
+/// What the window shows and how it is laid out, saved in `ui-state.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UiState {
+    #[serde(default)]
     pub active_session: Option<String>,
     #[serde(default)]
     pub active_board: Option<String>,
@@ -654,25 +674,19 @@ pub struct Settings {
     /// project.
     #[serde(default)]
     pub canvas_tabs: HashMap<String, crate::canvas::CanvasTabs>,
-    /// The most recent slash-command list per harness, shown until the
-    /// active session's own process reports one.
-    #[serde(default)]
-    pub commands: HashMap<HarnessKind, Vec<SlashCommand>>,
-    /// Where "Clone from GitHub" puts repositories (default `~/Repos`).
-    #[serde(default)]
-    pub clone_dir: Option<PathBuf>,
     /// Command palette targets, most recent first (`palette::Target::key`).
     #[serde(default)]
     pub recent_targets: Vec<String>,
-    /// Whether Home is open, and the automation that writes its brief.
-    #[serde(default)]
-    pub home: crate::home::HomeSettings,
     /// Whether All Boards is open, and the lanes folded on it.
     #[serde(default)]
     pub all_boards: AllBoardsSettings,
 }
 
-/// All Boards' state in `settings.json`.
+/// The most recent slash-command list per harness, shown until the active
+/// session's own process reports one. Saved in `commands.json`.
+pub type CommandCache = HashMap<HarnessKind, Vec<SlashCommand>>;
+
+/// All Boards' state in `ui-state.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AllBoardsSettings {
     /// All Boards fills the main pane.

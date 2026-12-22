@@ -171,8 +171,8 @@ impl Girard {
         let (chat, run) = ids;
 
         let (handle, workspace, ()) = cx.open_workspace_with((width, 420.), |w, _, cx| {
-            w.settings.sidebar_collapsed = true;
-            w.settings.canvas_open = false;
+            w.settings.ui.sidebar_collapsed = true;
+            w.settings.ui.canvas_open = false;
             for (mut record, title) in records {
                 record.title = title.into();
                 record.usage = Some(usage());
@@ -529,7 +529,7 @@ fn the_toggle_opens_a_canvas_in_every_view() {
     let mut girard = Girard::new(plain(), 1500.);
     for view in View::ALL {
         girard.update(|w, _, cx| {
-            w.settings.canvas_open = false;
+            w.settings.ui.canvas_open = false;
             cx.notify();
         });
         girard.show(view);
@@ -589,8 +589,8 @@ fn tabs_in_a_tickets_worktree_are_marked() {
     let (project, worktree) = (girard.project.path.clone(), girard.ticket.worktree.clone());
     let scope = girard.project.id.clone();
     let ids = girard.update(|w, _, cx| {
-        w.settings.canvas_open = true;
-        let tabs = w.settings.canvas_tabs.entry(scope.clone()).or_default();
+        w.settings.ui.canvas_open = true;
+        let tabs = w.settings.ui.canvas_tabs.entry(scope.clone()).or_default();
         for path in [project, worktree.join("src")] {
             tabs.add_at(CanvasTool::Files, path);
         }
@@ -678,7 +678,7 @@ fn main_header_preview() {
         for view in [View::Ticket, View::Chat, View::Home] {
             girard.show(view);
             girard.update(|w, _, cx| {
-                w.settings.canvas_open = true;
+                w.settings.ui.canvas_open = true;
                 cx.notify();
             });
             girard.settle();

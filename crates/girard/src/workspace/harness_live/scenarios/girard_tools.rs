@@ -215,6 +215,7 @@ fn canvas(h: HarnessKind) -> Outcome {
                 rig.workspace
                     .read(cx)
                     .settings
+                    .ui
                     .canvas_tabs
                     .values()
                     .flat_map(|t| t.tabs.iter())
@@ -460,6 +461,7 @@ fn browser(h: HarnessKind) -> Outcome {
                 rig.workspace
                     .read(cx)
                     .settings
+                    .ui
                     .canvas_tabs
                     .values()
                     .flat_map(|t| t.tabs.iter())

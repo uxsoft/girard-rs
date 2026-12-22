@@ -318,12 +318,13 @@ impl Workspace {
             subs.extend(Self::watch_session(s, window, cx));
         }
         let active = settings
+            .ui
             .active_session
             .as_ref()
             .and_then(|id| sessions.iter().find(|s| s.read(cx).id() == id))
             .or(sessions.first())
             // A board or All Boards in view leaves no conversation in view.
-            .filter(|_| settings.active_board.is_none() && !settings.all_boards.open)
+            .filter(|_| settings.ui.active_board.is_none() && !settings.ui.all_boards.open)
             .cloned();
         // Startup read only the active session's transcript (or none).
         if let Some(active) = &active {
@@ -402,7 +403,11 @@ impl Workspace {
             sidebar_below_pick: None,
             sidebar_search,
             panel_drag: None,
-            sidebar_reveal: if settings.sidebar_collapsed { 0. } else { 1. },
+            sidebar_reveal: if settings.ui.sidebar_collapsed {
+                0.
+            } else {
+                1.
+            },
             sidebar_slot: 0.,
             sidebar_closing_from: None,
             canvas_closing_from: None,
@@ -657,6 +662,7 @@ impl Workspace {
         .into_iter()
         .flatten()
         .map(str::to_string)
+        .chain(store::load_errors())
         .collect();
         if skipped_tickets > 0 {
             unreadable.push(format!(
@@ -891,7 +897,9 @@ impl Workspace {
                             && this.settings.commands.get(&harness) != Some(&commands)
                         {
                             this.settings.commands.insert(harness, commands);
-                            this.save_settings();
+                            if let Err(err) = store::save_command_cache(&this.settings.commands) {
+                                tracing::warn!("{err:#}");
+                            }
                         }
                         cx.notify();
                     }
@@ -1076,7 +1084,7 @@ impl Workspace {
     /// window has focus.
     fn being_watched(&self, session: &Entity<Session>, window: &Window) -> bool {
         self.active.as_ref() == Some(session)
-            && self.settings.active_board.is_none()
+            && self.settings.ui.active_board.is_none()
             && self.remote_view.is_none()
             && window.is_window_active()
     }
@@ -1092,13 +1100,16 @@ impl Workspace {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+        self.settings.ui.sidebar_collapsed = !self.settings.ui.sidebar_collapsed;
         self.save_settings();
         cx.notify();
     }
 
+    /// Saves the preferences and where the window was left.
     fn save_settings(&self) {
-        if let Err(err) = store::save_settings(&self.settings) {
+        let saved = store::save_settings(&self.settings)
+            .and_then(|()| store::save_ui_state(&self.settings.ui));
+        if let Err(err) = saved {
             tracing::warn!("{err:#}");
         }
     }
@@ -1273,10 +1284,10 @@ impl Workspace {
         {
             match drag.edge {
                 resize_band::DraggedEdge::Sidebar => {
-                    self.settings.sidebar_width = drag.width_before;
+                    self.settings.ui.sidebar_width = drag.width_before;
                 }
                 resize_band::DraggedEdge::Canvas => {
-                    self.settings.canvas_width = drag.width_before;
+                    self.settings.ui.canvas_width = drag.width_before;
                 }
             }
         }
@@ -1294,7 +1305,7 @@ impl Workspace {
     /// it's an error rather than setup to do.
     /// What the band above the workspace says: the text, whether it is an
     /// error, and the settings section its button opens.
-    fn banner(&self, cx: &App) -> Option<(String, bool, Option<usize>)> {
+    fn banner(&self, cx: &App) -> Option<(String, bool, Option<crate::settings_dialog::Section>)> {
         let hub = self.hub.read(cx);
         // A chat on a local model whose Ollama is missing or stopped.
         if let Some(session) = &self.active
@@ -1312,7 +1323,7 @@ impl Workspace {
                 }
                 _ => unavailable.message,
             };
-            return Some((what, true, Some(crate::settings_dialog::PROVIDERS)));
+            return Some((what, true, Some(crate::settings_dialog::Section::Providers)));
         }
         if let Some(err) = hub.gateway_error() {
             return Some((

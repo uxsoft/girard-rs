@@ -63,7 +63,7 @@ fn ticket_strip_preview() {
             cx.update(|cx| {
                 workspace.update(cx, |w, cx| {
                     w.active = w.session_by_id(id, cx);
-                    w.settings.active_board = None;
+                    w.settings.ui.active_board = None;
                     cx.notify();
                 })
             });
@@ -546,7 +546,7 @@ fn the_review_card_keeps_time_without_redrawing_for_its_spinner() {
             let t = w.workflow.ticket_mut(&ticket.id);
             t.unwrap().review = Some(Review::running(reviewer.clone()));
             w.active = w.session_by_id(&ticket.session_id, cx);
-            w.settings.active_board = None;
+            w.settings.ui.active_board = None;
             cx.notify();
         })
     });
@@ -631,7 +631,7 @@ fn review_link_preview() {
                 cx.update(|cx| {
                     workspace.update(cx, |w, cx| {
                         w.active = w.session_by_id(id, cx);
-                        w.settings.active_board = None;
+                        w.settings.ui.active_board = None;
                         cx.notify();
                     })
                 });

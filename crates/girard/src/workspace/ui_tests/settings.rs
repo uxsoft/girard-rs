@@ -163,8 +163,8 @@ fn mcp_card_ui_preview() {
                 record.title = "Orchestrator".into();
                 let session = w.add_test_session(record, window, cx);
                 w.active = Some(session.clone());
-                w.settings.active_board = None;
-                w.settings.canvas_open = false;
+                w.settings.ui.active_board = None;
+                w.settings.ui.canvas_open = false;
                 cx.notify();
                 session
             });
@@ -576,7 +576,10 @@ fn settings_ui_preview() {
                     s.preview_nav_search("font", window, cx);
                     s.open_first_match(cx);
                 });
-                assert_eq!(settings.read(cx).section(), 8);
+                assert_eq!(
+                    settings.read(cx).section(),
+                    crate::settings_dialog::Section::General
+                );
                 window.render_frame(cx);
             })
             .unwrap();
@@ -588,7 +591,10 @@ fn settings_ui_preview() {
                     s.preview_nav_search("accent", window, cx);
                     s.open_first_match(cx);
                 });
-                assert_eq!(settings.read(cx).section(), 12);
+                assert_eq!(
+                    settings.read(cx).section(),
+                    crate::settings_dialog::Section::Appearance
+                );
                 window.render_frame(cx);
             })
             .unwrap();
@@ -651,7 +657,10 @@ fn settings_ui_preview() {
                         )
                     })
                 });
-                assert_eq!(reopened.read(cx).section(), 8);
+                assert_eq!(
+                    reopened.read(cx).section(),
+                    crate::settings_dialog::Section::General
+                );
             })
             .unwrap();
         }

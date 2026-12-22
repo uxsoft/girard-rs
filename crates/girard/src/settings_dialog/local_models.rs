@@ -784,7 +784,7 @@ impl SettingsDialog {
         match opened {
             Ok(()) => {
                 self.local.notice = None;
-                self.select(6, cx);
+                self.select(Section::Agents, cx);
             }
             Err(why) => {
                 self.local.notice = Some(why);

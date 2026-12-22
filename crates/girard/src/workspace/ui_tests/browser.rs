@@ -109,10 +109,10 @@ fn browser_preview() {
         let session = cx.new(|cx| Session::new(record, cx));
         w.sessions.push(session.clone());
         w.active = Some(session);
-        w.settings.active_board = None;
-        w.settings.canvas_tabs.clear();
-        w.settings.canvas_open = true;
-        w.settings.canvas_width = Some(620.);
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_tabs.clear();
+        w.settings.ui.canvas_open = true;
+        w.settings.ui.canvas_width = Some(620.);
         cx.notify();
     });
     let window = Some(handle.into());
@@ -123,7 +123,7 @@ fn browser_preview() {
     })
     .unwrap();
     settle(&mut cx, window, 5);
-    let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+    let tabs = cx.update(|cx| workspace.read(cx).settings.ui.canvas_tabs[&project.id].clone());
     assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Browser);
 
     let browser = cx.update(|cx| {
@@ -218,7 +218,7 @@ fn browser_preview() {
     wait_for_title(&mut cx, window, &page, "typed yo");
     settle(&mut cx, window, 10);
     let url = cx.update(|cx| {
-        workspace.read(cx).settings.canvas_tabs[&project.id]
+        workspace.read(cx).settings.ui.canvas_tabs[&project.id]
             .active_tab()
             .unwrap()
             .url
@@ -536,10 +536,10 @@ fn cloudflare_probe() {
         let session = cx.new(|cx| Session::new(record, cx));
         w.sessions.push(session.clone());
         w.active = Some(session);
-        w.settings.active_board = None;
-        w.settings.canvas_tabs.clear();
-        w.settings.canvas_open = true;
-        w.settings.canvas_width = Some(760.);
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_tabs.clear();
+        w.settings.ui.canvas_open = true;
+        w.settings.ui.canvas_width = Some(760.);
         cx.notify();
     });
     let window = Some(handle.into());
@@ -549,7 +549,7 @@ fn cloudflare_probe() {
     })
     .unwrap();
     settle(&mut cx, window, 5);
-    let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+    let tabs = cx.update(|cx| workspace.read(cx).settings.ui.canvas_tabs[&project.id].clone());
     assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Browser);
     let browser = cx.update(|cx| {
         workspace
@@ -687,9 +687,9 @@ fn browser_agent_tools() {
         let session = cx.new(|cx| Session::new(record, cx));
         w.sessions.push(session.clone());
         w.active = Some(session);
-        w.settings.active_board = None;
-        w.settings.canvas_tabs.clear();
-        w.settings.canvas_open = true;
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_tabs.clear();
+        w.settings.ui.canvas_open = true;
         // The user's own page, which the agent must not see.
         let page = w.open_page(
             &project.id,
@@ -743,7 +743,7 @@ fn browser_agent_tools() {
         result.is_some()
     });
     let result = result.expect("the agent finished in time");
-    let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+    let tabs = cx.update(|cx| workspace.read(cx).settings.ui.canvas_tabs[&project.id].clone());
     let agent_tabs = tabs
         .tabs
         .iter()
@@ -818,9 +818,9 @@ fn browser_popups() {
         let session = cx.new(|cx| Session::new(record, cx));
         w.sessions.push(session.clone());
         w.active = Some(session);
-        w.settings.active_board = None;
-        w.settings.canvas_tabs.clear();
-        w.settings.canvas_open = true;
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_tabs.clear();
+        w.settings.ui.canvas_open = true;
         let url = format!("{site}/opener");
         let page = w.open_page(&project.id, &url, Owner::User, cx);
         w.add_browser_tab(project.id.clone(), page.clone(), url, None, cx);
@@ -837,7 +837,7 @@ fn browser_popups() {
     };
     let user_tabs = |cx: &mut HeadlessAppContext| {
         cx.update(|cx| {
-            workspace.read(cx).settings.canvas_tabs[&project.id]
+            workspace.read(cx).settings.ui.canvas_tabs[&project.id]
                 .tabs
                 .iter()
                 .filter(|t| t.tool == CanvasTool::Browser && t.owner.is_none())
@@ -950,7 +950,12 @@ fn browser_popups() {
                             .map(|(tab, _)| tab.clone())
                     })
                     .expect("the user's page has a tab");
-                w.settings.canvas_tabs.get_mut(&project.id).unwrap().active = Some(tab);
+                w.settings
+                    .ui
+                    .canvas_tabs
+                    .get_mut(&project.id)
+                    .unwrap()
+                    .active = Some(tab);
                 cx.notify();
             })
         });

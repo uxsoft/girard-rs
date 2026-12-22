@@ -73,6 +73,7 @@ impl Workspace {
             .collect();
         let files = self
             .settings
+            .ui
             .canvas_tabs
             .values()
             .flat_map(|tabs| &tabs.tabs)

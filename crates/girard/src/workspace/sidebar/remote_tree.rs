@@ -104,7 +104,7 @@ impl Workspace {
     }
 
     fn toggle_remote_fold(&mut self, host_id: &str, cx: &mut Context<Self>) {
-        let folded = &mut self.settings.remote_folded;
+        let folded = &mut self.settings.ui.remote_folded;
         match folded.iter().position(|h| h == host_id) {
             Some(at) => {
                 folded.remove(at);
@@ -174,7 +174,7 @@ impl Workspace {
         }
         for computer in list {
             let host_id = computer.host_id.clone();
-            let open = !self.settings.remote_folded.contains(&host_id);
+            let open = !self.settings.ui.remote_folded.contains(&host_id);
             fold = fold.child(self.render_computer_row(&computer, open, theme, window, cx));
             let t = crate::motion::progress(
                 SharedString::from(format!("remote-unfold-{host_id}")),

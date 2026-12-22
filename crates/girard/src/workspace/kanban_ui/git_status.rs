@@ -15,7 +15,7 @@ impl Workspace {
             for round in 1u64.. {
                 cx.background_executor().timer(EVERY).await;
                 let shown = this.update(cx, |this, cx| {
-                    if let Some(project) = this.settings.active_board.clone() {
+                    if let Some(project) = this.settings.ui.active_board.clone() {
                         this.refresh_git_status(&project, cx);
                         if round.is_multiple_of(60 / EVERY.as_secs()) {
                             cx.notify();

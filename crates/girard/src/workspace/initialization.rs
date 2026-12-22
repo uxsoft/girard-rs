@@ -14,7 +14,7 @@ pub(super) fn restore() -> Restored {
     let settings = store::load_settings();
     let mut projects = store::load_projects();
     let (mut records, load_stats) =
-        store::load_sessions_measured(store::Load::Only(settings.active_session.as_deref()));
+        store::load_sessions_measured(store::Load::Only(settings.ui.active_session.as_deref()));
     restore_automation_sessions(&settings, &projects, &mut records);
     let changed = store::assign_projects(&mut projects, &mut records);
     if !changed.is_empty() {

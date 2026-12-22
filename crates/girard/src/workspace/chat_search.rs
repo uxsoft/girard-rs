@@ -63,7 +63,7 @@ const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 impl Workspace {
     /// Opens the search box over the conversation, or selects its query.
     pub(crate) fn open_chat_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active.is_none() || self.settings.active_board.is_some() {
+        if self.active.is_none() || self.settings.ui.active_board.is_some() {
             return;
         }
         let input = match &self.chat_search {

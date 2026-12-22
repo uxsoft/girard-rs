@@ -2,6 +2,7 @@
 //! and lists of keyed records.
 
 use super::*;
+use agent_core::Locked as _;
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
@@ -41,6 +42,48 @@ pub(crate) fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<O
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|e| unreadable(path, &e))
+}
+
+/// Files [`load_guarded`] couldn't read, with what to tell the user.
+static REFUSED: std::sync::Mutex<BTreeMap<PathBuf, String>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Like [`load_json`], but an unreadable file is remembered so
+/// [`write_guarded`] never saves over it.
+pub(crate) fn load_guarded<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, String> {
+    let loaded = load_json(path);
+    let mut refused = REFUSED.locked();
+    match &loaded {
+        Ok(_) => refused.remove(path),
+        Err(error) => refused.insert(path.to_owned(), error.clone()),
+    };
+    loaded
+}
+
+/// Writes `value` like [`write_json`], unless [`load_guarded`] couldn't
+/// read the file.
+pub(crate) fn write_guarded(path: &Path, value: &impl Serialize) -> Result<()> {
+    let refused = REFUSED.locked();
+    if let Some(error) = refused.get(path) {
+        anyhow::bail!("{error}");
+    }
+    drop(refused);
+    write_json(path, value)
+}
+
+/// Why the files of this data directory that [`load_guarded`] couldn't read
+/// are left alone.
+pub fn load_errors() -> Vec<String> {
+    let dir = data_dir();
+    REFUSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|(path, _)| path.starts_with(&dir))
+        .map(|(_, error)| error.clone())
+        .collect()
 }
 
 /// Logs that `path` can't be read, copies it to `<name>.bad`, and says so.

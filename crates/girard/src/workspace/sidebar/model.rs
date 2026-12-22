@@ -680,7 +680,7 @@ impl Workspace {
                 rows.extend(tree_rows(groups).into_iter().map(|row| below(row.session)));
             }
         }
-        let unfolded = self.settings.automations_unfolded;
+        let unfolded = self.settings.ui.automations_unfolded;
         let Tree {
             automations,
             skills_sync,

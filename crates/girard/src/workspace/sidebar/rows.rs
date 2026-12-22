@@ -126,7 +126,7 @@ impl Workspace {
             return Empty.into_any_element();
         };
         let id = id.to_string();
-        let selected = self.settings.active_board.as_deref() == Some(id.as_str());
+        let selected = self.settings.ui.active_board.as_deref() == Some(id.as_str());
         let open = self.project_unfolded(&id);
         let renaming = self
             .renaming_project
@@ -339,7 +339,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let open = self.settings.automations_unfolded;
+        let open = self.settings.ui.automations_unfolded;
         let none = groups.needs_you.is_empty();
         let skills_sync = skills_sync.filter(|s| urgency(s.read(cx).status()) < 2);
         let rows: Vec<AutomationRow> = groups
@@ -359,7 +359,7 @@ impl Workspace {
                 cx,
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.settings.automations_unfolded = !this.settings.automations_unfolded;
+                this.settings.ui.automations_unfolded = !this.settings.ui.automations_unfolded;
                 this.save_settings();
                 cx.notify();
             }));

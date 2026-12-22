@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::kanban::{Stage, Ticket};
-use crate::store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings};
+use crate::store::{self, AgentSetup, ProjectRecord, SessionRecord};
 
 /// How much data to generate.
 pub struct Spec {
@@ -397,11 +397,11 @@ pub fn generate(dir: &Path, spec: &Spec) -> Fixture {
         }
     }
     let active = large.first().cloned().expect("a large session");
-    let settings = Settings {
+    store::save_ui_state(&store::UiState {
         active_session: Some(active.clone()),
         ..Default::default()
-    };
-    store::save_settings(&settings).unwrap();
+    })
+    .unwrap();
     Fixture {
         sessions,
         bytes_on_disk,

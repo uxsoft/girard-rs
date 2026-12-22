@@ -61,8 +61,8 @@ impl Workspace {
     pub(super) fn home_shown(&self) -> bool {
         self.settings.home.open
             || (self.active.is_none()
-                && self.settings.active_board.is_none()
-                && !self.settings.all_boards.open
+                && self.settings.ui.active_board.is_none()
+                && !self.settings.ui.all_boards.open
                 && self.settings.home.automation_id.is_some())
     }
 
@@ -205,7 +205,7 @@ impl Workspace {
                         .text_color(theme.muted_foreground)
                         .child(today),
                 ),
-            self.settings.canvas_open,
+            self.settings.ui.canvas_open,
             cx,
         );
         // Nothing to refresh before Home is set up.

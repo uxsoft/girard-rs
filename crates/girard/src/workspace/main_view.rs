@@ -28,12 +28,12 @@ impl Workspace {
             return MainPane::Remote(view.clone());
         }
         let settings = &self.settings;
-        if let Some(id) = settings.active_board.clone().filter(|id| {
-            self.project(id).is_some() && !settings.home.open && !settings.all_boards.open
+        if let Some(id) = settings.ui.active_board.clone().filter(|id| {
+            self.project(id).is_some() && !settings.home.open && !settings.ui.all_boards.open
         }) {
             return MainPane::Board(id);
         }
-        if settings.all_boards.open {
+        if settings.ui.all_boards.open {
             return MainPane::AllBoards;
         }
         // Home stands in for the empty state once it is set up.
@@ -50,12 +50,12 @@ impl Workspace {
     /// session leaves the active session as it was, for when it closes.
     pub(super) fn show_pane(&mut self, pane: MainPane, cx: &mut Context<Self>) {
         let settings = &mut self.settings;
-        settings.active_board = match &pane {
+        settings.ui.active_board = match &pane {
             MainPane::Board(id) => Some(id.clone()),
             _ => None,
         };
         settings.home.open = matches!(pane, MainPane::Home);
-        settings.all_boards.open = matches!(pane, MainPane::AllBoards);
+        settings.ui.all_boards.open = matches!(pane, MainPane::AllBoards);
         let (remote, session) = match pane {
             MainPane::Remote(view) => (Some(view), None),
             MainPane::Session(session) => (None, Some(session)),
@@ -172,7 +172,7 @@ impl Workspace {
 
     fn render_remote(&self, view: Entity<RemoteSessionView>, cx: &mut Context<Self>) -> AnyElement {
         // Handed over, as it can't read the workspace drawing it.
-        let canvas_open = self.settings.canvas_open;
+        let canvas_open = self.settings.ui.canvas_open;
         if view.read(cx).canvas_open != canvas_open {
             view.update(cx, |view, cx| {
                 view.canvas_open = canvas_open;
@@ -254,7 +254,7 @@ impl Workspace {
             .h_full()
             .child(self.header.band(
                 crumbs().child(crumb_title("Girard")),
-                self.settings.canvas_open,
+                self.settings.ui.canvas_open,
                 cx,
             ))
             .child(empty)
@@ -392,7 +392,7 @@ impl Workspace {
                 d.child(div().flex_shrink_0().child(badge))
             })
             .children(watching);
-        let band = self.header.band(crumbs, self.settings.canvas_open, cx);
+        let band = self.header.band(crumbs, self.settings.ui.canvas_open, cx);
         let toolbar = toolbar(cx)
             .when_some(automation_id, |d, id| {
                 let run_id = id.clone();

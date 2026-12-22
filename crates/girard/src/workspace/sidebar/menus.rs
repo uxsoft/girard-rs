@@ -25,9 +25,9 @@ impl Workspace {
                 .automation_groups(Some(&project_id), cx)
                 .into_rows()
                 .collect();
-            let on_board = w.settings.active_board.as_deref() == Some(project_id.as_str());
+            let on_board = w.settings.ui.active_board.as_deref() == Some(project_id.as_str());
             let in_view = w.open_project(cx).as_deref() == Some(project_id.as_str());
-            let last = w.settings.project_last_session.get(&project_id).cloned();
+            let last = w.settings.ui.project_last_session.get(&project_id).cloned();
             let active = w.active.clone().filter(|_| !on_board);
             // What the menu marks: what's on screen, or what the project
             // showed last while it's another project's turn.

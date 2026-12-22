@@ -177,12 +177,11 @@ fn session_flags_default_off_and_round_trip() {
 
 #[test]
 fn layout_settings_persist_and_default_to_closed() {
-    let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
+    let legacy: UiState = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
     assert!(!legacy.sidebar_collapsed && !legacy.canvas_open);
     assert_eq!(legacy.sidebar_width, None);
     assert_eq!(legacy.canvas_width, None);
     assert!(legacy.canvas_tabs.is_empty());
-    assert_eq!(legacy.last_ticket, None);
     let prefs = AgentSetup {
         agent: None,
         harness: HarnessKind::ClaudeCode,
@@ -195,22 +194,53 @@ fn layout_settings_persist_and_default_to_closed() {
     tabs.add(crate::canvas::CanvasTool::Browser);
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().to_path_buf());
+    assert_eq!(load_settings().last_ticket, None);
     save_settings(&Settings {
-        sidebar_collapsed: true,
-        sidebar_width: Some(320.),
         last_ticket: Some(prefs.clone()),
-        canvas_open: true,
-        canvas_width: Some(500.),
-        canvas_tabs: HashMap::from([("project".to_string(), tabs.clone())]),
         ..Settings::default()
     })
     .unwrap();
+    save_ui_state(&UiState {
+        sidebar_collapsed: true,
+        sidebar_width: Some(320.),
+        canvas_open: true,
+        canvas_width: Some(500.),
+        canvas_tabs: HashMap::from([("project".to_string(), tabs.clone())]),
+        ..UiState::default()
+    })
+    .unwrap();
+    save_command_cache(&HashMap::from([(HarnessKind::ClaudeCode, Vec::new())])).unwrap();
     let loaded = load_settings();
-    assert!(loaded.sidebar_collapsed && loaded.canvas_open);
-    assert_eq!(loaded.sidebar_width, Some(320.));
+    assert!(loaded.ui.sidebar_collapsed && loaded.ui.canvas_open);
+    assert_eq!(loaded.ui.sidebar_width, Some(320.));
     assert_eq!(loaded.last_ticket, Some(prefs));
-    assert_eq!(loaded.canvas_width, Some(500.));
-    assert_eq!(loaded.canvas_tabs.get("project"), Some(&tabs));
+    assert_eq!(loaded.ui.canvas_width, Some(500.));
+    assert_eq!(loaded.ui.canvas_tabs.get("project"), Some(&tabs));
+    assert!(loaded.commands.contains_key(&HarnessKind::ClaudeCode));
+    let saved = std::fs::read_to_string(temp.path().join("settings.json")).unwrap();
+    assert!(!saved.contains("canvas_tabs"), "{saved}");
+}
+
+#[test]
+fn unreadable_settings_and_projects_are_kept_and_never_saved_over() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().to_path_buf());
+    for name in ["settings.json", "projects.json"] {
+        std::fs::write(temp.path().join(name), "{ not json").unwrap();
+    }
+    assert_eq!(load_settings().last_model, None);
+    assert!(load_projects().is_empty());
+    assert_eq!(load_errors().len(), 2, "{:?}", load_errors());
+    for name in ["settings.json", "projects.json"] {
+        let bad = temp.path().join(format!("{name}.bad"));
+        assert_eq!(std::fs::read_to_string(bad).unwrap(), "{ not json");
+    }
+    assert!(save_settings(&Settings::default()).is_err());
+    assert!(save_projects(&[]).is_err());
+    for name in ["settings.json", "projects.json"] {
+        let kept = std::fs::read_to_string(temp.path().join(name)).unwrap();
+        assert_eq!(kept, "{ not json");
+    }
 }
 
 fn session(cwd: &str, project_id: Option<&str>) -> SessionRecord {

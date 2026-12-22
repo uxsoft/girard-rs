@@ -22,7 +22,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use providers::{LoginPrompt, PRESETS, Provider};
 
-pub use nav::PROVIDERS;
+pub use nav::Section;
 
 use crate::{
     form::field,
@@ -66,11 +66,12 @@ pub struct SettingsDialog {
     marketplace: Entity<crate::marketplace_settings::MarketplaceSettings>,
     skills: Entity<crate::skill_settings::SkillSettings>,
     agents: Entity<crate::agent_settings::AgentSettings>,
-    sandboxes: Entity<crate::sandbox_settings::SandboxSettings>,
+    /// Made the first time Sandboxes shows: it looks for podman.
+    sandboxes: Option<Entity<crate::sandbox_settings::SandboxSettings>>,
     graph: Entity<crate::graph_settings::GraphSettings>,
     remote: Entity<crate::remote::settings::RemoteSettings>,
-    /// The section shown, by index in `nav::SECTIONS`.
-    tab: usize,
+    /// The section shown.
+    tab: Section,
     nav_search: Entity<InputState>,
     mcp_hub: Entity<McpHub>,
     form: Option<EndpointForm>,
@@ -104,7 +105,7 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn section(&self) -> usize {
+    pub(crate) fn section(&self) -> Section {
         self.tab
     }
 
@@ -116,8 +117,8 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn preview_section(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.tab = ix;
+    pub(crate) fn preview_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.tab = section;
         cx.notify();
     }
 
@@ -133,17 +134,17 @@ impl SettingsDialog {
 
     #[cfg(test)]
     pub(crate) fn preview_general(&mut self) {
-        self.tab = 8;
+        self.tab = Section::General;
     }
 
     #[cfg(test)]
     pub(crate) fn preview_appearance(&mut self) {
-        self.tab = 12;
+        self.tab = Section::Appearance;
     }
 
     #[cfg(test)]
     pub(crate) fn preview_microsoft_365(&mut self) -> Entity<crate::graph_settings::GraphSettings> {
-        self.tab = nav::MICROSOFT_365;
+        self.tab = Section::Microsoft365;
         self.graph.clone()
     }
 
@@ -151,18 +152,18 @@ impl SettingsDialog {
     pub(crate) fn preview_remote_access(
         &mut self,
     ) -> Entity<crate::remote::settings::RemoteSettings> {
-        self.tab = nav::REMOTE_ACCESS;
+        self.tab = Section::RemoteAccess;
         self.remote.clone()
     }
 
     #[cfg(test)]
     pub(crate) fn preview_harnesses(&mut self) {
-        self.tab = 1;
+        self.tab = Section::Harnesses;
     }
 
     #[cfg(test)]
     pub(crate) fn preview_mcp(&mut self, form: bool, window: &mut Window, cx: &mut App) {
-        self.tab = 2;
+        self.tab = Section::McpServers;
         if form {
             self.mcp.update(cx, |m, cx| m.preview_form(window, cx));
         }
@@ -179,7 +180,7 @@ impl SettingsDialog {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.tab = 2;
+        self.tab = Section::McpServers;
         self.mcp.update(cx, |m, cx| {
             m.preview_lookup(url, looking, found, window, cx)
         });
@@ -192,7 +193,7 @@ impl SettingsDialog {
 
     #[cfg(test)]
     pub(crate) fn preview_skills(&mut self) {
-        self.tab = 4;
+        self.tab = Section::Skills;
     }
 
     #[cfg(test)]
@@ -202,7 +203,7 @@ impl SettingsDialog {
 
     #[cfg(test)]
     pub(crate) fn preview_agents(&mut self) {
-        self.tab = 6;
+        self.tab = Section::Agents;
     }
 
     #[cfg(test)]
@@ -211,14 +212,26 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn preview_sandboxes(&mut self) -> Entity<crate::sandbox_settings::SandboxSettings> {
-        self.tab = 7;
-        self.sandboxes.clone()
+    pub(crate) fn preview_sandboxes(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::sandbox_settings::SandboxSettings> {
+        self.tab = Section::Sandboxes;
+        self.sandboxes_page(cx)
+    }
+
+    fn sandboxes_page(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::sandbox_settings::SandboxSettings> {
+        self.sandboxes
+            .get_or_insert_with(|| cx.new(crate::sandbox_settings::SandboxSettings::new))
+            .clone()
     }
 
     #[cfg(test)]
     pub(crate) fn preview_girard_tools(&mut self, open: &[usize]) {
-        self.tab = 5;
+        self.tab = Section::GirardTools;
         self.tools_open = open.iter().copied().collect();
     }
 
@@ -230,7 +243,7 @@ impl SettingsDialog {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.tab = 3;
+        self.tab = Section::Marketplace;
         self.marketplace
             .update(cx, |m, cx| m.preview(entries, open, window, cx));
     }
@@ -247,7 +260,7 @@ impl SettingsDialog {
 
     #[cfg(test)]
     pub(crate) fn preview_shortcuts(&mut self, query: &str, window: &mut Window, cx: &mut App) {
-        self.tab = 9;
+        self.tab = Section::Shortcuts;
         let query = query.to_owned();
         self.shortcut_search
             .update(cx, |input, cx| input.set_value(query, window, cx));
@@ -269,10 +282,9 @@ impl SettingsDialog {
         });
         let tab = std::env::var("GIRARD_DEV_SETTINGS")
             .ok()
-            .and_then(|t| t.parse().ok())
+            .and_then(|id| Section::from_id(&id))
             .or_else(|| cx.try_global::<nav::LastSection>().map(|last| last.0))
-            .filter(|t| *t < nav::SECTIONS.len())
-            .unwrap_or(0);
+            .unwrap_or(Section::Providers);
         let nav_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         // Enter opens the first section the search finds.
         let nav_change = cx.subscribe(&nav_search, |this, _, event: &InputEvent, cx| match event {
@@ -287,12 +299,14 @@ impl SettingsDialog {
         });
         // A server just added shows under MCP servers, where it is checked
         // and signed in to.
-        let added = cx.subscribe(&marketplace, |this, _, _, cx| this.select(2, cx));
+        let added = cx.subscribe(&marketplace, |this, _, _, cx| {
+            this.select(Section::McpServers, cx)
+        });
         let local = local_models::LocalModelsForm::new(&hub, window, cx);
         Self {
             hub,
             agents,
-            sandboxes: cx.new(crate::sandbox_settings::SandboxSettings::new),
+            sandboxes: None,
             graph: cx.new(|cx| crate::graph_settings::GraphSettings::new(window, cx)),
             remote: cx.new(|cx| crate::remote::settings::RemoteSettings::new(window, cx)),
             marketplace,
@@ -328,7 +342,7 @@ impl SettingsDialog {
     fn workspace_tab(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let workspace = self.workspace.as_ref()?.upgrade()?;
         match self.tab {
-            10 => {
+            Section::Analytics => {
                 if self.analytics.is_none() {
                     let tab = cx.new(|cx| {
                         crate::workspace::analytics_tab::AnalyticsTab::new(&workspace, cx)
@@ -339,7 +353,7 @@ impl SettingsDialog {
                 }
                 self.analytics.clone().map(|t| t.into_any_element())
             }
-            11 => {
+            Section::DiskUsage => {
                 if self.disk.is_none() {
                     let tab = cx.new(|cx| crate::workspace::disk_tab::DiskTab::new(&workspace, cx));
                     self._subscriptions
@@ -454,26 +468,28 @@ impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let content = match self.tab {
-            0 => self.render_providers(&theme, cx),
-            1 => self.render_harnesses(&theme, cx),
-            2 => self.mcp.clone().into_any_element(),
-            3 => self.marketplace.clone().into_any_element(),
-            4 => self.skills.clone().into_any_element(),
-            5 => self.render_girard_tools(&theme, cx),
-            6 => self.agents.clone().into_any_element(),
-            7 => self.sandboxes.clone().into_any_element(),
-            8 => self.render_general(&theme, cx),
-            12 => self.render_appearance(&theme, cx),
-            nav::MICROSOFT_365 => self.graph.clone().into_any_element(),
-            nav::REMOTE_ACCESS => self.remote.clone().into_any_element(),
-            10 | 11 => self.workspace_tab(cx).unwrap_or_else(|| {
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Open a window to see this.")
-                    .into_any_element()
-            }),
-            _ => self.render_shortcuts(&theme, cx),
+            Section::Providers => self.render_providers(&theme, cx),
+            Section::Harnesses => self.render_harnesses(&theme, cx),
+            Section::McpServers => self.mcp.clone().into_any_element(),
+            Section::Marketplace => self.marketplace.clone().into_any_element(),
+            Section::Skills => self.skills.clone().into_any_element(),
+            Section::GirardTools => self.render_girard_tools(&theme, cx),
+            Section::Agents => self.agents.clone().into_any_element(),
+            Section::Sandboxes => self.sandboxes_page(cx).into_any_element(),
+            Section::General => self.render_general(&theme, cx),
+            Section::Appearance => self.render_appearance(&theme, cx),
+            Section::Microsoft365 => self.graph.clone().into_any_element(),
+            Section::RemoteAccess => self.remote.clone().into_any_element(),
+            Section::Shortcuts => self.render_shortcuts(&theme, cx),
+            Section::Analytics | Section::DiskUsage => {
+                self.workspace_tab(cx).unwrap_or_else(|| {
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("Open a window to see this.")
+                        .into_any_element()
+                })
+            }
         };
         // Fills a dialog resized taller or shorter; otherwise as tall as
         // its content's starting height.
@@ -509,7 +525,7 @@ impl Render for SettingsDialog {
             // Each page fades in as it's picked.
             .child(crate::motion::enter(
                 content,
-                SharedString::from(format!("settings-page-{}", self.tab)),
+                SharedString::from(format!("settings-page-{}", self.tab.id())),
             ))
             .into_any_element()
     }

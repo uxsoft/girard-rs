@@ -672,7 +672,7 @@ impl Workspace {
 
     /// Puts the cursor in the composer of the conversation in view.
     pub(crate) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active.is_some() && self.settings.active_board.is_none() {
+        if self.active.is_some() && self.settings.ui.active_board.is_none() {
             self.composer.update(cx, |c, cx| c.focus(window, cx));
         }
     }

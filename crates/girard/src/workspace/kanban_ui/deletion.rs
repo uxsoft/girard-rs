@@ -346,8 +346,8 @@ impl Workspace {
                         .push(format!("Cannot save board order: {error:#}"));
                 }
                 self.workflow.merge_assisting.remove(&ticket.id);
-                if self.settings.active_session.as_deref().is_some_and(gone) {
-                    self.settings.active_session = None;
+                if self.settings.ui.active_session.as_deref().is_some_and(gone) {
+                    self.settings.ui.active_session = None;
                 }
                 if active {
                     self.open_board(&ticket.project_id, cx);

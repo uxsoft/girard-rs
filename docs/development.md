@@ -47,7 +47,7 @@ mise run perf <base-ref>  # headless benches on <base-ref> and this tree, compar
 
 The canvas browser's Chromium comes from [`gpui_web`](https://github.com/uxsoft/gpui-web), whose build downloads CEF. Where that can't be downloaded, build without it: `cargo build -p girard --no-default-features` (or `cargo test --workspace --no-default-features`). Everything but the browser works; browser tabs say it isn't built in.
 
-Dev-only hooks (active only with `GIRARD_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `GIRARD_DEV_PROMPT` auto-sends a prompt on startup, `GIRARD_DEV_AUTO_ALLOW` auto-approves permission prompts. `GIRARD_DEV_SETTINGS=<tab index>` opens Settings on that tab at launch.
+Dev-only hooks (active only with `GIRARD_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `GIRARD_DEV_PROMPT` auto-sends a prompt on startup, `GIRARD_DEV_AUTO_ALLOW` auto-approves permission prompts. `GIRARD_DEV_SETTINGS=<section>` opens Settings on that section at launch (`providers`, `mcp-servers`, `general`… as in `settings_dialog/nav.rs`).
 
 For native UI screenshots on Linux with Vulkan available, run the opt-in headless rendering checks. `cargo test -p girard workspace_ui_preview -- --ignored` shows the sidebar with a project and Settings' General and Shortcuts tabs, at two window sizes, and writes screenshots to `target/workspace-ui-test/`.
 

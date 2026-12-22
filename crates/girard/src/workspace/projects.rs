@@ -11,7 +11,7 @@ impl Workspace {
         self.follow_session_into_tree(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));
-        self.settings.active_session = Some(id);
+        self.settings.ui.active_session = Some(id);
         self.save_settings();
         // Opened anywhere but a row below the top of the tree, its copy on
         // top is the one chosen; `activate_row` says otherwise.
@@ -111,8 +111,8 @@ impl Workspace {
         // The name to edit is in the project's row of the tree, which a rail
         // tile's menu asks for with the sidebar collapsed, and a search hides.
         self.end_sidebar_search(window, cx);
-        if self.settings.sidebar_collapsed {
-            self.settings.sidebar_collapsed = false;
+        if self.settings.ui.sidebar_collapsed {
+            self.settings.ui.sidebar_collapsed = false;
         }
         self.save_settings();
         let input = cx.new(|cx| {
@@ -310,12 +310,16 @@ impl Workspace {
         self.workflow
             .background_tickets
             .retain(|id| self.workflow.tickets.iter().any(|ticket| &ticket.id == id));
-        if self.settings.active_board.as_deref() == Some(project_id) {
-            self.settings.active_board = None;
+        if self.settings.ui.active_board.as_deref() == Some(project_id) {
+            self.settings.ui.active_board = None;
         }
-        self.settings.project_last_session.remove(project_id);
-        self.settings.sidebar_unfolded.retain(|id| id != project_id);
+        self.settings.ui.project_last_session.remove(project_id);
         self.settings
+            .ui
+            .sidebar_unfolded
+            .retain(|id| id != project_id);
+        self.settings
+            .ui
             .all_boards
             .collapsed
             .retain(|id| id != project_id);
@@ -779,8 +783,8 @@ impl Workspace {
         self.end_computer_use(id, crate::computer_use::EndReason::SessionClosed, cx);
         self.forget_draft(id);
         self.forget_canvas_tabs(&format!("session:{id}"), cx);
-        if self.settings.active_session.as_deref() == Some(id) {
-            self.settings.active_session = None;
+        if self.settings.ui.active_session.as_deref() == Some(id) {
+            self.settings.ui.active_session = None;
         }
         let active = self.active.as_ref() == Some(session);
         if active {

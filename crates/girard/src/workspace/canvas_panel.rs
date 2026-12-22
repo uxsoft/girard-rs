@@ -217,7 +217,7 @@ impl Workspace {
     fn canvas_session(&self) -> Option<&Entity<Session>> {
         let elsewhere = self.remote_view.is_some()
             || self.settings.home.open
-            || self.settings.all_boards.open
+            || self.settings.ui.all_boards.open
             || self.canvas_board().is_some();
         self.active.as_ref().filter(|_| !elsewhere)
     }
@@ -313,13 +313,14 @@ impl Workspace {
     fn canvas_width(&self, window: &Window) -> f32 {
         let max = self.max_canvas_width(design::units(window.viewport_size().width));
         self.settings
+            .ui
             .canvas_width
             .unwrap_or(design::CANVAS_WIDTH)
             .clamp(design::CANVAS_MIN_WIDTH, max)
     }
 
     pub fn toggle_canvas(&mut self, cx: &mut Context<Self>) {
-        self.settings.canvas_open = !self.settings.canvas_open;
+        self.settings.ui.canvas_open = !self.settings.ui.canvas_open;
         self.save_settings();
         cx.notify();
     }
@@ -341,9 +342,9 @@ impl Workspace {
         let width_before = self
             .panel_drag
             .as_ref()
-            .map_or(self.settings.canvas_width, |drag| drag.width_before);
+            .map_or(self.settings.ui.canvas_width, |drag| drag.width_before);
         let landing = canvas_landing(width, self.max_canvas_width(row));
-        self.settings.canvas_width = Some(landing.width().unwrap_or(design::CANVAS_MIN_WIDTH));
+        self.settings.ui.canvas_width = Some(landing.width().unwrap_or(design::CANVAS_MIN_WIDTH));
         self.panel_drag = Some(resize_band::PanelDrag {
             edge: resize_band::DraggedEdge::Canvas,
             size: width,
@@ -361,9 +362,9 @@ impl Workspace {
         if let Some(drag) = self.panel_drag.take()
             && drag.pending
         {
-            self.canvas_closing_from = self.settings.canvas_width;
-            self.settings.canvas_open = false;
-            self.settings.canvas_width = drag.width_before;
+            self.canvas_closing_from = self.settings.ui.canvas_width;
+            self.settings.ui.canvas_open = false;
+            self.settings.ui.canvas_width = drag.width_before;
         }
         self.save_settings();
         cx.notify();
@@ -377,7 +378,7 @@ impl Workspace {
     }
 
     fn reset_canvas_width(&mut self, cx: &mut Context<Self>) {
-        self.settings.canvas_width = None;
+        self.settings.ui.canvas_width = None;
         self.save_settings();
         cx.notify();
     }
@@ -397,12 +398,13 @@ impl Workspace {
     ) {
         let tabs = self
             .settings
+            .ui
             .canvas_tabs
             .entry(scope.to_string())
             .or_default();
         f(tabs);
         if tabs.tabs.is_empty() {
-            self.settings.canvas_tabs.remove(scope);
+            self.settings.ui.canvas_tabs.remove(scope);
         }
         self.drop_closed_viewers(cx);
         self.save_settings();
@@ -515,11 +517,12 @@ impl Workspace {
     /// hides the canvas when it has none.
     fn close_active_canvas_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // It still takes keys while it slides away.
-        if !self.settings.canvas_open {
+        if !self.settings.ui.canvas_open {
             return;
         }
         let Some(id) = self
             .settings
+            .ui
             .canvas_tabs
             .get(&self.canvas_scope(cx))
             .and_then(|tabs| Some(tabs.active_tab()?.id.clone()))
@@ -557,8 +560,8 @@ impl Workspace {
     fn focus_main_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let conversation = self.active.is_some()
             && self.remote_view.is_none()
-            && self.settings.active_board.is_none()
-            && !self.settings.all_boards.open
+            && self.settings.ui.active_board.is_none()
+            && !self.settings.ui.all_boards.open
             && !self.settings.home.open;
         if conversation {
             self.focus_composer(window, cx);
@@ -642,6 +645,7 @@ impl Workspace {
     ) -> Option<(String, ClosedTab)> {
         let scope = self
             .settings
+            .ui
             .canvas_tabs
             .iter()
             .find(|(_, tabs)| tabs.tabs.iter().any(|tab| tab.id == id))
@@ -674,7 +678,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let scope = self.canvas_scope(cx);
-        let Some(tabs) = self.settings.canvas_tabs.get(&scope) else {
+        let Some(tabs) = self.settings.ui.canvas_tabs.get(&scope) else {
             return;
         };
         let ids = tabs.closing(anchor, which);
@@ -733,6 +737,7 @@ impl Workspace {
     fn duplicate_canvas_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let original = self
             .settings
+            .ui
             .canvas_tabs
             .get(&self.canvas_scope(cx))
             .and_then(|tabs| tabs.tabs.iter().find(|tab| tab.id == id));
@@ -823,6 +828,7 @@ impl Workspace {
             .unwrap_or_else(|| PathBuf::from("/"));
         let owner = self
             .settings
+            .ui
             .canvas_tabs
             .values()
             .flat_map(|tabs| &tabs.tabs)
@@ -963,6 +969,7 @@ impl Workspace {
     /// The board on screen, if one is.
     fn canvas_board(&self) -> Option<&String> {
         self.settings
+            .ui
             .active_board
             .as_ref()
             .filter(|id| self.project(id).is_some())
@@ -974,6 +981,7 @@ impl Workspace {
         let mut moved = Vec::new();
         for tab in self
             .settings
+            .ui
             .canvas_tabs
             .values_mut()
             .flat_map(|tabs| tabs.tabs.iter_mut())
@@ -1018,6 +1026,7 @@ impl Workspace {
         }
         let tab = self
             .settings
+            .ui
             .canvas_tabs
             .get(scope)
             .and_then(|tabs| tabs.tabs.iter().find(|t| t.id == id))
@@ -1044,6 +1053,7 @@ impl Workspace {
             let url = view.read(cx).url().to_string();
             if let Some(tab) = this
                 .settings
+                .ui
                 .canvas_tabs
                 .get_mut(&scope)
                 .and_then(|tabs| tabs.tabs.iter_mut().find(|t| t.id == tab_id))
@@ -1122,6 +1132,7 @@ impl Workspace {
     ) {
         let id = self
             .settings
+            .ui
             .canvas_tabs
             .entry(scope.clone())
             .or_default()
@@ -1130,7 +1141,7 @@ impl Workspace {
             .browser_targets
             .insert(id, (scope.clone(), page));
         if self.canvas_scope(cx) == scope {
-            self.settings.canvas_open = true;
+            self.settings.ui.canvas_open = true;
         }
         self.save_settings();
         cx.notify();
@@ -1150,7 +1161,7 @@ impl Workspace {
     /// Forgets the canvas tabs of a removed project or session,
     /// and its browser with its profile.
     pub(super) fn forget_canvas_tabs(&mut self, scope: &str, cx: &mut App) {
-        if self.settings.canvas_tabs.remove(scope).is_some() {
+        if self.settings.ui.canvas_tabs.remove(scope).is_some() {
             self.drop_closed_viewers(cx);
             self.save_settings();
         }
@@ -1168,6 +1179,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         self.settings
+            .ui
             .canvas_tabs
             .entry(scope.clone())
             .or_default()
@@ -1182,7 +1194,7 @@ impl Workspace {
     fn show_in_scope(&mut self, scope: &str, cx: &App) -> bool {
         let shown = self.canvas_scope(cx) == scope;
         if shown {
-            self.settings.canvas_open = true;
+            self.settings.ui.canvas_open = true;
         }
         shown
     }
@@ -1207,6 +1219,7 @@ impl Workspace {
         let scope = session_canvas_scope(&session.read(cx).record);
         if self
             .settings
+            .ui
             .canvas_tabs
             .entry(scope)
             .or_default()
@@ -1235,7 +1248,7 @@ impl Workspace {
             let record = &session.read(cx).record;
             (session_canvas_scope(record), record.id.clone())
         };
-        let existing = self.settings.canvas_tabs.get(&scope).and_then(|tabs| {
+        let existing = self.settings.ui.canvas_tabs.get(&scope).and_then(|tabs| {
             tabs.tabs
                 .iter()
                 .find(|t| {
@@ -1256,7 +1269,7 @@ impl Workspace {
             self.reload_browser_tab(&tab, cx);
         }
         if focus {
-            if let Some(tabs) = self.settings.canvas_tabs.get_mut(&scope) {
+            if let Some(tabs) = self.settings.ui.canvas_tabs.get_mut(&scope) {
                 tabs.select(&tab);
             }
             self.show_in_scope(&scope, cx);
@@ -1336,7 +1349,12 @@ impl Workspace {
             Some(item) => self.canvas.findings_items.insert(id, item),
             None => self.canvas.findings_items.remove(&id),
         };
-        let tabs = self.settings.canvas_tabs.entry(scope.clone()).or_default();
+        let tabs = self
+            .settings
+            .ui
+            .canvas_tabs
+            .entry(scope.clone())
+            .or_default();
         match tabs.tabs.iter().find(|t| t.tool == CanvasTool::Findings) {
             Some(tab) => {
                 let tab = tab.id.clone();
@@ -1363,7 +1381,7 @@ impl Workspace {
             return;
         };
         let scope = self.canvas_scope(cx);
-        let tabs = self.settings.canvas_tabs.entry(scope).or_default();
+        let tabs = self.settings.ui.canvas_tabs.entry(scope).or_default();
         let here = |tab: &&canvas::CanvasTab| {
             tab.tool == CanvasTool::Diff && tab.path.as_ref().is_none_or(|path| *path == cwd)
         };
@@ -1372,7 +1390,7 @@ impl Workspace {
             None => tabs.add_at(CanvasTool::Diff, cwd.clone()),
         };
         tabs.select(&id);
-        self.settings.canvas_open = true;
+        self.settings.ui.canvas_open = true;
         self.diff_viewer(&id, cwd, window, cx)
             .update(cx, |viewer, cx| viewer.reveal(path, cx));
         self.save_settings();
@@ -1396,11 +1414,12 @@ impl Workspace {
         let tool = canvas::tool_for_file(&path);
         let id = self
             .settings
+            .ui
             .canvas_tabs
             .entry(scope)
             .or_default()
             .open_file(tool, path.clone());
-        self.settings.canvas_open = true;
+        self.settings.ui.canvas_open = true;
         self.save_settings();
         if tool == CanvasTool::Editor
             && let Some(line) = line
@@ -1413,7 +1432,7 @@ impl Workspace {
 
     /// Drops the viewers and shells of tabs no longer open in any scope.
     fn drop_closed_viewers(&mut self, cx: &mut App) {
-        let tabs = &self.settings.canvas_tabs;
+        let tabs = &self.settings.ui.canvas_tabs;
         let open = |id: &String| {
             tabs.values()
                 .any(|t| t.tabs.iter().any(|tab| &tab.id == id))
@@ -1517,7 +1536,7 @@ impl Workspace {
     }
 
     pub(super) fn canvas_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        canvas_toggle_button(self.settings.canvas_open)
+        canvas_toggle_button(self.settings.ui.canvas_open)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_canvas(cx)))
     }
 
@@ -1561,7 +1580,7 @@ impl Workspace {
                 return menu;
             };
             let this = entity.read(cx);
-            let Some(tabs) = this.settings.canvas_tabs.get(&this.canvas_scope(cx)) else {
+            let Some(tabs) = this.settings.ui.canvas_tabs.get(&this.canvas_scope(cx)) else {
                 return menu;
             };
             let Some(ix) = tabs.tabs.iter().position(|tab| tab.id == id) else {
@@ -1834,7 +1853,7 @@ impl Workspace {
         } else {
             crate::motion::normal(cx)
         };
-        let open = self.settings.canvas_open;
+        let open = self.settings.ui.canvas_open;
         let t = crate::motion::progress("canvas-open", open, policy, window, cx);
         if open || t <= 0. {
             self.canvas_closing_from = None;
@@ -1846,6 +1865,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let tabs = self
             .settings
+            .ui
             .canvas_tabs
             .get(&scope)
             .cloned()

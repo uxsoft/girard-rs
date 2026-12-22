@@ -136,11 +136,11 @@ fn kanban_ui_preview() {
             ticket.save().unwrap();
         }
     }
-    let settings = Settings {
+    let ui = store::UiState {
         active_board: Some(project.id.clone()),
         ..Default::default()
     };
-    store::save_settings(&settings).unwrap();
+    store::save_ui_state(&ui).unwrap();
     // Invalid presentation metadata must warn after Root is installed, never
     // prevent the workspace from opening or lock the ticket workflow.
     store::write_atomic(
@@ -493,7 +493,7 @@ fn kanban_ui_preview() {
                     workspace.read(cx).workflow.board_orders[&project.id]
                 );
                 assert_eq!(
-                    workspace.read(cx).settings.active_board.as_deref(),
+                    workspace.read(cx).settings.ui.active_board.as_deref(),
                     Some(project.id.as_str())
                 );
                 assert!(workspace.read(cx).active.is_none());
@@ -606,7 +606,7 @@ fn kanban_ui_preview() {
                         Stage::Merge
                     );
                     assert_eq!(
-                        workspace.read(cx).settings.active_board.as_deref(),
+                        workspace.read(cx).settings.ui.active_board.as_deref(),
                         Some(project.id.as_str())
                     );
                     assert!(workspace.read(cx).active.is_none());
@@ -692,7 +692,7 @@ fn kanban_ui_preview() {
                         w.activate_workflow_session(session, window, cx);
                         assert!(w.active.is_none());
                         assert_eq!(
-                            w.settings.active_board.as_deref(),
+                            w.settings.ui.active_board.as_deref(),
                             Some(project.id.as_str())
                         );
                     });
@@ -954,7 +954,7 @@ fn kanban_ui_preview() {
                     output.join(format!("ticket-header-{appearance}-{width}-{index}.png")),
                 );
             }
-            store::save_settings(&settings).unwrap();
+            store::save_ui_state(&ui).unwrap();
         }
     }
 }
@@ -1143,11 +1143,11 @@ fn review_card_preview() {
         record.items.push(findings(false));
         let id = record.id.clone();
         store::save_session(&record).unwrap();
-        let settings = Settings {
+        store::save_ui_state(&store::UiState {
             active_session: Some(id),
             ..Default::default()
-        };
-        store::save_settings(&settings).unwrap();
+        })
+        .unwrap();
         let mut cx = preview_cx(mode);
         let (handle, _view) = cx.open_workspace((1100., 900.));
         cx.run_until_parked();
@@ -1975,7 +1975,7 @@ fn ticket_attachments_preview() {
     );
     plain.stage = Stage::Todo;
     plain.save().unwrap();
-    store::save_settings(&Settings {
+    store::save_ui_state(&store::UiState {
         active_board: Some(project.id.clone()),
         ..Default::default()
     })

@@ -126,7 +126,7 @@ fn sidebar_landing(pointer: f32) -> resize_band::Landing {
 impl Workspace {
     /// The project of what is open: the board shown, or the open session's.
     pub(super) fn open_project(&self, cx: &App) -> Option<String> {
-        self.settings.active_board.clone().or_else(|| {
+        self.settings.ui.active_board.clone().or_else(|| {
             let record = &self.active.as_ref()?.read(cx).record;
             record.project_id.clone()
         })
@@ -134,7 +134,7 @@ impl Workspace {
 
     /// Whether what is open is an automation or the skills sync chat.
     pub(super) fn automation_open(&self, cx: &App) -> bool {
-        self.settings.active_board.is_none()
+        self.settings.ui.active_board.is_none()
             && self.active.as_ref().is_some_and(|session| {
                 let record = &session.read(cx).record;
                 record.automation_id.is_some() || record.skills_sync
@@ -144,6 +144,7 @@ impl Workspace {
     /// Whether the tree lists `project_id`'s sessions.
     fn project_unfolded(&self, project_id: &str) -> bool {
         self.settings
+            .ui
             .sidebar_unfolded
             .iter()
             .any(|id| id == project_id)
@@ -152,7 +153,10 @@ impl Workspace {
     /// Has the tree list `project_id`'s sessions; the caller saves.
     pub(super) fn unfold_project(&mut self, project_id: &str) {
         if !self.project_unfolded(project_id) {
-            self.settings.sidebar_unfolded.push(project_id.to_string());
+            self.settings
+                .ui
+                .sidebar_unfolded
+                .push(project_id.to_string());
         }
     }
 
@@ -160,7 +164,10 @@ impl Workspace {
     /// anything.
     fn toggle_project_fold(&mut self, project_id: &str, cx: &mut Context<Self>) {
         if self.project_unfolded(project_id) {
-            self.settings.sidebar_unfolded.retain(|id| id != project_id);
+            self.settings
+                .ui
+                .sidebar_unfolded
+                .retain(|id| id != project_id);
         } else {
             self.unfold_project(project_id);
         }
@@ -198,6 +205,7 @@ impl Workspace {
     ) {
         let last = self
             .settings
+            .ui
             .project_last_session
             .get(project_id)
             .and_then(|session| self.session_by_id(session, cx));
@@ -213,8 +221,8 @@ impl Workspace {
     /// the main pane stays.
     pub(super) fn show_automations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_sidebar_search(window, cx);
-        self.settings.automations_unfolded = true;
-        self.settings.sidebar_collapsed = false;
+        self.settings.ui.automations_unfolded = true;
+        self.settings.ui.sidebar_collapsed = false;
         self.save_settings();
         cx.notify();
     }
@@ -234,6 +242,7 @@ impl Workspace {
         // project reopens.
         if record.review_of.is_none() {
             self.settings
+                .ui
                 .project_last_session
                 .insert(project.clone(), record.id.clone());
         }
@@ -275,7 +284,12 @@ impl Workspace {
             .iter()
             .min_by_key(|p| {
                 let key = crate::palette::Target::Project(p.id.clone()).key();
-                let recent = self.settings.recent_targets.iter().position(|k| *k == key);
+                let recent = self
+                    .settings
+                    .ui
+                    .recent_targets
+                    .iter()
+                    .position(|k| *k == key);
                 (recent.unwrap_or(usize::MAX), p.name.to_lowercase())
             })
             .map(|p| p.id.clone());
@@ -288,7 +302,7 @@ impl Workspace {
     /// as the sidebar expands, and to the rail once a collapse has slid
     /// away, so the main pane lays out once per slide rather than each frame.
     pub(super) fn slot_sidebar(&mut self) -> f32 {
-        self.sidebar_slot = if !self.settings.sidebar_collapsed {
+        self.sidebar_slot = if !self.settings.ui.sidebar_collapsed {
             self.sidebar_closing_from = None;
             self.sidebar_width()
         } else if self.sidebar_reveal > 0. {
@@ -313,6 +327,7 @@ impl Workspace {
 
     pub(super) fn sidebar_width(&self) -> f32 {
         self.settings
+            .ui
             .sidebar_width
             .unwrap_or(design::SIDEBAR_WIDTH)
             .clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH)
@@ -335,16 +350,16 @@ impl Workspace {
         let width_before = self
             .panel_drag
             .as_ref()
-            .map_or(self.settings.sidebar_width, |drag| drag.width_before);
+            .map_or(self.settings.ui.sidebar_width, |drag| drag.width_before);
         let landing = sidebar_landing(pointer);
-        let on_rail = self.settings.sidebar_collapsed;
+        let on_rail = self.settings.ui.sidebar_collapsed;
         match landing.width() {
             Some(width) => {
-                self.settings.sidebar_collapsed = false;
-                self.settings.sidebar_width = Some(width);
+                self.settings.ui.sidebar_collapsed = false;
+                self.settings.ui.sidebar_width = Some(width);
             }
             None if on_rail => {}
-            None => self.settings.sidebar_width = Some(design::SIDEBAR_MIN_WIDTH),
+            None => self.settings.ui.sidebar_width = Some(design::SIDEBAR_MIN_WIDTH),
         }
         let pending = landing.width().is_none() && !on_rail;
         self.panel_drag = Some(resize_band::PanelDrag {
@@ -366,8 +381,8 @@ impl Workspace {
             && drag.pending
         {
             self.sidebar_closing_from = Some(self.sidebar_width());
-            self.settings.sidebar_collapsed = true;
-            self.settings.sidebar_width = drag.width_before;
+            self.settings.ui.sidebar_collapsed = true;
+            self.settings.ui.sidebar_width = drag.width_before;
         }
         self.save_settings();
         cx.notify();
@@ -381,7 +396,7 @@ impl Workspace {
     }
 
     fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
-        self.settings.sidebar_width = None;
+        self.settings.ui.sidebar_width = None;
         self.save_settings();
         cx.notify();
     }
@@ -391,7 +406,7 @@ impl Workspace {
     /// draws it after that.
     pub(super) fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
-        let collapsed = self.settings.sidebar_collapsed;
+        let collapsed = self.settings.ui.sidebar_collapsed;
         // It rides the edge as the sidebar slides.
         let width = self.sidebar_edge();
         resize_band::resize_band(
@@ -413,7 +428,7 @@ impl Workspace {
     }
 
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let collapsed = self.settings.sidebar_collapsed;
+        let collapsed = self.settings.ui.sidebar_collapsed;
         crate::design::compact_button("sidebar-toggle")
             .icon(if collapsed {
                 IconName::PanelLeftOpen
@@ -456,7 +471,7 @@ impl Workspace {
         let current = self
             .active
             .as_ref()
-            .filter(|_| self.settings.active_board.is_none())
+            .filter(|_| self.settings.ui.active_board.is_none())
             .and_then(|active| {
                 let place = self.picked_place(active);
                 rows.iter()
@@ -491,7 +506,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let open = !self.settings.sidebar_collapsed;
+        let open = !self.settings.ui.sidebar_collapsed;
         let policy = if self.panel_drag.is_some() {
             crate::motion::snap()
         } else {

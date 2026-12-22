@@ -5,129 +5,204 @@ use super::*;
 use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
 
-pub(super) struct Section {
-    pub(super) label: &'static str,
+/// A section of Settings, in the order of [`SECTIONS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Section {
+    Providers,
+    Harnesses,
+    McpServers,
+    Marketplace,
+    Skills,
+    GirardTools,
+    Agents,
+    Sandboxes,
+    General,
+    Shortcuts,
+    Analytics,
+    DiskUsage,
+    Appearance,
+    Microsoft365,
+    RemoteAccess,
+}
+
+impl Section {
+    pub const ALL: [Section; 15] = [
+        Section::Providers,
+        Section::Harnesses,
+        Section::McpServers,
+        Section::Marketplace,
+        Section::Skills,
+        Section::GirardTools,
+        Section::Agents,
+        Section::Sandboxes,
+        Section::General,
+        Section::Shortcuts,
+        Section::Analytics,
+        Section::DiskUsage,
+        Section::Appearance,
+        Section::Microsoft365,
+        Section::RemoteAccess,
+    ];
+
+    fn info(self) -> &'static SectionInfo {
+        &SECTIONS[self as usize]
+    }
+
+    pub fn label(self) -> &'static str {
+        self.info().label
+    }
+
+    /// A stable name, for element ids and `GIRARD_DEV_SETTINGS`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Section::Providers => "providers",
+            Section::Harnesses => "harnesses",
+            Section::McpServers => "mcp-servers",
+            Section::Marketplace => "marketplace",
+            Section::Skills => "skills",
+            Section::GirardTools => "girard-tools",
+            Section::Agents => "agents",
+            Section::Sandboxes => "sandboxes",
+            Section::General => "general",
+            Section::Shortcuts => "shortcuts",
+            Section::Analytics => "analytics",
+            Section::DiskUsage => "disk-usage",
+            Section::Appearance => "appearance",
+            Section::Microsoft365 => "microsoft-365",
+            Section::RemoteAccess => "remote-access",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.id() == id)
+    }
+}
+
+struct SectionInfo {
+    label: &'static str,
     icon: Lucide,
     /// What the section holds, for the search; lower case.
     keywords: &'static str,
 }
 
-pub(super) const SECTIONS: [Section; 15] = [
-    Section {
+const SECTIONS: [SectionInfo; 15] = [
+    SectionInfo {
         label: "Providers",
         icon: Lucide::Cloud,
         keywords: "sign in subscription api key endpoint openai bedrock aws models ollama local models download pull delete",
     },
-    Section {
+    SectionInfo {
         label: "Harnesses",
         icon: Lucide::SquareTerminal,
         keywords: "claude code codex copilot cli install binary path",
     },
-    Section {
+    SectionInfo {
         label: "MCP servers",
         icon: Lucide::Network,
         keywords: "mcp server tools secrets key sign in oauth",
     },
-    Section {
+    SectionInfo {
         label: "Marketplace",
         icon: Lucide::Store,
         keywords: "install browse servers skills plugins hooks",
     },
-    Section {
+    SectionInfo {
         label: "Skills",
         icon: Lucide::BookOpen,
         keywords: "skills global instructions",
     },
-    Section {
+    SectionInfo {
         label: "Girard tools",
         icon: Lucide::Wrench,
         keywords: "tools web search api key browser tickets",
     },
-    Section {
+    SectionInfo {
         label: "Agents",
         icon: Lucide::Bot,
         keywords: "agents presets model prompt isolation",
     },
-    Section {
+    SectionInfo {
         label: "Sandboxes",
         icon: Lucide::Container,
         keywords: "containers podman docker image isolation",
     },
-    Section {
+    SectionInfo {
         label: "General",
         icon: Lucide::SlidersHorizontal,
         keywords: "interface size zoom scale larger smaller notifications alerts terminal font",
     },
-    Section {
+    SectionInfo {
         label: "Shortcuts",
         icon: Lucide::Keyboard,
         keywords: "shortcuts keys keyboard bindings",
     },
-    Section {
+    SectionInfo {
         label: "Analytics",
         icon: Lucide::ChartColumn,
         keywords: "usage tokens cost spend price analytics speed throughput tok/s latency",
     },
-    Section {
+    SectionInfo {
         label: "Disk usage",
         icon: Lucide::HardDrive,
         keywords: "disk storage space size clean up delete worktrees logs",
     },
-    Section {
+    SectionInfo {
         label: "Appearance",
         icon: Lucide::Palette,
         keywords: "appearance theme dark light accent color colour highlight",
     },
-    Section {
+    SectionInfo {
         label: "Microsoft 365",
         icon: Lucide::Mail,
         keywords: "microsoft 365 m365 outlook mail email calendar teams onedrive sharepoint entra graph transcripts",
     },
-    Section {
+    SectionInfo {
         label: "Remote access",
         icon: Lucide::Smartphone,
         keywords: "remote phone iphone devices relay pair pairing",
     },
 ];
 
-/// The Microsoft 365 section's index.
-pub const MICROSOFT_365: usize = 13;
-/// The Remote access section's index.
-pub const REMOTE_ACCESS: usize = 14;
-/// The Providers section's index; Ollama's local models are in its row.
-pub const PROVIDERS: usize = 0;
-
-/// Sections by group, separated by hairlines in the sidebar. Sections added
-/// later keep their index, so the last one opened stays valid: Analytics and
-/// Disk usage sit above General, Appearance first in its group.
-const GROUPS: [&[usize]; 5] = [
-    &[0, 1],
-    &[2, 3, 4, 5, 13, 14],
-    &[6, 7],
-    &[10, 11],
-    &[12, 8, 9],
-];
+/// Sections by group, separated by hairlines in the sidebar.
+const GROUPS: [&[Section]; 5] = {
+    use Section::*;
+    [
+        &[Providers, Harnesses],
+        &[
+            McpServers,
+            Marketplace,
+            Skills,
+            GirardTools,
+            Microsoft365,
+            RemoteAccess,
+        ],
+        &[Agents, Sandboxes],
+        &[Analytics, DiskUsage],
+        &[Appearance, General, Shortcuts],
+    ]
+};
 
 pub(super) const NAV_WIDTH: f32 = 220.;
 
 /// The section Settings last showed, so it reopens there.
-#[derive(Clone, Copy, Default)]
-pub(super) struct LastSection(pub(super) usize);
+#[derive(Clone, Copy)]
+pub(super) struct LastSection(pub(super) Section);
 
-/// Opens Settings at section `ix` the next time it opens.
-pub fn open_at(ix: usize, cx: &mut App) {
-    cx.set_global(LastSection(ix));
+/// Opens Settings at `section` the next time it opens.
+pub fn open_at(section: Section, cx: &mut App) {
+    cx.set_global(LastSection(section));
 }
 impl Global for LastSection {}
 
 /// The sections `query` finds, by label or by what they hold, in order.
-pub(super) fn matching(query: &str) -> Vec<usize> {
+pub(super) fn matching(query: &str) -> Vec<Section> {
     let query = query.trim().to_lowercase();
-    (0..SECTIONS.len())
-        .filter(|ix| {
+    Section::ALL
+        .into_iter()
+        .filter(|s| {
             query.is_empty()
-                || SECTIONS[*ix].label.to_lowercase().contains(&query)
-                || SECTIONS[*ix].keywords.contains(&query)
+                || s.label().to_lowercase().contains(&query)
+                || s.info().keywords.contains(&query)
         })
         .collect()
 }
@@ -140,24 +215,24 @@ enum Badge {
 }
 
 impl SettingsDialog {
-    pub(super) fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.tab = ix;
-        cx.set_global(LastSection(ix));
+    pub(super) fn select(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.tab = section;
+        cx.set_global(LastSection(section));
         cx.notify();
     }
 
     /// Opens the first section the search finds.
     pub(crate) fn open_first_match(&mut self, cx: &mut Context<Self>) {
         let query = self.nav_search.read(cx).value();
-        if let Some(ix) = matching(&query).first() {
-            self.select(*ix, cx);
+        if let Some(section) = matching(&query).first() {
+            self.select(*section, cx);
         }
     }
 
     /// A section's status: the line under its heading and its sidebar badge.
-    fn status(&self, ix: usize, cx: &App) -> (Option<String>, Option<Badge>) {
-        match ix {
-            0 => {
+    fn status(&self, section: Section, cx: &App) -> (Option<String>, Option<Badge>) {
+        match section {
+            Section::Providers => {
                 let hub = self.hub.read(cx);
                 let (on, all) = (hub.connected_count(), hub.providers().len());
                 let badge = if on == 0 {
@@ -167,7 +242,7 @@ impl SettingsDialog {
                 };
                 (Some(format!("{on} of {all} connected")), Some(badge))
             }
-            2 => {
+            Section::McpServers => {
                 let hub = self.mcp_hub.read(cx);
                 let all = hub.servers().len();
                 // A server can't start, or started and failed its check.
@@ -201,17 +276,17 @@ impl SettingsDialog {
                     (Some(status), (all > 0).then_some(Badge::Count(all)))
                 }
             }
-            10 => (
+            Section::Analytics => (
                 self.analytics.as_ref().and_then(|a| a.read(cx).status()),
                 None,
             ),
-            11 => (self.disk.as_ref().and_then(|d| d.read(cx).status()), None),
-            12 => (Some(appearance_rows::status(cx)), None),
-            MICROSOFT_365 => {
+            Section::DiskUsage => (self.disk.as_ref().and_then(|d| d.read(cx).status()), None),
+            Section::Appearance => (Some(appearance_rows::status(cx)), None),
+            Section::Microsoft365 => {
                 let (status, warn) = crate::graph_settings::status(cx);
                 (Some(status), warn.then_some(Badge::Warning))
             }
-            REMOTE_ACCESS => {
+            Section::RemoteAccess => {
                 let (status, warn) = crate::remote::status(cx);
                 (Some(status), warn.then_some(Badge::Warning))
             }
@@ -219,10 +294,10 @@ impl SettingsDialog {
         }
     }
 
-    fn nav_row(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.tab == ix;
+    fn nav_row(&self, section: Section, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.tab == section;
         let dot = |color: Hsla| crate::design::dot(7.).mr_1().bg(color).into_any_element();
-        let badge = self.status(ix, cx).1.map(|badge| match badge {
+        let badge = self.status(section, cx).1.map(|badge| match badge {
             Badge::Count(n) => div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -232,7 +307,7 @@ impl SettingsDialog {
             Badge::Danger => dot(theme.danger),
         });
         h_flex()
-            .id(SharedString::from(format!("settings-nav-{ix}")))
+            .id(SharedString::from(format!("settings-nav-{}", section.id())))
             .h(px(crate::design::CONTROL))
             .flex_shrink_0()
             .px_2()
@@ -245,7 +320,7 @@ impl SettingsDialog {
                 d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
             })
             .child(
-                Icon::new(SECTIONS[ix].icon)
+                Icon::new(section.info().icon)
                     .size(px(crate::design::ROW_ICON))
                     .text_color(if selected {
                         theme.foreground
@@ -253,15 +328,9 @@ impl SettingsDialog {
                         theme.muted_foreground
                     }),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SECTIONS[ix].label),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(section.label()))
             .children(badge)
-            .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.select(section, cx)))
             .into_any_element()
     }
 
@@ -278,8 +347,8 @@ impl SettingsDialog {
                 if gix > 0 {
                     rows = rows.child(div().my_1p5().mx_2().h(px(1.)).bg(theme.border));
                 }
-                for ix in group.iter() {
-                    rows = rows.child(self.nav_row(*ix, theme, cx));
+                for section in group.iter() {
+                    rows = rows.child(self.nav_row(*section, theme, cx));
                 }
             }
         } else {
@@ -293,8 +362,8 @@ impl SettingsDialog {
                         .child("No settings match."),
                 );
             }
-            for ix in hits {
-                rows = rows.child(self.nav_row(ix, theme, cx));
+            for section in hits {
+                rows = rows.child(self.nav_row(section, theme, cx));
             }
         }
         v_flex()
@@ -339,12 +408,7 @@ impl SettingsDialog {
     pub(super) fn render_page_header(&self, theme: &Theme, cx: &App) -> AnyElement {
         v_flex()
             .gap_0p5()
-            .child(
-                div()
-                    .text_lg()
-                    .font_semibold()
-                    .child(SECTIONS[self.tab].label),
-            )
+            .child(div().text_lg().font_semibold().child(self.tab.label()))
             .children(self.status(self.tab, cx).0.map(|status| {
                 div()
                     .text_sm()
@@ -357,20 +421,34 @@ impl SettingsDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{PROVIDERS, matching};
+    use super::{GROUPS, Section, matching};
 
     #[test]
     fn search_finds_sections_by_label_and_contents() {
+        use Section::*;
         assert_eq!(matching("").len(), 15);
-        assert_eq!(matching("iphone"), vec![14]);
-        assert_eq!(matching("ollama"), vec![PROVIDERS]);
-        assert_eq!(matching("cost"), vec![10]);
-        assert_eq!(matching("worktrees"), vec![11]);
-        assert_eq!(matching("  agents "), vec![6]);
+        assert_eq!(matching("iphone"), vec![RemoteAccess]);
+        assert_eq!(matching("ollama"), vec![Providers]);
+        assert_eq!(matching("cost"), vec![Analytics]);
+        assert_eq!(matching("worktrees"), vec![DiskUsage]);
+        assert_eq!(matching("  agents "), vec![Agents]);
         // "key" is in Providers (API keys), MCP servers (secrets), Girard
         // tools (search key) and Shortcuts (keys).
-        assert_eq!(matching("KEY"), vec![0, 2, 5, 9]);
-        assert_eq!(matching("font"), vec![8]);
+        assert_eq!(
+            matching("KEY"),
+            vec![Providers, McpServers, GirardTools, Shortcuts]
+        );
+        assert_eq!(matching("font"), vec![General]);
         assert!(matching("zzz").is_empty());
+    }
+
+    #[test]
+    fn every_section_is_in_one_group_and_has_its_own_id() {
+        let mut grouped: Vec<Section> = GROUPS.iter().flat_map(|g| g.iter().copied()).collect();
+        grouped.sort_by_key(|s| *s as usize);
+        assert_eq!(grouped, Section::ALL);
+        for section in Section::ALL {
+            assert_eq!(Section::from_id(section.id()), Some(section));
+        }
     }
 }

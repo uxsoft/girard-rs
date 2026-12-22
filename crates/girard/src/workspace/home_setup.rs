@@ -66,7 +66,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        crate::settings_dialog::nav::open_at(crate::settings_dialog::nav::MICROSOFT_365, cx);
+        crate::settings_dialog::nav::open_at(crate::settings_dialog::Section::Microsoft365, cx);
         self.open_settings(window, cx);
     }
 

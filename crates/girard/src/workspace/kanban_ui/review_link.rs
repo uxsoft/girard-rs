@@ -546,9 +546,9 @@ impl Workspace {
     /// ticket's or its code review's and the other one exists. A ticket that
     /// runs elsewhere has neither here.
     pub(in crate::workspace) fn other_side(&self, cx: &App) -> Option<OtherSide> {
-        if self.settings.active_board.is_some()
+        if self.settings.ui.active_board.is_some()
             || self.settings.home.open
-            || self.settings.all_boards.open
+            || self.settings.ui.all_boards.open
             || self.remote_view.is_some()
         {
             return None;

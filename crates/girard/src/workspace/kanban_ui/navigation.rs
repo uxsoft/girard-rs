@@ -59,7 +59,7 @@ impl Workspace {
     }
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
         self.show_pane(MainPane::Board(project_id.to_string()), cx);
-        self.settings.project_last_session.remove(project_id);
+        self.settings.ui.project_last_session.remove(project_id);
         self.unfold_project(project_id);
         self.remember_target(crate::palette::Target::Project(project_id.to_string()));
         self.save_settings();

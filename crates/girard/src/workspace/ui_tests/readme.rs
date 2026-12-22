@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     kanban::{self, Stage, Ticket},
-    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings},
+    store::{self, AgentSetup, ProjectRecord, SessionRecord},
 };
 use agent_core::HarnessKind;
 
@@ -114,7 +114,7 @@ fn readme_screenshot() {
         }
         ticket.save().unwrap();
     }
-    store::save_settings(&Settings {
+    store::save_ui_state(&store::UiState {
         active_board: Some(project.id.clone()),
         // The rail only, so every column fits.
         sidebar_collapsed: true,

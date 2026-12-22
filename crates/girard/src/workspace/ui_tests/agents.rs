@@ -43,7 +43,7 @@ fn effort_ui_preview() {
                     w.workflow.tickets.push(ticket);
                     let session = w.add_test_session(record, window, cx);
                     w.active = Some(session);
-                    w.settings.active_board = None;
+                    w.settings.ui.active_board = None;
                     cx.notify();
                 });
             cx.run_until_parked();
@@ -597,7 +597,7 @@ fn agent_composer_preview() {
             record.title = "Review the parser".into();
             let session = w.add_test_session(record, window, cx);
             w.active = Some(session);
-            w.settings.active_board = None;
+            w.settings.ui.active_board = None;
             cx.notify();
         });
         cx.run_until_parked();
@@ -751,7 +751,7 @@ fn started_sessions_switch_to_an_agent_of_another_harness() {
         }]);
         let session = w.add_test_session(record, window, cx);
         w.active = Some(session);
-        w.settings.active_board = None;
+        w.settings.ui.active_board = None;
     });
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, _, cx| {
@@ -894,7 +894,7 @@ added 3 packages in 6s\n";
         shoot(&mut cx, "agent-isolation");
         let sandboxes = cx
             .update_window(handle.into(), |_, window, cx| {
-                let sandboxes = dialog.update(cx, |s, _| s.preview_sandboxes());
+                let sandboxes = dialog.update(cx, |s, cx| s.preview_sandboxes(cx));
                 window.render_frame(cx);
                 sandboxes
             })
@@ -1271,8 +1271,8 @@ fn claude_signals_ui_preview() {
             cx.open_workspace_with((1400., 1300.), |w, window, cx| {
                 let session = w.add_test_session(record, window, cx);
                 w.active = Some(session.clone());
-                w.settings.active_board = None;
-                w.settings.canvas_open = false;
+                w.settings.ui.active_board = None;
+                w.settings.ui.canvas_open = false;
                 cx.notify();
                 session
             });
@@ -1291,7 +1291,7 @@ fn claude_signals_ui_preview() {
         let tab = cx.update(|cx| {
             let w = workspace.read(cx);
             let scope = w.canvas_scope(cx);
-            w.settings.canvas_tabs[&scope]
+            w.settings.ui.canvas_tabs[&scope]
                 .active_tab()
                 .cloned()
                 .unwrap()
@@ -1314,7 +1314,7 @@ fn claude_signals_ui_preview() {
         let opened = cx.update(|cx| {
             let w = workspace.read(cx);
             let scope = w.canvas_scope(cx);
-            w.settings.canvas_tabs[&scope]
+            w.settings.ui.canvas_tabs[&scope]
                 .active_tab()
                 .cloned()
                 .unwrap()

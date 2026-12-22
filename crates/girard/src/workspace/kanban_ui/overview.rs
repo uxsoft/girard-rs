@@ -1066,7 +1066,7 @@ impl Render for AllBoards {
 impl Workspace {
     /// Whether All Boards fills the main pane.
     pub(in crate::workspace) fn all_boards_shown(&self) -> bool {
-        self.settings.all_boards.open
+        self.settings.ui.all_boards.open
     }
 
     pub(crate) fn open_all_boards(&mut self, cx: &mut Context<Self>) {
@@ -1108,7 +1108,7 @@ impl Workspace {
         project_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let collapsed = &mut self.settings.all_boards.collapsed;
+        let collapsed = &mut self.settings.ui.all_boards.collapsed;
         if let Some(ix) = collapsed.iter().position(|id| id == project_id) {
             collapsed.remove(ix);
         } else {
@@ -1195,7 +1195,7 @@ impl Workspace {
         let projects: Vec<ProjectRecord> = self.sorted_projects().into_iter().cloned().collect();
         let mut model = OverviewModel {
             error: self.workflow.workflow_error.clone(),
-            canvas_open: self.settings.canvas_open,
+            canvas_open: self.settings.ui.canvas_open,
             ..Default::default()
         };
         // One look-up of the sessions for every lane, and only what chips use.
@@ -1208,7 +1208,7 @@ impl Workspace {
                 *total += count;
             }
             model.lanes.push(Lane {
-                collapsed: self.settings.all_boards.collapsed.contains(&project.id),
+                collapsed: self.settings.ui.all_boards.collapsed.contains(&project.id),
                 board,
                 stats,
             });
@@ -1429,7 +1429,7 @@ mod tests {
     fn settings_without_all_boards_still_load() {
         let settings: crate::store::Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(
-            settings.all_boards,
+            settings.ui.all_boards,
             crate::store::AllBoardsSettings::default()
         );
     }

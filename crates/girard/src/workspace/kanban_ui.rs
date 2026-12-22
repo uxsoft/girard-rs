@@ -681,7 +681,7 @@ impl Workspace {
                 ..self.workflow.issue_sync.status(&project)
             },
             columns: Default::default(),
-            canvas_open: self.settings.canvas_open,
+            canvas_open: self.settings.ui.canvas_open,
             autopilot: None,
         };
         let sessions = session_map(&self.sessions, cx);
@@ -711,7 +711,7 @@ impl Workspace {
             error: self.workflow.workflow_error.clone(),
             sync: Default::default(),
             columns: Default::default(),
-            canvas_open: self.settings.canvas_open,
+            canvas_open: self.settings.ui.canvas_open,
             autopilot: None,
         };
         self.fill_board(&mut model, project, sessions, Detail::Chips, cx);

@@ -21,9 +21,9 @@ fn canvas_ui_preview() {
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
             w.active = Some(session);
-            w.settings.active_board = None;
-            w.settings.canvas_tabs.clear();
-            w.settings.canvas_open = false;
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_tabs.clear();
+            w.settings.ui.canvas_open = false;
             cx.notify();
         });
         let shot = |cx: &mut HeadlessAppContext, name: &str| {
@@ -37,6 +37,7 @@ fn canvas_ui_preview() {
                 workspace
                     .read(cx)
                     .settings
+                    .ui
                     .canvas_tabs
                     .get(&project.id)
                     .cloned()
@@ -50,7 +51,7 @@ fn canvas_ui_preview() {
         })
         .unwrap();
         cx.run_until_parked();
-        assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        assert!(cx.update(|cx| workspace.read(cx).settings.ui.canvas_open));
         // The only toggle now ends the canvas's tab bar, after its add button.
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -245,7 +246,7 @@ fn canvas_ui_preview() {
         })
         .unwrap();
         cx.run_until_parked();
-        assert!(!cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        assert!(!cx.update(|cx| workspace.read(cx).settings.ui.canvas_open));
         // Back in the board header to show it again.
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -279,8 +280,8 @@ fn markdown_viewer_preview() {
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
             w.active = Some(session);
-            w.settings.active_board = None;
-            w.settings.canvas_width = Some(760.);
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_width = Some(760.);
         });
         let settle = |cx: &mut HeadlessAppContext| {
             cx.frames(handle, 3, Duration::from_millis(1100));
@@ -291,8 +292,8 @@ fn markdown_viewer_preview() {
                 assert!(w.open_markdown(scope.clone(), file.clone(), cx));
                 // Opening it again reuses the tab.
                 assert!(w.open_markdown(scope.clone(), file.clone(), cx));
-                assert_eq!(w.settings.canvas_tabs[&scope].tabs.len(), 1);
-                assert!(w.settings.canvas_open);
+                assert_eq!(w.settings.ui.canvas_tabs[&scope].tabs.len(), 1);
+                assert!(w.settings.ui.canvas_open);
             });
         })
         .unwrap();
@@ -372,8 +373,8 @@ fn image_viewer_preview() {
                     let session = cx.new(|cx| Session::new(record, cx));
                     w.sessions.push(session.clone());
                     w.active = Some(session);
-                    w.settings.active_board = None;
-                    w.settings.canvas_open = false;
+                    w.settings.ui.active_board = None;
+                    w.settings.ui.canvas_open = false;
                 });
         let settle = |cx: &mut HeadlessAppContext| {
             cx.frames(handle, 3, Duration::from_millis(1100));
@@ -515,10 +516,10 @@ fn diff_preview() {
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
             w.active = Some(session);
-            w.settings.active_board = None;
-            w.settings.canvas_tabs.clear();
-            w.settings.canvas_open = true;
-            w.settings.canvas_width = Some(620.);
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_tabs.clear();
+            w.settings.ui.canvas_open = true;
+            w.settings.ui.canvas_width = Some(620.);
             cx.notify();
         });
         // git runs on real threads: give it wall-clock time.
@@ -550,7 +551,7 @@ fn diff_preview() {
         })
         .unwrap();
         settle(&mut cx, 20);
-        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        let tabs = cx.update(|cx| workspace.read(cx).settings.ui.canvas_tabs[&project.id].clone());
         assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Diff);
         assert_eq!(
             tabs.active_tab().unwrap().path.as_deref(),
@@ -617,10 +618,10 @@ fn files_preview() {
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
             w.active = Some(session);
-            w.settings.active_board = None;
-            w.settings.canvas_tabs.clear();
-            w.settings.canvas_open = true;
-            w.settings.canvas_width = Some(520.);
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_tabs.clear();
+            w.settings.ui.canvas_open = true;
+            w.settings.ui.canvas_width = Some(520.);
             cx.notify();
         });
         // git runs on real threads: give it wall-clock time.
@@ -658,7 +659,7 @@ fn files_preview() {
         })
         .unwrap();
         settle(&mut cx, 20);
-        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        let tabs = cx.update(|cx| workspace.read(cx).settings.ui.canvas_tabs[&project.id].clone());
         assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Files);
         assert_eq!(
             tabs.active_tab().unwrap().path.as_deref(),
@@ -766,8 +767,8 @@ fn todos_ui_preview() {
             }
             w.sessions.extend(sessions.iter().cloned());
             w.active = Some(sessions[0].clone());
-            w.settings.active_board = None;
-            w.settings.canvas_open = false;
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_open = false;
             cx.notify();
         });
         let shot = |cx: &mut HeadlessAppContext, name: &str| {
@@ -787,20 +788,21 @@ fn todos_ui_preview() {
             workspace.update(cx, |w, cx| {
                 let tabs = w
                     .settings
+                    .ui
                     .canvas_tabs
                     .entry(project.id.clone())
                     .or_default();
                 tabs.ensure(crate::canvas::CanvasTool::Todos);
                 let id = tabs.tabs[0].id.clone();
                 tabs.select(&id);
-                w.settings.canvas_open = true;
+                w.settings.ui.canvas_open = true;
                 cx.notify();
             })
         });
         shot(&mut cx, "todos-canvas");
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
-                w.settings.canvas_open = false;
+                w.settings.ui.canvas_open = false;
                 cx.notify();
             })
         });
@@ -867,8 +869,8 @@ fn editor_preview() {
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
             w.active = Some(session);
-            w.settings.active_board = None;
-            w.settings.canvas_width = Some(760.);
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_width = Some(760.);
         });
         let settle = |cx: &mut HeadlessAppContext| {
             cx.frames(handle, 3, Duration::from_millis(1100));
@@ -876,7 +878,7 @@ fn editor_preview() {
         cx.update_window(handle.into(), |_, _, cx| {
             workspace.update(cx, |w, cx| {
                 assert!(w.open_markdown(project.id.clone(), file.clone(), cx));
-                let tabs = &w.settings.canvas_tabs[&project.id].tabs;
+                let tabs = &w.settings.ui.canvas_tabs[&project.id].tabs;
                 assert_eq!(tabs[0].tool, crate::canvas::CanvasTool::Editor);
             });
         })

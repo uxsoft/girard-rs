@@ -85,7 +85,7 @@ impl Workspace {
             .iter()
             .filter(|p| p.sync_issues && !self.workflow.issue_sync.running.contains(&p.id))
             .filter(|p| {
-                let every = if self.settings.active_board.as_deref() == Some(&p.id) {
+                let every = if self.settings.ui.active_board.as_deref() == Some(&p.id) {
                     SHOWN_EVERY
                 } else {
                     HIDDEN_EVERY

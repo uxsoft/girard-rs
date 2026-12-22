@@ -296,7 +296,7 @@ impl LiveRig {
         let active = rig.session.clone();
         rig.ws(|w, _, _| {
             w.active = Some(active);
-            w.settings.active_board = None;
+            w.settings.ui.active_board = None;
         });
         rig.connect()?;
         Ok(rig)

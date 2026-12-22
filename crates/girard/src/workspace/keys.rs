@@ -79,7 +79,10 @@ impl Workspace {
         };
         let alt = event.keystroke.modifiers == Modifiers::alt();
         let typing = self.composer.read(cx).focus_handle(cx).is_focused(window);
-        if !alt || !typing && window.has_focused_input(cx) || self.settings.active_board.is_some() {
+        if !alt
+            || !typing && window.has_focused_input(cx)
+            || self.settings.ui.active_board.is_some()
+        {
             return false;
         }
         let Some(session) = self.active.clone() else {

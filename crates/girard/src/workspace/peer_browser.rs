@@ -95,6 +95,7 @@ impl Workspace {
     ) -> Vec<Entity<gpui_web::WebView>> {
         let missing: Vec<(String, String)> = self
             .settings
+            .ui
             .canvas_tabs
             .get(scope)
             .into_iter()

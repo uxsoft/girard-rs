@@ -165,7 +165,7 @@ impl Workspace {
         &self,
         cx: &App,
     ) -> Option<(String, Stage, Option<String>)> {
-        if self.settings.active_board.is_some() {
+        if self.settings.ui.active_board.is_some() {
             return None;
         }
         let session = self.active.as_ref()?.read(cx);

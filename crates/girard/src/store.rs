@@ -103,20 +103,46 @@ impl Settings {
     }
 }
 
+/// The settings, window state and command cache. A `settings.json` that
+/// can't be read is kept and never saved over (see [`load_errors`]); the
+/// other two are only conveniences and start over.
 pub fn load_settings() -> Settings {
-    read_json::<Settings>(&data_dir().join("settings.json")).unwrap_or_default()
+    let dir = data_dir();
+    let mut settings = load_guarded::<Settings>(&dir.join("settings.json"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    settings.ui = read_json(&dir.join("ui-state.json")).unwrap_or_default();
+    settings.commands = read_json(&dir.join("commands.json")).unwrap_or_default();
+    settings
 }
 
+/// Saves the preferences in `settings.json`.
 pub fn save_settings(settings: &Settings) -> Result<()> {
-    write_json(&data_dir().join("settings.json"), settings)
+    write_guarded(&data_dir().join("settings.json"), settings)
 }
 
+/// Saves where the window was left in `ui-state.json`.
+pub fn save_ui_state(ui: &UiState) -> Result<()> {
+    write_json(&data_dir().join("ui-state.json"), ui)
+}
+
+/// Saves the slash-command cache in `commands.json`.
+pub fn save_command_cache(commands: &CommandCache) -> Result<()> {
+    write_json(&data_dir().join("commands.json"), commands)
+}
+
+/// The projects. A `projects.json` that can't be read is kept and never
+/// saved over (see [`load_errors`]).
 pub fn load_projects() -> Vec<ProjectRecord> {
-    read_json(&data_dir().join("projects.json")).unwrap_or_default()
+    load_guarded(&data_dir().join("projects.json"))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
-    write_json(&data_dir().join("projects.json"), &projects)
+    write_guarded(&data_dir().join("projects.json"), &projects)
 }
 
 /// The folder of project `id`'s own files: its icon.

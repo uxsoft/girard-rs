@@ -781,7 +781,7 @@ fn perf_bench_board() {
     let workspace = bench.workspace.clone();
     bench.cx.update(|cx| {
         workspace.update(cx, |w, cx| {
-            w.settings.active_board = Some(w.projects[0].id.clone());
+            w.settings.ui.active_board = Some(w.projects[0].id.clone());
             w.active = None;
             cx.notify();
         })

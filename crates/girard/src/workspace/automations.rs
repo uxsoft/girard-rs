@@ -489,8 +489,8 @@ impl Workspace {
         self.forget_draft(&session_id);
         self.forget_canvas_tabs(&format!("session:{session_id}"), cx);
         self.sessions.retain(|s| s != &session);
-        if self.settings.active_session.as_deref() == Some(&session_id) {
-            self.settings.active_session = None;
+        if self.settings.ui.active_session.as_deref() == Some(&session_id) {
+            self.settings.ui.active_session = None;
         }
         if self.active.as_ref() == Some(&session) {
             self.switch_chat_search(None, cx);
@@ -607,8 +607,8 @@ mod tests {
                         .automation_id
                         .is_none())
                 );
-                w.settings.sidebar_unfolded.clear();
-                w.settings.automations_unfolded = true;
+                w.settings.ui.sidebar_unfolded.clear();
+                w.settings.ui.automations_unfolded = true;
                 let titles: Vec<String> = w
                     .sidebar_sessions(cx)
                     .iter()
