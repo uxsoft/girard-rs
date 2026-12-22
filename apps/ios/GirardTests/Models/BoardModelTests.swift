@@ -203,6 +203,67 @@ import Testing
         try await Task.sleep(for: .milliseconds(50))
         #expect(!board.tickets.contains { $0.id == "t-new" })
     }
+
+    @Test func addsATicketWithPictures() async throws {
+        let (board, fake) = try await board()
+        var draft = TicketDraft(column: .todo)
+        #expect(draft.stage == .todo)
+        #expect(TicketDraft(column: .inProgress).stage == .backlog)
+        #expect(!draft.isValid)
+        draft.title = "  Dark mode for the board  "
+        draft.description = "Follow the system setting."
+        let photo = PickedPhoto(upload: ImageUpload(mime: "image/png", data: Data([0x89, 0x50])))
+        draft.photos = [photo]
+        let outcome = await board.create(draft)
+        guard case .created(let ticket, let notice) = outcome else {
+            Issue.record("expected the ticket to be added, got \(outcome)")
+            return
+        }
+        #expect(ticket.title == "Dark mode for the board")
+        #expect(notice == nil)
+        #expect(board.selected == .todo)
+        #expect(
+            await fake.calls.contains(
+                .ticketCreate(
+                    projectId: "p-girard", title: "Dark mode for the board", description: "Follow the system setting.",
+                    stage: .todo, images: [photo.upload])))
+    }
+
+    @Test func picturesFitWhatTheTicketHasRoomFor() {
+        var draft = TicketDraft()
+        #expect(draft.room(kept: 0) == PhotoPrep.maxImages)
+        #expect(draft.room(kept: 18) == 2)
+        draft.photos = [PickedPhoto(upload: ImageUpload(mime: "image/png", data: Data()))]
+        #expect(draft.room(kept: 0) == PhotoPrep.maxImages - 1)
+        #expect(draft.room(kept: 18) == 1)
+        #expect(draft.room(kept: 20) == 0)
+        #expect(draft.room(kept: 25) == 0)
+    }
+
+    @Test func aViewOnlyDeviceAddsNothing() async throws {
+        let (board, fake) = try await board(role: .view)
+        var draft = TicketDraft()
+        draft.title = "Nope"
+        #expect(await board.create(draft) == .failed("This iPhone can only watch Jan’s workstation."))
+        let calls = await fake.calls
+        #expect(!calls.contains { if case .ticketCreate = $0 { true } else { false } })
+    }
+
+    @Test func readsATicketsDetails() async throws {
+        let (board, _) = try await board()
+        let backlog = try #require(board.tickets(in: .backlog).first)
+        let detail = TicketDetailModel(host: board.host, ticketId: backlog.id)
+        await detail.load()
+        #expect(detail.ticket?.id == backlog.id)
+        #expect(detail.canEdit)
+        #expect(detail.canDelete)
+        let started = TicketDetailModel(host: board.host, ticketId: Fixtures.loginTicket)
+        await started.load()
+        #expect(!started.canEdit)
+        let missing = TicketDetailModel(host: board.host, ticketId: "t-gone")
+        await missing.load()
+        #expect(missing.deleted)
+    }
 }
 
 /// Counts calls across tasks.

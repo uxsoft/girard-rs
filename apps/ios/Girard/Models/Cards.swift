@@ -10,6 +10,7 @@ extension RemoteItem {
         case .question(let card): card.requestId
         case .plan(let card): card.requestId
         case .elicitation(let card): card.requestId
+        case .review(let card): card.requestId
         default: nil
         }
     }
@@ -21,6 +22,7 @@ extension RemoteItem {
         case .question(let card): card.decision
         case .plan(let card): card.decision
         case .elicitation(let card): card.decision
+        case .review(let card): card.decision
         default: nil
         }
     }
@@ -70,6 +72,62 @@ struct QuestionDraft: Equatable, Sendable {
             }
             return parts.joined(separator: ", ")
         }
+    }
+}
+
+/// A code review's findings as the user leaves them: checked or not,
+/// reworded, or added. Only checked ones reach the agent.
+struct ReviewDraft: Equatable, Sendable {
+    struct Row: Identifiable, Equatable, Sendable {
+        let id: Int
+        var finding: ReviewFinding
+        /// Added on the phone rather than by the reviewer.
+        var added = false
+    }
+
+    private(set) var rows: [Row]
+    private var nextId: Int
+
+    init(findings: [ReviewFinding]) {
+        rows = findings.enumerated().map { Row(id: $0.offset, finding: $0.element) }
+        nextId = findings.count
+    }
+
+    var checkedCount: Int { rows.filter { $0.finding.checked && !Self.isBlank($0.finding.text) }.count }
+
+    mutating func toggle(_ id: Int) {
+        guard let ix = rows.firstIndex(where: { $0.id == id }) else { return }
+        rows[ix].finding.checked.toggle()
+    }
+
+    mutating func setText(_ text: String, of id: Int) {
+        guard let ix = rows.firstIndex(where: { $0.id == id }) else { return }
+        rows[ix].finding.text = text
+    }
+
+    /// Adds a checked, empty finding and returns its id, to focus it.
+    @discardableResult mutating func add() -> Int {
+        let id = nextId
+        nextId += 1
+        rows.append(Row(id: id, finding: ReviewFinding(checked: true, text: ""), added: true))
+        return id
+    }
+
+    mutating func remove(_ id: Int) {
+        rows.removeAll { $0.id == id && $0.added }
+    }
+
+    /// What `card.respond` sends: every finding with words, trimmed.
+    var findings: [ReviewFinding] {
+        rows.compactMap { row in
+            let text = row.finding.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return ReviewFinding(checked: row.finding.checked, text: text, severity: row.finding.severity)
+        }
+    }
+
+    private static func isBlank(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 

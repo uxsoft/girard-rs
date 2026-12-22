@@ -87,7 +87,7 @@ struct TicketCard: View {
                 Button("Move ticket", action: move)
             }
         }
-        .modifier(OpensSession(open: open))
+        .modifier(OpensSession(open: open, hint: session == nil ? "Opens the ticket" : "Opens the session"))
     }
 
     /// "Claude Code · Opus · 14m".
@@ -101,15 +101,16 @@ struct TicketCard: View {
     }
 }
 
-/// Makes opening the session the card's VoiceOver activation, when it has one.
+/// Makes opening the session, or the ticket, the card's VoiceOver activation.
 private struct OpensSession: ViewModifier {
     let open: (() -> Void)?
+    let hint: String
 
     func body(content: Content) -> some View {
         if let open {
             content
                 .accessibilityAddTraits(.isButton)
-                .accessibilityHint("Opens the session")
+                .accessibilityHint(hint)
                 .accessibilityAction(.default, open)
         } else {
             content

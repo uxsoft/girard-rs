@@ -157,7 +157,7 @@ impl Workspace {
         )
     }
 
-    fn finish_create(
+    pub(super) fn finish_create(
         &mut self,
         project_id: &str,
         mut ticket: Ticket,
@@ -211,7 +211,7 @@ impl Workspace {
             .collect())
     }
 
-    fn finish_edit(
+    pub(super) fn finish_edit(
         &mut self,
         project_id: &str,
         id: &str,
@@ -250,7 +250,7 @@ impl Workspace {
     }
 
     /// A copy of ticket `id` of the project, if agents may edit it now.
-    fn editable_ticket(&self, project_id: &str, id: &str) -> Result<Ticket, String> {
+    pub(super) fn editable_ticket(&self, project_id: &str, id: &str) -> Result<Ticket, String> {
         let ticket = self
             .workflow
             .tickets
@@ -292,7 +292,7 @@ impl Workspace {
     }
 
     /// Refuses ticket changes while the board cannot take them.
-    fn check_ticket_writes(&self, project_id: &str) -> Result<(), String> {
+    pub(super) fn check_ticket_writes(&self, project_id: &str) -> Result<(), String> {
         if let Some(error) = &self.workflow.workflow_error {
             return Err(format!("The Kanban board is unavailable: {error}"));
         }
@@ -405,7 +405,7 @@ fn attach(list: &mut Vec<TicketAttachment>, added: Vec<TicketAttachment>) -> Res
 }
 
 /// Why an agent may not edit `ticket`; `busy` when a ticket operation runs.
-fn edit_refusal(ticket: &Ticket, busy: bool) -> Option<String> {
+pub(super) fn edit_refusal(ticket: &Ticket, busy: bool) -> Option<String> {
     if ticket.remote {
         return Some(format!(
             "Ticket \"{}\" was started on another computer and can't be changed here.",

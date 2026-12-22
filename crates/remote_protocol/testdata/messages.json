@@ -11,7 +11,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 3
+        "minor": 4
       },
       "type": "hello"
     },
@@ -24,7 +24,7 @@
       "device_name": "Jan's iPhone",
       "protocol": {
         "major": 1,
-        "minor": 3
+        "minor": 4
       },
       "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU",
       "type": "pair"
@@ -73,6 +73,12 @@
       "id": 7,
       "method": "session.send",
       "params": {
+        "images": [
+          {
+            "data": "_9j_4A",
+            "mime": "image/jpeg"
+          }
+        ],
         "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
         "text": "Looks good, go on"
       },
@@ -182,6 +188,101 @@
         "name": "Jan's iPhone"
       },
       "type": "request"
+    },
+    {
+      "id": 17,
+      "method": "card.respond",
+      "params": {
+        "answer": {
+          "findings": [
+            {
+              "checked": true,
+              "severity": "high",
+              "text": "Keep the query string in the redirect"
+            }
+          ],
+          "kind": "review",
+          "send": true
+        },
+        "request_id": "review:12",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 18,
+      "method": "ticket.create",
+      "params": {
+        "description": "The findings checklist, on iOS.",
+        "images": [
+          {
+            "data": "_9j_4A",
+            "mime": "image/jpeg"
+          }
+        ],
+        "project_id": "p1",
+        "stage": "todo",
+        "title": "Answer reviews from the phone"
+      },
+      "type": "request"
+    },
+    {
+      "id": 19,
+      "method": "ticket.get",
+      "params": {
+        "ticket_id": "t1"
+      },
+      "type": "request"
+    },
+    {
+      "id": 20,
+      "method": "ticket.attachment",
+      "params": {
+        "name": "screenshot.jpg",
+        "ticket_id": "t1"
+      },
+      "type": "request"
+    },
+    {
+      "id": 21,
+      "method": "ticket.edit",
+      "params": {
+        "description": "Also on iPad.",
+        "remove": [
+          "screenshot.jpg"
+        ],
+        "ticket_id": "t1"
+      },
+      "type": "request"
+    },
+    {
+      "id": 22,
+      "method": "ticket.delete",
+      "params": {
+        "ticket_id": "t1"
+      },
+      "type": "request"
+    },
+    {
+      "id": 23,
+      "method": "session.options",
+      "params": {
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 24,
+      "method": "session.configure",
+      "params": {
+        "mode": "plan",
+        "model": {
+          "id": "claude-sonnet-5-5",
+          "provider": "anthropic"
+        },
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
     }
   ],
   "description": "One example of every message; decoding then re-encoding each must give the same JSON (ignoring key order).",
@@ -194,7 +295,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 3
+        "minor": 4
       },
       "role": "full",
       "type": "welcome"
@@ -229,7 +330,8 @@
           {
             "folder": "girard",
             "id": "p1",
-            "name": "Girard"
+            "name": "Girard",
+            "orchestrator_session_id": "5b1c0a8e-0000-4000-8000-000000000002"
           }
         ]
       },
@@ -245,6 +347,7 @@
             "harness": "claude",
             "id": "5b1c0a8e-0000-4000-8000-000000000001",
             "kind": "ticket",
+            "mode": "acceptEdits",
             "model": "claude-opus-5-5",
             "project_id": "p1",
             "status": "needs_input",
@@ -369,6 +472,23 @@
             "text": "Context is 90% full"
           },
           {
+            "decision": "pending",
+            "findings": [
+              {
+                "checked": true,
+                "severity": "high",
+                "text": "The redirect drops the query string"
+              },
+              {
+                "checked": false,
+                "text": "Rename `route` to `resolve`"
+              }
+            ],
+            "kind": "review",
+            "request_id": "review:12",
+            "reviewer": "Claude Code"
+          },
+          {
             "kind": "other",
             "label": "Worktree setup"
           }
@@ -379,6 +499,7 @@
           "harness": "claude",
           "id": "5b1c0a8e-0000-4000-8000-000000000001",
           "kind": "ticket",
+          "mode": "acceptEdits",
           "model": "claude-opus-5-5",
           "project_id": "p1",
           "status": "needs_input",
@@ -429,12 +550,107 @@
       "type": "response"
     },
     {
+      "id": 18,
+      "ok": {
+        "kind": "ticket",
+        "notice": "Connect a provider to plan tickets.",
+        "ticket": {
+          "branch": "girard/t1",
+          "can_move_to": [
+            "todo",
+            "code_review"
+          ],
+          "flagged": true,
+          "id": "t1",
+          "issue": 42,
+          "project_id": "p1",
+          "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+          "stage": "backlog",
+          "title": "Fix the login redirect"
+        }
+      },
+      "type": "response"
+    },
+    {
+      "id": 19,
+      "ok": {
+        "attachments": [
+          {
+            "image": true,
+            "name": "screenshot.jpg"
+          }
+        ],
+        "delete_block": "Stop the agent first",
+        "description": "Keep the query string when redirecting.",
+        "editable": false,
+        "kind": "ticket_detail",
+        "ticket": {
+          "branch": "girard/t1",
+          "can_move_to": [
+            "todo",
+            "code_review"
+          ],
+          "flagged": true,
+          "id": "t1",
+          "issue": 42,
+          "project_id": "p1",
+          "session_id": "5b1c0a8e-0000-4000-8000-000000000001",
+          "stage": "in_progress",
+          "title": "Fix the login redirect"
+        }
+      },
+      "type": "response"
+    },
+    {
+      "id": 20,
+      "ok": {
+        "data": "_9j_4A",
+        "kind": "file",
+        "mime": "image/jpeg",
+        "name": "screenshot.jpg"
+      },
+      "type": "response"
+    },
+    {
+      "id": 23,
+      "ok": {
+        "kind": "session_options",
+        "mode": "acceptEdits",
+        "model": {
+          "id": "claude-opus-5-5",
+          "provider": "anthropic"
+        },
+        "model_locked": "Set by agent “Reviewer”",
+        "models": [
+          {
+            "id": "claude-opus-5-5",
+            "name": "Opus 5.5",
+            "provider": "anthropic",
+            "provider_name": "Anthropic"
+          }
+        ],
+        "modes": [
+          {
+            "id": "plan",
+            "label": "Plan"
+          },
+          {
+            "description": "Edits files without asking",
+            "id": "acceptEdits",
+            "label": "Accept edits"
+          }
+        ]
+      },
+      "type": "response"
+    },
+    {
       "event": "projects_changed",
       "projects": [
         {
           "folder": "girard",
           "id": "p1",
-          "name": "Girard"
+          "name": "Girard",
+          "orchestrator_session_id": "5b1c0a8e-0000-4000-8000-000000000002"
         }
       ],
       "type": "event"
@@ -446,6 +662,7 @@
         "harness": "claude",
         "id": "5b1c0a8e-0000-4000-8000-000000000001",
         "kind": "ticket",
+        "mode": "acceptEdits",
         "model": "claude-opus-5-5",
         "project_id": "p1",
         "status": "needs_input",
@@ -746,7 +963,7 @@
       "response": {
         "error": {
           "code": "unsupported",
-          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`"
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`"
         },
         "id": 9,
         "type": "response"
@@ -761,7 +978,7 @@
       "response": {
         "error": {
           "code": "unsupported",
-          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`"
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`"
         },
         "id": 10,
         "type": "response"

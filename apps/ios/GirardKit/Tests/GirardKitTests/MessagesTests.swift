@@ -154,5 +154,35 @@ import Testing
         #expect(Call.deviceRename(name: "Phone").isReadOnly)
         #expect(!Call.sessionStop(sessionId: "s").isReadOnly)
         #expect(!Call.ticketMove(ticketId: "t", stage: .done).isReadOnly)
+        #expect(Call.ticketGet(ticketId: "t").isReadOnly)
+        #expect(Call.ticketAttachment(ticketId: "t", name: "a.png").isReadOnly)
+        #expect(Call.sessionOptions(sessionId: "s").isReadOnly)
+        #expect(!Call.ticketCreate(projectId: "p", title: "T", description: nil, stage: .backlog).isReadOnly)
+        #expect(!Call.ticketEdit(ticketId: "t", title: "T", description: nil).isReadOnly)
+        #expect(!Call.ticketDelete(ticketId: "t").isReadOnly)
+        #expect(!Call.sessionConfigure(sessionId: "s", model: nil, mode: "plan").isReadOnly)
+    }
+
+    /// Since 1.4: pictures ride along as base64url, and only when there are some.
+    @Test func picturesAreSentOnlyWhenThereAreSome() throws {
+        let plain = Call.sessionSend(sessionId: "s", text: "hi")
+        #expect(
+            try canonicalJSON(data: ProtocolJSON.encode(Request(id: 1, call: plain)))
+                == #"{"id":1,"method":"session.send","params":{"session_id":"s","text":"hi"}}"#)
+        let photo = Call.sessionSend(
+            sessionId: "s", text: "", images: [ImageUpload(mime: "image/jpeg", data: Data([0xff, 0xd8]))])
+        #expect(
+            try canonicalJSON(data: ProtocolJSON.encode(Request(id: 2, call: photo)))
+                == #"{"id":2,"method":"session.send","params":{"images":[{"data":"_9g","mime":"image\/jpeg"}],"session_id":"s","text":""}}"#
+        )
+    }
+
+    @Test func reviewAnswersCarryTheFindingsAsLeft() throws {
+        let answer = Answer.review(
+            findings: [ReviewFinding(checked: true, text: "Fix it", severity: "high")], send: true)
+        #expect(
+            try canonicalJSON(data: ProtocolJSON.encode(answer))
+                == #"{"findings":[{"checked":true,"severity":"high","text":"Fix it"}],"kind":"review","send":true}"#)
+        #expect(try ProtocolJSON.decode(Answer.self, from: ProtocolJSON.encode(answer)) == answer)
     }
 }

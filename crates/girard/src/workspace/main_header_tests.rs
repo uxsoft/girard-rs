@@ -200,6 +200,7 @@ impl Girard {
                         id: "website".into(),
                         name: "website".into(),
                         folder: "website".into(),
+                        orchestrator_session_id: None,
                     },
                     rpc::SessionSummary {
                         id: "remote".into(),
@@ -209,6 +210,7 @@ impl Girard {
                         status: rpc::SessionStatus::NeedsInput,
                         harness: "claude".into(),
                         model: Some("Opus 5.5".into()),
+                        mode: None,
                         ticket_id: None,
                         updated_at: 0,
                         attention: None,

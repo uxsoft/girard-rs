@@ -19,6 +19,31 @@ pub const TOOL_OUTPUT_LIMIT: usize = 4096;
 /// A one-line summary is at most this many characters.
 const SUMMARY_LIMIT: usize = 200;
 
+/// Transcript row `ix` as a device shows it: [`item`], with a review
+/// checklist answerable by its index.
+pub fn item_at(ix: usize, item: &ChatItem, streaming: bool) -> RemoteItem {
+    match item {
+        ChatItem::ReviewFindings {
+            reviewer,
+            findings,
+            decision,
+        } => RemoteItem::Review {
+            request_id: review_request_id(ix),
+            reviewer: reviewer.clone(),
+            findings: findings
+                .iter()
+                .map(|f| rpc::ReviewFinding {
+                    checked: f.checked,
+                    text: f.text.clone(),
+                    severity: f.severity.clone(),
+                })
+                .collect(),
+            decision: self::decision(*decision),
+        },
+        item => self::item(item, streaming),
+    }
+}
+
 /// The transcript row `item` as a device shows it. `streaming` says the
 /// session is still writing it: a tool without a result is then running.
 pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
@@ -284,7 +309,7 @@ pub fn pending_cards(session: &Session) -> Vec<super::push::Pending> {
                 ChatItem::ReviewFindings {
                     decision: Decision::Pending,
                     ..
-                } => (AttentionKind::Review, format!("review:{ix}")),
+                } => (AttentionKind::Review, review_request_id(ix)),
                 item => (card_kind(item)?, item.request_id()?.to_string()),
             };
             Some(super::push::Pending { key, kind, ix })
@@ -295,6 +320,33 @@ pub fn pending_cards(session: &Session) -> Vec<super::push::Pending> {
 /// What a waiting session waits for: the newest pending card's kind and
 /// request id, or an error.
 pub fn waiting_for(session: &Session) -> Option<(AttentionKind, Option<String>)> {
+    waiting_card(session).or_else(|| waiting_review(session))
+}
+
+/// The id `card.respond` takes for the review checklist at item `ix`.
+pub fn review_request_id(ix: usize) -> String {
+    format!("review:{ix}")
+}
+
+/// The item of a review checklist's request id.
+pub fn review_index(request_id: &str) -> Option<usize> {
+    request_id.strip_prefix("review:")?.parse().ok()
+}
+
+/// A review checklist waiting for the user, which leaves the session idle.
+fn waiting_review(session: &Session) -> Option<(AttentionKind, Option<String>)> {
+    let items = &session.record.items;
+    if !items.is_loaded() {
+        return items
+            .flags()
+            .pending_review
+            .then_some((AttentionKind::Review, None));
+    }
+    let ix = session.pending_review()?;
+    Some((AttentionKind::Review, Some(review_request_id(ix))))
+}
+
+fn waiting_card(session: &Session) -> Option<(AttentionKind, Option<String>)> {
     match session.status() {
         Status::NeedsInput => {}
         Status::Error => return Some((AttentionKind::Error, None)),
@@ -342,6 +394,7 @@ pub fn session_summary(session: &Session, ticket_id: Option<&str>) -> rpc::Sessi
         status: status(session.status()),
         harness: record.setup.harness.id().to_string(),
         model: record.setup.model.clone(),
+        mode: Some(record.setup.mode.clone()).filter(|m| !m.is_empty()),
         ticket_id: ticket_id.map(str::to_string),
         updated_at: record.updated_at.timestamp_millis(),
         attention: waiting_for(session).map(|(kind, _)| kind),
@@ -367,6 +420,14 @@ pub fn attention(session: &Session) -> Option<rpc::Attention> {
             .and_then(|e| e.lines().next())
             .unwrap_or("The turn failed.")
             .to_string(),
+        AttentionKind::Review => match session.pending_review().and_then(|ix| record.items.get(ix))
+        {
+            Some(ChatItem::ReviewFindings { findings, .. }) => format!(
+                "{} to review",
+                crate::text::count(findings.len(), "finding", "findings")
+            ),
+            _ => "Code review findings to review".into(),
+        },
         _ if record.items.is_loaded() => crate::notifications::pending_request(record.items.iter()),
         _ => "Waiting for you.".into(),
     };
@@ -392,6 +453,7 @@ pub fn project(project: &ProjectRecord) -> rpc::ProjectSummary {
         id: project.id.clone(),
         name: project.name.clone(),
         folder,
+        orchestrator_session_id: project.orchestrator_session_id.clone(),
     }
 }
 
