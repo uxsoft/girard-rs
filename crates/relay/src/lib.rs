@@ -21,6 +21,8 @@ mod limits;
 mod log;
 mod push;
 mod state;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 use std::{net::SocketAddr, sync::Arc};
 

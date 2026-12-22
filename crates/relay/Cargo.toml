@@ -13,6 +13,10 @@ doctest = false
 name = "girard-relay"
 path = "src/main.rs"
 
+[features]
+# `relay::testing`: a relay on a loopback port, for tests.
+testing = []
+
 [dependencies]
 remote_protocol.workspace = true
 anyhow.workspace = true
@@ -33,6 +37,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "htt
 jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
 
 [dev-dependencies]
+relay = { path = ".", features = ["testing"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tokio-tungstenite = "0.30"
