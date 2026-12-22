@@ -833,7 +833,7 @@ impl Workspace {
                 ),
             )
             .child(
-                panel_action("first-new-project", "New Project…", Lucide::Lightbulb).on_click(
+                panel_action("first-new-project", "New Project…", Lucide::FolderPlus).on_click(
                     cx.listener(|this, _, window, cx| this.open_new_project_dialog(window, cx)),
                 ),
             )

@@ -677,11 +677,11 @@ tint, is too faint to tell on from off.
   icon, Remove. A pick applies at once and the popover stays open: an agent's waits for
   Save, a project's saves. Without a provider, or an agent's name, a muted line says so in
   place of the AI rows. Suggestions are kept for the run, so opening it again asks nothing.
-- **New Project dialog.** The idea, then the name inside its path (the folder is a ghost
-  button prefixing the input, and a bad or taken name shows in `danger` as you type). Where it
-  lives is two cards, On GitHub (owner and visibility as ghost chips) or Only this computer;
-  the chosen one has an accent border on `sidebar_accent`. Progress and errors sit left of
-  Cancel and Create project.
+- **New Project dialog.** The name inside its path (the folder is a ghost button prefixing
+  the input, and a bad or taken name shows in `danger` as you type). Where it lives is two
+  cards, On GitHub (owner and visibility as ghost chips) or Only this computer; the chosen
+  one has an accent border on `sidebar_accent`. Progress and errors sit left of Cancel and
+  Create project.
 - **Clone dialog.** A search with a magnifier (and an accounts chip inside it, with more than
   one account) over a bordered one-line list: name, lock and green Cloned marks, muted
   description, last push. The pick gets `sidebar_accent` and a 2px accent left border, and the

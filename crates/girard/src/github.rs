@@ -777,35 +777,12 @@ pub fn valid_repo_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// A repository name from the first words of `idea`.
-pub fn suggest_repo_name(idea: &str) -> String {
-    let mut name = String::new();
-    let words = idea
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .take(5);
-    for word in words {
-        let word = word.to_ascii_lowercase();
-        let extra = usize::from(!name.is_empty()) + word.len();
-        if !name.is_empty() && name.len() + extra > 40 {
-            break;
-        }
-        if !name.is_empty() {
-            name.push('-');
-        }
-        name.push_str(&word);
-    }
-    name.truncate(40);
-    name
-}
-
 /// Creates an empty repository for `auth`'s account, or for `org` when
 /// given. Must run on the tokio runtime.
 pub async fn create_repo(
     auth: &ApiAuth,
     org: Option<&str>,
     name: &str,
-    description: &str,
     private: bool,
 ) -> Result<Repo> {
     let path = match org {
@@ -816,10 +793,7 @@ pub async fn create_repo(
         auth,
         "POST",
         &path,
-        &[
-            ("name", name.to_string()),
-            ("description", description.to_string()),
-        ],
+        &[("name", name.to_string())],
         &[("private", private.to_string())],
     )
     .await?;
@@ -827,16 +801,8 @@ pub async fn create_repo(
 }
 
 /// The README a new project starts with.
-pub fn readme(name: &str, description: &str, idea: &str) -> String {
-    let mut text = format!("# {name}\n\n");
-    if !description.trim().is_empty() {
-        text.push_str(description.trim());
-        text.push_str("\n\n");
-    }
-    text.push_str("## Idea\n\n");
-    text.push_str(idea.trim());
-    text.push('\n');
-    text
+pub fn readme(name: &str) -> String {
+    format!("# {name}\n")
 }
 
 /// Makes `dir` an empty repository on [`MAIN_BRANCH`].
@@ -1177,22 +1143,13 @@ mod tests {
     }
 
     #[test]
-    fn validates_and_suggests_repo_names() {
+    fn validates_repo_names() {
         for ok in ["girard", "my-app_2", "a.b", "A"] {
             assert!(valid_repo_name(ok), "{ok}");
         }
         for bad in ["", ".", "..", "-x", "two words", "ünï", &"a".repeat(101)] {
             assert!(!valid_repo_name(bad), "{bad}");
         }
-        assert_eq!(
-            suggest_repo_name("A to-do app, for my family's chores & more"),
-            "a-to-do-app-for"
-        );
-        assert_eq!(suggest_repo_name("  !!  "), "");
-        let long = suggest_repo_name(&"abcdefghijklmnopqrstuvwxyz ".repeat(5));
-        assert_eq!(long, "abcdefghijklmnopqrstuvwxyz");
-        assert_eq!(suggest_repo_name(&"x".repeat(60)).len(), 40);
-        assert!(valid_repo_name(&suggest_repo_name("Recipe planner")));
     }
 
     #[test]
@@ -1209,12 +1166,8 @@ mod tests {
     }
 
     #[test]
-    fn readme_holds_the_idea() {
-        assert_eq!(
-            readme("app", " Plans meals ", "Weekly meal planner\n"),
-            "# app\n\nPlans meals\n\n## Idea\n\nWeekly meal planner\n"
-        );
-        assert_eq!(readme("app", "", "x"), "# app\n\n## Idea\n\nx\n");
+    fn readme_names_the_project() {
+        assert_eq!(readme("app"), "# app\n");
     }
 
     #[test]
@@ -1227,7 +1180,7 @@ mod tests {
         init_repo(&dir).unwrap();
         git(&dir, &["config", "user.name", "Test"]).unwrap();
         git(&dir, &["config", "user.email", "t@example.com"]).unwrap();
-        initial_commit(&dir, &readme("app", "", "An idea")).unwrap();
+        initial_commit(&dir, &readme("app")).unwrap();
         push_initial(&dir, remote.to_str().unwrap()).unwrap();
 
         let text = |args: &[&str]| String::from_utf8(git(&dir, args).unwrap()).unwrap();
