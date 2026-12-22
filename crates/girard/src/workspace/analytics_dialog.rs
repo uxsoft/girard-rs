@@ -128,7 +128,7 @@ impl ProjectAnalyticsView {
 }
 
 impl Render for ProjectAnalyticsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let header = self.workspace.upgrade().and_then(|workspace| {
             let w = workspace.read(cx);
@@ -187,15 +187,18 @@ impl Render for ProjectAnalyticsView {
             }
         };
         v_flex()
-            .size_full()
+            // Fills the dialog by flexing (see `fit_child`).
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .gap_3()
             .child(header)
             .child(
                 div()
                     .id("project-analytics-content")
-                    .h((window.viewport_size().height - px(200.))
-                        .min(crate::design::layout_px(640.))
-                        .max(px(120.)))
+                    // As tall as this when the window has room; a dialog
+                    // filling the window squeezes it (see `movable_dialog`).
+                    .h(crate::design::layout_px(640.))
                     .flex_grow(1.)
                     .flex_shrink(1.)
                     .min_h(px(120.))
@@ -745,7 +748,7 @@ impl Workspace {
         window.open_movable_dialog(cx, "Project analytics", move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(WIDTH))
-                .child(view.clone())
+                .fit_child(view.clone())
         });
     }
 

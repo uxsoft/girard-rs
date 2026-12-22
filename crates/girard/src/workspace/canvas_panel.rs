@@ -155,15 +155,30 @@ fn max_canvas_width(row: f32, sidebar: f32) -> f32 {
     (row - sidebar - design::MAIN_MIN_WIDTH).max(design::CANVAS_MIN_WIDTH)
 }
 
-/// Where a canvas drag to `width` px from the window's right edge lands,
-/// with at most `max` px to take.
-fn canvas_landing(width: f32, max: f32) -> resize_band::Landing {
-    resize_band::Landing::of(
-        width,
-        design::CANVAS_MIN_WIDTH / 2.,
-        design::CANVAS_MIN_WIDTH,
-        max,
-    )
+/// The narrowest and widest the canvas gets in a row `row` px wide beside a
+/// `sidebar` px sidebar. They keep to [`max_canvas_width`] and the canvas's
+/// own minimum, except in a row too narrow for both that minimum and the
+/// main pane's: there the canvas and the main pane share what's left, so
+/// neither runs off the window.
+fn canvas_limits(row: f32, sidebar: f32) -> (f32, f32) {
+    let left = (row - sidebar).max(0.);
+    let min = design::CANVAS_MIN_WIDTH.min(left / 2.);
+    (min, max_canvas_width(row, sidebar).min(left - min).max(min))
+}
+
+/// The canvas's width for a saved `width` in a row `row` px wide beside a
+/// `sidebar` px sidebar: `width` within [`canvas_limits`].
+fn fitted_canvas_width(width: f32, row: f32, sidebar: f32) -> f32 {
+    let (min, max) = canvas_limits(row, sidebar);
+    width.clamp(min, max)
+}
+
+/// Where a canvas drag to `width` px from the window's right edge lands in
+/// a row `row` px wide beside a `sidebar` px sidebar: within the same
+/// [`canvas_limits`] the canvas is drawn at.
+fn canvas_landing(width: f32, row: f32, sidebar: f32) -> resize_band::Landing {
+    let (min, max) = canvas_limits(row, sidebar);
+    resize_band::Landing::of(width, (design::CANVAS_MIN_WIDTH / 2.).min(min), min, max)
 }
 
 /// The button that shows the canvas from the main header, or hides it from
@@ -306,21 +321,26 @@ impl Workspace {
         })
     }
 
-    /// The widest the canvas gets in a row `row` px wide, beside the sidebar
-    /// as it is.
-    fn max_canvas_width(&self, row: f32) -> f32 {
-        // What the sidebar takes in the row now, which holds while it slides.
-        max_canvas_width(row, self.sidebar_slot.max(design::SIDEBAR_RAIL))
+    /// What the sidebar takes in the row now, which holds while it slides.
+    fn canvas_sidebar(&self) -> f32 {
+        self.sidebar_slot.max(design::SIDEBAR_RAIL)
     }
 
     /// The saved width, narrowed when the window can't spare it.
     fn canvas_width(&self, window: &Window) -> f32 {
-        let max = self.max_canvas_width(design::units(window.viewport_size().width));
-        self.settings
-            .ui
-            .canvas_width
-            .unwrap_or(design::CANVAS_WIDTH)
-            .clamp(design::CANVAS_MIN_WIDTH, max)
+        self.fit_canvas_width(
+            self.settings
+                .ui
+                .canvas_width
+                .unwrap_or(design::CANVAS_WIDTH),
+            window,
+        )
+    }
+
+    /// `width`, narrowed to what the window can spare the canvas now.
+    pub(super) fn fit_canvas_width(&self, width: f32, window: &Window) -> f32 {
+        let row = design::units(window.viewport_size().width);
+        fitted_canvas_width(width, row, self.canvas_sidebar())
     }
 
     pub fn toggle_canvas(&mut self, cx: &mut Context<Self>) {
@@ -347,7 +367,7 @@ impl Workspace {
             .panel_drag
             .as_ref()
             .map_or(self.settings.ui.canvas_width, |drag| drag.width_before);
-        let landing = canvas_landing(width, self.max_canvas_width(row));
+        let landing = canvas_landing(width, row, self.canvas_sidebar());
         self.settings.ui.canvas_width = Some(landing.width().unwrap_or(design::CANVAS_MIN_WIDTH));
         self.panel_drag = Some(resize_band::PanelDrag {
             edge: resize_band::DraggedEdge::Canvas,
@@ -505,13 +525,33 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn dragged_width_clamps_and_hides() {
-        assert_eq!(canvas_landing(100., 1000.).width(), None);
+        let (row, sidebar) = (2000., 280.);
+        assert_eq!(canvas_landing(100., row, sidebar).width(), None);
         assert_eq!(
-            canvas_landing(200., 1000.).width(),
+            canvas_landing(200., row, sidebar).width(),
             Some(design::CANVAS_MIN_WIDTH)
         );
-        assert_eq!(canvas_landing(500., 1000.).width(), Some(500.));
-        assert_eq!(canvas_landing(1200., 1000.).width(), Some(1000.));
+        assert_eq!(canvas_landing(500., row, sidebar).width(), Some(500.));
+        assert_eq!(
+            canvas_landing(5000., row, sidebar).width(),
+            Some(max_canvas_width(row, sidebar))
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_drag_in_a_narrow_window_lands_where_the_canvas_is_drawn() {
+        // A row too narrow for both minimums: dragging wide lands on the
+        // shared width the canvas is drawn at, not on a minimum that would
+        // push the main pane off the window.
+        for (row, sidebar) in [(760., 296.), (600., 296.)] {
+            let drawn = fitted_canvas_width(5000., row, sidebar);
+            for width in [drawn, 400., 5000.] {
+                let landed = canvas_landing(width, row, sidebar).width().unwrap();
+                assert_eq!(landed, fitted_canvas_width(landed, row, sidebar));
+                assert!(sidebar + landed * 2. <= row, "{row} {width} {landed}");
+            }
+            assert_eq!(canvas_landing(5000., row, sidebar).width(), Some(drawn));
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -523,5 +563,31 @@ mod tests {
         );
         // A narrow one still lets it reach its own minimum.
         assert_eq!(max_canvas_width(800., 280.), design::CANVAS_MIN_WIDTH);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_narrow_window_shares_the_row_rather_than_overflowing() {
+        // Room for everything: the saved width, within the limits.
+        assert_eq!(fitted_canvas_width(480., 2000., 280.), 480.);
+        assert_eq!(
+            fitted_canvas_width(100., 2000., 280.),
+            design::CANVAS_MIN_WIDTH
+        );
+        assert_eq!(
+            fitted_canvas_width(5000., 2000., 280.),
+            2000. - 280. - design::MAIN_MIN_WIDTH
+        );
+        // Room for the canvas's minimum, not the main pane's: the minimum.
+        assert_eq!(
+            fitted_canvas_width(480., 1000., 296.),
+            design::CANVAS_MIN_WIDTH
+        );
+        // Too little for the canvas's minimum beside the main pane: they
+        // share it, and the row never overflows.
+        for (row, sidebar) in [(760., 296.), (506., 296.), (300., 296.)] {
+            let canvas = fitted_canvas_width(480., row, sidebar);
+            assert_eq!(canvas, (row - sidebar) / 2.);
+            assert!(sidebar + canvas * 2. <= row);
+        }
     }
 }

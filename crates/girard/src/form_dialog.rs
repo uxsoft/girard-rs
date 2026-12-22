@@ -5,7 +5,7 @@
 use gpui_kit::component::{Disableable as _, WindowExt as _, button::ButtonVariants as _};
 use gpui_kit::*;
 
-use crate::movable_dialog::MovableDialogExt as _;
+use crate::movable_dialog::{FitChildExt as _, MovableDialogExt as _};
 
 /// What the save shortcut is called on this platform.
 pub fn save_key() -> &'static str {
@@ -51,7 +51,7 @@ pub trait FormDialog: Render + Sized {
             let cancel = view.clone();
             dialog
                 .w(crate::design::layout_px(640.))
-                .child(view.clone())
+                .fit_child(view.clone())
                 // Enter confirms the dialog; save instead of just closing it.
                 // The saved event's subscriber closes it once it is stored.
                 .on_ok(move |_, window, cx| {

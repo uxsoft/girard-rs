@@ -518,7 +518,12 @@ impl Workspace {
         self.open_palette(true, window, cx);
     }
 
-    fn open_palette(&mut self, files: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_palette(
+        &mut self,
+        files: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(open) = self.palette.as_ref().and_then(WeakEntity::upgrade) {
             let turns = files && {
                 let open = open.read(cx);

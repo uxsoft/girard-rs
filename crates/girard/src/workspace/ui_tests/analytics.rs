@@ -1,6 +1,7 @@
 //! What projects and the app used.
 
 use super::*;
+use crate::movable_dialog::FitChildExt as _;
 
 /// A project's Analytics dialog over tickets with stage logs, a chat with
 /// a month of turns, and both appearances.
@@ -221,7 +222,7 @@ fn project_analytics_preview() {
                 window.open_dialog(cx, move |d, _, _| {
                     d.title("Project analytics")
                         .w(design::layout_px(crate::workspace::analytics_dialog::WIDTH))
-                        .child(dialog.clone())
+                        .fit_child(dialog.clone())
                 });
                 window.render_frame(cx);
                 view
@@ -545,7 +546,7 @@ fn settings_analytics_preview() {
                         let dialog = view.clone();
                         window.open_movable_dialog(cx, "Settings", move |d, _, _| {
                             d.w(design::layout_px(settings_dialog::WIDTH))
-                                .child(dialog.clone())
+                                .fit_child(dialog.clone())
                         });
                         view
                     })

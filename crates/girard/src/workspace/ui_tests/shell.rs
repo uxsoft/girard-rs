@@ -1,6 +1,7 @@
 //! The window around it all: chats, find, palette, shortcuts, Home.
 
 use super::*;
+use crate::movable_dialog::FitChildExt as _;
 
 /// The sidebar with a project, the footer's appearance toggle, and
 /// Settings' General and Shortcuts tabs, at two sizes in both appearances.
@@ -105,7 +106,7 @@ fn workspace_ui_preview() {
                         window.open_dialog(cx, move |d, _, _| {
                             d.title("Settings")
                                 .w(design::layout_px(crate::settings_dialog::WIDTH))
-                                .child(dialog.clone())
+                                .fit_child(dialog.clone())
                         });
                         settings
                     });
@@ -170,7 +171,7 @@ fn workspace_ui_preview() {
                     window.open_dialog(cx, move |d, _, _| {
                         d.title("Settings")
                             .w(design::layout_px(crate::settings_dialog::WIDTH))
-                            .child(dialog.clone())
+                            .fit_child(dialog.clone())
                     });
                     settings
                 })

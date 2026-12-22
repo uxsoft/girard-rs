@@ -1,6 +1,7 @@
 //! Remote access settings.
 
 use super::*;
+use crate::movable_dialog::FitChildExt as _;
 
 /// Seeds Settings › Remote access with two paired devices, one online, and
 /// some activity.
@@ -99,7 +100,7 @@ fn remote_access_settings_drive_the_hub() {
             window.open_dialog(cx, move |d, _, _| {
                 d.title("Settings")
                     .w(design::layout_px(crate::settings_dialog::WIDTH))
-                    .child(shown.clone())
+                    .fit_child(shown.clone())
             });
             page
         })
@@ -248,7 +249,7 @@ fn remote_access_settings_ui_preview() {
                 window.open_dialog(cx, move |d, _, _| {
                     d.title("Settings")
                         .w(design::layout_px(crate::settings_dialog::WIDTH))
-                        .child(shown.clone())
+                        .fit_child(shown.clone())
                 });
                 page
             })

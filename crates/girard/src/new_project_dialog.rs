@@ -657,15 +657,14 @@ impl Render for NewProjectDialog {
         );
         let problem = self.name_problem(cx);
 
-        v_flex()
+        // The fields scroll when the window is too short for them; the
+        // buttons stay below them in view.
+        let fields = v_flex()
+            .id("new-project-fields")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .gap_3()
-            // Cmd+Enter (Ctrl+Enter elsewhere) creates from anywhere in the form.
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if crate::form_dialog::is_save_key(event, cx) {
-                    cx.stop_propagation();
-                    this.create(window, cx);
-                }
-            }))
             .child(Textarea::new(&self.idea).w_full().disabled(busy))
             .child(
                 v_flex()
@@ -731,9 +730,24 @@ impl Render for NewProjectDialog {
                             d.on_click(cx.listener(|this, _, _, cx| this.set_github(false, cx)))
                         }),
                     ),
-            )
+            );
+        v_flex()
+            // Fills the dialog by flexing (see `fit_child`).
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            // Cmd+Enter (Ctrl+Enter elsewhere) creates from anywhere in the form.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if crate::form_dialog::is_save_key(event, cx) {
+                    cx.stop_propagation();
+                    this.create(window, cx);
+                }
+            }))
+            .child(fields)
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap_2()
                     .child(h_flex().flex_1().min_w_0().gap_2().text_xs().map(|d| {
                         match (&self.creating, &self.error) {
@@ -885,10 +899,13 @@ mod tests {
     #[ignore = "requires Vulkan; writes isolated screenshots under target/new-project-ui-test"]
     fn new_project_ui_preview() {
         use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
-        use crate::{movable_dialog::MovableDialogExt as _, store};
+        use crate::{
+            movable_dialog::{FitChildExt as _, MovableDialogExt as _},
+            store,
+        };
         use gpui_kit::component::ThemeMode;
 
-        use gpui_kit::{ParentElement as _, px, size};
+        use gpui_kit::{px, size};
 
         struct Host;
         impl gpui_kit::Render for Host {
@@ -950,7 +967,7 @@ mod tests {
                         d.idea_changed(window, cx);
                     });
                     window.open_movable_dialog(cx, "New Project", move |dialog, _, _| {
-                        dialog.w(crate::design::layout_px(super::WIDTH)).child(view.clone())
+                        dialog.w(crate::design::layout_px(super::WIDTH)).fit_child(view.clone())
                     });
                 })
                 .unwrap();

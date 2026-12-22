@@ -52,6 +52,28 @@ impl MovableDialogExt for Window {
     }
 }
 
+pub trait FitChildExt {
+    /// Shows `view` as the dialog's content, outside the scrolling body.
+    /// The body's content can grow but never shrink, so a dialog too tall
+    /// for the window would push its buttons out of sight. Here, as the
+    /// dialog caps its height at the window's, what in `view` can shrink
+    /// (an editor, a list, a scrolling area) gives up room and the rest,
+    /// such as the buttons at its bottom, stays in view.
+    ///
+    /// `view`'s root must fill the content by flexing (`flex_1().min_h_0()`),
+    /// not by a percentage height such as `size_full()`, which the dialog's
+    /// unset height leaves unresolved. `view` scrolls on its own where it
+    /// needs to.
+    fn fit_child(self, view: impl Into<AnyView>) -> Self;
+}
+
+impl FitChildExt for Dialog {
+    fn fit_child(self, view: impl Into<AnyView>) -> Self {
+        let view = view.into();
+        self.content(move |content, _, _| content.min_h_0().child(view.clone()))
+    }
+}
+
 #[derive(Default)]
 struct DragState {
     /// Displacement from where the dialog places itself.
