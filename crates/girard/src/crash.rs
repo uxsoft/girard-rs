@@ -192,7 +192,8 @@ mod native {
     //! A crash signal's handler may only make async-signal-safe calls: on a
     //! small alternate stack, with the heap perhaps corrupt, it writes one
     //! line and the marker with plain system calls, then lets the signal end
-    //! the process as before. The core dump keeps the backtrace.
+    //! the process as before. The kernel log keeps where it happened, and a
+    //! core dump, if the system keeps one, the backtrace.
 
     use std::{
         ffi::CString,
@@ -398,9 +399,15 @@ mod native {
 
     /// Where the backtrace of a native crash is kept.
     #[cfg(target_vendor = "apple")]
-    const BACKTRACE_HINT: &[u8] = b"macOS keeps the backtrace in ~/Library/Logs/DiagnosticReports";
+    pub const BACKTRACE_HINT: &[u8] =
+        b"macOS keeps the backtrace in ~/Library/Logs/DiagnosticReports";
     #[cfg(not(target_vendor = "apple"))]
-    const BACKTRACE_HINT: &[u8] = b"the core dump has the backtrace (coredumpctl)";
+    // Not every system keeps core dumps (apport drops those of unpackaged
+    // apps), but the kernel logs a fault's library and offset: `segfault
+    // at` for page faults, `traps:` for invalid opcodes and breakpoints,
+    // `potentially unexpected fatal signal` on arm64. `dmesg_restrict`
+    // may keep it from users without sudo.
+    pub const BACKTRACE_HINT: &[u8] = b"journalctl -k | grep -E 'segfault|traps|fatal signal' (may need sudo) names the faulting library and offset; a core dump, if kept, has the backtrace";
 
     /// A line built on the stack, cut short rather than allocating.
     struct Line {
@@ -633,6 +640,22 @@ mod tests {
             assert_eq!(status.signal(), Some(libc::SIGSEGV));
         }
         assert!(log.contains("native crash: SIGSEGV in thread '"), "{log}");
+        // The hint fits the line whole, past the longest thread name that
+        // `native::thread_name` reads: Linux keeps 15 bytes, macOS 63.
+        let hint = std::str::from_utf8(native::BACKTRACE_HINT).unwrap();
+        assert!(log.contains(&format!("{hint}\n\n")), "{log}");
+        let longest_thread_name = if cfg!(target_vendor = "apple") {
+            63
+        } else {
+            15
+        };
+        assert!(
+            "=== 9999999999 (unix time) native crash: SIGSEGV in thread '' (girard ); \n\n".len()
+                + longest_thread_name
+                + env!("CARGO_PKG_VERSION").len()
+                + hint.len()
+                <= 256
+        );
         assert!(marked);
 
         // macOS calls a write to a page that allows none a bus error.

@@ -696,6 +696,7 @@ fn main() {
             canvas::browser::hub::remove_forgotten_profiles();
             shell_env::refresh_in_background();
             launch::find_editors();
+            keep_previous_chromium_log();
             gpui_web::init(
                 gpui_web::RuntimeOptions {
                     root_cache_dir: canvas::browser::cef_dir(),
@@ -825,6 +826,23 @@ fn main() {
             .detach();
             cx.activate(true);
         });
+}
+
+/// Moves the last run's `chromium.log` to `chromium.previous.log` before
+/// Chromium starts a new one, so the `FATAL`/`CHECK` lines of a run that
+/// crashed outlive the restart. Not while another Girard runs: the log is
+/// its live one, and the kept copy may be a crashed run's.
+fn keep_previous_chromium_log() {
+    if run_marker::others_running() {
+        return;
+    }
+    let dir = canvas::browser::cef_dir();
+    let log = dir.join("chromium.log");
+    if log.exists()
+        && let Err(err) = std::fs::rename(&log, dir.join("chromium.previous.log"))
+    {
+        tracing::warn!("keep the previous chromium.log: {err}");
+    }
 }
 
 /// Logs to stderr and to [`log_file::path`]. Debug logs can hold the
