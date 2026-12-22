@@ -398,6 +398,62 @@ fn marketplace_ui_preview() {
                 assert_eq!(market.read(cx).shown_plugins(cx), ids, "{filter:?}");
             }
         });
+        // The skills: one installed with a newer release upstream, one not.
+        let skill_root = temp.path().join("skill-market");
+        for (id, json, icon) in [
+            (
+                "archify",
+                r#"{"name":"Archify","description":"Turn ideas, docs or codebases into validated interactive HTML diagrams and one-page explainers.","homepage":"https://github.com/tt-a1i/archify","source":"tt-a1i/archify","skills":[{"path":"archify"},{"path":"archify-pr"}],"requires":["node"]}"#,
+                tile("0891B2", r#"<path d="M5 17l7-10 7 10z"/>"#),
+            ),
+            (
+                "release-notes",
+                r#"{"name":"Release notes","description":"Write release notes from the commits since the last tag.","source":"https://git.example/notes.git","track":"branch","skills":[{"path":"release-notes"}]}"#,
+                tile(
+                    "7C3AED",
+                    r#"<rect x="7" y="6" width="10" height="12" rx="1"/>"#,
+                ),
+            ),
+        ] {
+            let folder = skill_root.join("skills").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("skill.json"), json).unwrap();
+            std::fs::write(folder.join("icon.svg"), icon).unwrap();
+        }
+        let skill_entries = marketplace::load_skills(&skill_root);
+        assert_eq!(skill_entries.len(), 2);
+        let installs = std::collections::BTreeMap::from([(
+            "archify".to_string(),
+            crate::skills::MarketInstall {
+                source: "https://github.com/tt-a1i/archify.git".into(),
+                skills: vec!["archify".into(), "archify-pr".into()],
+                version: "v3.4.0".into(),
+                commit: "abc".into(),
+            },
+        )]);
+        cx.update_window(handle.into(), |_, window, cx| {
+            crate::skill_install::updates(cx).update(cx, |u, cx| {
+                u.preview_available(
+                    "archify",
+                    crate::skill_install::Release {
+                        version: "v3.5.0".into(),
+                        git_ref: "v3.5.0".into(),
+                        commit: "def".into(),
+                    },
+                    cx,
+                )
+            });
+            let market = dialog.read(cx).marketplace();
+            market.update(cx, |m, cx| {
+                m.preview_skills(skill_entries.clone(), installs.clone(), window, cx)
+            });
+        })
+        .unwrap();
+        cx.frames(handle, 4, Duration::from_millis(250));
+        cx.save_shot(
+            handle,
+            output.join(format!("marketplace-skills-{appearance}.png")),
+        );
     }
 }
 

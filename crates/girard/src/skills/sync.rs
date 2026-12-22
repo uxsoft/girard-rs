@@ -52,7 +52,8 @@ pub(super) fn ensure_repo(dir: &Path) -> Result<()> {
     if !is_repo(dir) {
         git(dir, &["init"])?;
     }
-    Ok(())
+    // Marketplace skills stay on this computer.
+    crate::skill_install::write_exclude(dir)
 }
 
 /// The remote's default branch; `None` while it has no commits.
@@ -184,6 +185,9 @@ pub(super) fn run(dir: &Path, worker: &mut Worker, fetch: bool, force: bool) -> 
     };
     if !is_repo(dir) {
         return outcome("The skills folder is no longer a Git repository. Connect again.".into());
+    }
+    if let Err(error) = crate::skill_install::write_exclude(dir) {
+        tracing::warn!("Cannot keep marketplace skills out of the skills sync: {error:#}");
     }
     match git_sync::rebase_in_progress(dir) {
         Ok(true) => {

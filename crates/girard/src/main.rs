@@ -93,6 +93,7 @@ mod session;
 mod settings_dialog;
 mod shell_env;
 mod shortcuts;
+mod skill_install;
 mod skill_settings;
 mod skills;
 mod speed;
@@ -576,13 +577,20 @@ pub(crate) fn register_notification_clicks(
     workspace: WeakEntity<workspace::Workspace>,
     cx: &mut App,
 ) {
-    notifications::on_click(cx, move |session_id, cx| {
-        let (workspace, session_id) = (workspace.clone(), session_id.to_string());
+    notifications::on_click(cx, move |tag, cx| {
+        let (workspace, tag) = (workspace.clone(), tag.to_string());
         cx.defer(move |cx| {
             window
                 .update(cx, |_, window, cx| {
                     workspace
-                        .update(cx, |w, cx| w.open_notified(&session_id, window, cx))
+                        .update(cx, |w, cx| {
+                            // A marketplace skill's update; otherwise a session.
+                            if tag.starts_with(skill_install::NOTIFICATION_TAG) {
+                                w.open_marketplace_skills(window, cx)
+                            } else {
+                                w.open_notified(&tag, window, cx)
+                            }
+                        })
                         .ok();
                 })
                 .ok();
@@ -672,6 +680,7 @@ fn main() {
             girard_tools::init(cx);
             search_tool::init(cx);
             skills::init(cx);
+            skill_install::init(cx);
             graph::init(cx);
             sandboxes::init(cx);
             agents::init(cx);

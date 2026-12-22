@@ -3,7 +3,9 @@
 //! folder. Each `mcp/<id>/` holds an `mcp.json`, an `icon.svg` and a README;
 //! adding one turns it into an ordinary [`crate::mcp`] server. Each
 //! `plugins/<id>/` holds a `plugin.json` naming a plugin marketplace, which
-//! [`crate::plugins`] installs with each CLI's own plugin manager.
+//! [`crate::plugins`] installs with each CLI's own plugin manager. Each
+//! `skills/<id>/` holds a `skill.json` naming Agent Skills in a Git
+//! repository, which [`crate::skill_install`] copies into the global skills.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -162,6 +164,100 @@ impl PluginEntry {
     }
 }
 
+/// Which upstream version a skill entry follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Track {
+    /// The highest release tag, by semver; pre-releases are skipped.
+    Releases,
+    /// The head of a branch, or of the remote's default branch.
+    Branch(Option<String>),
+}
+
+/// One skill folder a skill entry installs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillPart {
+    /// The folder in the source holding its SKILL.md.
+    pub path: String,
+    /// The global skill's name.
+    pub name: String,
+}
+
+/// Agent Skills in the marketplace, copied from a Git repository into
+/// Girard's global skills. Unknown fields are ignored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkillEntry {
+    /// The folder name.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub homepage: String,
+    /// A Git URL.
+    pub source: String,
+    pub track: Track,
+    pub skills: Vec<SkillPart>,
+    /// Commands it needs on `PATH`.
+    pub requires: Vec<String>,
+    /// Release notes, with `{version}` for the release's tag.
+    pub notes_url: Option<String>,
+    /// The icon, rendered to a cached PNG.
+    pub icon: Option<PathBuf>,
+}
+
+impl SkillEntry {
+    /// Where to read what changed in release `tag`, if anywhere.
+    pub fn notes_for(&self, tag: &str) -> Option<String> {
+        if let Some(url) = &self.notes_url {
+            return Some(url.replace("{version}", tag));
+        }
+        let repo = self
+            .source
+            .strip_prefix("https://github.com/")?
+            .trim_end_matches('/')
+            .trim_end_matches(".git");
+        (self.track == Track::Releases)
+            .then(|| format!("https://github.com/{repo}/releases/tag/{tag}"))
+    }
+}
+
+#[derive(Deserialize)]
+struct RawSkill {
+    name: String,
+    description: String,
+    #[serde(default)]
+    homepage: String,
+    source: String,
+    #[serde(default)]
+    track: Option<String>,
+    #[serde(default, rename = "ref")]
+    git_ref: Option<String>,
+    skills: Vec<RawSkillPart>,
+    #[serde(default)]
+    requires: Vec<String>,
+    #[serde(default)]
+    notes_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawSkillPart {
+    path: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// `owner/repo` as a GitHub URL; other sources as they are.
+fn git_source(source: &str) -> String {
+    let source = source.trim();
+    let shorthand = source.split('/').count() == 2
+        && !source.contains(':')
+        && !source.starts_with('.')
+        && !source.starts_with('/');
+    if shorthand {
+        format!("https://github.com/{source}.git")
+    } else {
+        source.to_string()
+    }
+}
+
 pub fn dir() -> PathBuf {
     store::data_dir().join("marketplace")
 }
@@ -184,6 +280,10 @@ static LAST_SYNC: Mutex<Option<Instant>> = Mutex::new(None);
 /// Brings the clone in `dir` up to date with the marketplace, unless it
 /// was synced in the last few minutes and isn't `force`d. Blocks on Git.
 pub fn sync(dir: &Path, force: bool) -> Result<()> {
+    // One sync at a time: the Marketplace tab and the skill update check
+    // may both ask, and a second one waits, then finds the clone fresh.
+    static RUNNING: Mutex<()> = Mutex::new(());
+    let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
     let fresh = LAST_SYNC
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -234,6 +334,14 @@ pub fn load(dir: &Path) -> Vec<Entry> {
 /// and a marketplace without plugins has none.
 pub fn load_plugins(dir: &Path) -> Vec<PluginEntry> {
     let mut entries = load_folder(&dir.join("plugins"), "plugin.json", load_plugin);
+    entries.sort_by_key(|e| e.name.to_lowercase());
+    entries
+}
+
+/// The skill entries in the clone in `dir`, by name. Broken entries are
+/// left out.
+pub fn load_skills(dir: &Path) -> Vec<SkillEntry> {
+    let mut entries = load_folder(&dir.join("skills"), "skill.json", load_skill);
     entries.sort_by_key(|e| e.name.to_lowercase());
     entries
 }
@@ -322,6 +430,53 @@ fn load_plugin(json: &[u8], id: &str, icon: Option<PathBuf>) -> Result<PluginEnt
         harnesses,
         requires: raw.requires,
         notes: raw.notes,
+        icon,
+    })
+}
+
+fn load_skill(json: &[u8], id: &str, icon: Option<PathBuf>) -> Result<SkillEntry> {
+    let raw: RawSkill = serde_json::from_slice(json)?;
+    ensure!(!raw.name.trim().is_empty(), "it has no name");
+    ensure!(!raw.source.trim().is_empty(), "it has no source");
+    let track = match raw.track.as_deref() {
+        None | Some("releases") => {
+            ensure!(raw.git_ref.is_none(), "'ref' is for \"track\": \"branch\"");
+            Track::Releases
+        }
+        Some("branch") => Track::Branch(raw.git_ref.filter(|r| !r.trim().is_empty())),
+        Some(other) => anyhow::bail!("unknown track {other:?}"),
+    };
+    ensure!(!raw.skills.is_empty(), "it lists no skills");
+    let mut skills: Vec<SkillPart> = Vec::new();
+    for part in raw.skills {
+        let path = part.path.trim().trim_matches('/').to_string();
+        ensure!(
+            !path.is_empty()
+                && Path::new(&path)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_))),
+            "skill path {path:?} must be a relative folder without '..'"
+        );
+        let name = part
+            .name
+            .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path).to_string());
+        crate::skills::validate_name(&name).with_context(|| format!("skill {name:?}"))?;
+        ensure!(
+            !skills.iter().any(|s| s.name == name),
+            "skill {name:?} is listed twice"
+        );
+        skills.push(SkillPart { path, name });
+    }
+    Ok(SkillEntry {
+        id: id.to_string(),
+        name: raw.name,
+        description: raw.description,
+        homepage: raw.homepage,
+        source: git_source(&raw.source),
+        track,
+        skills,
+        requires: raw.requires,
+        notes_url: raw.notes_url.filter(|u| crate::text::is_http_url(u)),
         icon,
     })
 }
@@ -547,6 +702,79 @@ mod tests {
     }
 
     #[test]
+    fn load_skills_reads_defaults_and_skips_broken_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let root = temp.path().join("marketplace");
+        write(
+            &root,
+            "skills/archify/skill.json",
+            r#"{"name":"Archify","description":"d","source":"tt-a1i/archify",
+                "skills":[{"path":"archify"},{"path":"nested/archify-pr/"}],
+                "requires":["node"],"added_later":1}"#,
+        );
+        write(&root, "skills/archify/icon.svg", ICON);
+        write(
+            &root,
+            "skills/branchy/skill.json",
+            r#"{"name":"Branchy","description":"d","source":"https://x.test/b.git",
+                "track":"branch","ref":"dev","notes_url":"https://x.test/{version}",
+                "skills":[{"path":"one","name":"renamed"}]}"#,
+        );
+        let broken = [
+            (
+                "escape",
+                r#"{"name":"E","description":"d","source":"a/b","skills":[{"path":"../x"}]}"#,
+            ),
+            (
+                "twice",
+                r#"{"name":"T","description":"d","source":"a/b","skills":[{"path":"x"},{"path":"y/x"}]}"#,
+            ),
+            (
+                "bad-name",
+                r#"{"name":"B","description":"d","source":"a/b","skills":[{"path":"Bad_Name"}]}"#,
+            ),
+            (
+                "none",
+                r#"{"name":"N","description":"d","source":"a/b","skills":[]}"#,
+            ),
+            (
+                "odd-track",
+                r#"{"name":"O","description":"d","source":"a/b","track":"nightly","skills":[{"path":"x"}]}"#,
+            ),
+            (
+                "ref-on-releases",
+                r#"{"name":"R","description":"d","source":"a/b","ref":"main","skills":[{"path":"x"}]}"#,
+            ),
+        ];
+        for (id, json) in broken {
+            write(&root, &format!("skills/{id}/skill.json"), json);
+        }
+        let skills = load_skills(&root);
+        let ids: Vec<_> = skills.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["archify", "branchy"], "by name, broken ones left out");
+        let archify = &skills[0];
+        assert_eq!(archify.source, "https://github.com/tt-a1i/archify.git");
+        assert_eq!(archify.track, Track::Releases);
+        let names: Vec<_> = archify.skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["archify", "archify-pr"]);
+        assert_eq!(archify.skills[1].path, "nested/archify-pr");
+        assert_eq!(archify.requires, ["node"]);
+        assert!(archify.icon.as_ref().is_some_and(|p| p.is_file()));
+        assert_eq!(
+            archify.notes_for("v3.4.0").as_deref(),
+            Some("https://github.com/tt-a1i/archify/releases/tag/v3.4.0")
+        );
+        let branchy = &skills[1];
+        assert_eq!(branchy.track, Track::Branch(Some("dev".into())));
+        assert_eq!(branchy.skills[0].name, "renamed");
+        assert_eq!(
+            branchy.notes_for("abc").as_deref(),
+            Some("https://x.test/abc")
+        );
+    }
+
+    #[test]
     fn sync_clones_then_follows_the_remote() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
@@ -598,6 +826,14 @@ mod tests {
         assert_eq!(plugins.len(), folders, "every plugin loads");
         for plugin in &plugins {
             assert!(plugin.icon.is_some(), "{} has an icon", plugin.id);
+        }
+        let folders = std::fs::read_dir(clone.join("skills"))
+            .map(|dir| dir.count())
+            .unwrap_or(0);
+        let skills = load_skills(&clone);
+        assert_eq!(skills.len(), folders, "every skill entry loads");
+        for skill in &skills {
+            assert!(skill.icon.is_some(), "{} has an icon", skill.id);
         }
     }
 }
