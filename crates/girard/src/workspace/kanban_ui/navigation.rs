@@ -93,7 +93,7 @@ impl Workspace {
                 let mode = if harnesses::modes_for(last.harness, &unsupported)
                     .iter()
                     .any(|m| m.id == last.mode)
-                    && Some(last.mode.clone()) != h.plan_mode()
+                    && !h.is_plan_mode(&last.mode)
                 {
                     last.mode.clone()
                 } else {
@@ -126,7 +126,7 @@ impl Workspace {
             }
         }
         let mut defaults = self.defaults(cx);
-        if Some(defaults.mode.clone()) == harnesses::get(defaults.harness).plan_mode() {
+        if harnesses::get(defaults.harness).is_plan_mode(&defaults.mode) {
             let unsupported = self
                 .hub
                 .read(cx)

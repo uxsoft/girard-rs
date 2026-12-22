@@ -634,7 +634,7 @@ impl Session {
 
     pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
         if self.record.ticket == Some(TicketPhase::Planning)
-            && Some(mode.clone()) != harnesses::get(self.record.setup.harness).plan_mode()
+            && !harnesses::get(self.record.setup.harness).is_plan_mode(&mode)
         {
             return;
         }

@@ -52,28 +52,18 @@ impl Harness for CopilotHarness {
             .collect()
     }
 
+    /// Also takes the ACP mode URIs Copilot reports.
     fn normalize_mode(&self, mode: &str) -> String {
         let mode = mode.strip_prefix(MODE_URI).unwrap_or(mode);
-        match mode {
-            m if MODES.iter().any(|(id, ..)| *id == m) => m,
-            "full-access" => "autopilot",
-            _ => "agent",
-        }
-        .to_string()
-    }
-
-    fn plan_mode(&self) -> Option<String> {
-        Some("plan".into())
-    }
-
-    /// ACP has no plan proposal (as of Copilot CLI 1.0.104).
-    fn proposes_plans(&self) -> bool {
-        false
-    }
-
-    /// ACP has no question request (as of Copilot CLI 1.0.105).
-    fn asks_questions(&self) -> bool {
-        false
+        let modes = self.modes();
+        let kind = agent_core::ModeKind::of(mode);
+        modes
+            .iter()
+            .find(|m| m.id == mode)
+            .or_else(|| modes.iter().find(|m| m.kind == kind))
+            .unwrap_or(&modes[0])
+            .id
+            .clone()
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {

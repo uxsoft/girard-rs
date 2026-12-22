@@ -73,13 +73,7 @@ fn model_client(provider: &str) -> Option<Client> {
 
 /// A mode id this harness knows, or Manual.
 pub fn normalize_mode(mode: &str) -> String {
-    match mode {
-        MANUAL | AUTO | PLAN | FULL_ACCESS => mode.to_string(),
-        // Other harnesses' names for the same modes.
-        "default" | "read-only" | "agent" => MANUAL.into(),
-        "acceptEdits" | "bypassPermissions" | "autopilot" => FULL_ACCESS.into(),
-        _ => MANUAL.into(),
-    }
+    GirardHarness.normalize_mode(mode)
 }
 
 /// The format the transcript file uses for `model`: the one its provider
@@ -133,18 +127,6 @@ impl Harness for GirardHarness {
                 "Runs every command without asking",
             ),
         ]
-    }
-
-    fn normalize_mode(&self, mode: &str) -> String {
-        normalize_mode(mode)
-    }
-
-    fn plan_mode(&self) -> Option<String> {
-        Some(PLAN.into())
-    }
-
-    fn denial_carries_text(&self) -> bool {
-        true
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {

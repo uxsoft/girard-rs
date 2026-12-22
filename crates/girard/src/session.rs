@@ -1014,8 +1014,8 @@ impl Session {
         let harness = harnesses::get(self.record.setup.harness);
         self.record.ticket.is_none()
             && self.record.review_of.is_none()
-            && !harness.proposes_plans()
-            && harness.plan_mode().as_deref() == Some(self.record.setup.mode.as_str())
+            && !self.record.setup.harness.spec().proposes_plans
+            && harness.is_plan_mode(&self.record.setup.mode)
     }
 
     fn current_plan_item(&self) -> Option<usize> {

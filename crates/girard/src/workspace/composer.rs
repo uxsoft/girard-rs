@@ -298,7 +298,7 @@ impl Workspace {
         let agent_tools = agent.as_ref().and_then(|a| a.girard_tools.as_ref());
         let has_project = r.project_id.is_some();
         // A harness without a question tool of its own gets Girard's.
-        let ask_user = !crate::harnesses::get(r.setup.harness).asks_questions();
+        let ask_user = !r.setup.harness.spec().asks_questions;
         let home_brief =
             r.automation_id.is_some() && r.automation_id == self.settings.home.automation_id;
         // Every session but a reviewer gets Girard's tools; one without a

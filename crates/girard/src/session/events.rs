@@ -237,7 +237,7 @@ impl Session {
         let requested = harness.normalize_mode(&self.record.setup.mode);
         let known = harness.modes().iter().any(|m| m.id == permission_mode);
         if self.record.ticket == Some(TicketPhase::Planning)
-            && Some(permission_mode.clone()) != harness.plan_mode()
+            && !harness.is_plan_mode(&permission_mode)
         {
             self.stop(cx);
             self.notice(NoticeKind::Error, "Harness did not enter plan mode. Planning stopped; check the harness configuration and retry.".into());
@@ -293,9 +293,7 @@ in again; the session restarts to load it."
 
     fn mode_changed(&mut self, mode: String, cx: &mut Context<Self>) {
         let harness = harnesses::get(self.record.setup.harness);
-        if self.record.ticket == Some(TicketPhase::Planning)
-            && Some(mode.clone()) != harness.plan_mode()
-        {
+        if self.record.ticket == Some(TicketPhase::Planning) && !harness.is_plan_mode(&mode) {
             self.stop(cx);
             self.notice(
                 NoticeKind::Error,

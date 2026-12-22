@@ -593,7 +593,7 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let plan_tint = {
             let setup = &session.read(cx).record.setup;
-            harnesses::get(setup.harness).plan_mode().as_deref() == Some(setup.mode.as_str())
+            harnesses::get(setup.harness).is_plan_mode(&setup.mode)
         };
         div()
             .w_full()

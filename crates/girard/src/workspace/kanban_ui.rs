@@ -21,8 +21,7 @@ fn resumable(ticket: &Ticket, session: &Session) -> bool {
         && !session.is_busy()
         && ((ticket.stage == Stage::Planning && !session.plan_ready())
             || (ticket.stage == Stage::InProgress
-                && Some(session.record.setup.mode.clone())
-                    == harnesses::get(ticket.setup.harness).plan_mode()))
+                && harnesses::get(ticket.setup.harness).is_plan_mode(&session.record.setup.mode)))
 }
 
 /// What a ticket card's picker chose.

@@ -56,14 +56,15 @@ pub struct ModelKey {
     model: SharedString,
 }
 
-fn mode_icon(id: &str) -> Icon {
-    Icon::new(match id {
-        "plan" => Lucide::ListTodo,
-        "acceptEdits" => Lucide::FilePen,
-        "auto" | "autopilot" => Lucide::Zap,
-        "full-access" => Lucide::ShieldOff,
-        "read-only" => Lucide::Eye,
-        _ => Lucide::Hand,
+fn mode_icon(kind: agent_core::ModeKind) -> Icon {
+    use agent_core::ModeKind;
+    Icon::new(match kind {
+        ModeKind::Plan => Lucide::ListTodo,
+        ModeKind::AcceptEdits => Lucide::FilePen,
+        ModeKind::Auto => Lucide::Zap,
+        ModeKind::FullAccess => Lucide::ShieldOff,
+        ModeKind::ReadOnly => Lucide::Eye,
+        ModeKind::Ask => Lucide::Hand,
     })
 }
 

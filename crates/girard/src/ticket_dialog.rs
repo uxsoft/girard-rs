@@ -477,7 +477,7 @@ impl Render for TicketDialog {
         );
         let modes = harnesses::modes_for(harness, &unsupported)
             .into_iter()
-            .filter(|m| Some(m.id.clone()) != harnesses::get(harness).plan_mode())
+            .filter(|m| !harnesses::get(harness).is_plan_mode(&m.id))
             .collect::<Vec<_>>();
         let mode_label = modes
             .iter()

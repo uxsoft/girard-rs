@@ -153,9 +153,7 @@ propose it again: {feedback}"
     }
 
     fn denial_carries_text(&self) -> bool {
-        self.busy
-            && self.process.is_some()
-            && harnesses::get(self.record.setup.harness).denial_carries_text()
+        self.busy && self.process.is_some() && self.record.setup.harness.spec().denial_carries_text
     }
 
     /// Turns card `ix` down with `message`; the turn goes on.
