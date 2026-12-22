@@ -317,36 +317,23 @@ pub struct Session {
     /// `record.setup.harness` after a switch during a turn, until the
     /// process ends.
     process_harness: agent_core::HarnessKind,
-    process_effort: (Option<String>, Option<String>),
+    process_effort: ProcessEffort,
     /// The harness refused the effort the running process was started with
     /// (why), which it exits on.
     effort_refused: Option<String>,
-    /// The turn's message to send again, before the queue, and whether it
-    /// was an implementation request: its turn never reached the harness.
-    resend: Option<(QueuedMessage, bool)>,
+    /// The turn's message to send again, before the queue: its turn never
+    /// reached the harness.
+    resend: Option<TurnMessage>,
     /// The message of a turn that failed for the harness's sign-in, and
     /// where it is: sent again once the user signs in (see
     /// [`Session::provider_signed_in`]).
-    auth_retry: Option<(usize, QueuedMessage, bool)>,
+    auth_retry: Option<(usize, TurnMessage)>,
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
     busy: bool,
-    /// What the harness runs in the background, which keeps the session
-    /// working between turns; it ends with the process.
-    background_tasks: Vec<agent_core::BackgroundTask>,
-    /// The last background task just ended: the session still works while
-    /// the turn the harness begins on it has yet to arrive.
-    background_settling: bool,
-    /// Background tasks that just ended, whose `task_notification` may
-    /// come after the list that no longer has them; the newest last.
-    ended_background: Vec<agent_core::BackgroundTask>,
-    /// A turn ended while background work ran: its `TurnFinished` waits
-    /// until that work is done too.
-    finish_pending: bool,
-    /// Stop was pressed as the last background task ended: it stops the
-    /// turn the harness begins on it.
-    stop_next_turn: bool,
+    /// What the harness runs in the background between turns.
+    background: Background,
     /// The running turn's clock and output tokens.
     progress: Option<progress::TurnProgress>,
     /// Redraws the working row while busy.
@@ -491,6 +478,54 @@ pub struct Session {
     process_in_container: bool,
 }
 
+/// The message that started a turn.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TurnMessage {
+    pub message: QueuedMessage,
+    /// It was an implementation request.
+    pub implementation: bool,
+}
+
+/// The effort a process was started with, and its model's default.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ProcessEffort {
+    effort: Option<String>,
+    default: Option<String>,
+}
+
+/// What the harness runs in the background, which keeps the session working
+/// between turns; it ends with the process.
+#[derive(Default)]
+struct Background {
+    tasks: Vec<agent_core::BackgroundTask>,
+    /// Tasks that just ended, whose `task_notification` may come after the
+    /// list that no longer has them; the newest last.
+    ended: Vec<agent_core::BackgroundTask>,
+    /// The last task just ended: the session still works while the turn the
+    /// harness begins on it has yet to arrive.
+    settling: bool,
+    /// A turn ended while background work ran: its `TurnFinished` waits
+    /// until that work is done too.
+    finish_pending: bool,
+    /// Stop was pressed as the last task ended: it stops the turn the
+    /// harness begins on it.
+    stop_next_turn: bool,
+}
+
+impl Background {
+    /// A turn of the session's own began, and reports when it finishes.
+    fn turn_began(&mut self) {
+        self.settling = false;
+        self.finish_pending = false;
+        self.stop_next_turn = false;
+    }
+
+    /// Whether anything still runs or is about to.
+    fn working(&self) -> bool {
+        !self.tasks.is_empty() || self.settling
+    }
+}
+
 impl EventEmitter<SessionEvent> for Session {}
 
 impl Session {
@@ -531,17 +566,13 @@ impl Session {
             auth_resend_pending: false,
             process_provider: String::new(),
             process_harness,
-            process_effort: (None, None),
+            process_effort: ProcessEffort::default(),
             effort_refused: None,
             resend: None,
             auth_retry: None,
             restart_after_turn: false,
             busy: false,
-            background_tasks: Vec::new(),
-            background_settling: false,
-            ended_background: Vec::new(),
-            finish_pending: false,
-            stop_next_turn: false,
+            background: Background::default(),
             progress: None,
             _clock: None,
             indicator_shown: false,
@@ -826,7 +857,7 @@ impl Session {
     /// Makes the session report `tasks` running in the background.
     #[cfg(test)]
     pub(crate) fn preview_background_tasks(&mut self, tasks: Vec<agent_core::BackgroundTask>) {
-        self.background_tasks = tasks;
+        self.background.tasks = tasks;
     }
 
     /// Asks the harness for its context breakdown. Harnesses that report
@@ -973,21 +1004,17 @@ impl Session {
     /// background whose results it will act on. Messages still go out right
     /// away while only background tasks run.
     pub fn is_working(&self) -> bool {
-        self.busy || !self.background_tasks.is_empty() || self.background_settling
+        self.busy || self.background.working()
     }
 
     /// Forgets the background tasks, which ended with the process; whether
     /// a finished turn was waiting for them.
     pub(super) fn end_background(&mut self) -> bool {
-        self.background_tasks.clear();
-        self.ended_background.clear();
-        self.background_settling = false;
-        self.stop_next_turn = false;
-        std::mem::take(&mut self.finish_pending)
+        std::mem::take(&mut self.background).finish_pending
     }
 
     pub fn background_tasks(&self) -> &[agent_core::BackgroundTask] {
-        &self.background_tasks
+        &self.background.tasks
     }
 
     /// The harness's pid while it runs on this computer.

@@ -131,10 +131,14 @@ pub fn plan(
         if ticket.remote {
             mirror(&mut plan, ticket, open);
         } else if !link.closed {
-            // `None`: not looked up this time; `Some(None)`: gone.
-            let seen = open
-                .map(Some)
-                .or_else(|| remote.fetched.get(&link.number).map(Option::as_ref));
+            let seen = match open {
+                Some(issue) => Seen::Found(issue),
+                None => match remote.fetched.get(&link.number) {
+                    Some(Some(issue)) => Seen::Found(issue),
+                    Some(None) => Seen::Gone,
+                    None => Seen::NotLookedUp,
+                },
+            };
             own(&mut plan, ticket, link, seen);
         }
     }
@@ -178,22 +182,34 @@ fn mirror(plan: &mut Plan, ticket: &Ticket, open: Option<&Issue>) {
     }
 }
 
+/// What this sync found of a ticket's issue.
+enum Seen<'a> {
+    /// Not looked up this time.
+    NotLookedUp,
+    Gone,
+    Found(&'a Issue),
+}
+
 /// A ticket of this computer: it owns the stage; title and description
 /// follow whichever side changed until it starts. Whether it is queued (To
 /// Do) or not (Backlog) stays here: that is this computer's queue.
-fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&Issue>>) {
-    let Some(seen) = seen else {
-        // Done tickets aren't looked up: not open with the label is enough.
-        if ticket.stage == Stage::Done {
-            plan.changed.push(with_link(
-                ticket,
-                IssueLink {
-                    closed: true,
-                    ..link.clone()
-                },
-            ));
+fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Seen) {
+    let seen = match seen {
+        Seen::Found(issue) => Some(issue),
+        Seen::Gone => None,
+        Seen::NotLookedUp => {
+            // Done tickets aren't looked up: not open with the label is enough.
+            if ticket.stage == Stage::Done {
+                plan.changed.push(with_link(
+                    ticket,
+                    IssueLink {
+                        closed: true,
+                        ..link.clone()
+                    },
+                ));
+            }
+            return;
         }
-        return;
     };
     // A planning start that failed may have left a worktree: such tickets
     // stay to be deleted here, and only stop following their issue.

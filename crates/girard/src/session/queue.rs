@@ -75,8 +75,8 @@ impl Session {
         if !self.can_send_queued() {
             return;
         }
-        if let Some((message, implementation)) = self.resend.take() {
-            return self.dispatch_message(message, implementation, spawn, cx);
+        if let Some(turn) = self.resend.take() {
+            return self.dispatch_message(turn.message, turn.implementation, spawn, cx);
         }
         let text = self.queue.remove(0);
         self.dispatch(text, spawn, cx);
