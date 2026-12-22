@@ -421,7 +421,7 @@ impl Workspace {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let this = cx.entity().downgrade();
         move |menu, _, _| {
-            let (folder, clone, idea) = (this.clone(), this.clone(), this.clone());
+            let (folder, clone, create) = (this.clone(), this.clone(), this.clone());
             menu.item(
                 PopupMenuItem::new("Open Folder…")
                     .icon(IconName::FolderOpen)
@@ -442,9 +442,10 @@ impl Workspace {
             )
             .item(
                 PopupMenuItem::new("New Project…")
-                    .icon(Lucide::Lightbulb)
+                    .icon(Lucide::FolderPlus)
                     .on_click(move |_, window, cx| {
-                        idea.update(cx, |this, cx| this.open_new_project_dialog(window, cx))
+                        create
+                            .update(cx, |this, cx| this.open_new_project_dialog(window, cx))
                             .ok();
                     }),
             )

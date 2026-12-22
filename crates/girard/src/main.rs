@@ -44,6 +44,7 @@ mod harnesses;
 mod home;
 mod http;
 mod hub;
+mod icon_picker;
 mod image_viewer;
 mod inline_name;
 mod kanban;

@@ -11,8 +11,8 @@ use gpui_kit::component::{
     ActiveTheme as _, IconName, Side, Sizable as _, Theme,
     button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    input::{Input, InputEvent, InputState},
+    menu::DropdownMenu as _,
     v_flex,
 };
 use gpui_kit::component::{Disableable as _, Selectable as _, StyledExt as _};
@@ -23,12 +23,13 @@ mod isolation;
 
 use crate::{
     agent_picker::{AgentPicker, agent_icon},
-    agents::{self, Agent, AgentConfig, AgentHub, Icon, IconChange},
+    agents::{self, Agent, AgentConfig, AgentHub, IconChange},
     allow_list::Item,
     code_review,
     containers::images,
     harness_picker::HarnessPicker,
     harnesses,
+    icon_picker::{self, IconPicker, IconTarget},
     local_server::TOOL_GROUPS,
     mcp::McpHub,
     model_picker::ModelPicker,
@@ -61,6 +62,8 @@ struct AgentForm {
     icon: IconChange,
     /// The icon shown in the form: the chosen one, or the saved one.
     icon_preview: Option<PathBuf>,
+    /// Opens from the icon, to choose another.
+    icon_picker: Entity<IconPicker>,
     /// The sandbox the agent runs in; `None` runs it on this computer.
     sandbox: Option<String>,
     error: Option<String>,
@@ -181,6 +184,22 @@ impl AgentSettings {
         self.select(Some(id.to_string()), window, cx);
     }
 
+    /// Opens a new agent in the editor.
+    #[cfg(test)]
+    pub(crate) fn try_select_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(None, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_changes(&self, cx: &App) -> bool {
+        self.dirty(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn icon_picker(&self) -> Option<Entity<IconPicker>> {
+        self.form.as_ref().map(|f| f.icon_picker.clone())
+    }
+
     fn open_form(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let existing = id
             .as_deref()
@@ -188,14 +207,53 @@ impl AgentSettings {
             .cloned();
         let config = existing.as_ref().and_then(|a| a.config.clone().ok());
         let value = config.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-        let name = crate::form::input("Code Reviewer", value, false, window, cx);
-        let subscriptions = vec![crate::form::watch(
-            &name,
-            |this: &mut Self| this.form.as_mut().is_some_and(|f| f.error.take().is_some()),
-            None,
-            window,
-            cx,
-        )];
+        let name = crate::form::input("Code Reviewer", value.clone(), false, window, cx);
+        let subscriptions = vec![
+            crate::form::watch(
+                &name,
+                |this: &mut Self| this.form.as_mut().is_some_and(|f| f.error.take().is_some()),
+                None,
+                window,
+                cx,
+            ),
+            cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.sync_icon_target(cx);
+                }
+            }),
+        ];
+        let icon_picker = {
+            let target = IconTarget::Agent {
+                name: value.clone(),
+                model: config.as_ref().map(|c| c.model.clone()),
+            };
+            let current = existing.as_ref().and_then(|a| a.icon.clone());
+            let this = cx.weak_entity();
+            let on_pick: icon_picker::OnPick = std::rc::Rc::new(move |change, _, cx| {
+                // Not `update_form`: it updates the picker, which is
+                // updating already.
+                this.update(cx, |this, cx| {
+                    if let Some(form) = &mut this.form {
+                        form.icon_preview = match &change {
+                            IconChange::Set(icon) => icon.preview().ok(),
+                            IconChange::Remove => None,
+                            IconChange::Keep => form.icon_preview.clone(),
+                        };
+                        // A new agent has no icon to remove: removing the
+                        // one just picked leaves nothing to save.
+                        form.icon = match change {
+                            IconChange::Remove if form.editing.is_none() => IconChange::Keep,
+                            change => change,
+                        };
+                        form.error = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+            let providers = self.providers.clone();
+            cx.new(|cx| IconPicker::new(target, current, providers, on_pick, window, cx))
+        };
         let form = match config {
             Some(config) => AgentForm {
                 editing: id,
@@ -209,6 +267,7 @@ impl AgentSettings {
                 skills: config.skills,
                 icon: IconChange::Keep,
                 icon_preview: existing.and_then(|a| a.icon),
+                icon_picker,
                 sandbox: config.sandbox,
                 error: None,
                 _subscriptions: subscriptions,
@@ -235,6 +294,7 @@ impl AgentSettings {
                     skills: None,
                     icon: IconChange::Keep,
                     icon_preview: None,
+                    icon_picker,
                     sandbox: None,
                     error: None,
                     _subscriptions: subscriptions,
@@ -243,6 +303,8 @@ impl AgentSettings {
         };
         self.form = Some(form);
         self.open_access = None;
+        // A new agent's default model was chosen after the picker was made.
+        self.sync_icon_target(cx);
         cx.notify();
     }
 
@@ -286,6 +348,8 @@ impl AgentSettings {
         form.effort = None;
         form.name
             .update(cx, |input, cx| input.set_value(name, window, cx));
+        // The model changed here, not through `update_form`.
+        self.sync_icon_target(cx);
         cx.notify();
         Ok(())
     }
@@ -348,6 +412,20 @@ impl AgentSettings {
             form.error = None;
             cx.notify();
         }
+        self.sync_icon_target(cx);
+    }
+
+    /// Tells the icon picker the agent's name and model as they are now.
+    fn sync_icon_target(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.form else {
+            return;
+        };
+        let target = IconTarget::Agent {
+            name: form.name.read(cx).value().to_string(),
+            model: form.model.clone(),
+        };
+        form.icon_picker
+            .update(cx, |picker, cx| picker.set_target(target, cx));
     }
 
     fn select_harness(&mut self, harness: HarnessKind, cx: &mut Context<Self>) {
@@ -366,39 +444,6 @@ impl AgentSettings {
                 None => form.model = None,
             }
         });
-    }
-
-    fn pick_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose icon".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let read = Icon::read(&path).and_then(|icon| Ok((icon.preview()?, icon)));
-            this.update(cx, |this, cx| {
-                if let Some(form) = &mut this.form {
-                    match read {
-                        Ok((preview, icon)) => {
-                            form.icon = IconChange::Set(icon);
-                            form.icon_preview = Some(preview);
-                            form.error = None;
-                        }
-                        Err(err) => form.error = Some(format!("{err:#}")),
-                    }
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Every id `section` can list, for turning "All" off.
@@ -884,28 +929,14 @@ impl AgentSettings {
 
         let menu = editing.clone().map(|id| {
             let this = weak.clone();
-            let has_icon = form.icon_preview.is_some();
             crate::design::compact_button("agent-menu")
                 .icon(IconName::Ellipsis)
                 .xsmall()
                 .ghost()
                 .dropdown_menu(move |menu, _, cx| {
-                    let (remove_icon, delete) = (this.clone(), this.clone());
+                    let delete = this.clone();
                     let id = id.clone();
-                    menu.when(has_icon, |menu| {
-                        menu.item(PopupMenuItem::new("Remove icon").on_click(move |_, _, cx| {
-                            remove_icon
-                                .update(cx, |this, cx| {
-                                    this.update_form(cx, |form| {
-                                        form.icon = IconChange::Remove;
-                                        form.icon_preview = None;
-                                    })
-                                })
-                                .ok();
-                        }))
-                        .separator()
-                    })
-                    .item(
+                    menu.item(
                         crate::design::danger_menu_item("Delete agent…", false, None, cx).on_click(
                             move |_, window, cx| {
                                 let id = id.clone();
@@ -929,18 +960,14 @@ impl AgentSettings {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(agent_icon(form.icon_preview.clone(), px(40.)))
+                    .child(icon_picker::icon_trigger(
+                        "agent-icon",
+                        agent_icon(form.icon_preview.clone(), px(40.)),
+                        40.,
+                        form.icon_picker.clone(),
+                        cx,
+                    ))
                     .child(div().flex_1().child(Input::new(&form.name).small()))
-                    .child(
-                        crate::design::compact_button("agent-icon-choose")
-                            .label("Change icon…")
-                            .xsmall()
-                            .ghost()
-                            .tooltip("An SVG or PNG file")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.pick_icon(window, cx)),
-                            ),
-                    )
                     .children(menu),
             )
             .child(

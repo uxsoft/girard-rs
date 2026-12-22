@@ -18,6 +18,7 @@ use remote_protocol::pairing::PairingOffer;
 use remote_protocol::rpc::Role;
 
 use super::{PairState, RemoteComputers, computers};
+use crate::movable_dialog::FitChildExt as _;
 use crate::remote::host::unix_now;
 
 const WIDTH: f32 = 440.;
@@ -31,13 +32,16 @@ pub struct AddComputerDialog {
 }
 
 impl AddComputerDialog {
-    pub fn open(window: &mut Window, cx: &mut App) {
+    /// Opens the dialog, returning its view.
+    pub fn open(window: &mut Window, cx: &mut App) -> Entity<Self> {
         let view = cx.new(|cx| AddComputerDialog::new(window, cx));
+        let shown = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(WIDTH))
-                .child(view.clone())
+                .fit_child(shown.clone())
         });
+        view
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -396,7 +400,25 @@ impl Render for AddComputerDialog {
             Some(PairState::Code(code)) => self.render_waiting(Some(&code), &theme, cx),
             Some(PairState::Paired { host_id }) => self.render_paired(&host_id, &theme, cx),
         };
-        v_flex().id("remote-add-dialog").gap_4().children(children)
+        // Each step ends with its buttons, which stay in view below the
+        // rest when the window is short; the rest scrolls.
+        let mut children = children;
+        let buttons = children.pop();
+        v_flex()
+            .id("remote-add-dialog")
+            .flex_1()
+            .min_h_0()
+            .gap_4()
+            .child(
+                v_flex()
+                    .id("remote-add-steps")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_4()
+                    .children(children),
+            )
+            .children(buttons.map(|b| div().flex_shrink_0().child(b)))
     }
 }
 

@@ -1,7 +1,6 @@
-//! "New Project": describe an idea, name the project, and Girard makes its
-//! folder and first commit, creates its GitHub repository (unless it's to
-//! live only on this computer) and hands the idea to the project's
-//! Orchestrator.
+//! "New Project": name the project, and Girard makes its folder and first
+//! commit and creates its GitHub repository, unless it's to live only on this
+//! computer. The project starts with an empty board.
 
 use std::{
     path::PathBuf,
@@ -19,7 +18,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState},
     menu::DropdownMenu as _,
     spinner::Spinner,
     v_flex,
@@ -39,9 +38,6 @@ pub struct NewProject {
     pub name: String,
     pub path: PathBuf,
     pub parent: PathBuf,
-    pub idea: String,
-    /// The GitHub `owner/name`, when it was created there.
-    pub remote: Option<String>,
     /// What went wrong after the repository was created.
     pub warning: Option<String>,
 }
@@ -120,19 +116,12 @@ impl Owner {
 pub const WIDTH: f32 = 620.;
 
 pub struct NewProjectDialog {
-    idea: Entity<TextareaState>,
     name: Entity<InputState>,
-    /// The name as Girard last suggested it; typing anything else stops the
-    /// suggestions.
-    suggested: String,
-    name_edited: bool,
     /// `None` while loading the accounts; organizations follow them in.
     owners: Option<Result<Vec<Owner>, String>>,
     owner: Option<Owner>,
     prefs: Prefs,
     parent: PathBuf,
-    /// Whether a provider is connected, so the Orchestrator can take the idea.
-    can_start: bool,
     /// The step running while creating.
     creating: Option<String>,
     /// Where the running creation writes, removed if it fails or is cancelled
@@ -149,31 +138,11 @@ pub struct NewProjectDialog {
 impl EventEmitter<NewProjectEvent> for NewProjectDialog {}
 
 impl NewProjectDialog {
-    pub fn new(
-        parent: PathBuf,
-        can_start: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let idea = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(5, 12)
-                .placeholder("What do you want to build?")
-        });
+    pub fn new(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("my-project"));
         let subscriptions = vec![
-            cx.subscribe_in(&idea, window, |this, _, event, window, cx| {
-                if let InputEvent::Change = event {
-                    this.idea_changed(window, cx);
-                }
-            }),
             cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
-                    // Ignore the echo of a suggestion being filled in.
-                    let text = this.name.read(cx).value().to_string();
-                    if text != this.suggested {
-                        this.name_edited = !text.trim().is_empty();
-                    }
                     this.error = None;
                     cx.notify();
                 }
@@ -205,17 +174,13 @@ impl NewProjectDialog {
             })
             .ok();
         });
-        idea.update(cx, |i, cx| i.focus(window, cx));
+        name.update(cx, |i, cx| i.focus(window, cx));
         Self {
-            idea,
             name,
-            suggested: String::new(),
-            name_edited: false,
             owners: None,
             owner: None,
             prefs,
             parent,
-            can_start,
             creating: None,
             creating_dest: None,
             published: Arc::new(AtomicBool::new(false)),
@@ -275,19 +240,6 @@ impl NewProjectDialog {
         }
     }
 
-    fn idea_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
-        if !self.name_edited {
-            let suggestion = github::suggest_repo_name(self.idea.read(cx).value().as_ref());
-            if suggestion != self.suggested {
-                self.suggested = suggestion.clone();
-                self.name
-                    .update(cx, |i, cx| i.set_value(suggestion, window, cx));
-            }
-        }
-        cx.notify();
-    }
-
     fn set_owner(&mut self, owner: Owner, cx: &mut Context<Self>) {
         self.prefs.owner = Some(owner.key());
         self.prefs.save();
@@ -336,15 +288,10 @@ impl NewProjectDialog {
     }
 
     fn create(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating.is_some() || !self.can_start {
+        if self.creating.is_some() {
             return;
         }
-        let idea = self.idea.read(cx).value().trim().to_string();
         let name = self.name.read(cx).value().trim().to_string();
-        let description = short_description(&idea);
-        if idea.is_empty() {
-            return self.fail("Describe your idea first.", cx);
-        }
         if !github::valid_repo_name(&name) {
             return self.fail(
                 "Name the project with letters, digits, “.”, “-” or “_”, without spaces.",
@@ -391,7 +338,7 @@ impl NewProjectDialog {
                 }
             }
         });
-        let readme = github::readme(&name, "", &idea);
+        let readme = github::readme(&name);
         let (to, repo_name) = (dest.clone(), name.clone());
         let work = async move {
             let dir = to.clone();
@@ -401,18 +348,12 @@ impl NewProjectDialog {
             })
             .await??;
             let Some(owner) = owner else {
-                return anyhow::Ok((None, None));
+                return anyhow::Ok(None);
             };
             let _ = tx.unbounded_send(format!("Creating {}/{repo_name} on GitHub…", owner.login()));
             let auth = github::account_auth(&owner.account).await?;
-            let repo = github::create_repo(
-                &auth,
-                owner.org.as_deref(),
-                &repo_name,
-                &description,
-                private,
-            )
-            .await?;
+            let repo =
+                github::create_repo(&auth, owner.org.as_deref(), &repo_name, private).await?;
             published.store(true, Ordering::SeqCst);
             let _ = tx.unbounded_send("Pushing…".into());
             let full_name = repo.name_with_owner.clone();
@@ -426,7 +367,7 @@ impl NewProjectDialog {
                     "Created {full_name} on GitHub, but pushing the first commit failed: {err:#}"
                 )
             });
-            Ok((Some(full_name), warning))
+            Ok(warning)
         };
         let task = cx.spawn(async move |this, cx| {
             let result = on_tokio_cancellable(work).await;
@@ -435,12 +376,10 @@ impl NewProjectDialog {
                 this.creating_dest = None;
                 this.create_task = None;
                 match result {
-                    Ok((remote, warning)) => cx.emit(NewProjectEvent::Done(NewProject {
+                    Ok(warning) => cx.emit(NewProjectEvent::Done(NewProject {
                         name,
                         path: dest,
                         parent,
-                        idea,
-                        remote,
                         warning,
                     })),
                     Err(err) => {
@@ -609,20 +548,6 @@ fn place_card(
         )
 }
 
-/// The idea's first sentence, as the GitHub repository's description.
-fn short_description(idea: &str) -> String {
-    const LIMIT: usize = 350;
-    let line = idea.trim().lines().next().unwrap_or_default().trim();
-    let sentence = line
-        .find(". ")
-        .map_or(line, |end| &line[..=end])
-        .trim_end_matches(':');
-    if sentence.len() <= LIMIT {
-        return sentence.to_string();
-    }
-    crate::text::truncate_bytes(sentence, LIMIT - 1)
-}
-
 /// Removes `dir` in the background after `delay`, giving killed processes a
 /// moment to let go of it.
 fn remove_later(dir: PathBuf, delay: Duration) {
@@ -657,16 +582,14 @@ impl Render for NewProjectDialog {
         );
         let problem = self.name_problem(cx);
 
-        v_flex()
+        // The fields scroll when the window is too short for them; the
+        // buttons stay below them in view.
+        let fields = v_flex()
+            .id("new-project-fields")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .gap_3()
-            // Cmd+Enter (Ctrl+Enter elsewhere) creates from anywhere in the form.
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if crate::form_dialog::is_save_key(event, cx) {
-                    cx.stop_propagation();
-                    this.create(window, cx);
-                }
-            }))
-            .child(Textarea::new(&self.idea).w_full().disabled(busy))
             .child(
                 v_flex()
                     .gap_1()
@@ -731,9 +654,24 @@ impl Render for NewProjectDialog {
                             d.on_click(cx.listener(|this, _, _, cx| this.set_github(false, cx)))
                         }),
                     ),
-            )
+            );
+        v_flex()
+            // Fills the dialog by flexing (see `fit_child`).
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            // Cmd+Enter (Ctrl+Enter elsewhere) creates from anywhere in the form.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if crate::form_dialog::is_save_key(event, cx) {
+                    cx.stop_propagation();
+                    this.create(window, cx);
+                }
+            }))
+            .child(fields)
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap_2()
                     .child(h_flex().flex_1().min_w_0().gap_2().text_xs().map(|d| {
                         match (&self.creating, &self.error) {
@@ -748,9 +686,6 @@ impl Render for NewProjectDialog {
                                         .child(line.clone()),
                                 ),
                             (None, Some(error)) => d.text_color(theme.danger).child(error.clone()),
-                            (None, None) if !self.can_start => d
-                                .text_color(theme.danger)
-                                .child("Connect a provider in Settings first."),
                             (None, None) => d,
                         }
                     }))
@@ -771,7 +706,7 @@ impl Render for NewProjectDialog {
                             .label("Create project")
                             .primary()
                             .tooltip(crate::form_dialog::save_key())
-                            .disabled(busy || !self.can_start)
+                            .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     ),
             )
@@ -784,7 +719,7 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
 
     #[gpui_kit::test]
-    fn suggests_names_and_checks_before_creating(cx: &mut TestAppContext) {
+    fn checks_before_creating(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::design::init(cx);
@@ -799,7 +734,7 @@ mod tests {
         let mut dialog = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
-                let mut d = NewProjectDialog::new(parent.clone(), true, window, cx);
+                let mut d = NewProjectDialog::new(parent.clone(), window, cx);
                 // Stop the real `gh` lookup and list fixed owners.
                 d._tasks.clear();
                 d.prefs = Prefs::default();
@@ -821,14 +756,13 @@ mod tests {
         });
         let dialog = dialog.unwrap();
         cx.run_until_parked();
-        let name = |cx: &mut gpui_kit::VisualTestContext| {
-            dialog.read_with(cx, |d, cx| d.name.read(cx).value().to_string())
-        };
-
-        // The idea is focused; its first words name the project.
-        cx.simulate_input("Meal planner for families");
+        // The name is focused.
+        cx.simulate_input("chores");
         cx.run_until_parked();
-        assert_eq!(name(cx), "meal-planner-for-families");
+        assert_eq!(
+            dialog.read_with(cx, |d, cx| d.name.read(cx).value().to_string()),
+            "chores"
+        );
         assert_eq!(
             dialog.read_with(cx, |d, _| d.owner.as_ref().map(Owner::label)),
             Some("me".into())
@@ -838,22 +772,6 @@ mod tests {
                 .label()),
             "acme (as me)"
         );
-
-        // A name the user typed stays as the idea changes.
-        dialog.update_in(cx, |d, window, cx| {
-            d.name.update(cx, |i, cx| {
-                i.set_value("", window, cx);
-                i.focus(window, cx);
-            })
-        });
-        cx.simulate_input("chores");
-        cx.run_until_parked();
-        dialog.update_in(cx, |d, window, cx| {
-            d.idea.update(cx, |i, cx| i.focus(window, cx))
-        });
-        cx.simulate_input(" and roommates");
-        cx.run_until_parked();
-        assert_eq!(name(cx), "chores");
 
         // An existing folder stops the creation before anything is written.
         std::fs::create_dir(parent.join("chores")).unwrap();
@@ -885,10 +803,13 @@ mod tests {
     #[ignore = "requires Vulkan; writes isolated screenshots under target/new-project-ui-test"]
     fn new_project_ui_preview() {
         use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
-        use crate::{movable_dialog::MovableDialogExt as _, store};
+        use crate::{
+            movable_dialog::{FitChildExt as _, MovableDialogExt as _},
+            store,
+        };
         use gpui_kit::component::ThemeMode;
 
-        use gpui_kit::{ParentElement as _, px, size};
+        use gpui_kit::{px, size};
 
         struct Host;
         impl gpui_kit::Render for Host {
@@ -922,7 +843,7 @@ mod tests {
                 let account = account.clone();
                 cx.update_window(handle.into(), |_, window, cx| {
                     let view = cx.new(|cx| {
-                        let mut d = NewProjectDialog::new(parent, true, window, cx);
+                        let mut d = NewProjectDialog::new(parent, window, cx);
                         d._tasks.clear();
                         d.prefs = Prefs::default();
                         d.prefs.github = github;
@@ -940,17 +861,13 @@ mod tests {
                         d
                     });
                     view.update(cx, |d, cx| {
-                        d.idea.update(cx, |i, cx| {
-                            i.set_value(
-                                "A meal planner for families: weekly plans, a shared shopping list and recipes everyone can add to.",
-                                window,
-                                cx,
-                            )
-                        });
-                        d.idea_changed(window, cx);
+                        d.name
+                            .update(cx, |i, cx| i.set_value("meal-planner", window, cx));
                     });
                     window.open_movable_dialog(cx, "New Project", move |dialog, _, _| {
-                        dialog.w(crate::design::layout_px(super::WIDTH)).child(view.clone())
+                        dialog
+                            .w(crate::design::layout_px(super::WIDTH))
+                            .fit_child(view.clone())
                     });
                 })
                 .unwrap();
@@ -963,23 +880,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn the_idea_s_first_sentence_describes_the_repository() {
-        use super::short_description;
-        assert_eq!(
-            short_description("A meal planner. Weekly plans and recipes.\nMore."),
-            "A meal planner."
-        );
-        assert_eq!(
-            short_description("  A meal planner for families: plans\n\nand lists"),
-            "A meal planner for families: plans"
-        );
-        assert_eq!(short_description("Habits:"), "Habits");
-        let long = "é".repeat(400);
-        let short = short_description(&long);
-        assert!(short.len() <= 350 + "…".len() && short.ends_with('…'));
     }
 
     #[test]

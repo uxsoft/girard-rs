@@ -561,11 +561,14 @@ impl Render for TicketDialog {
         let brand = crate::design::brand(cx);
         let tray = self.render_tray(cx);
         let selected_mode = self.ticket.setup.mode.clone();
-        // A dialog resized taller or shorter stretches the document, keeping
-        // the buttons at its bottom.
+        // A dialog resized taller or shorter, or squeezed by a short window,
+        // stretches or squeezes the document, keeping the buttons at its
+        // bottom. It fills the dialog by flexing (see `fit_child`).
         v_flex()
             .relative()
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .gap_3()
             .group("ticket-dialog")
             // Files dropped anywhere on the form are attached.
@@ -634,12 +637,18 @@ impl Render for TicketDialog {
                                 )
                             }),
                     )
-                    .child(div().flex_1())
-                    .children(self.buttons(
-                        if self.editing { "Save" } else { "Add ticket" },
-                        false,
-                        cx,
-                    )),
+                    // The buttons wrap together, to the right.
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .justify_end()
+                            .gap_1()
+                            .children(self.buttons(
+                                if self.editing { "Save" } else { "Add ticket" },
+                                false,
+                                cx,
+                            )),
+                    ),
             )
             .when(self.effort_notice, |view| {
                 view.child(
@@ -678,8 +687,11 @@ impl Render for TicketDialog {
 mod tests {
     use super::TicketDialog;
     use crate::form_dialog::FormDialog as _;
+    use crate::movable_dialog::FitChildExt as _;
     use crate::{kanban::Ticket, provider_hub::ProviderHub, store};
     use agent_core::HarnessKind;
+    use gpui_kit::ParentElement as _;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, Render, Styled as _,
@@ -1039,7 +1051,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_taller_dialog_grows_the_document(cx: &mut TestAppContext) {
-        use gpui_kit::{Bounds, ParentElement as _, Pixels, component::WindowExt as _};
+        use gpui_kit::{Bounds, Pixels};
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().into());
         let (view, cx) = open(cx, defaults());
@@ -1050,7 +1062,7 @@ mod tests {
             cx.update(|window, cx| {
                 window.close_all_dialogs(cx);
                 window.open_dialog(cx, move |dialog, _, _| {
-                    let dialog = dialog.w(px(640.)).child(view.clone());
+                    let dialog = dialog.w(px(640.)).fit_child(view.clone());
                     match height {
                         Some(height) => dialog.h(px(height)),
                         None => dialog,
@@ -1076,6 +1088,66 @@ mod tests {
             "the save button stays as far from the bottom: {natural:?} {natural_save:?}, \
              {tall:?} {tall_save:?}"
         );
+    }
+
+    /// A window too short for the form squeezes the document, not the
+    /// buttons: they stay inside the dialog and the window, also in a dialog
+    /// stacked over another; and the dialog is as tall as its content again
+    /// once the window has room.
+    #[gpui_kit::test]
+    fn a_short_window_keeps_the_buttons_in_view(cx: &mut TestAppContext) {
+        use crate::movable_dialog::MovableDialogExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(cx, defaults());
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                for _ in 0..3 {
+                    window.render_frame(cx);
+                }
+            });
+        };
+        // The dialog `layer` and its buttons, all in view.
+        let check = |cx: &mut VisualTestContext, layer: &'static str, height: f32| {
+            draw(cx);
+            let dialog = cx.debug_bounds(layer).unwrap();
+            for id in ["save-ticket", "cancel-ticket"] {
+                let button = cx.update(|window, _| window.find(id).bounds());
+                assert!(
+                    button.top() >= px(0.),
+                    "{id} {button:?} starts above the window"
+                );
+                assert!(
+                    button.bottom() <= px(height),
+                    "{id} {button:?} ends below the window"
+                );
+                assert!(
+                    button.top() >= dialog.top() && button.bottom() <= dialog.bottom(),
+                    "{id} {button:?} is cut off by the dialog {dialog:?}"
+                );
+            }
+            dialog
+        };
+        let natural = check(cx, "dialog-0", 800.);
+        cx.simulate_resize(size(px(760.), px(320.)));
+        let short = check(cx, "dialog-0", 320.);
+        assert!(short.size.height < natural.size.height);
+        // Room again: as tall as its content, not as the short window was.
+        cx.simulate_resize(size(px(1000.), px(800.)));
+        let again = check(cx, "dialog-0", 800.);
+        assert!((again.size.height - natural.size.height).abs() < px(1.));
+
+        // Over another dialog, which the dialog component sets lower.
+        cx.update(|window, cx| {
+            window.close_all_dialogs(cx);
+            window.open_movable_dialog(cx, "Project settings", |dialog, _, _| {
+                dialog.w(px(560.)).child(div().h(px(120.)))
+            });
+            TicketDialog::open(view.clone(), "Edit ticket", window, cx);
+        });
+        cx.simulate_resize(size(px(760.), px(320.)));
+        check(cx, "dialog-1", 320.);
     }
 
     #[gpui_kit::test]

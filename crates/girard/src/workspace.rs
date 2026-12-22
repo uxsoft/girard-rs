@@ -37,7 +37,7 @@ use crate::{
     context_panel::ContextPanel,
     design, harnesses,
     mcp::McpHub,
-    movable_dialog::MovableDialogExt as _,
+    movable_dialog::{FitChildExt as _, MovableDialogExt as _},
     new_project_dialog::{NewProjectDialog, NewProjectEvent},
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
     send_button::SendButton,
@@ -197,6 +197,9 @@ pub struct Workspace {
     remote: remote_peer::RemoteState,
     /// Takes the zoom's pill away again, while it shows.
     zoom_pill: Option<zoom::ZoomPill>,
+    /// Whether the composer's caption was last drawn too narrow for the
+    /// mode switch's labels; it then shows their icons only.
+    composer_narrow: std::rc::Rc<std::cell::Cell<bool>>,
     /// A session on another computer, shown in the main pane in place of
     /// the active one.
     remote_view: Option<Entity<crate::remote::client::view::RemoteSessionView>>,
@@ -440,6 +443,7 @@ impl Workspace {
             peers,
             remote: Default::default(),
             zoom_pill: None,
+            composer_narrow: Default::default(),
             remote_view: None,
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
@@ -1167,7 +1171,7 @@ impl Workspace {
         window.open_movable_dialog(cx, "Settings", move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(crate::settings_dialog::WIDTH))
-                .child(shown.clone())
+                .fit_child(shown.clone())
         });
         view
     }
@@ -1457,6 +1461,8 @@ mod remote_peer;
 mod remote_push;
 #[cfg(test)]
 mod remote_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod responsive_tests;
 mod unseen;
 mod wakeups;
 mod zoom;

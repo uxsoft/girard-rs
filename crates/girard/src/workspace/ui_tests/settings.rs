@@ -1,6 +1,7 @@
 //! The settings dialog and the project settings.
 
 use super::*;
+use crate::movable_dialog::FitChildExt as _;
 
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/girard-tools-ui-test"]
@@ -26,7 +27,7 @@ fn girard_tools_ui_preview() {
                 window.open_dialog(cx, move |d, _, _| {
                     d.title("Settings")
                         .w(design::layout_px(crate::settings_dialog::WIDTH))
-                        .child(shown.clone())
+                        .fit_child(shown.clone())
                 });
                 dialog
             })
@@ -343,7 +344,7 @@ fn marketplace_ui_preview() {
             window.open_dialog(cx, move |d, _, _| {
                 d.title("Settings")
                     .w(design::layout_px(crate::settings_dialog::WIDTH))
-                    .child(dialog.clone())
+                    .fit_child(dialog.clone())
             });
         })
         .unwrap();
@@ -567,7 +568,7 @@ fn settings_ui_preview() {
                         let dialog = view.clone();
                         window.open_movable_dialog(cx, "Settings", move |d, _, _| {
                             d.w(design::layout_px(settings_dialog::WIDTH))
-                                .child(dialog.clone())
+                                .fit_child(dialog.clone())
                         });
                         view
                     })
@@ -826,7 +827,7 @@ fn mcp_settings_ui_preview() {
                     let dialog = view.clone();
                     window.open_movable_dialog(cx, "Settings", move |d, _, _| {
                         d.w(design::layout_px(settings_dialog::WIDTH))
-                            .child(dialog.clone())
+                            .fit_child(dialog.clone())
                     });
                     view
                 })
@@ -1047,8 +1048,19 @@ fn project_settings_ui_preview() {
         })
         .unwrap();
         shoot(&mut cx, "dialog");
+        // The icon opens the icon picker under it.
         cx.update_window(handle, |_, window, cx| {
-            assert!(window.find("project-icon-remove").bounds().size.width > px(0.));
+            window.render_frame(cx);
+            window.click("project-icon", cx);
+            window.render_frame(cx);
+            assert!(window.find("icon-choose-file").bounds().size.width > px(0.));
+        })
+        .unwrap();
+        shoot(&mut cx, "icon-picker");
+        cx.update_window(handle, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.find("project-icon").bounds().size.width > px(0.));
             assert!(window.find("project-folder-change").bounds().size.width > px(0.));
             window.close_dialog(cx);
             workspace.update(cx, |w, cx| {
@@ -1105,7 +1117,7 @@ fn appearance_picks_and_types_an_accent() {
                 let dialog = view.clone();
                 window.open_movable_dialog(cx, "Settings", move |d, _, _| {
                     d.w(design::layout_px(settings_dialog::WIDTH))
-                        .child(dialog.clone())
+                        .fit_child(dialog.clone())
                 });
                 view
             })
@@ -1202,7 +1214,7 @@ fn microsoft_365_settings_ui_preview() {
                 window.open_dialog(cx, move |d, _, _| {
                     d.title("Settings")
                         .w(design::layout_px(crate::settings_dialog::WIDTH))
-                        .child(shown.clone())
+                        .fit_child(shown.clone())
                 });
                 page
             })

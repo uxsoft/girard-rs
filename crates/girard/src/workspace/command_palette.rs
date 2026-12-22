@@ -338,9 +338,9 @@ fn target_icon(target: &Target) -> Icon {
             PaletteAction::ToggleCanvas => Icon::new(IconName::PanelRightOpen),
             PaletteAction::FindInConversation => Icon::new(Lucide::Search),
             PaletteAction::FocusComposer => Icon::new(Lucide::Pencil),
-            PaletteAction::AddProjectFromFolder => Icon::new(Lucide::FolderPlus),
+            PaletteAction::AddProjectFromFolder => Icon::new(IconName::FolderOpen),
             PaletteAction::CloneFromGitHub => Icon::new(IconName::Github),
-            PaletteAction::NewProjectFromIdea => Icon::new(Lucide::Lightbulb),
+            PaletteAction::NewProject => Icon::new(Lucide::FolderPlus),
             PaletteAction::PowerWhenDone(crate::power::PowerAction::Sleep) => {
                 Icon::new(Lucide::Moon)
             }
@@ -518,7 +518,12 @@ impl Workspace {
         self.open_palette(true, window, cx);
     }
 
-    fn open_palette(&mut self, files: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_palette(
+        &mut self,
+        files: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(open) = self.palette.as_ref().and_then(WeakEntity::upgrade) {
             let turns = files && {
                 let open = open.read(cx);
@@ -701,7 +706,7 @@ impl Workspace {
             "Add project from folder…",
         ));
         entries.push(action(PaletteAction::CloneFromGitHub, "Clone from GitHub…"));
-        entries.push(action(PaletteAction::NewProjectFromIdea, "New project…"));
+        entries.push(action(PaletteAction::NewProject, "New project…"));
         // Armed, it shows how to stop it among the first actions, which an
         // empty query lists only so many of.
         if crate::power::supported() && self.power_armed().is_none() {
@@ -891,7 +896,7 @@ impl Workspace {
                 PaletteAction::FocusComposer => self.focus_composer(window, cx),
                 PaletteAction::AddProjectFromFolder => self.new_project_from_folder(window, cx),
                 PaletteAction::CloneFromGitHub => self.open_clone_dialog(window, cx),
-                PaletteAction::NewProjectFromIdea => self.open_new_project_dialog(window, cx),
+                PaletteAction::NewProject => self.open_new_project_dialog(window, cx),
                 PaletteAction::PowerWhenDone(armed) => self.arm_power(armed, window, cx),
                 PaletteAction::CancelPowerWhenDone => self.disarm_power(true, window, cx),
             },

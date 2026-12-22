@@ -356,7 +356,7 @@ fn the_send_now_key_steers_the_running_turn() {
 }
 
 /// A conversation of `count` messages with long replies.
-fn long_conversation(f: &mut Fixture, count: usize) {
+pub(super) fn long_conversation(f: &mut Fixture, count: usize) {
     use crate::store::ChatItem;
     let session = f.session.clone();
     f.update(|_, _, cx| {
@@ -1323,7 +1323,7 @@ fn qol_finished_preview() {
 }
 
 /// The project's board with tickets that entered their stage a while ago.
-fn board(f: &mut Fixture) {
+pub(super) fn board(f: &mut Fixture) {
     let project = f.project.clone();
     f.update(|w, window, cx| {
         for (title, stage, hours) in [

@@ -92,6 +92,9 @@ impl Workspace {
         let plan = harnesses::get(harness).plan_mode();
         // Planning a ticket keeps plan mode until it moves on.
         let planning = record.ticket == Some(crate::session::TicketPhase::Planning);
+        // A narrow composer shows the modes' icons; their names stay in the
+        // tooltips.
+        let narrow = self.composer_narrow.get();
         let segments = modes.into_iter().enumerate().map(|(ix, m)| {
             let selected = m.id == mode;
             let is_plan = plan.as_deref() == Some(m.id.as_str());
@@ -99,6 +102,9 @@ impl Workspace {
                 "Planning keeps plan mode".into()
             } else if m.description.is_empty() {
                 format!("{} mode", m.label).into()
+            } else if narrow {
+                // Without its label, the tooltip names the mode.
+                format!("{}: {}", m.label, m.description).into()
             } else {
                 m.description.clone().into()
             };
@@ -112,7 +118,15 @@ impl Workspace {
                 crate::design::segment(("mode", ix), selected, cx)
             }
             .icon(mode_icon(m.kind).xsmall())
-            .label(m.label.clone())
+            .map(|b| {
+                if narrow {
+                    // An icon alone gets a square button, too narrow for a
+                    // segment's padding: room for the icon instead.
+                    b.w(crate::design::px(30.)).px_1p5()
+                } else {
+                    b.label(m.label.clone())
+                }
+            })
             .disabled(planning)
             .tooltip(tooltip)
             .on_click(move |_, _, cx| {

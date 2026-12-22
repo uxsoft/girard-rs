@@ -449,15 +449,23 @@ impl Workspace {
             let selected = active.as_ref().is_some_and(|a| a.id == tab.id);
             strip = strip.child(self.canvas_tab_chip(tab, selected, &theme, cx));
         }
+        // In a narrow canvas the place and the tabs give way; the toggle
+        // that hides it stays at the end, in view.
         let header = design::header_bar(cx)
             .px_2()
             .gap_1()
-            .child(self.canvas_place_chip(&scope, cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .overflow_hidden()
+                    .child(self.canvas_place_chip(&scope, cx)),
+            )
             .child(main_header::tool_divider(cx))
             .child(strip)
-            .child(self.add_tab_button(&scope, cx))
+            .child(div().flex_shrink_0().child(self.add_tab_button(&scope, cx)))
             .child(div().flex_1())
-            .child(self.canvas_toggle(cx));
+            .child(div().flex_shrink_0().child(self.canvas_toggle(cx)));
 
         // Switching tabs fades the new one in; tools are cached views, so
         // under a fading overlay rather than faded themselves. The first tab
@@ -507,14 +515,19 @@ impl Workspace {
 
         // The canvas slides in and out at its own width, clipped, so its
         // tools don't rewrap on the way.
-        let full = self
-            .canvas_closing_from
-            .unwrap_or_else(|| self.canvas_width(window));
+        // Closing slides out at the width it had, fitted to the window as
+        // the open canvas is.
+        let full = self.canvas_closing_from.map_or_else(
+            || self.canvas_width(window),
+            |w| self.fit_canvas_width(w, window),
+        );
         let canvas = v_flex()
             .relative()
             .w(px(full))
             .h_full()
             .flex_shrink_0()
+            // Nothing in it spills over the main pane.
+            .overflow_hidden()
             .when(
                 self.canvas_hide_pending() || self.canvas_closing_from.is_some(),
                 |d| d.opacity(resize_band::PENDING_OPACITY),
