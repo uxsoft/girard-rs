@@ -10,8 +10,8 @@ use providers::ollama::LibraryModel;
 
 use super::*;
 use crate::{
-    disk_usage::human_bytes,
     ollama_models::{OllamaModels, PullState},
+    text::human_bytes,
 };
 
 pub(super) const OLLAMA_DOWNLOAD: &str = "https://ollama.com/download";
@@ -156,7 +156,7 @@ impl SettingsDialog {
                                 .child(disk),
                         ),
                 )
-                .children(error.map(|e| div().text_xs().text_color(theme.danger).child(e)))
+                .children(error.map(|e| crate::form::error_line(e, theme)))
                 .child(installed)
                 .child(div().pt_1().child(caption("Get more")))
                 .child(more)

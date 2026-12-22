@@ -94,7 +94,7 @@ pub(super) fn card_surface(
                     )
                 })
                 .when_some(card.error.clone(), |d, error| {
-                    d.child(div().text_xs().text_color(theme.danger).child(error))
+                    d.child(crate::form::error_line(error, theme))
                 })
                 .child(meta_row(card, workspace, edges, cx)),
         )

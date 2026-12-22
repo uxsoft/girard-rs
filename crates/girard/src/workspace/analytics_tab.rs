@@ -422,7 +422,7 @@ fn chart(
                 .gap_1p5()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(div().size(px(8.)).rounded_full().bg(*color))
+                .child(crate::design::dot(8.).bg(*color))
                 .child(p.key.name.clone()),
         );
     }

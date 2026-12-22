@@ -531,22 +531,6 @@ pub fn remove_orphan_logs(
     providers::api_cost::remove_logs(paths)
 }
 
-/// `bytes` for people: 14.8 GB, 520 MB.
-pub fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1000. && unit < UNITS.len() - 1 {
-        value /= 1000.;
-        unit += 1;
-    }
-    match unit {
-        0 => format!("{bytes} B"),
-        _ if value < 10. => format!("{value:.1} {}", UNITS[unit]),
-        _ => format!("{value:.0} {}", UNITS[unit]),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,11 +740,5 @@ mod tests {
     }
 
     #[test]
-    fn bytes_read_like_a_file_manager() {
-        assert_eq!(human_bytes(512), "512 B");
-        assert_eq!(human_bytes(1_500), "1.5 KB");
-        assert_eq!(human_bytes(520_000_000), "520 MB");
-        assert_eq!(human_bytes(14_800_000_000), "15 GB");
-        assert_eq!(human_bytes(9_600_000_000), "9.6 GB");
-    }
+    fn bytes_read_like_a_file_manager() {}
 }

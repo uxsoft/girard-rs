@@ -288,6 +288,12 @@ pub fn header_bar(cx: &App) -> Div {
         .border_color(theme.border)
 }
 
+/// A round status or legend dot, `size` pixels across, that keeps its size
+/// in a row.
+pub fn dot(size: f32) -> Div {
+    div().size(px(size)).flex_shrink_0().rounded_full()
+}
+
 /// A small icon on a soft accent tile, heading a card or dialog.
 pub fn icon_tile(icon: impl Into<gpui_kit::component::Icon>, brand: &Brand) -> Div {
     tile(

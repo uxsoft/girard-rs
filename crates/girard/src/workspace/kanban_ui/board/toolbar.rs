@@ -106,9 +106,8 @@ impl Board {
             };
         let manual = named(segment(false, cx), Lucide::Hand, "Manual");
         let autopilot = segment(true, cx).when(on, |b| {
-            b.text_color(brand.accent_text).when(labels, |b| {
-                b.child(div().size(px(7.)).rounded_full().bg(brand.accent))
-            })
+            b.text_color(brand.accent_text)
+                .when(labels, |b| b.child(crate::design::dot(7.).bg(brand.accent)))
         });
         let autopilot = named(autopilot, Lucide::Bot, "Autopilot");
         design::segmented(cx).child(manual).child(autopilot)
@@ -325,7 +324,7 @@ impl Steps {
                 .child(Icon::new(Lucide::Check).xsmall().text_color(theme.success))
                 .child(label)
         } else if self.step == Some(ix) {
-            let dot = div().size(px(7.)).flex_shrink_0().rounded_full();
+            let dot = crate::design::dot(7.);
             let (mark, suffix) = match self.activity {
                 TicketActivity::Waiting => (
                     design::waiting_ring(cx).into_any_element(),

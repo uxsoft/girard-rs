@@ -203,15 +203,14 @@ impl Workspace {
                 );
             }
             if usage.meters.is_empty() {
-                card = card.child(
-                    div().text_xs().text_color(theme.muted_foreground).child(
-                        usage
-                            .spend
-                            .as_ref()
-                            .map(|s| s.summary())
-                            .unwrap_or_else(|| "No quota reported".into()),
-                    ),
-                );
+                card = card.child(crate::form::muted(
+                    usage
+                        .spend
+                        .as_ref()
+                        .map(|s| s.summary())
+                        .unwrap_or_else(|| "No quota reported".into()),
+                    theme,
+                ));
             }
         }
         let status = if !connected {

@@ -87,7 +87,7 @@ impl RemoteSettings {
             .text_xs()
             .text_color(theme.muted_foreground)
             .min_w_0()
-            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
+            .child(crate::design::dot(7.).bg(dot))
             .child(div().flex_shrink_0().child(word))
             .when(prefs.enabled, |d| {
                 d.when_some(host, |d, host| {
@@ -322,14 +322,9 @@ impl RemoteSettings {
             );
         let revoke_id = device.device_id.clone();
         let name = device.name.clone();
-        v_flex()
+        crate::form::item_card(theme)
             .flex_1()
             .min_w_0()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
             .child(
                 h_flex()
                     .gap_2()

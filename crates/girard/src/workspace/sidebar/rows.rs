@@ -7,7 +7,7 @@ use super::*;
 /// on error, and nothing when idle.
 pub(in crate::workspace) fn status_mark(status: Status, cx: &App) -> AnyElement {
     let brand = design::brand(cx);
-    let dot = div().size(px(7.)).rounded_full();
+    let dot = crate::design::dot(7.);
     match status {
         Status::Working => design::stepped_spinner(brand.accent).into_any_element(),
         Status::NeedsInput => design::waiting_ring(cx).into_any_element(),

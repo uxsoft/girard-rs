@@ -588,7 +588,7 @@ impl Render for TicketDialog {
             .child(self.document.clone())
             .children(tray)
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().text_xs().text_color(theme.danger).child(error))
+                d.child(crate::form::error_line(error, &theme))
             })
             // How the ticket runs, as quiet chips beside the buttons.
             .child(

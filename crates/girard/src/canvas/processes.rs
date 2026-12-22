@@ -419,11 +419,7 @@ impl ProcessesView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().size(px(5.)).rounded_full().bg(if row.orphan {
-                    theme.warning
-                } else {
-                    rail
-                }))
+                .child(crate::design::dot(5.).bg(if row.orphan { theme.warning } else { rail }))
                 .into_any_element()
         };
         let kill = crate::design::compact_button(SharedString::from(format!(

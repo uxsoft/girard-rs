@@ -445,12 +445,13 @@ impl Render for Board {
                             )
                         })
                         .child(div().text_sm().font_semibold().child(stage.label()))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        .child(crate::form::muted(
                             if filtered && total > 0 {
                                 format!("{count} of {total}")
                             } else {
                                 count.to_string()
                             },
+                            &theme,
                         )),
                 );
             if backlog {

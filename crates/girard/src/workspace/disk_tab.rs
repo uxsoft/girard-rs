@@ -14,9 +14,10 @@ use super::analytics_dialog::{caption, muted};
 use super::*;
 use crate::disk_usage::{
     self, Category, ChatDisk, DiskInput, DiskReport, ProjectDisk, ProjectReport, SessionDisk,
-    TicketDisk, human_bytes,
+    TicketDisk,
 };
 use crate::kanban::Stage;
+use crate::text::human_bytes;
 
 /// The last measurement, so reopening Settings shows it at once.
 #[derive(Clone)]
@@ -649,7 +650,7 @@ impl Render for DiskTab {
                     .gap_1p5()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(div().size(px(8.)).rounded_full().bg(color))
+                    .child(crate::design::dot(8.).bg(color))
                     .child(format!("{} {}", category.label(), human_bytes(bytes))),
             );
         }

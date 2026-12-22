@@ -88,7 +88,7 @@ impl SettingsDialog {
             .filter(|p| matches!(hub.status(p.id()), ProviderStatus::Connected(_)))
             .map(|p| p.kind())
             .collect();
-        let dot = || div().size(px(6.)).rounded_full().bg(theme.success);
+        let dot = || crate::design::dot(6.).bg(theme.success);
 
         let header = h_flex()
             .px_3()

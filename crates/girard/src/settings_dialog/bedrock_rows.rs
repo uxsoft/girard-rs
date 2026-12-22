@@ -126,9 +126,10 @@ impl SettingsDialog {
             },
             theme,
         )
-        .child(div().text_xs().text_color(theme.muted_foreground).child(
+        .child(crate::form::muted(
             "Girard uses the AWS CLI's credentials for this profile and stores no secret of \
              its own. Sign in afterwards to run `aws sso login`.",
+            theme,
         ))
         // The profiles found in ~/.aws/config.
         .when(!form.profiles.is_empty(), |d| {

@@ -73,12 +73,12 @@ pub(super) fn render(
             paths => edit::render(session, ix, paths, true, window, cx),
         })
         .when_some(reason, |d, r| {
-            d.child(div().text_xs().text_color(theme.muted_foreground).child(
+            d.child(crate::form::muted(
                 SelectableText::new(
                     SharedString::from(format!("permission-reason-{sid}-{ix}")),
                     r,
-                ),
-            ))
+                )
+            , &theme))
         })
         .child(if let Some(field) = refuse::render(session, ix, cx) {
             field

@@ -339,11 +339,12 @@ impl QuestionCard {
             .children(self.questions.iter().zip(answers).enumerate().map(
                 |(q, (question, answer))| {
                     v_flex()
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        .child(crate::form::muted(
                             SelectableText::new(
                                 SharedString::from(format!("question-text-{key}-{q}")),
                                 question.text.clone(),
                             ),
+                            theme,
                         ))
                         .child(div().text_sm().child(SelectableText::new(
                             SharedString::from(format!("question-answer-{key}-{q}")),

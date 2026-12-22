@@ -1044,7 +1044,7 @@ impl Render for AgentSettings {
                          and what the agent may use. Pick one in the composer or the ticket form.",
             ))
             .when_some(self.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
+                d.child(crate::form::error_line(err, &theme))
             })
             .child(h_flex().items_start().gap_4().child(list).child(pane))
     }

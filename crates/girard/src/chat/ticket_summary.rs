@@ -176,7 +176,7 @@ pub(super) fn render(
             .bg(theme.muted)
             .child(div().h_full().w(relative(t.llm_share)).bg(brand.accent))
             .child(div().h_full().flex_1().bg(muted.opacity(0.45)));
-        let swatch = |color: Hsla| div().size(px(8.)).rounded_full().bg(color);
+        let swatch = |color: Hsla| crate::design::dot(8.).bg(color);
         v_flex()
             .w_full()
             .gap_1p5()

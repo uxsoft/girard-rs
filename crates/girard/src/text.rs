@@ -102,16 +102,21 @@ fn compact_until(secs: i64) -> String {
     }
 }
 
-/// "just now", "5 min ago", "3 h ago".
+/// "just now", "5 min ago", "3 h ago" today, then "yesterday" or "4 Dec".
 pub(crate) fn ago_long(at: DateTime<Utc>) -> String {
-    long_ago((Utc::now() - at).num_seconds())
+    ago_long_at(at, Utc::now())
 }
 
-fn long_ago(secs: i64) -> String {
-    match secs {
-        ..=59 => "just now".into(),
-        s if s < 3_600 => format!("{} min ago", s / 60),
-        s => format!("{} h ago", s / 3_600),
+/// [`ago_long`] as of `now`.
+pub(crate) fn ago_long_at(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (now - at).num_minutes().max(0);
+    let same_day = at.with_timezone(&Local).date_naive() == now.with_timezone(&Local).date_naive();
+    match minutes {
+        0 => "just now".into(),
+        1..=59 => format!("{minutes} min ago"),
+        60..=1439 if same_day => format!("{} h ago", minutes / 60),
+        _ if minutes < 2 * 1440 => "yesterday".into(),
+        _ => at.with_timezone(&Local).format("%-d %b").to_string(),
     }
 }
 
@@ -175,16 +180,19 @@ pub(crate) fn join_and(items: &[impl AsRef<str>]) -> String {
     }
 }
 
-/// `12 KB`, `12 MB`, `1.4 GB`.
+/// `512 B`, `1.5 KB`, `12 MB`, `1.4 GB`: binary units, a tenth below ten.
 pub(crate) fn human_bytes(bytes: u64) -> String {
-    const MB: f64 = 1024. * 1024.;
-    let mb = bytes as f64 / MB;
-    if mb >= 1024. {
-        format!("{:.1} GB", mb / 1024.)
-    } else if mb >= 1. {
-        format!("{mb:.0} MB")
-    } else {
-        format!("{} KB", bytes.div_ceil(1024))
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024. && unit < UNITS.len() - 1 {
+        value /= 1024.;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{bytes} B"),
+        _ if value < 10. => format!("{value:.1} {}", UNITS[unit]),
+        _ => format!("{value:.0} {}", UNITS[unit]),
     }
 }
 
@@ -254,9 +262,15 @@ mod tests {
         assert_eq!(compact_until(30), "soon");
         assert_eq!(compact_until(300), "in 5m");
         assert_eq!(compact_until(1_209_600), "in 2w");
-        assert_eq!(long_ago(10), "just now");
-        assert_eq!(long_ago(300), "5 min ago");
-        assert_eq!(long_ago(200_000), "55 h ago");
+        let now = Utc::now();
+        let ago = |secs| ago_long_at(now - chrono::Duration::seconds(secs), now);
+        assert_eq!(ago(10), "just now");
+        assert_eq!(ago(300), "5 min ago");
+        assert_eq!(ago(30 * 3_600), "yesterday");
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(1_536), "1.5 KB");
+        assert_eq!(human_bytes(520 << 20), "520 MB");
+        assert_eq!(human_bytes(9_600 << 20), "9.4 GB");
         assert_eq!(duration_ms(65_000), "1m 05s");
         assert_eq!(human_tokens(950), "950");
         assert_eq!(human_tokens(12_345), "12.3k");

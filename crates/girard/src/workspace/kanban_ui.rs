@@ -364,7 +364,7 @@ impl ActivityPresentation {
             Some(blocked) => format!("{}\n{blocked}", self.tooltip),
             None => self.tooltip.clone(),
         };
-        let dot = div().size(px(7.)).rounded_full();
+        let dot = crate::design::dot(7.);
         let mark = match self.activity {
             TicketActivity::Idle if queue.is_some() => div()
                 .min_w(px(18.))

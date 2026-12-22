@@ -48,8 +48,7 @@ impl SkillSettings {
         // Agents may have saved skills since the hub last looked.
         hub.update(cx, |hub, cx| hub.reload(cx));
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
-        let remote =
-            cx.new(|cx| InputState::new(window, cx).placeholder("git@github.com:you/skills.git"));
+        let remote = crate::form::input("git@github.com:you/skills.git", "", false, window, cx);
         Self {
             hub,
             form: None,
@@ -137,10 +136,11 @@ impl SkillSettings {
         match remote {
             None => {
                 card = card
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    .child(crate::form::muted(
                         "Sync the skills folder with a Git repository to share skills \
                                  between computers. Local skills are committed and merged with \
                                  the repository's.",
+                        theme,
                     ))
                     .child(
                         h_flex()
@@ -219,7 +219,7 @@ impl SkillSettings {
             }
         }
         card.when_some(self.sync_error.clone(), |d, err| {
-            d.child(div().text_xs().text_color(theme.danger).child(err))
+            d.child(crate::form::error_line(err, theme))
         })
         .into_any_element()
     }
@@ -239,16 +239,14 @@ impl SkillSettings {
             get(|s| s.description.clone()),
             get(|s| s.body.clone()),
         );
-        let name_state = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("release-notes")
-                .default_value(name_value)
-        });
-        let description = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("What the skill does and when to use it")
-                .default_value(description_value)
-        });
+        let name_state = crate::form::input("release-notes", name_value, false, window, cx);
+        let description = crate::form::input(
+            "What the skill does and when to use it",
+            description_value,
+            false,
+            window,
+            cx,
+        );
         let body = cx.new(|cx| {
             CodeEditor::new(
                 body_value,
@@ -654,7 +652,7 @@ impl Render for SkillSettings {
                          out of new sessions.",
             ))
             .when_some(self.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
+                d.child(crate::form::error_line(err, &theme))
             })
             .child(h_flex().items_start().gap_4().child(list).child(pane))
     }

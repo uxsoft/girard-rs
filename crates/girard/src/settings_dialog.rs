@@ -363,12 +363,8 @@ impl SettingsDialog {
         let groups = crate::shortcuts::search(&query, os);
         let card =
             |group: &'static str, shortcuts: Vec<&'static crate::shortcuts::Shortcut>| {
-                v_flex()
-                    .p_3()
+                crate::form::item_card(theme)
                     .gap_1p5()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
                     .child(div().pb_0p5().text_sm().font_semibold().child(group))
                     .children(shortcuts.into_iter().map(|s| {
                         h_flex()

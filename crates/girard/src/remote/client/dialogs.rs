@@ -44,9 +44,9 @@ impl AddComputerDialog {
         let computers = computers(cx);
         // A pairing left over from a dialog closed earlier is gone.
         computers.update(cx, |c, cx| c.cancel_pairing(cx));
-        let link = cx.new(|cx| InputState::new(window, cx).placeholder("girard-pair:v1?relay=…"));
+        let link = crate::form::input("girard-pair:v1?relay=…", "", false, window, cx);
         let default_name = crate::remote::host::host_info().name;
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(default_name));
+        let name = crate::form::input("", default_name, false, window, cx);
         let subscriptions = vec![
             cx.subscribe_in(
                 &link,
@@ -204,23 +204,18 @@ impl AddComputerDialog {
                  Copy link, and paste it here.",
                 theme,
             ),
-            field("Pairing link", Input::new(&self.link).into_any_element()),
+            crate::form::field("Pairing link", None, Input::new(&self.link), theme)
+                .into_any_element(),
         ];
         children.extend(parsed);
         children.push(
-            v_flex()
-                .gap_1p5()
-                .child(field(
-                    "Call this computer",
-                    Input::new(&self.name).into_any_element(),
-                ))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("The other computer shows this name when it asks you to approve."),
-                )
-                .into_any_element(),
+            crate::form::field(
+                "Call this computer",
+                Some("The other computer shows this name when it asks you to approve."),
+                Input::new(&self.name),
+                theme,
+            )
+            .into_any_element(),
         );
         children.extend(error.map(|e| banner(e, theme)));
         children.push(
@@ -440,14 +435,6 @@ fn row(label: &'static str, value: String, mono: bool, theme: &Theme) -> Div {
                 .when(mono, |d| d.font_family(theme.mono_font_family.clone()))
                 .child(value),
         )
-}
-
-fn field(label: &'static str, input: AnyElement) -> AnyElement {
-    v_flex()
-        .gap_1p5()
-        .child(div().text_sm().font_medium().child(label))
-        .child(input)
-        .into_any_element()
 }
 
 fn muted(text: &'static str, theme: &Theme) -> AnyElement {

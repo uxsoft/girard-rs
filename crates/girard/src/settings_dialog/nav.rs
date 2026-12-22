@@ -221,14 +221,7 @@ impl SettingsDialog {
 
     fn nav_row(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.tab == ix;
-        let dot = |color: Hsla| {
-            div()
-                .size(px(7.))
-                .mr_1()
-                .rounded_full()
-                .bg(color)
-                .into_any_element()
-        };
+        let dot = |color: Hsla| crate::design::dot(7.).mr_1().bg(color).into_any_element();
         let badge = self.status(ix, cx).1.map(|badge| match badge {
             Badge::Count(n) => div()
                 .text_xs()

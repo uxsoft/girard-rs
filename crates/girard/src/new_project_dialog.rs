@@ -686,7 +686,7 @@ impl Render for NewProjectDialog {
                         ),
                     )
                     .when_some(problem, |d, problem| {
-                        d.child(div().text_xs().text_color(theme.danger).child(problem))
+                        d.child(crate::form::error_line(problem, &theme))
                     }),
             )
             .child(

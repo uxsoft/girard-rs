@@ -378,7 +378,7 @@ impl Render for AutomationDialog {
                 )
             })
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().text_xs().text_color(theme.danger).child(error))
+                d.child(crate::form::error_line(error, &theme))
             })
             .child(
                 h_flex()

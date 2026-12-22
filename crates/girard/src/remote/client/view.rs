@@ -512,7 +512,7 @@ impl RemoteSessionView {
             } => {
                 let mut parts = Vec::new();
                 if let Some(ms) = duration_ms {
-                    parts.push(duration(ms));
+                    parts.push(crate::text::duration_ms(ms));
                 }
                 if let Some(cost) = cost_usd {
                     parts.push(format!("${cost:.2}"));
@@ -848,16 +848,6 @@ impl RemoteSessionView {
                     }),
             )
             .into_any_element()
-    }
-}
-
-/// "2m 14s", "41s".
-fn duration(ms: u64) -> String {
-    let secs = ms / 1000;
-    match (secs / 3600, secs / 60 % 60, secs % 60) {
-        (0, 0, s) => format!("{s}s"),
-        (0, m, s) => format!("{m}m {s}s"),
-        (h, m, _) => format!("{h}h {m}m"),
     }
 }
 
