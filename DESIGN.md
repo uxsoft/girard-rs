@@ -661,11 +661,11 @@ tint, is too faint to tell on from off.
   "Changes save automatically." closes it. Changing the folder is for a repository that moved:
   it must hold the tickets' commits, and waits while the project's agents or ticket
   operations run.
-- **New Project dialog.** The idea, then the name inside its path (the folder is a ghost
-  button prefixing the input, and a bad or taken name shows in `danger` as you type). Where it
-  lives is two cards, On GitHub (owner and visibility as ghost chips) or Only this computer;
-  the chosen one has an accent border on `sidebar_accent`. Progress and errors sit left of
-  Cancel and Create project.
+- **New Project dialog.** The name inside its path (the folder is a ghost button prefixing
+  the input, and a bad or taken name shows in `danger` as you type). Where it lives is two
+  cards, On GitHub (owner and visibility as ghost chips) or Only this computer; the chosen
+  one has an accent border on `sidebar_accent`. Progress and errors sit left of Cancel and
+  Create project.
 - **Clone dialog.** A search with a magnifier (and an accounts chip inside it, with more than
   one account) over a bordered one-line list: name, lock and green Cloned marks, muted
   description, last push. The pick gets `sidebar_accent` and a 2px accent left border, and the
