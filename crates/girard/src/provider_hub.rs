@@ -76,6 +76,36 @@ pub struct ModelChoice {
     pub model: ModelInfo,
 }
 
+/// Whether `id` names a small, fast chat model, good for Girard's own quick
+/// requests: `haiku`, `flash` or `mini` as a word of the id (so not
+/// `gemini` or `minimax`), and never a reasoning model like `o4-mini`, which
+/// spends its answer on thinking.
+fn is_small_model(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    let words: Vec<&str> = id
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let reasoning = |w: &str| {
+        let mut chars = w.chars();
+        chars.next() == Some('o') && chars.next().is_some_and(|c| c.is_ascii_digit())
+    };
+    if words.iter().any(|w| reasoning(w) || *w == "thinking") {
+        return false;
+    }
+    words
+        .iter()
+        .any(|w| matches!(*w, "haiku" | "flash" | "mini"))
+}
+
+/// An OpenAI-style chat endpoint on the gateway, for Girard's own requests.
+#[derive(Clone, Debug)]
+pub struct UtilityEndpoint {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
 pub enum HubEvent {
     /// The provider was signed out of or removed.
     Disconnected(String),
@@ -835,6 +865,28 @@ impl ProviderHub {
             })
     }
 
+    /// Where Girard sends a quick request of its own, outside any session
+    /// (such as suggesting icons): the gateway's OpenAI route to the default
+    /// provider, on a small model of it when one is listed.
+    pub fn utility_endpoint(&self) -> Option<UtilityEndpoint> {
+        let gateway = self.gateway.as_ref()?;
+        let choice = self.default_choice(HarnessKind::Girard, None, None)?;
+        if !gateway.has_upstream(&choice.provider_id) {
+            return None;
+        }
+        let models = self.models_for(HarnessKind::Girard);
+        let small = models
+            .iter()
+            .filter(|c| c.provider_id == choice.provider_id)
+            .find(|c| is_small_model(&c.model.id))
+            .map(|c| c.model.id.clone());
+        Some(UtilityEndpoint {
+            base_url: gateway.openai_base(&choice.provider_id),
+            api_key: gateway.secret.clone(),
+            model: small.unwrap_or(choice.model.id),
+        })
+    }
+
     /// Effort supported by the complete provider/model/harness route.
     pub fn effort_capabilities(
         &self,
@@ -977,6 +1029,31 @@ fn harness_preferred<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn small_models_are_whole_words_and_not_reasoning() {
+        for id in [
+            "claude-haiku-5-5",
+            "haiku",
+            "gemini-2.5-flash",
+            "gpt-5-mini",
+            "gpt-4.1-mini",
+            "models/gemini-2.0-flash-lite",
+        ] {
+            assert!(is_small_model(id), "{id}");
+        }
+        for id in [
+            "gemini-2.5-pro",
+            "MiniMax-M2",
+            "o4-mini",
+            "o3-mini-high",
+            "gemini-2.0-flash-thinking-exp",
+            "claude-opus-5-5",
+            "gpt-5",
+        ] {
+            assert!(!is_small_model(id), "{id}");
+        }
+    }
 
     fn choices(ids: &[&str]) -> Vec<ModelChoice> {
         ids.iter()

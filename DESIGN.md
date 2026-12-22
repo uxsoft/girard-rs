@@ -56,6 +56,9 @@ The 22 small comforts of the QoL pass each have four directions on one canvas, a
 feature: https://claude.ai/artifact/6ZvKVAAam1BH3QYVLTnM59. The variants chosen are named where
 the components are described below.
 
+The icon picker was chosen from four directions (variant D · Popover at the icon), with the
+agent editor's header before and after: https://claude.ai/artifact/EVfBdo8RTjGACnZ97xZn52
+
 Ollama's local models were chosen from four directions (variant A · Inside the provider row),
 with the states, an agent on a local model in the sandbox, and the architecture:
 https://claude.ai/artifact/5sggGXgHjQa58UWU8Tdj6W
@@ -602,7 +605,7 @@ tint, is too faint to tell on from off.
     the group's tools as a full-width `sidebar.background` panel under its row (each with its
     own switch, plus Web Search's provider or the browser's status), and turns into "Done".
   - Agents follows Skills: a 200px list (20px icon, name, a pull-request mark on the agent that
-    reviews tickets, the Code review picker under it) beside an editor with the icon and
+    reviews tickets, the Code review picker under it) beside an editor with the icon (it opens the icon picker; there's no separate button) and
     name, Runs on, Isolation (with the sandbox image's status), then "What it may use": one
     line per allow-list (Girard tools, MCP servers, skills: what it allows and Change…) that
     opens to its checklist one at a time. Revert and Save follow Skills.
@@ -655,12 +658,25 @@ tint, is too faint to tell on from off.
 - **Project settings dialog.** 560px, opened from a project's menu. The 40px icon (a folder on
   a `muted` tile without one) and the name (`text_lg`, 600; renaming stays in place) head
   one scrolling page of sections (`text_sm` 600 titles over hairlines) whose rows are the
-  settings popovers' and apply as they change: General (Change icon… and Remove icon; the
-  folder in mono with Change… and Reveal), Repository and Sync (the board's two popovers'
+  settings popovers' and apply as they change: General (the
+  folder in mono with Change… and Reveal; the icon is changed from the header), Repository and Sync (the board's two popovers'
   rows), and Worktree setup (a muted summary and Edit…, which opens that dialog over it).
   "Changes save automatically." closes it. Changing the folder is for a repository that moved:
   it must hold the tickets' commits, and waits while the project's agents or ticket
   operations run.
+- **Icon picker.** Agents' and projects' icons are chosen by clicking the icon itself
+  (`icon_picker::icon_trigger`): on hover a 2px `brand.accent` ring and an 18px pencil badge
+  at its bottom right, and the tooltip "Change icon". An SVG or PNG dropped on it is the icon at
+  once. Clicking opens a 344px popover under it: a refine input with a sparkle in
+  `accent_text`, then a six-column grid of 46px tiles (9px corners, 24px images): the
+  project's own icon files first (named like a logo, icon or favicon, found in its folder),
+  twelve icons from the Iconify library that the model found keywords for, then three it drew.
+  Rows still loading pulse as skeletons. The icon in use has a 2px `brand.accent` border on
+  `accent_soft`. Each tile's tooltip names its source. A muted caption names the rows, and a
+  toolbar under a hairline offers Choose file…, Draw more (`accent_text`) and, with an
+  icon, Remove. A pick applies at once and the popover stays open: an agent's waits for
+  Save, a project's saves. Without a provider, or an agent's name, a muted line says so in
+  place of the AI rows. Suggestions are kept for the run, so opening it again asks nothing.
 - **New Project dialog.** The name inside its path (the folder is a ghost button prefixing
   the input, and a bad or taken name shows in `danger` as you type). Where it lives is two
   cards, On GitHub (owner and visibility as ghost chips) or Only this computer; the chosen

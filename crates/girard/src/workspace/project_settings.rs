@@ -9,6 +9,7 @@ use crate::github::Reachability;
 
 use super::kanban_ui::SyncPresentation;
 use super::*;
+use crate::icon_picker::{IconPicker, IconTarget};
 
 pub(super) use crate::git::RepoBranches;
 
@@ -44,6 +45,8 @@ pub(super) struct ProjectSettings {
     url_status: Option<UrlStatus>,
     /// How many patterns the repository's `.worktreeinclude` has, read once.
     include_patterns: usize,
+    /// Opens from the project's icon, to choose another.
+    icon_picker: Entity<IconPicker>,
     _url_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -53,9 +56,23 @@ impl ProjectSettings {
         workspace: &Entity<Workspace>,
         project: String,
         (path, remote): (PathBuf, String),
+        (name, icon, hub): (String, Option<PathBuf>, Entity<ProviderHub>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let icon_picker = {
+            let target = IconTarget::Project {
+                name,
+                folder: path.clone(),
+            };
+            let (workspace, id) = (workspace.downgrade(), project.clone());
+            let on_pick: crate::icon_picker::OnPick = Rc::new(move |change, window, cx| {
+                workspace
+                    .update(cx, |w, cx| w.set_project_icon(&id, change, window, cx))
+                    .ok();
+            });
+            cx.new(|cx| IconPicker::new(target, icon, hub, on_pick, window, cx))
+        };
         let branches = Rc::default();
         let include_patterns = crate::kanban::hooks::include_patterns(&path).len();
         load_repository_branches(path.clone(), Rc::clone(&branches), cx.weak_entity(), cx);
@@ -78,6 +95,7 @@ impl ProjectSettings {
             loaded: Default::default(),
             url_status: None,
             include_patterns,
+            icon_picker,
             _url_task: None,
             _subscriptions: subscriptions,
         };
@@ -261,26 +279,6 @@ impl ProjectSettings {
     }
 
     fn render_general(&self, model: &ProjectSettingsModel, theme: &Theme) -> AnyElement {
-        let icon = h_flex()
-            .gap_2()
-            .child(
-                crate::design::compact_button("project-icon-choose")
-                    .label("Change icon…")
-                    .xsmall()
-                    .outline()
-                    .on_click(self.act(Workspace::pick_project_icon)),
-            )
-            .when(model.icon.is_some(), |d| {
-                d.child(
-                    crate::design::compact_button("project-icon-remove")
-                        .label("Remove icon")
-                        .xsmall()
-                        .ghost()
-                        .on_click(self.act(|w, id, window, cx| {
-                            w.set_project_icon(&id, crate::agents::IconChange::Remove, window, cx)
-                        })),
-                )
-            });
         let path = model.path.clone();
         let folder = h_flex()
             .gap_2()
@@ -318,7 +316,6 @@ impl ProjectSettings {
             );
         v_flex()
             .gap_3()
-            .child(labelled("Icon", icon, theme))
             .child(labelled("Folder", folder, theme))
             .into_any_element()
     }
@@ -414,6 +411,16 @@ impl Render for ProjectSettings {
                 .child("This project was removed.")
                 .into_any_element();
         };
+        // The project may be renamed, or its icon changed elsewhere, meanwhile.
+        let target = IconTarget::Project {
+            name: model.name.clone(),
+            folder: model.path.clone(),
+        };
+        let current = model.icon.clone();
+        self.icon_picker.update(cx, |picker, cx| {
+            picker.set_target(target, cx);
+            picker.set_current(current, cx);
+        });
         let section = |title: &'static str, body: AnyElement| {
             v_flex()
                 .gap_3()
@@ -427,7 +434,13 @@ impl Render for ProjectSettings {
         let header = h_flex()
             .gap_3()
             .pb_1()
-            .child(project_icon(model.icon.clone(), px(40.), &theme))
+            .child(crate::icon_picker::icon_trigger(
+                "project-icon",
+                project_icon(model.icon.clone(), px(40.), &theme),
+                40.,
+                self.icon_picker.clone(),
+                cx,
+            ))
             .child(
                 div()
                     .min_w_0()
@@ -539,8 +552,15 @@ impl Workspace {
         };
         self.refresh_repository(&project_id, cx);
         let workspace = cx.entity();
+        let icon = (
+            self.project(&project_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            self.project_icon(&project_id),
+            self.hub.clone(),
+        );
         let view =
-            cx.new(|cx| ProjectSettings::new(&workspace, project_id, repository, window, cx));
+            cx.new(|cx| ProjectSettings::new(&workspace, project_id, repository, icon, window, cx));
         window.open_movable_dialog(cx, "Project settings", move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(WIDTH))

@@ -377,6 +377,25 @@ fn agents_ui_preview() {
         })
         .unwrap();
         cx.update(|cx| assert_eq!(agents_view.read(cx).selected(), Some(Some(id.clone()))));
+        cx.update_window(handle.into(), |_, window, cx| {
+            // A new agent's icon picked and then removed leaves nothing to save.
+            agents_view.update(cx, |a, cx| {
+                a.try_select_new(window, cx);
+                assert_eq!(a.selected(), Some(None));
+            });
+            let picker = agents_view.read(cx).icon_picker().unwrap();
+            let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#FFA500"/></svg>"##;
+            let icon = agents::Icon::from_bytes(svg.to_vec()).unwrap();
+            picker.update(cx, |p, cx| p.pick(agents::IconChange::Set(icon), window, cx));
+            assert!(agents_view.read(cx).has_changes(cx));
+            picker.update(cx, |p, cx| p.pick(agents::IconChange::Remove, window, cx));
+            assert!(!agents_view.read(cx).has_changes(cx));
+            agents_view.update(cx, |a, cx| {
+                a.try_select(&id, window, cx);
+                assert_eq!(a.selected(), Some(Some(id.clone())));
+            });
+        })
+        .unwrap();
         cx.run_until_parked();
         let saved = agents::load().into_iter().find(|a| a.id == id).unwrap();
         let saved = saved.config.unwrap();
@@ -885,7 +904,7 @@ added 3 packages in 6s\n";
             window.click(edit.clone(), cx);
             window.render_frame(cx);
             window.scroll(
-                "agent-icon-choose",
+                "agent-icon",
                 gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-500.))),
                 cx,
             );
