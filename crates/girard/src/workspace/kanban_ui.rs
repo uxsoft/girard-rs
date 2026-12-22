@@ -498,6 +498,28 @@ fn deletion_reason(
 
 impl Workspace {
     /// The board's copy of ticket `id`; it may be gone after an await.
+    /// Changes ticket `id` with `edit` and saves it. A ticket that can't be
+    /// saved goes back to what it was, and the user is told it `what`
+    /// couldn't be done; `None` then, and when the ticket is gone.
+    pub(in crate::workspace) fn change_ticket(
+        &mut self,
+        id: &str,
+        what: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Ticket),
+    ) -> Option<&mut Ticket> {
+        let ticket = self.ticket_mut(id)?;
+        let before = ticket.clone();
+        edit(ticket);
+        if let Err(error) = ticket.save() {
+            *ticket = before;
+            crate::notices::report_failure(window, what, &error, cx);
+            return None;
+        }
+        self.workflow.ticket_mut(id)
+    }
+
     pub(in crate::workspace) fn ticket_mut(&mut self, id: &str) -> Option<&mut Ticket> {
         let ticket = self.workflow.ticket_mut(id);
         if ticket.is_none() {

@@ -397,12 +397,10 @@ impl Workspace {
             } else {
                 kanban::ticket_message(&ticket, ticket.agent_prompt().into())
             };
-            let Some(t) = self.ticket_mut(id) else {
-                return;
-            };
-            t.initial_sent = true;
-            if let Err(error) = t.save() {
-                crate::notices::report_failure(window, "save ticket", &error, cx);
+            if self
+                .change_ticket(id, "save ticket", window, cx, |t| t.initial_sent = true)
+                .is_none()
+            {
                 return;
             }
             session.update(cx, |s, cx| s.send(text, &ctx, cx));

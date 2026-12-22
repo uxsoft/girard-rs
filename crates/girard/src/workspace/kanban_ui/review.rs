@@ -132,12 +132,12 @@ impl Workspace {
             self.sessions.push(session.clone());
             session
         };
-        let Some(t) = self.ticket_mut(id) else {
-            return;
-        };
-        t.review = Some(Review::running(session_id));
-        if let Err(error) = t.save() {
-            crate::notices::report_failure(window, "save the code review", &error, cx);
+        if self
+            .change_ticket(id, "save the code review", window, cx, |t| {
+                t.review = Some(Review::running(session_id))
+            })
+            .is_none()
+        {
             return;
         }
         let plan = self
