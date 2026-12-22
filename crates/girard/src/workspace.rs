@@ -1106,11 +1106,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Saves the preferences and where the window was left.
+    /// Saves the preferences and where the window was left, each on its
+    /// own: an unreadable `settings.json`, never saved over, doesn't keep
+    /// the window's state from being saved.
     fn save_settings(&self) {
-        let saved = store::save_settings(&self.settings)
-            .and_then(|()| store::save_ui_state(&self.settings.ui));
-        if let Err(err) = saved {
+        if let Err(err) = store::save_settings(&self.settings) {
+            tracing::warn!("{err:#}");
+        }
+        if let Err(err) = store::save_ui_state(&self.settings.ui) {
             tracing::warn!("{err:#}");
         }
     }

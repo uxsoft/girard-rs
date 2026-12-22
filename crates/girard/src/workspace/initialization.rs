@@ -16,7 +16,14 @@ pub(super) fn restore() -> Restored {
     let (mut records, load_stats) =
         store::load_sessions_measured(store::Load::Only(settings.ui.active_session.as_deref()));
     restore_automation_sessions(&settings, &projects, &mut records);
-    let changed = store::assign_projects(&mut projects, &mut records);
+    // With projects.json unreadable, sessions keep the projects they name:
+    // giving them new ones would outlive the user's fix of the file.
+    let projects_known = !store::projects_unreadable();
+    let changed = if projects_known {
+        store::assign_projects(&mut projects, &mut records)
+    } else {
+        Vec::new()
+    };
     if !changed.is_empty() {
         for &ix in &changed {
             if let Err(err) = store::save_session(&records[ix]) {
@@ -45,7 +52,9 @@ pub(super) fn restore() -> Restored {
             tickets.iter().any(|t| t.id == id) || skipped.iter().any(|s| s == id)
         });
     }
-    add_missing_orchestrators(&mut projects, &mut records, settings.fallback_setup());
+    if projects_known {
+        add_missing_orchestrators(&mut projects, &mut records, settings.fallback_setup());
+    }
     // Tickets keep their sessions' token use, including that of the
     // sessions dropped below.
     if workflow_error.is_none() {
@@ -243,6 +252,30 @@ mod tests {
     use super::*;
     use crate::kanban::{Review, Stage, Ticket};
     use crate::store::{AgentSetup, ProjectRecord};
+
+    #[::core::prelude::v1::test]
+    fn unreadable_projects_leave_sessions_their_projects() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().to_path_buf());
+        let folder = temp.path().join("repo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = ProjectRecord::new("P".into(), folder);
+        let chat = SessionRecord::new(&project, AgentSetup::default());
+        store::save_session(&chat).unwrap();
+        std::fs::write(temp.path().join("projects.json"), "{ broken").unwrap();
+
+        let restored = restore();
+        assert!(restored.projects.is_empty());
+        // No made-up project, and no Orchestrator for one.
+        assert_eq!(restored.records.len(), 1);
+        let saved = store::load_sessions();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].project_id.as_deref(), Some(project.id.as_str()));
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("projects.json")).unwrap(),
+            "{ broken"
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn finished_tickets_keep_their_reviewer() {

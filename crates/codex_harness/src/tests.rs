@@ -396,6 +396,10 @@ fn normalizes_modes() {
     assert_eq!(h.normalize_mode("full-access"), "full-access");
     assert_eq!(h.normalize_mode("plan"), "plan");
     assert_eq!(h.normalize_mode("manual"), "auto");
+    // Other harnesses' modes by kind; unknown ones are the first mode.
+    assert_eq!(h.normalize_mode("autopilot"), "full-access");
+    assert_eq!(h.normalize_mode("acceptEdits"), "auto");
+    assert_eq!(h.normalize_mode("bypass_permissions"), "auto");
     assert_eq!(h.default_mode(), "auto");
 }
 

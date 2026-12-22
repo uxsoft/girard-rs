@@ -183,6 +183,26 @@ pub fn own_provider(kind: HarnessKind) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    /// Switching harness keeps a mode of the same kind, else falls back to
+    /// the new harness's first mode, never a more permissive kind for one it
+    /// lacks.
+    #[test]
+    fn switching_harness_keeps_the_kind_of_mode() {
+        let to = |kind: HarnessKind, mode: &str| get(kind).normalize_mode(mode);
+        use HarnessKind::*;
+        assert_eq!(to(Girard, "acceptEdits"), "manual");
+        assert_eq!(to(Girard, "autopilot"), "full-access");
+        assert_eq!(to(Girard, "default"), "manual");
+        assert_eq!(to(Girard, "read-only"), "manual");
+        assert_eq!(to(Girard, "auto"), "auto");
+        assert_eq!(to(CopilotCli, "full-access"), "autopilot");
+        assert_eq!(to(CopilotCli, "auto"), "agent");
+        assert_eq!(to(ClaudeCode, "default"), "manual");
+        assert_eq!(to(ClaudeCode, "full-access"), "manual");
+        assert_eq!(to(ClaudeCode, "plan"), "plan");
+        assert_eq!(to(Codex, "default"), "auto");
+    }
+
     #[test]
     fn models_without_auto_default_to_manual() {
         let claude = HarnessKind::ClaudeCode;

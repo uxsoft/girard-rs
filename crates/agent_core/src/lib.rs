@@ -453,7 +453,10 @@ pub trait Harness: Send + Sync {
 
     /// Maps a stored mode id (possibly from another harness or an older
     /// version) onto one this harness supports: the same id, else one of
-    /// the same [`ModeKind`], else the first, which asks the most.
+    /// the same [`ModeKind`], else the harness's first mode (Codex's Auto,
+    /// the others' asking mode). So Claude Code's Accept edits becomes
+    /// Girard's Manual rather than Full access, and Codex's legacy
+    /// `bypass_permissions`, which no kind names, becomes Auto.
     fn normalize_mode(&self, mode: &str) -> String {
         let modes = self.modes();
         let kind = ModeKind::of(mode);

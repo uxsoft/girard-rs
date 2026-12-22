@@ -17,7 +17,7 @@ use crate::disk_usage::{
     TicketDisk,
 };
 use crate::kanban::Stage;
-use crate::text::human_bytes;
+use crate::text::disk_bytes;
 
 /// The last measurement, so reopening Settings shows it at once.
 #[derive(Clone)]
@@ -88,7 +88,7 @@ impl DiskTab {
                     .format("%b %-d, %H:%M")
             ),
         };
-        Some(format!("{} · {when}", human_bytes(r.total())))
+        Some(format!("{} · {when}", disk_bytes(r.total())))
     }
 
     #[cfg(test)]
@@ -387,7 +387,7 @@ impl DiskTab {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} to reclaim", human_bytes(reclaim))),
+                            .child(format!("{} to reclaim", disk_bytes(reclaim))),
                     ),
             );
         for plan in plans {
@@ -461,7 +461,7 @@ impl DiskTab {
                             .w(px(64.))
                             .text_right()
                             .text_color(theme.muted_foreground)
-                            .child(human_bytes(plan.bytes)),
+                            .child(disk_bytes(plan.bytes)),
                     )
                     .child(
                         crate::design::compact_button(SharedString::from(format!(
@@ -516,7 +516,7 @@ impl DiskTab {
             let tooltip = Category::ALL
                 .into_iter()
                 .filter(|c| p.size(*c) > 0)
-                .map(|c| format!("{}: {}", c.label(), human_bytes(p.size(c))))
+                .map(|c| format!("{}: {}", c.label(), disk_bytes(p.size(c))))
                 .collect::<Vec<_>>()
                 .join("\n");
             let menu = {
@@ -536,7 +536,7 @@ impl DiskTab {
                             "{} {} · {}",
                             Self::verb(c),
                             self.title(&plan),
-                            human_bytes(plan.bytes)
+                            disk_bytes(plan.bytes)
                         );
                         (c, label)
                     })
@@ -582,7 +582,7 @@ impl DiskTab {
                             .w(px(64.))
                             .flex_shrink_0()
                             .text_right()
-                            .child(human_bytes(p.total())),
+                            .child(disk_bytes(p.total())),
                     )
                     .child(menu)
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
@@ -651,7 +651,7 @@ impl Render for DiskTab {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(crate::design::dot(8.).bg(color))
-                    .child(format!("{} {}", category.label(), human_bytes(bytes))),
+                    .child(format!("{} {}", category.label(), disk_bytes(bytes))),
             );
         }
         v_flex()

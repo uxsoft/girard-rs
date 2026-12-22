@@ -11,7 +11,7 @@ use providers::ollama::LibraryModel;
 use super::*;
 use crate::{
     ollama_models::{OllamaModels, PullState},
-    text::human_bytes,
+    text::disk_bytes,
 };
 
 pub(super) const OLLAMA_DOWNLOAD: &str = "https://ollama.com/download";
@@ -121,12 +121,12 @@ impl SettingsDialog {
         let installed = self.render_installed_list(theme, cx);
         let more = self.render_get_more(theme, cx);
         let m = self.local.models.read(cx);
-        let mut disk = format!("Models use {}", human_bytes(m.used()));
+        let mut disk = format!("Models use {}", disk_bytes(m.used()));
         if let Some(space) = m.disk() {
-            disk.push_str(&format!(" · {} free", human_bytes(space.free)));
+            disk.push_str(&format!(" · {} free", disk_bytes(space.free)));
         }
         if m.total_ram() > 0 {
-            disk.push_str(&format!(" · {} memory", human_bytes(m.total_ram())));
+            disk.push_str(&format!(" · {} memory", disk_bytes(m.total_ram())));
         }
         let error = m.error.clone().or_else(|| self.local.notice.clone());
         let caption = |text: &'static str| {
@@ -276,7 +276,7 @@ impl SettingsDialog {
                     .flex_shrink_0()
                     .text_sm()
                     .text_right()
-                    .child(human_bytes(model.model.size)),
+                    .child(disk_bytes(model.model.size)),
             )
             .child(
                 crate::design::compact_button(SharedString::from(format!("delete-{name}")))
@@ -304,7 +304,7 @@ impl SettingsDialog {
             .models
             .read(cx)
             .find(name)
-            .map(|m| human_bytes(m.model.size))
+            .map(|m| disk_bytes(m.model.size))
             .unwrap_or_default();
         let mut confirm = crate::confirm::Confirm::new(format!("Delete {name}?"), "Delete").item(
             gpui_kit::assets::IconName::HardDrive,
@@ -341,14 +341,14 @@ impl SettingsDialog {
                 let mut line = if p.total > 0 {
                     format!(
                         "Downloading · {} of {}",
-                        human_bytes(p.completed),
-                        human_bytes(p.total)
+                        disk_bytes(p.completed),
+                        disk_bytes(p.total)
                     )
                 } else {
                     format!("Downloading · {}", p.status)
                 };
                 if let Some(rate) = pull.rate() {
-                    line.push_str(&format!(" · {}/s", human_bytes(rate as u64)));
+                    line.push_str(&format!(" · {}/s", disk_bytes(rate as u64)));
                 }
                 if let Some(eta) = pull.eta() {
                     line.push_str(&format!(" · {}", eta_label(eta)));
@@ -575,7 +575,7 @@ impl SettingsDialog {
                 let have = m.find(&format!("{name}:{}", t.tag)).is_some();
                 let fits = size.is_none_or(|s| m.fits(s));
                 let label = match size {
-                    Some(size) => format!("{} · {}", t.tag, human_bytes(size)),
+                    Some(size) => format!("{} · {}", t.tag, disk_bytes(size)),
                     None => t.tag.clone(),
                 };
                 let selected = t.tag == picked;
@@ -708,7 +708,7 @@ impl SettingsDialog {
                 .when(too_big, |d| {
                     d.child(div().text_xs().text_color(theme.warning).child(format!(
                         "Needs more than this computer's {} of memory",
-                        human_bytes(m.total_ram())
+                        disk_bytes(m.total_ram())
                     )))
                 })
                 .child(

@@ -73,6 +73,11 @@ pub(crate) fn write_guarded(path: &Path, value: &impl Serialize) -> Result<()> {
     write_json(path, value)
 }
 
+/// Whether [`load_guarded`] couldn't read `path`, which is then left alone.
+pub(crate) fn refused(path: &Path) -> bool {
+    REFUSED.locked().contains_key(path)
+}
+
 /// Why the files of this data directory that [`load_guarded`] couldn't read
 /// are left alone.
 pub fn load_errors() -> Vec<String> {

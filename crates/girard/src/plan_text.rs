@@ -22,7 +22,7 @@ const TAGS: [&str; 4] = [
 ];
 
 /// Sent ahead of each message in plan mode to agents whose harness can't
-/// propose a plan itself ([`agent_core::Harness::proposes_plans`]).
+/// propose a plan itself ([`agent_core::HarnessSpec::proposes_plans`]).
 pub const PROPOSE_INSTRUCTIONS: &str = "You are in plan mode. When your plan is ready for the user's approval, end your reply with the complete plan inside <proposed_plan> and </proposed_plan> tags; Girard shows it as a plan card the user approves or rejects. Don't implement it until it is approved.";
 
 /// Starts the message that implements a plan approved on a text plan card.

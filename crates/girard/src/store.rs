@@ -106,14 +106,54 @@ impl Settings {
 /// The settings, window state and command cache. A `settings.json` that
 /// can't be read is kept and never saved over (see [`load_errors`]); the
 /// other two are only conveniences and start over.
+///
+/// Before they had files of their own, the window state and the command
+/// cache were in `settings.json`: while their files are missing, they are
+/// taken from there and saved in their own.
 pub fn load_settings() -> Settings {
+    #[derive(Deserialize)]
+    struct Before {
+        #[serde(default)]
+        commands: CommandCache,
+    }
     let dir = data_dir();
-    let mut settings = load_guarded::<Settings>(&dir.join("settings.json"))
+    let path = dir.join("settings.json");
+    let mut settings = load_guarded::<Settings>(&path)
         .ok()
         .flatten()
         .unwrap_or_default();
-    settings.ui = read_json(&dir.join("ui-state.json")).unwrap_or_default();
-    settings.commands = read_json(&dir.join("commands.json")).unwrap_or_default();
+    let readable = !refused(&path);
+    settings.ui = match read_json(&dir.join("ui-state.json")) {
+        Some(ui) => ui,
+        None => {
+            let ui: UiState = readable
+                .then(|| read_json(&path))
+                .flatten()
+                .unwrap_or_default();
+            if path.exists()
+                && let Err(err) = save_ui_state(&ui)
+            {
+                tracing::warn!("{err:#}");
+            }
+            ui
+        }
+    };
+    settings.commands = match read_json(&dir.join("commands.json")) {
+        Some(commands) => commands,
+        None => {
+            let commands = readable
+                .then(|| read_json::<Before>(&path))
+                .flatten()
+                .map(|before| before.commands)
+                .unwrap_or_default();
+            if !commands.is_empty()
+                && let Err(err) = save_command_cache(&commands)
+            {
+                tracing::warn!("{err:#}");
+            }
+            commands
+        }
+    };
     settings
 }
 
@@ -139,6 +179,12 @@ pub fn load_projects() -> Vec<ProjectRecord> {
         .ok()
         .flatten()
         .unwrap_or_default()
+}
+
+/// `projects.json` couldn't be read: nothing may be saved that assumes
+/// the projects loaded are all there are.
+pub fn projects_unreadable() -> bool {
+    refused(&data_dir().join("projects.json"))
 }
 
 pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {

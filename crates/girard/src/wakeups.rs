@@ -284,7 +284,6 @@ schedule_wakeup.",
     text
 }
 
-/// How long to wait before delivering again after `attempts` failures.
 /// Failed attempts at something due (a wake-up call's delivery, an
 /// automation's run) and when to try again.
 #[derive(Default)]
@@ -304,6 +303,7 @@ impl Retry {
     }
 }
 
+/// How long to wait before delivering again after `attempts` failures.
 pub fn retry_delay(attempts: u32) -> Duration {
     match attempts {
         0 | 1 => Duration::seconds(15),

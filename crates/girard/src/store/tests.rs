@@ -748,3 +748,26 @@ fn session_roles_read_and_write_the_fields_older_files_have() {
         assert_eq!(again.role, role);
     }
 }
+
+#[test]
+fn window_state_and_commands_come_from_older_settings_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().to_path_buf());
+    std::fs::write(
+        temp.path().join("settings.json"),
+        r#"{"last_model": "opus", "active_session": "s", "sidebar_width": 320,
+            "recent_targets": ["a"], "commands": {"claude-code": []}}"#,
+    )
+    .unwrap();
+    let loaded = load_settings();
+    assert_eq!(loaded.last_model.as_deref(), Some("opus"));
+    assert_eq!(loaded.ui.active_session.as_deref(), Some("s"));
+    assert_eq!(loaded.ui.sidebar_width, Some(320.));
+    assert_eq!(loaded.ui.recent_targets, ["a"]);
+    assert!(loaded.commands.contains_key(&HarnessKind::ClaudeCode));
+    // Saved in their own files, so saving the preferences loses nothing.
+    save_settings(&loaded).unwrap();
+    let again = load_settings();
+    assert_eq!(again.ui.active_session.as_deref(), Some("s"));
+    assert!(again.commands.contains_key(&HarnessKind::ClaudeCode));
+}

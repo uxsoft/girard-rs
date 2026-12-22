@@ -738,7 +738,4 @@ mod tests {
         assert_eq!(remove_orphan_logs(&logs, &input.harness_dirs).unwrap(), 50);
         assert!(measure(&input).projects[0].orphan_logs.is_empty());
     }
-
-    #[test]
-    fn bytes_read_like_a_file_manager() {}
 }
