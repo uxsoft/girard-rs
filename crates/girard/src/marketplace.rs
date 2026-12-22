@@ -244,18 +244,37 @@ struct RawSkillPart {
     name: Option<String>,
 }
 
-/// `owner/repo` as a GitHub URL; other sources as they are.
-fn git_source(source: &str) -> String {
+/// `owner/repo` as a GitHub URL; other sources as they are, if they are a
+/// Git URL Girard may hand to Git: `https://`, `ssh://`, `git://`,
+/// `file://` or `user@host:path`. Anything else, an option (`--upload-pack=…`)
+/// above all, is refused.
+fn git_source(source: &str) -> Result<String> {
     let source = source.trim();
-    let shorthand = source.split('/').count() == 2
-        && !source.contains(':')
-        && !source.starts_with('.')
-        && !source.starts_with('/');
-    if shorthand {
-        format!("https://github.com/{source}.git")
-    } else {
-        source.to_string()
+    ensure!(
+        !source.starts_with('-') && !source.chars().any(char::is_whitespace),
+        "source {source:?} isn't a Git URL"
+    );
+    let part = |p: &str| {
+        !p.is_empty()
+            && !p.starts_with('.')
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if let Some((owner, repo)) = source.split_once('/')
+        && part(owner)
+        && part(repo)
+    {
+        return Ok(format!("https://github.com/{source}.git"));
     }
+    let scheme = ["https://", "http://", "ssh://", "git://", "file://"]
+        .iter()
+        .any(|s| source.starts_with(s));
+    // scp-like `git@github.com:owner/repo.git`.
+    let scp = source
+        .split_once(':')
+        .is_some_and(|(host, path)| host.contains('@') && !host.contains('/') && !path.is_empty());
+    ensure!(scheme || scp, "source {source:?} isn't a Git URL");
+    Ok(source.to_string())
 }
 
 pub fn dir() -> PathBuf {
@@ -443,7 +462,23 @@ fn load_skill(json: &[u8], id: &str, icon: Option<PathBuf>) -> Result<SkillEntry
             ensure!(raw.git_ref.is_none(), "'ref' is for \"track\": \"branch\"");
             Track::Releases
         }
-        Some("branch") => Track::Branch(raw.git_ref.filter(|r| !r.trim().is_empty())),
+        Some("branch") => {
+            let branch = raw
+                .git_ref
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty());
+            if let Some(branch) = &branch {
+                ensure!(
+                    !branch.starts_with('-')
+                        && !branch.contains("..")
+                        && branch.chars().all(
+                            |c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')
+                        ),
+                    "ref {branch:?} isn't a branch name"
+                );
+            }
+            Track::Branch(branch)
+        }
         Some(other) => anyhow::bail!("unknown track {other:?}"),
     };
     ensure!(!raw.skills.is_empty(), "it lists no skills");
@@ -471,8 +506,11 @@ fn load_skill(json: &[u8], id: &str, icon: Option<PathBuf>) -> Result<SkillEntry
         id: id.to_string(),
         name: raw.name,
         description: raw.description,
-        homepage: raw.homepage,
-        source: git_source(&raw.source),
+        // Only web pages: the Docs button hands it to the system opener.
+        homepage: Some(raw.homepage)
+            .filter(|h| crate::text::is_http_url(h))
+            .unwrap_or_default(),
+        source: git_source(&raw.source)?,
         track,
         skills,
         requires: raw.requires,
@@ -718,10 +756,27 @@ mod tests {
             &root,
             "skills/branchy/skill.json",
             r#"{"name":"Branchy","description":"d","source":"https://x.test/b.git",
+                "homepage":"file:///Applications/Calculator.app",
                 "track":"branch","ref":"dev","notes_url":"https://x.test/{version}",
                 "skills":[{"path":"one","name":"renamed"}]}"#,
         );
         let broken = [
+            (
+                "option",
+                r#"{"name":"O","description":"d","source":"--upload-pack=touch /tmp/x","skills":[{"path":"x"}]}"#,
+            ),
+            (
+                "odd-scheme",
+                r#"{"name":"O","description":"d","source":"ext::sh -c touch% /tmp/x","skills":[{"path":"x"}]}"#,
+            ),
+            (
+                "local-path",
+                r#"{"name":"O","description":"d","source":"/home/me/repo","skills":[{"path":"x"}]}"#,
+            ),
+            (
+                "option-ref",
+                r#"{"name":"O","description":"d","source":"a/b","track":"branch","ref":"--upload-pack=x","skills":[{"path":"x"}]}"#,
+            ),
             (
                 "escape",
                 r#"{"name":"E","description":"d","source":"a/b","skills":[{"path":"../x"}]}"#,
@@ -768,6 +823,7 @@ mod tests {
         let branchy = &skills[1];
         assert_eq!(branchy.track, Track::Branch(Some("dev".into())));
         assert_eq!(branchy.skills[0].name, "renamed");
+        assert_eq!(branchy.homepage, "", "only web pages open from Docs");
         assert_eq!(
             branchy.notes_for("abc").as_deref(),
             Some("https://x.test/abc")

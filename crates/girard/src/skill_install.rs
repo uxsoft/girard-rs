@@ -76,8 +76,11 @@ pub fn latest(entry: &SkillEntry) -> Result<Release> {
     let here = scratch()?;
     match &entry.track {
         Track::Releases => {
-            let out = git_stdout(&here, &["ls-remote", "--tags", "--refs", &entry.source])
-                .with_context(|| format!("Reading {}'s releases", entry.name))?;
+            let out = git_stdout(
+                &here,
+                &["ls-remote", "--tags", "--refs", "--", &entry.source],
+            )
+            .with_context(|| format!("Reading {}'s releases", entry.name))?;
             let (tag, commit) = highest_release(&String::from_utf8_lossy(&out))
                 .with_context(|| format!("{} has no release tags yet", entry.source))?;
             Ok(Release {
@@ -91,7 +94,7 @@ pub fn latest(entry: &SkillEntry) -> Result<Release> {
                 .as_ref()
                 .map(|b| format!("refs/heads/{b}"))
                 .unwrap_or_else(|| "HEAD".into());
-            let out = git_stdout(&here, &["ls-remote", &entry.source, &wanted])
+            let out = git_stdout(&here, &["ls-remote", "--", &entry.source, &wanted])
                 .with_context(|| format!("Reading {}'s latest commit", entry.name))?;
             let commit = String::from_utf8_lossy(&out)
                 .lines()
@@ -157,10 +160,13 @@ pub fn install(entry: &SkillEntry, release: &Release) -> Result<MarketInstall> {
     let work = staging.join(uuid::Uuid::new_v4().to_string());
     let result = fetch_and_place(entry, release, &here, &work, &skills_dir);
     let _ = std::fs::remove_dir_all(&work);
-    if let Err(error) = result {
-        let _ = write_exclude(&skills_dir);
-        return Err(error);
-    }
+    let commit = match result {
+        Ok(commit) => commit,
+        Err(error) => {
+            let _ = write_exclude(&skills_dir);
+            return Err(error);
+        }
+    };
     // Skills an earlier version had and this one doesn't go.
     if let Some(prior) = &prior {
         for gone in prior.skills.iter().filter(|s| !names.contains(s)) {
@@ -171,32 +177,39 @@ pub fn install(entry: &SkillEntry, release: &Release) -> Result<MarketInstall> {
             }
         }
     }
+    // A branch may have moved since `latest`: what was checked out counts.
+    let version = match entry.track {
+        Track::Releases => release.version.clone(),
+        Track::Branch(_) => commit.chars().take(7).collect(),
+    };
     let record = MarketInstall {
         source: entry.source.clone(),
         skills: names,
-        version: release.version.clone(),
-        commit: release.commit.clone(),
+        version,
+        commit,
     };
     let mut saved = skills::saved();
     saved.marketplace.insert(entry.id.clone(), record.clone());
     // Installing a version counts as having heard of it.
     saved
         .notified
-        .insert(entry.id.clone(), release.version.clone());
+        .insert(entry.id.clone(), record.version.clone());
     skills::write_saved(&saved)?;
     write_exclude(&skills_dir)?;
     Ok(record)
 }
 
 /// Clones `release` of `entry` sparsely into `work`, then moves each skill
-/// folder into `skills_dir`, staging the copies under `work` first.
+/// folder into `skills_dir`, staging the copies under `work` first; returns
+/// the commit checked out. All the folders are placed, or none: a failure
+/// puts back what was there before.
 fn fetch_and_place(
     entry: &SkillEntry,
     release: &Release,
     here: &Path,
     work: &Path,
     skills_dir: &Path,
-) -> Result<()> {
+) -> Result<String> {
     let checkout = work.join("checkout");
     let checkout_arg = checkout.to_string_lossy().into_owned();
     let mut args = vec![
@@ -210,7 +223,8 @@ fn fetch_and_place(
     if !release.git_ref.is_empty() {
         args.extend(["--branch", release.git_ref.as_str()]);
     }
-    args.extend([entry.source.as_str(), checkout_arg.as_str()]);
+    // `--`: the source is never read as an option.
+    args.extend(["--", entry.source.as_str(), checkout_arg.as_str()]);
     git(here, &args).with_context(|| format!("Downloading {}", entry.name))?;
     let patterns: Vec<String> = entry
         .skills
@@ -221,6 +235,9 @@ fn fetch_and_place(
     sparse.extend(patterns.iter().map(String::as_str));
     git(&checkout, &sparse)?;
     git(&checkout, &["checkout", "--quiet", "HEAD"])?;
+    let commit = String::from_utf8_lossy(&git_stdout(&checkout, &["rev-parse", "HEAD"])?)
+        .trim()
+        .to_string();
 
     let staged = work.join("staged");
     for part in &entry.skills {
@@ -236,22 +253,46 @@ fn fetch_and_place(
         copy_tree(&from, &staged.join(&part.name))?;
     }
     std::fs::create_dir_all(skills_dir).context("Creating the skills folder")?;
+    // Each folder placed, with where its earlier version waits until all are.
+    let mut placed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     for part in &entry.skills {
-        let target = skills::safe_file(skills_dir, &part.name)?;
-        let old = work.join(format!("old-{}", part.name));
-        if target.exists() {
-            std::fs::rename(&target, &old)
-                .with_context(|| format!("Replacing skill {}", part.name))?;
-        }
-        if let Err(error) = move_dir(&staged.join(&part.name), &target) {
-            // Put the earlier version back rather than leave nothing.
-            if old.exists() {
-                let _ = std::fs::rename(&old, &target);
-            }
-            return Err(error).with_context(|| format!("Installing skill {}", part.name));
+        let step = (|| -> Result<()> {
+            let target = skills::safe_file(skills_dir, &part.name)?;
+            let old = work.join(format!("old-{}", part.name));
+            let backup = if target.exists() {
+                std::fs::rename(&target, &old)
+                    .with_context(|| format!("Replacing skill {}", part.name))?;
+                Some(old)
+            } else {
+                None
+            };
+            placed.push((target.clone(), backup));
+            move_dir(&staged.join(&part.name), &target)
+                .with_context(|| format!("Installing skill {}", part.name))
+        })();
+        if let Err(error) = step {
+            restore(&placed);
+            return Err(error);
         }
     }
-    Ok(())
+    Ok(commit)
+}
+
+/// Undoes placing `placed`, latest first: each folder goes, and the
+/// earlier version, if there was one, comes back.
+fn restore(placed: &[(PathBuf, Option<PathBuf>)]) {
+    for (target, backup) in placed.iter().rev() {
+        if target.exists()
+            && let Err(error) = std::fs::remove_dir_all(target)
+        {
+            tracing::warn!("Cannot remove {}: {error}", target.display());
+        }
+        if let Some(backup) = backup
+            && let Err(error) = std::fs::rename(backup, target)
+        {
+            tracing::warn!("Cannot put back {}: {error}", target.display());
+        }
+    }
 }
 
 /// Renames `from` to `to`, copying when they are on different file systems.
@@ -301,6 +342,25 @@ pub fn remove(id: &str) -> Result<()> {
     saved.notified.remove(id);
     skills::write_saved(&saved)?;
     write_exclude(&skills_dir)
+}
+
+/// Records that marketplace skill `old` is now named `new`, and keeps it out
+/// of the skills sync under that name. Called before the folder moves, so no
+/// sync sees it unlisted; called again with the names swapped to undo.
+pub fn rename_skill(old: &str, new: &str) -> Result<()> {
+    let mut saved = skills::saved();
+    let mut changed = false;
+    for record in saved.marketplace.values_mut() {
+        for skill in record.skills.iter_mut().filter(|s| *s == old) {
+            *skill = new.to_string();
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    skills::write_saved(&saved)?;
+    write_exclude(&skills::dir())
 }
 
 /// Forgets that skill `name` came from the marketplace, after it was deleted.

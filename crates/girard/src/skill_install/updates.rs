@@ -38,7 +38,18 @@ impl SkillUpdates {
             loop {
                 cx.background_executor().timer(wait).await;
                 wait = EVERY;
-                if this.update(cx, |this, cx| this.check(false, cx)).is_err() {
+                // Nothing installed, nothing to look for: the marketplace
+                // isn't fetched for people who never use it.
+                let any = cx
+                    .background_executor()
+                    .spawn(async { !crate::skills::saved().marketplace.is_empty() })
+                    .await;
+                let checked = this.update(cx, |this, cx| {
+                    if any {
+                        this.check(false, cx)
+                    }
+                });
+                if checked.is_err() {
                     break;
                 }
             }
@@ -121,8 +132,11 @@ impl SkillUpdates {
         cx: &mut Context<Self>,
     ) {
         self.checking = false;
+        // An install or update may have finished while the check ran, from
+        // the record it read before: only what is newer than now counts.
+        let installs = skills::saved().marketplace;
+        self.available = still_newer(found, &entries, &installs);
         self.entries = entries;
-        self.available = found;
         self.announce(cx);
         cx.notify();
     }
@@ -168,6 +182,24 @@ fn newer_versions(entries: &[SkillEntry]) -> BTreeMap<String, Release> {
         .collect()
 }
 
+/// The releases in `found` still newer than what `installs` has now.
+fn still_newer(
+    found: BTreeMap<String, Release>,
+    entries: &[SkillEntry],
+    installs: &BTreeMap<String, crate::skills::MarketInstall>,
+) -> BTreeMap<String, Release> {
+    found
+        .into_iter()
+        .filter(|(id, release)| {
+            let entry = entries.iter().find(|e| &e.id == id);
+            match (entry, installs.get(id)) {
+                (Some(entry), Some(have)) => is_newer(&entry.track, release, have),
+                _ => false,
+            }
+        })
+        .collect()
+}
+
 /// The versions in `available` that `notified` doesn't have yet.
 fn to_announce(
     available: &BTreeMap<String, Release>,
@@ -193,7 +225,9 @@ pub fn updates(cx: &mut App) -> Entity<SkillUpdates> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings in gpui's `test` macro, which shadows the built-in one.
-    use super::{BTreeMap, Release, to_announce};
+    use super::{BTreeMap, Release, still_newer, to_announce};
+    use crate::marketplace::{SkillEntry, SkillPart, Track};
+    use crate::skills::MarketInstall;
 
     fn release(version: &str) -> Release {
         Release {
@@ -201,6 +235,44 @@ mod tests {
             git_ref: version.into(),
             commit: "abc".into(),
         }
+    }
+
+    #[test]
+    fn an_update_installed_during_a_check_is_not_offered_again() {
+        let entry = |id: &str| SkillEntry {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            homepage: String::new(),
+            source: "https://x.test/r.git".into(),
+            track: Track::Releases,
+            skills: vec![SkillPart {
+                path: id.into(),
+                name: id.into(),
+            }],
+            requires: Vec::new(),
+            notes_url: None,
+            icon: None,
+        };
+        let have = |version: &str| MarketInstall {
+            source: String::new(),
+            skills: Vec::new(),
+            version: version.into(),
+            commit: String::new(),
+        };
+        let found = BTreeMap::from([
+            ("updated".to_string(), release("v3.5.0")),
+            ("behind".to_string(), release("v2.0.0")),
+            ("removed".to_string(), release("v1.0.0")),
+        ]);
+        // `updated` got v3.5.0 while the check ran; `removed` went.
+        let installs = BTreeMap::from([
+            ("updated".to_string(), have("v3.5.0")),
+            ("behind".to_string(), have("v1.0.0")),
+        ]);
+        let entries = [entry("updated"), entry("behind"), entry("removed")];
+        let left = still_newer(found, &entries, &installs);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["behind"]);
     }
 
     #[test]

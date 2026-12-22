@@ -371,7 +371,18 @@ pub fn rename(old: &str, new: &str, description: &str, body: &str) -> Result<Pat
         !to.exists(),
         "A folder named {new} already exists in the skills folder."
     );
-    std::fs::rename(&from, &to).with_context(|| format!("Renaming skill {old}"))?;
+    // A marketplace skill stays one under its new name, out of the sync:
+    // recorded before the folder moves, so no sync sees it unlisted.
+    crate::skill_install::rename_skill(old, new)?;
+    let undo_record = || {
+        if let Err(error) = crate::skill_install::rename_skill(new, old) {
+            tracing::warn!("Cannot restore the marketplace record of {old}: {error:#}");
+        }
+    };
+    if let Err(error) = std::fs::rename(&from, &to) {
+        undo_record();
+        return Err(error).with_context(|| format!("Renaming skill {old}"));
+    }
     match save(new, description, body) {
         Ok(path) => {
             let mut saved = saved();
@@ -383,6 +394,7 @@ pub fn rename(old: &str, new: &str, description: &str, body: &str) -> Result<Pat
         }
         Err(error) => {
             let _ = std::fs::rename(&to, &from);
+            undo_record();
             Err(error)
         }
     }

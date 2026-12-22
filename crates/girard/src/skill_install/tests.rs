@@ -314,3 +314,114 @@ fn archify_installs_from_github() {
         )
     );
 }
+
+/// A folder that can't be placed: a dangling symlink where it goes.
+#[cfg(unix)]
+fn block(name: &str) {
+    let dir = skills::dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink("/nonexistent/girard-test", dir.join(name)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_first_install_leaves_nothing_behind() {
+    let up = Upstream::new();
+    write(&up.repo, "a/SKILL.md", &skill_md("a", "x"));
+    write(&up.repo, "b/SKILL.md", &skill_md("b", "x"));
+    up.commit(Some("v1.0.0"));
+    let dir = skills::dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet"]).unwrap();
+    block("b");
+    let entry = up.entry(&["a", "b"], Track::Releases);
+    assert!(install(&entry, &latest(&entry).unwrap()).is_err());
+    assert!(
+        !dir.join("a").exists(),
+        "the skill placed before goes again"
+    );
+    assert!(installed("tools").is_none());
+    let exclude = read(&dir.join(".git/info/exclude"));
+    assert!(!exclude.contains("/a/"), "{exclude}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_update_puts_the_earlier_version_back() {
+    let up = Upstream::new();
+    write(&up.repo, "a/SKILL.md", &skill_md("a", "first"));
+    up.commit(Some("v1.0.0"));
+    let entry = up.entry(&["a"], Track::Releases);
+    install(&entry, &latest(&entry).unwrap()).unwrap();
+    write(&up.repo, "a/SKILL.md", &skill_md("a", "second"));
+    write(&up.repo, "b/SKILL.md", &skill_md("b", "x"));
+    up.commit(Some("v2.0.0"));
+    block("b");
+    let entry = up.entry(&["a", "b"], Track::Releases);
+    assert!(install(&entry, &latest(&entry).unwrap()).is_err());
+    let dir = skills::dir();
+    assert!(read(&dir.join("a/SKILL.md")).contains("first"));
+    let have = installed("tools").unwrap();
+    assert_eq!(
+        (have.version.as_str(), have.skills.as_slice()),
+        ("v1.0.0", &["a".to_string()][..])
+    );
+}
+
+#[test]
+fn renaming_keeps_a_marketplace_skill_out_of_the_sync() {
+    let up = Upstream::new();
+    write(&up.repo, "one/SKILL.md", &skill_md("one", "x"));
+    up.commit(Some("v1.0.0"));
+    let dir = skills::dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet"]).unwrap();
+    let entry = up.entry(&["one"], Track::Releases);
+    install(&entry, &latest(&entry).unwrap()).unwrap();
+    skills::rename("one", "uno", "one things", "x").unwrap();
+    assert_eq!(installed("tools").unwrap().skills, ["uno"]);
+    let exclude = read(&dir.join(".git/info/exclude"));
+    assert!(
+        exclude.contains("/uno/") && !exclude.contains("/one/"),
+        "{exclude}"
+    );
+    let status = String::from_utf8(git(&dir, &["status", "--porcelain"]).unwrap()).unwrap();
+    assert_eq!(status.trim(), "", "nothing to sync");
+    // Remove takes the renamed folder.
+    remove("tools").unwrap();
+    assert!(!dir.join("uno").exists());
+}
+
+#[test]
+fn the_commit_checked_out_is_recorded() {
+    let up = Upstream::new();
+    write(&up.repo, "one/SKILL.md", &skill_md("one", "x"));
+    up.commit(None);
+    // An annotated tag: ls-remote names the tag object, not the commit.
+    git(&up.repo, &["tag", "-a", "v1.0.0", "-m", "release"]).unwrap();
+    let head = |rev: &str| {
+        String::from_utf8(git_stdout(&up.repo, &["rev-parse", rev]).unwrap())
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let entry = up.entry(&["one"], Track::Releases);
+    let release = latest(&entry).unwrap();
+    assert_ne!(release.commit, head("HEAD"), "the tag object");
+    install(&entry, &release).unwrap();
+    assert_eq!(installed("tools").unwrap().commit, head("HEAD"));
+
+    // A branch that moves between the check and the clone.
+    let entry = up.entry(&["one"], Track::Branch(Some("main".into())));
+    let release = latest(&entry).unwrap();
+    write(&up.repo, "one/SKILL.md", &skill_md("one", "moved"));
+    up.commit(None);
+    install(&entry, &release).unwrap();
+    let have = installed("tools").unwrap();
+    assert_eq!(have.commit, head("HEAD"), "what was checked out");
+    assert_eq!(have.version, head("HEAD")[..7]);
+    assert!(
+        !is_newer(&entry.track, &latest(&entry).unwrap(), &have),
+        "the installed content isn't offered again"
+    );
+}
