@@ -1,5 +1,6 @@
 //! Girard's auto mode reviewer, for harnesses that have no auto mode for the
-//! session's model (Claude Code on a local model). The harness runs in a
+//! session's model (Claude Code on any upstream that doesn't answer its
+//! server-side `safeguards` check: Copilot, Ollama, …). The harness runs in a
 //! mode that asks before anything risky; each request goes to the session's
 //! own model, which allows it, denies it, or leaves it to the user.
 
@@ -145,14 +146,34 @@ async fn review_within(
     req: &ReviewRequest,
     timeout: Duration,
 ) -> Result<Verdict> {
-    let body = request_body(model, req);
+    let mut body = request_body(model, req);
     let send = async {
-        let resp = agent_core::http::streaming_client()
-            .post(format!("{base_url}/chat/completions"))
-            .bearer_auth(api_key)
-            .json(&body)
-            .send()
-            .await?;
+        let post = |body: &Value| {
+            agent_core::http::streaming_client()
+                .post(format!("{base_url}/chat/completions"))
+                .bearer_auth(api_key)
+                // The agent's request, not the user's: Copilot doesn't bill
+                // it as a premium request.
+                .header(agent_core::gateway_headers::INITIATOR, "agent")
+                .json(body)
+                .send()
+        };
+        let mut resp = post(&body).await?;
+        // Not every upstream takes a strict JSON schema; the policy asks for
+        // JSON anyway, and the verdict is read from prose too.
+        if matches!(resp.status().as_u16(), 400 | 422)
+            && body
+                .as_object_mut()
+                .and_then(|b| b.remove("response_format"))
+                .is_some()
+        {
+            let text = resp.text().await.unwrap_or_default();
+            tracing::info!(
+                "auto review: retrying without a response format after {}",
+                crate::text::truncate(&text, 200)
+            );
+            resp = post(&body).await?;
+        }
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
@@ -373,6 +394,45 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (base_url, task)
+    }
+
+    /// An upstream that refuses a strict JSON schema still reviews: the
+    /// request goes again without one.
+    #[tokio::test]
+    async fn retries_without_a_response_format_the_upstream_refuses() {
+        use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = Router::new().route(
+            "/chat/completions",
+            post({
+                let seen = seen.clone();
+                move |Json(body): Json<Value>| {
+                    let seen = seen.clone();
+                    async move {
+                        let strict = body.get("response_format").is_some();
+                        seen.lock().unwrap().push(strict);
+                        if strict {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(
+                                    json!({"error": {"message": "response_format not supported"}}),
+                                ),
+                            )
+                                .into_response();
+                        }
+                        Json(json!({"choices": [{"message": {"content":
+                            "```json\n{\"decision\":\"allow\",\"reason\":\"ok\"}\n```"}}]}))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let _task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let verdict = review(&base, "k", "m", &request()).await.unwrap();
+        assert_eq!(verdict, Verdict::Allow("ok".into()));
+        assert_eq!(*seen.lock().unwrap(), [true, false]);
     }
 
     fn request() -> ReviewRequest {

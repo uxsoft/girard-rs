@@ -105,8 +105,11 @@ pub(super) async fn send_upstream(
     streaming: bool,
     headers: &[(&'static str, HeaderValue)],
 ) -> Result<Sent, Response> {
+    let mut headers = headers.to_vec();
+    // Whether the upstream refused `safeguards` and they were left off.
+    let mut refused_safeguards = false;
     let path = codec(wire).path();
-    let betas = crate::ClientBetas::new(headers);
+    let betas = crate::ClientBetas::new(&headers);
     if let Some(reply) = t.upstream.send(path, &req, streaming, betas) {
         return reply.await.map(Sent::Own).map_err(|e| {
             tracing::warn!("upstream failed on {path}: {e:#}");
@@ -120,7 +123,7 @@ pub(super) async fn send_upstream(
     }
     for attempt in 0..5 {
         let mut builder = upstream_request(t.st, t.upstream, t.creds, path, t.initiator);
-        for (name, value) in headers {
+        for (name, value) in &headers {
             builder = builder.header(*name, value.clone());
         }
         let resp = match builder.json(&req).send().await {
@@ -135,6 +138,9 @@ pub(super) async fn send_upstream(
             }
         };
         if resp.status().is_success() {
+            if refused_safeguards {
+                t.upstream.refused_safeguards(t.model);
+            }
             return Ok(Sent::Http(resp));
         }
         if resp.status() != reqwest::StatusCode::BAD_REQUEST || attempt == 4 {
@@ -153,6 +159,24 @@ pub(super) async fn send_upstream(
                 "invalid_request_error",
                 NO_TOOLS,
             ));
+        }
+        if wire == WireApi::Messages
+            && !refused_safeguards
+            && refuses_safeguards(&message)
+            && req
+                .as_object_mut()
+                .and_then(|fields| fields.remove("safeguards"))
+                .is_some()
+        {
+            // Not a learned fix: the upstream keeps its own refusals, which
+            // run out, and its sessions get Girard's reviewer meanwhile.
+            tracing::info!(
+                "{} refused safeguards; retrying without them: {message}",
+                t.model
+            );
+            headers = without_safeguard_betas(headers);
+            refused_safeguards = true;
+            continue;
         }
         if !repair(wire, &mut req, &message, t.explicit_effort) {
             tracing::warn!("upstream 400 for model {}: {text}", t.model);
@@ -179,6 +203,49 @@ pub(super) async fn send_upstream(
         "api_error",
         "upstream request could not be retried",
     ))
+}
+
+/// The `anthropic-beta` values that pair with `safeguards`. A prefix, so a
+/// Claude Code release that moves the date keeps working.
+const SAFEGUARD_BETA_PREFIX: &str = "dangerous-tool-use-";
+
+/// Whether an upstream's 400 `message` blames `safeguards` or their beta
+/// ("invalid beta flag" names no beta; with `safeguards` sent, theirs is the
+/// likely one, and a retry without them that fails again is reported as
+/// usual).
+pub(super) fn refuses_safeguards(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    ["safeguards", SAFEGUARD_BETA_PREFIX, "invalid beta flag"]
+        .iter()
+        .any(|word| message.contains(word))
+}
+
+/// `headers` without the `anthropic-beta` values that pair with
+/// `safeguards`, which go with them.
+pub(super) fn without_safeguard_betas(
+    headers: Vec<(&'static str, HeaderValue)>,
+) -> Vec<(&'static str, HeaderValue)> {
+    headers
+        .into_iter()
+        .filter_map(|(name, value)| {
+            if name != "anthropic-beta" {
+                return Some((name, value));
+            }
+            let kept: Vec<&str> = value
+                .to_str()
+                .ok()?
+                .split(',')
+                .map(str::trim)
+                .filter(|beta| !beta.is_empty() && !beta.starts_with(SAFEGUARD_BETA_PREFIX))
+                .collect();
+            if kept.is_empty() {
+                return None;
+            }
+            HeaderValue::from_str(&kept.join(","))
+                .ok()
+                .map(|v| (name, v))
+        })
+        .collect()
 }
 
 /// Sends a request on the client's own wire and relays the answer as it is.

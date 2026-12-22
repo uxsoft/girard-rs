@@ -173,6 +173,14 @@ pub trait Upstream: Send + Sync + 'static {
         false
     }
 
+    /// The upstream refused `safeguards` (or their beta) for `model` and
+    /// answered once they were left off: from now on it should say it
+    /// doesn't answer them for `model`, for a while at least. Only called on
+    /// an upstream that [`Self::answers_safeguards`] for `model`.
+    fn refused_safeguards(&self, model: &str) {
+        let _ = model;
+    }
+
     /// Extra headers for a request, given whether the user (`"user"`) or
     /// the agent (`"agent"`) initiated it.
     fn request_headers(&self, initiator: &str) -> Vec<(String, String)> {

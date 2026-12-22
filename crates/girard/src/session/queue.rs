@@ -253,6 +253,7 @@ impl Session {
                 self.respond_plan(i, None, cx);
             }
         }
+        self.restart_if_reviewer_changed(spawn);
         if self.process.is_none()
             && let Some(spec) = &spawn.container
             && Self::running_container(spec, cx).is_none()
@@ -350,5 +351,26 @@ impl Session {
         self.last_error = None;
         self.turn_end = None;
         self.compacted = false;
+    }
+
+    /// Restarts the idle process when who reviews auto mode changed since it
+    /// started: whether Girard does depends on the model (an in-place model
+    /// switch) and on what the upstream answers (a provider that just refused
+    /// Claude Code's `safeguards`). The process was launched for the old
+    /// answer (Claude Code in its own auto mode, or in `acceptEdits` for
+    /// Girard's reviewer), so a new one starts for the new answer and resumes
+    /// the conversation.
+    fn restart_if_reviewer_changed(&mut self, spawn: &SpawnContext) {
+        if self.process.is_some()
+            && self.process_harness == self.record.setup.harness
+            && spawn.auto_review.is_some() != self.auto_review.is_some()
+        {
+            tracing::info!(
+                "session {}: auto mode's reviewer changed, restarting {}",
+                self.record.id,
+                self.harness_label()
+            );
+            self.restart();
+        }
     }
 }

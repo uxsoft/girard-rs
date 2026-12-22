@@ -227,6 +227,29 @@ impl ProviderHub {
         }
     }
 
+    /// Connects `provider_id` with `models` served by `upstream`, through a
+    /// gateway of its own (started here when there is none yet).
+    #[cfg(test)]
+    pub(crate) fn seed_upstream(
+        &mut self,
+        provider_id: &str,
+        models: Vec<agent_core::ModelInfo>,
+        upstream: Arc<dyn model_gateway::Upstream>,
+    ) {
+        self.seed_models(provider_id, models);
+        if let Some(ProviderStatus::Connected(conn)) = self.status.get_mut(provider_id)
+            && let Some(conn) = Arc::get_mut(conn)
+        {
+            conn.upstream = Some(upstream.clone());
+        }
+        let gateway = self.gateway.get_or_insert_with(|| {
+            crate::runtime::rt()
+                .block_on(model_gateway::start())
+                .expect("gateway")
+        });
+        gateway.set_upstream(provider_id, upstream);
+    }
+
     /// A Claude Max plan part-way through its week, with what its use would
     /// cost at API prices.
     #[cfg(test)]
@@ -921,7 +944,13 @@ impl ProviderHub {
         let auto_review = self
             .gateway
             .as_ref()
-            .filter(|_| providers::auto_by_girard(harness, p.kind()))
+            .filter(|_| {
+                providers::auto_by_girard(
+                    harness,
+                    p.kind(),
+                    providers::upstream_reviews(conn, model),
+                )
+            })
             .map(|gateway| crate::session::auto_review::Reviewer::Gateway {
                 base_url: gateway.openai_base(provider),
                 api_key: gateway.secret.clone(),
@@ -1010,5 +1039,86 @@ mod tests {
         let none = choices(&["gpt-5"]);
         assert!(harness_preferred(HarnessKind::ClaudeCode, none.iter()).is_none());
         assert!(harness_preferred(HarnessKind::Codex, native.iter()).is_none());
+    }
+}
+
+/// Outside `tests`, whose glob import shadows the test attribute the gpui
+/// test macro expands to.
+#[cfg(test)]
+mod reviewer_tests {
+    use std::sync::Arc;
+
+    use agent_core::{HarnessKind, ModelInfo};
+    use anyhow::Result;
+    use futures::future::BoxFuture;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use model_gateway::{Upstream, UpstreamCredentials, UpstreamModel};
+
+    use super::ProviderHub;
+
+    /// An upstream answering Claude Code's `safeguards` for `reviews` only.
+    struct Fake {
+        reviews: &'static str,
+    }
+
+    impl Upstream for Fake {
+        fn credentials(&self) -> BoxFuture<'_, Result<UpstreamCredentials>> {
+            Box::pin(async { anyhow::bail!("not used") })
+        }
+        fn models(&self) -> BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn answers_safeguards(&self, model: &str) -> bool {
+            model == self.reviews
+        }
+    }
+
+    /// Claude Code gets Girard's reviewer wherever the upstream doesn't
+    /// answer its `safeguards` for the session's model (Ollama, Copilot),
+    /// and keeps its own auto mode where it does. Codex never gets it.
+    #[gpui_kit::test]
+    fn spawn_context_attaches_girards_reviewer_by_upstream(cx: &mut TestAppContext) {
+        let hub = cx.new(ProviderHub::empty);
+        let models = |ids: &[&str]| ids.iter().map(|id| ModelInfo::new(*id, *id)).collect();
+        hub.update(cx, |hub, _| {
+            hub.seed_upstream(
+                providers::OLLAMA_ID,
+                models(&["qwen3:8b"]),
+                Arc::new(Fake { reviews: "" }),
+            );
+            hub.seed_upstream(
+                providers::COPILOT_ID,
+                models(&["claude-opus-4.5", "claude-sonnet-5"]),
+                Arc::new(Fake {
+                    reviews: "claude-sonnet-5",
+                }),
+            );
+        });
+        let reviewed = |harness, provider: &str, model: &str| {
+            hub.read_with(cx, |hub, _| {
+                hub.spawn_context(harness, provider, Some(model), true)
+                    .map(|spawn| spawn.auto_review.is_some())
+            })
+        };
+        let claude = HarnessKind::ClaudeCode;
+        assert_eq!(reviewed(claude, providers::OLLAMA_ID, "qwen3:8b"), Ok(true));
+        assert_eq!(
+            reviewed(claude, providers::COPILOT_ID, "claude-opus-4.5"),
+            Ok(true)
+        );
+        assert_eq!(
+            reviewed(claude, providers::COPILOT_ID, "claude-sonnet-5"),
+            Ok(false)
+        );
+        assert_eq!(
+            reviewed(HarnessKind::Codex, providers::OLLAMA_ID, "qwen3:8b"),
+            Ok(false)
+        );
+        // Every picker offers Auto for it.
+        let unsupported = hub.read_with(cx, |hub, _| {
+            hub.unsupported_modes(providers::OLLAMA_ID, Some("qwen3:8b"))
+        });
+        let modes = crate::harnesses::modes_for(claude, &unsupported);
+        assert!(modes.iter().any(|m| m.id == "auto"), "{modes:?}");
     }
 }

@@ -7,12 +7,9 @@
 //! in Anthropic form — as Claude Code sends them, and translated by the
 //! gateway for Codex and Copilot CLI.
 
-use agent_core::Locked as _;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
+
+use crate::safeguards::SafeguardRefusals;
 
 use agent_core::{
     ModelInfo, ProviderKind, WireApi,
@@ -99,37 +96,6 @@ pub(crate) struct BedrockUpstream {
     session: Arc<bedrock::Session>,
     models: Vec<UpstreamModel>,
     safeguard_refusals: SafeguardRefusals,
-}
-
-/// How long a model Bedrock refused `safeguards` for goes without them. Which
-/// models it takes them on depends on its rollout, so a refusal doesn't last.
-const SAFEGUARD_REFUSAL_TTL: Duration = Duration::from_secs(60 * 60);
-
-/// The models Bedrock recently refused `safeguards` for. Until a refusal runs
-/// out the gateway leaves the field off and new sessions don't ask (see
-/// [`crate::launch`]). A session that asked when the refusal came gets a reply
-/// with no `safeguard_results`, on which Claude Code warns once and makes its
-/// own, billed, classifier requests from then on.
-#[derive(Default)]
-struct SafeguardRefusals(Mutex<HashMap<String, Instant>>);
-
-impl SafeguardRefusals {
-    fn record(&self, model: &str, now: Instant) {
-        self.0.locked().insert(model.to_string(), now);
-    }
-
-    fn active(&self, model: &str, now: Instant) -> bool {
-        let mut refusals = self.0.locked();
-        let Some(at) = refusals.get(model) else {
-            return false;
-        };
-        let active = now.saturating_duration_since(*at) < SAFEGUARD_REFUSAL_TTL;
-        if !active {
-            tracing::info!("asking Bedrock again for safeguards on {model}");
-            refusals.remove(model);
-        }
-        active
-    }
 }
 
 /// Bedrock answered 400 and blamed `safeguards` or their beta. Reads what
@@ -402,7 +368,13 @@ fn model_infos(models: &[bedrock::Model]) -> Vec<ModelInfo> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    use crate::safeguards::SAFEGUARD_REFUSAL_TTL;
 
     use super::*;
 

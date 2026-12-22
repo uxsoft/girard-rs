@@ -248,9 +248,10 @@ async fn serve(
         registration: &registration,
         upstream: upstream.as_ref(),
         creds: &creds,
-        initiator: match client {
-            WireApi::Responses => responses_initiator(&req),
-            _ => initiator(&req),
+        initiator: match (declared_initiator(headers), client) {
+            (Some(declared), _) => declared,
+            (None, WireApi::Responses) => responses_initiator(&req),
+            (None, _) => initiator(&req),
         },
         explicit_effort,
         model: &model,
@@ -263,6 +264,21 @@ async fn serve(
     } else {
         tracing::debug!("translating {client:?} to {wire:?} for {model}");
         translated(&target, client, wire, req, streaming).await
+    }
+}
+
+/// The initiator a Girard client declared with
+/// [`agent_core::gateway_headers::INITIATOR`]; anything but `agent` or
+/// `user` is ignored.
+fn declared_initiator(headers: &HeaderMap) -> Option<&'static str> {
+    match headers
+        .get(agent_core::gateway_headers::INITIATOR)?
+        .to_str()
+        .ok()?
+    {
+        "agent" => Some("agent"),
+        "user" => Some("user"),
+        _ => None,
     }
 }
 

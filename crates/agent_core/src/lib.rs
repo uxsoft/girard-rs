@@ -49,6 +49,11 @@ pub mod gateway_headers {
     /// The session's small model, whose requests carry the session's effort
     /// although nobody chose one for it.
     pub const SMALL_MODEL: &str = "x-girard-small-model";
+    /// `agent` or `user`: who started the request, when Girard knows better
+    /// than the request's messages show. Girard's own requests on the
+    /// agent's behalf (auto mode reviews) aren't the user's, and a provider
+    /// such as Copilot bills those differently.
+    pub const INITIATOR: &str = "x-girard-initiator";
 }
 
 /// The model API wire formats Girard can speak or translate between.
@@ -316,9 +321,9 @@ pub struct SpawnRequest {
     /// is then the image's, found on the image's `PATH`.
     pub container: Option<container::ContainerExec>,
     /// Girard, not the harness, reviews permission requests in the `auto`
-    /// mode: the harness refuses its own auto mode for the model (Claude
-    /// Code on a local model), so it runs in a mode that asks, and Girard's
-    /// reviewer answers.
+    /// mode: the harness has no auto mode for the model (Claude Code on an
+    /// upstream that doesn't answer its server-side check), so it runs in a
+    /// mode that asks, and Girard's reviewer answers.
     pub auto_by_girard: bool,
     /// Where an in-process harness keeps its conversations (Girard's data
     /// folder); CLI harnesses keep their own.
