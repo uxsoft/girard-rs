@@ -223,9 +223,9 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        crate::design::button("empty-idea")
-                            .icon(Lucide::Lightbulb)
-                            .label("Start from an Idea")
+                        crate::design::button("empty-new-project")
+                            .icon(Lucide::FolderPlus)
+                            .label("New Project")
                             .secondary()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_project_dialog(window, cx)
