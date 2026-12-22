@@ -115,7 +115,7 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
     .unwrap();
     assert_eq!(
         unknown["result"]["protocolVersion"],
-        crate::mcp_protocol::LEGACY[0]
+        mcp_client::protocol::LEGACY[0]
     );
 
     let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
@@ -1601,12 +1601,12 @@ fn modern(id: u64, method: &str, params: Value, capabilities: Value) -> Value {
     call(
         id,
         method,
-        crate::mcp_protocol::with_meta(params, capabilities),
+        mcp_client::protocol::with_meta(params, capabilities),
     )
 }
 
 fn tasks_capability() -> Value {
-    json!({ "extensions": { crate::mcp_protocol::EXT_TASKS: {} } })
+    json!({ "extensions": { mcp_client::protocol::EXT_TASKS: {} } })
 }
 
 #[tokio::test]
@@ -1624,13 +1624,13 @@ async fn answers_the_stateless_revision() {
     assert_eq!(result["resultType"], "complete");
     assert_eq!(result["supportedVersions"], json!(["2026-07-28"]));
     assert!(result["capabilities"]["tools"].is_object());
-    assert!(result["capabilities"]["extensions"][crate::mcp_protocol::EXT_TASKS].is_object());
+    assert!(result["capabilities"]["extensions"][mcp_client::protocol::EXT_TASKS].is_object());
     assert!(
-        result["capabilities"]["extensions"][crate::mcp_protocol::EXT_SKILLS].is_null(),
+        result["capabilities"]["extensions"][mcp_client::protocol::EXT_SKILLS].is_null(),
         "skills only for sessions that read them over MCP"
     );
     assert_eq!(
-        result["_meta"][crate::mcp_protocol::META_SERVER_INFO]["name"],
+        result["_meta"][mcp_client::protocol::META_SERVER_INFO]["name"],
         SERVER_NAME
     );
     assert_eq!(result["cacheScope"], "private");
@@ -1670,11 +1670,11 @@ async fn answers_the_stateless_revision() {
     );
 
     let mut wrong = modern(4, "tools/list", json!({}), json!({}));
-    wrong["params"]["_meta"][crate::mcp_protocol::META_PROTOCOL_VERSION] = json!("2027-01-01");
+    wrong["params"]["_meta"][mcp_client::protocol::META_PROTOCOL_VERSION] = json!("2027-01-01");
     let refused = handle_rpc(wrong, "s1", &tx, &none()).await.unwrap();
     assert_eq!(
         refused["error"]["code"],
-        crate::mcp_protocol::UNSUPPORTED_VERSION
+        mcp_client::protocol::UNSUPPORTED_VERSION
     );
     assert_eq!(refused["error"]["data"]["supported"], json!(["2026-07-28"]));
     assert_eq!(refused["error"]["data"]["requested"], "2027-01-01");
@@ -1733,7 +1733,7 @@ async fn checks_the_stateless_revisions_headers() {
     assert_eq!(status, 400);
     assert_eq!(
         wrong_name["error"]["code"],
-        crate::mcp_protocol::HEADER_MISMATCH
+        mcp_client::protocol::HEADER_MISMATCH
     );
     let (status, _) = post(call_list.clone(), vec![good[1], good[2]]).await;
     assert_eq!(status, 400, "the version header is required");
@@ -1886,7 +1886,7 @@ async fn sessions_that_read_skills_over_mcp_are_offered_them() {
     .unwrap();
     let capabilities = &discover["result"]["capabilities"];
     assert_eq!(
-        capabilities["extensions"][crate::mcp_protocol::EXT_SKILLS],
+        capabilities["extensions"][mcp_client::protocol::EXT_SKILLS],
         json!({ "directoryRead": false })
     );
     assert!(capabilities["resources"].is_object());

@@ -1,5 +1,6 @@
 use super::*;
 use crate::wire::{self, ByteStream};
+use agent_core::Locked as _;
 
 /// Where a request goes and what it was asked with.
 pub(super) struct Target<'a> {
@@ -113,13 +114,7 @@ pub(super) async fn send_upstream(
         });
     }
     let key = (wire, t.model.to_string());
-    let known = t
-        .registration
-        .learned_fixes
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-        .cloned();
+    let known = t.registration.learned_fixes.locked().get(&key).cloned();
     for message in known.iter().flatten() {
         repair(wire, &mut req, message, t.explicit_effort);
     }
@@ -172,11 +167,7 @@ pub(super) async fn send_upstream(
             "retrying {} after upstream rejected request: {message}",
             t.model
         );
-        let mut learned = t
-            .registration
-            .learned_fixes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut learned = t.registration.learned_fixes.locked();
         let fixes = learned.entry(key.clone()).or_default();
         if !fixes.contains(&message) {
             fixes.push(message);

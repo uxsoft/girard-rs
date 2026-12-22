@@ -210,7 +210,7 @@ fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContex
         assert_eq!(s.record.setup.effort, None);
         assert!(s.record.no_effort.is_some(), "kept with the session");
         assert!(!s.is_busy());
-        assert!(matches!(&s.resend, Some((m, false)) if m.text == "Work"));
+        assert!(matches!(&s.resend, Some(t) if t.message.text == "Work" && !t.implementation));
         assert!(s.can_continue_queue(), "the message goes again at once");
         assert!(
             !s.record
@@ -284,7 +284,9 @@ fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContex
     session.update(cx, |s, cx| {
         s.dispatch_message("Implement it".to_string().into(), true, &spawn, cx);
         refuse(s, cx);
-        assert!(matches!(&s.resend, Some((m, true)) if m.text == "Implement it"));
+        assert!(
+            matches!(&s.resend, Some(t) if t.message.text == "Implement it" && t.implementation)
+        );
         s.send_queued(&spawn, cx);
         assert!(matches!(s.record.items.last(),
             Some(ChatItem::ImplementationRequest { text }) if text == "Implement it"));

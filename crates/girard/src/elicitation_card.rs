@@ -550,7 +550,7 @@ impl Render for ElicitationCard {
                 d.child(v_flex().gap_3().children(fields))
             })
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().text_xs().text_color(theme.danger).child(error))
+                d.child(crate::form::error_line(error, &theme))
             });
         let ix = self.ix;
         let mut buttons = h_flex().gap_2().flex_wrap();

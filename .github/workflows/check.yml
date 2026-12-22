@@ -1,23 +1,27 @@
 # Compiles Girard and its embedded browser (gpui_web) on every platform: the
 # macOS and Windows browser code can only be compiled there. Linux also runs
-# the tests, and the relay's image is built (not pushed) on both
+# clippy and the tests, and the relay's image is built (not pushed) on both
 # architectures release.yml publishes, so a Dockerfile break shows up before
-# a release. Run it by hand from the Actions tab; pushes and pull requests
-# don't start it.
+# a release. Pull requests and bump.yml (every push to master, before it
+# releases) run the Linux jobs; the macOS and Windows checks run only when
+# started by hand from the Actions tab.
 name: Check
 
 on:
   workflow_dispatch:
+  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.ref }}
+  group: check-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

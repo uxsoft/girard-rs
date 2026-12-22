@@ -24,13 +24,6 @@ pub(super) enum RunNow {
     Failed(String),
 }
 
-/// Failed starts of an automation's due run so far.
-#[derive(Default)]
-pub(super) struct AutomationRetry {
-    attempts: u32,
-    next_try: Option<DateTime<Utc>>,
-}
-
 impl Workspace {
     pub(super) fn automation_session(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
         let automation = self.automations.read(cx).get(id)?;
@@ -129,13 +122,12 @@ impl Workspace {
                 Ok(()) => self.advance_automation(&automation.id, Some(now), now, cx),
                 Err(error) => {
                     tracing::warn!("starting automation {}: {error}", automation.name);
-                    let retry = self
+                    let attempts = self
                         .automation_retries
                         .entry(automation.id.clone())
-                        .or_default();
-                    retry.attempts += 1;
-                    retry.next_try = Some(now + wakeups::retry_delay(retry.attempts));
-                    if retry.attempts >= GIVE_UP_AFTER_ATTEMPTS {
+                        .or_default()
+                        .failed(now);
+                    if attempts >= GIVE_UP_AFTER_ATTEMPTS {
                         let message = format!(
                             "Couldn't start the run of \"{}\" scheduled for {}: {error}",
                             automation.name,
@@ -168,7 +160,7 @@ impl Workspace {
                 cx,
             ),
             Err(RunNow::Failed(error)) => {
-                window.push_notification(format!("Couldn't run it: {error}"), cx)
+                crate::notices::report_failure(window, "run it", &error, cx)
             }
         }
     }
@@ -217,7 +209,7 @@ impl Workspace {
             .automations
             .update(cx, |a, cx| a.update(automation, cx))
         {
-            window.push_notification(format!("Cannot save the automation: {error:#}"), cx);
+            crate::notices::report_failure(window, "save the automation", &error, cx);
         }
         cx.notify();
     }
@@ -333,7 +325,7 @@ impl Workspace {
             crate::agents::apply(agent_id, config, &mut record.setup);
         }
         record.project_id = project_id.clone();
-        record.automation_id = Some(id.clone());
+        record.role = crate::store::SessionRole::Automation(id.clone());
         record.title = form.name.clone();
         let now = Utc::now();
         let mut automation = Automation {
@@ -459,7 +451,7 @@ impl Workspace {
         let automation = match self.automations.update(cx, |a, cx| a.remove(id, cx)) {
             Ok(automation) => automation,
             Err(error) => {
-                window.push_notification(format!("Could not delete the automation: {error:#}"), cx);
+                crate::notices::report_failure(window, "delete the automation", &error, cx);
                 return;
             }
         };
@@ -478,7 +470,7 @@ impl Workspace {
                 {
                     tracing::warn!("restoring automation {id}: {error:#}");
                 }
-                window.push_notification(format!("Could not delete the chat: {error:#}"), cx);
+                crate::notices::report_failure(window, "delete the chat", &error, cx);
                 return;
             }
         }
@@ -497,8 +489,8 @@ impl Workspace {
         self.forget_draft(&session_id);
         self.forget_canvas_tabs(&format!("session:{session_id}"), cx);
         self.sessions.retain(|s| s != &session);
-        if self.settings.active_session.as_deref() == Some(&session_id) {
-            self.settings.active_session = None;
+        if self.settings.ui.active_session.as_deref() == Some(&session_id) {
+            self.settings.ui.active_session = None;
         }
         if self.active.as_ref() == Some(&session) {
             self.switch_chat_search(None, cx);
@@ -612,11 +604,11 @@ mod tests {
                     w.project_sessions(&project.id, cx).iter().all(|s| s
                         .read(cx)
                         .record
-                        .automation_id
+                        .automation_id()
                         .is_none())
                 );
-                w.settings.sidebar_unfolded.clear();
-                w.settings.automations_unfolded = true;
+                w.settings.ui.sidebar_unfolded.clear();
+                w.settings.ui.automations_unfolded = true;
                 let titles: Vec<String> = w
                     .sidebar_sessions(cx)
                     .iter()
@@ -629,7 +621,7 @@ mod tests {
                     restored
                         .records
                         .iter()
-                        .filter(|r| r.automation_id.is_some())
+                        .filter(|r| r.automation_id().is_some())
                         .count(),
                     2
                 );

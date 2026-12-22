@@ -63,7 +63,7 @@ fn ticket_strip_preview() {
             cx.update(|cx| {
                 workspace.update(cx, |w, cx| {
                     w.active = w.session_by_id(id, cx);
-                    w.settings.active_board = None;
+                    w.settings.ui.active_board = None;
                     cx.notify();
                 })
             });
@@ -312,7 +312,10 @@ fn ticket_under_review(project: &crate::store::ProjectRecord) -> (crate::kanban:
     store::save_session(&record).unwrap();
     let mut reviewer = store::SessionRecord::new(project, setup);
     reviewer.title = format!("Review: {title}");
-    reviewer.review_of = Some(ticket.id.clone());
+    reviewer.role = crate::store::SessionRole::Reviewer {
+        ticket: ticket.id.clone(),
+        done: false,
+    };
     ticket.review = Some(Review::running(reviewer.id.clone()));
     store::save_session(&reviewer).unwrap();
     ticket.save().unwrap();
@@ -546,7 +549,7 @@ fn the_review_card_keeps_time_without_redrawing_for_its_spinner() {
             let t = w.workflow.ticket_mut(&ticket.id);
             t.unwrap().review = Some(Review::running(reviewer.clone()));
             w.active = w.session_by_id(&ticket.session_id, cx);
-            w.settings.active_board = None;
+            w.settings.ui.active_board = None;
             cx.notify();
         })
     });
@@ -631,7 +634,7 @@ fn review_link_preview() {
                 cx.update(|cx| {
                     workspace.update(cx, |w, cx| {
                         w.active = w.session_by_id(id, cx);
-                        w.settings.active_board = None;
+                        w.settings.ui.active_board = None;
                         cx.notify();
                     })
                 });

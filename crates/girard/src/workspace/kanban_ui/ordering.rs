@@ -116,7 +116,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Err(error) = self.store_board_order(project, placement, cx) {
-            window.push_notification(format!("Cannot save board order: {error:#}"), cx);
+            crate::notices::report_failure(window, "save board order", &error, cx);
         }
     }
 

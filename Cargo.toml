@@ -20,7 +20,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 agent_core = { path = "crates/agent_core" }
 bedrock = { path = "crates/bedrock" }
-copilot_auth = { path = "crates/copilot_auth" }
 model_gateway = { path = "crates/model_gateway" }
 remote_protocol = { path = "crates/remote_protocol" }
 claude_harness = { path = "crates/claude_harness" }
@@ -38,11 +37,6 @@ web_search = { path = "crates/web_search" }
 
 [profile.dev.package."*"]
 opt-level = 2
-
-[profile.release-lto]
-inherits = "release"
-lto = "thin"
-codegen-units = 1
 
 [profile.perf]
 inherits = "release"

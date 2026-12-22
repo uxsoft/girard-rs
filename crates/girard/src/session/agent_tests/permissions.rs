@@ -264,7 +264,10 @@ fn elicitations_and_question_previews_answer_the_harness(cx: &mut TestAppContext
         s.submit_answers(q, vec!["A".into(), "B".into()], cx);
 
         // Nobody watches a review: its requests are turned down at once.
-        s.record.review_of = Some("ticket".into());
+        s.record.role = crate::store::SessionRole::Reviewer {
+ ticket: "ticket".into(),
+ done: false,
+};
         s.handle_event(Event::Elicitation(request("e3")), cx);
         assert!(matches!(
             s.record.items.last(),
@@ -393,13 +396,16 @@ fn ask_user_questions_answer_the_tool_call(cx: &mut TestAppContext) {
     // As with a harness's own questions, an automation run asks and a code
     // review doesn't.
     session.update(cx, |s, cx| {
-        s.record.automation_id = Some("nightly".into());
+        s.record.role = crate::store::SessionRole::Automation("nightly".into());
         assert!(
             s.ask_tool_question("ask-6".into(), input.clone(), cx)
                 .is_ok()
         );
         assert_eq!(decision(s, last_question(s)), Decision::Pending);
-        s.record.review_of = Some("ticket".into());
+        s.record.role = crate::store::SessionRole::Reviewer {
+            ticket: "ticket".into(),
+            done: false,
+        };
         let items = s.record.items.len();
         assert_eq!(
             s.ask_tool_question("ask-7".into(), input.clone(), cx)
@@ -411,7 +417,7 @@ fn ask_user_questions_answer_the_tool_call(cx: &mut TestAppContext) {
     });
     // The picked option's preview goes back with the answer.
     let mut previewed = session.update(cx, |s, cx| {
-        s.record.review_of = None;
+        s.record.role = crate::store::SessionRole::Chat;
         let mut input = input.clone();
         input["questions"][0]["options"][1]["preview"] = "[blue]".into();
         let rx = s.ask_tool_question("ask-8".into(), input, cx).unwrap();

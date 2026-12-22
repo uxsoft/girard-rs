@@ -56,14 +56,15 @@ pub struct ModelKey {
     model: SharedString,
 }
 
-fn mode_icon(id: &str) -> Icon {
-    Icon::new(match id {
-        "plan" => Lucide::ListTodo,
-        "acceptEdits" => Lucide::FilePen,
-        "auto" | "autopilot" => Lucide::Zap,
-        "full-access" => Lucide::ShieldOff,
-        "read-only" => Lucide::Eye,
-        _ => Lucide::Hand,
+fn mode_icon(kind: agent_core::ModeKind) -> Icon {
+    use agent_core::ModeKind;
+    Icon::new(match kind {
+        ModeKind::Plan => Lucide::ListTodo,
+        ModeKind::AcceptEdits => Lucide::FilePen,
+        ModeKind::Auto => Lucide::Zap,
+        ModeKind::FullAccess => Lucide::ShieldOff,
+        ModeKind::ReadOnly => Lucide::Eye,
+        ModeKind::Ask => Lucide::Hand,
     })
 }
 
@@ -202,11 +203,11 @@ pub struct Workspace {
     /// Wake-up calls sessions scheduled for themselves.
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
-    wakeup_retries: HashMap<String, wakeups::WakeupRetry>,
+    wakeup_retries: HashMap<String, crate::wakeups::Retry>,
     /// Agents that run on a schedule, each in a chat of its own.
     automations: Entity<crate::automations::AutomationStore>,
     /// Failed starts of due runs, by automation id.
-    automation_retries: HashMap<String, automations::AutomationRetry>,
+    automation_retries: HashMap<String, crate::wakeups::Retry>,
     /// Home's brief and the user's to-do list.
     home: Entity<crate::home::HomeStore>,
     home_setup: home_setup::HomeSetup,
@@ -318,12 +319,13 @@ impl Workspace {
             subs.extend(Self::watch_session(s, window, cx));
         }
         let active = settings
+            .ui
             .active_session
             .as_ref()
             .and_then(|id| sessions.iter().find(|s| s.read(cx).id() == id))
             .or(sessions.first())
             // A board or All Boards in view leaves no conversation in view.
-            .filter(|_| settings.active_board.is_none() && !settings.all_boards.open)
+            .filter(|_| settings.ui.active_board.is_none() && !settings.ui.all_boards.open)
             .cloned();
         // Startup read only the active session's transcript (or none).
         if let Some(active) = &active {
@@ -402,7 +404,11 @@ impl Workspace {
             sidebar_below_pick: None,
             sidebar_search,
             panel_drag: None,
-            sidebar_reveal: if settings.sidebar_collapsed { 0. } else { 1. },
+            sidebar_reveal: if settings.ui.sidebar_collapsed {
+                0.
+            } else {
+                1.
+            },
             sidebar_slot: 0.,
             sidebar_closing_from: None,
             canvas_closing_from: None,
@@ -455,7 +461,6 @@ impl Workspace {
             power: None,
             _subscriptions: subs,
         };
-        this.migrate_home_brief(cx);
         let graph = crate::graph::hub(cx);
         this._subscriptions
             .push(cx.observe(&graph, |this, _, cx| this.microsoft_365_changed(cx)));
@@ -658,6 +663,7 @@ impl Workspace {
         .into_iter()
         .flatten()
         .map(str::to_string)
+        .chain(store::load_errors())
         .collect();
         if skipped_tickets > 0 {
             unreadable.push(format!(
@@ -869,12 +875,12 @@ impl Workspace {
                     SessionEvent::TurnFinished => {
                         let id = session.read(cx).id().to_string();
                         this.end_computer_use(&id, crate::computer_use::EndReason::TurnEnded, cx);
-                        if session.read(cx).record.review_of.is_some() {
+                        if session.read(cx).record.review_of().is_some() {
                             this.review_turn_finished(session, window, cx);
                         }
                         this.ticket_turn_finished(session, window, cx);
                         // The skills chat may have finished a rebase: sync again.
-                        if session.read(cx).record.skills_sync {
+                        if session.read(cx).record.is_skills_sync() {
                             crate::skills::hub(cx).update(cx, |h, cx| h.refresh(cx));
                         }
                     }
@@ -892,7 +898,9 @@ impl Workspace {
                             && this.settings.commands.get(&harness) != Some(&commands)
                         {
                             this.settings.commands.insert(harness, commands);
-                            this.save_settings();
+                            if let Err(err) = store::save_command_cache(&this.settings.commands) {
+                                tracing::warn!("{err:#}");
+                            }
                         }
                         cx.notify();
                     }
@@ -926,7 +934,7 @@ impl Workspace {
                     // The Kanban flow hands a reviewer's findings to its
                     // ticket as a checklist instead.
                     SessionEvent::FindingsReported => {
-                        if session.read(cx).record.review_of.is_none() {
+                        if session.read(cx).record.review_of().is_none() {
                             this.show_findings(session, None, cx)
                         }
                     }
@@ -1077,7 +1085,7 @@ impl Workspace {
     /// window has focus.
     fn being_watched(&self, session: &Entity<Session>, window: &Window) -> bool {
         self.active.as_ref() == Some(session)
-            && self.settings.active_board.is_none()
+            && self.settings.ui.active_board.is_none()
             && self.remote_view.is_none()
             && window.is_window_active()
     }
@@ -1093,13 +1101,19 @@ impl Workspace {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+        self.settings.ui.sidebar_collapsed = !self.settings.ui.sidebar_collapsed;
         self.save_settings();
         cx.notify();
     }
 
+    /// Saves the preferences and where the window was left, each on its
+    /// own: an unreadable `settings.json`, never saved over, doesn't keep
+    /// the window's state from being saved.
     fn save_settings(&self) {
         if let Err(err) = store::save_settings(&self.settings) {
+            tracing::warn!("{err:#}");
+        }
+        if let Err(err) = store::save_ui_state(&self.settings.ui) {
             tracing::warn!("{err:#}");
         }
     }
@@ -1292,10 +1306,10 @@ impl Workspace {
         {
             match drag.edge {
                 resize_band::DraggedEdge::Sidebar => {
-                    self.settings.sidebar_width = drag.width_before;
+                    self.settings.ui.sidebar_width = drag.width_before;
                 }
                 resize_band::DraggedEdge::Canvas => {
-                    self.settings.canvas_width = drag.width_before;
+                    self.settings.ui.canvas_width = drag.width_before;
                 }
             }
         }
@@ -1313,7 +1327,7 @@ impl Workspace {
     /// it's an error rather than setup to do.
     /// What the band above the workspace says: the text, whether it is an
     /// error, and the settings section its button opens.
-    fn banner(&self, cx: &App) -> Option<(String, bool, Option<usize>)> {
+    fn banner(&self, cx: &App) -> Option<(String, bool, Option<crate::settings_dialog::Section>)> {
         let hub = self.hub.read(cx);
         // A chat on a local model whose Ollama is missing or stopped.
         if let Some(session) = &self.active
@@ -1331,7 +1345,7 @@ impl Workspace {
                 }
                 _ => unavailable.message,
             };
-            return Some((what, true, Some(crate::settings_dialog::PROVIDERS)));
+            return Some((what, true, Some(crate::settings_dialog::Section::Providers)));
         }
         if let Some(err) = hub.gateway_error() {
             return Some((

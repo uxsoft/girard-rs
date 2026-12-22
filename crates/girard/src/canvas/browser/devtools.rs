@@ -7,6 +7,7 @@
 //! Girard's own DevTools connection ([`BrowserHost`]). [`Bridge`] translates
 //! between the two.
 
+use agent_core::Locked as _;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -105,18 +106,14 @@ fn start() -> std::io::Result<Server> {
 pub fn register(host: Arc<BrowserHost>, target: String) -> Result<(String, String), String> {
     let server = server()?;
     let token = uuid::Uuid::new_v4().simple().to_string();
-    server
-        .entries
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
-            token.clone(),
-            Entry {
-                host,
-                target,
-                frontend: Frontend::Waiting(None),
-            },
-        );
+    server.entries.locked().insert(
+        token.clone(),
+        Entry {
+            host,
+            target,
+            frontend: Frontend::Waiting(None),
+        },
+    );
     let url = format!(
         "devtools://devtools/bundled/devtools_app.html?ws=127.0.0.1:{}/devtools/{token}",
         server.port
@@ -127,11 +124,7 @@ pub fn register(host: Arc<BrowserHost>, target: String) -> Result<(String, Strin
 /// Forgets `token`; its frontend, if still connected, stays so.
 pub fn unregister(token: &str) {
     if let Ok(server) = server() {
-        server
-            .entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(token);
+        server.entries.locked().remove(token);
     }
 }
 
@@ -139,7 +132,7 @@ pub fn unregister(token: &str) {
 /// connects; `false` when its frontend has disconnected and never will.
 pub fn inspect(token: &str, point: Point) -> bool {
     let Ok(server) = server() else { return false };
-    let mut entries = server.entries.lock().unwrap_or_else(|e| e.into_inner());
+    let mut entries = server.entries.locked();
     let Some(entry) = entries.get_mut(token) else {
         return false;
     };
@@ -157,7 +150,7 @@ fn upgrade(entries: Entries, token: String, ws: WebSocketUpgrade) -> Response {
     let (inspect_tx, inspect_rx) = mpsc::unbounded();
     let connection = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
     let found = {
-        let mut entries = entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = entries.locked();
         entries.get_mut(&token).map(|entry| {
             let frontend = std::mem::replace(
                 &mut entry.frontend,
@@ -175,7 +168,7 @@ fn upgrade(entries: Entries, token: String, ws: WebSocketUpgrade) -> Response {
     };
     ws.on_upgrade(move |socket| async move {
         run(socket, host, target, inspect_at, inspect_rx).await;
-        let mut entries = entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = entries.locked();
         // A reconnected frontend keeps its own place.
         if let Some(entry) = entries.get_mut(&token)
             && matches!(entry.frontend, Frontend::Connected(id, _) if id == connection)

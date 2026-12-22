@@ -602,58 +602,9 @@ pub fn load() -> Result<Loaded> {
     }
     out.tickets.sort_by(|a, b| a.id.cmp(&b.id));
     out.skipped.sort();
-    // Tests set their tickets up in the stages they mean.
-    #[cfg(not(test))]
-    migrate_to_backlog(&mut out.tickets, &store::data_dir().join(STAGES_MARKER));
     Ok(out)
 }
 
-/// Written once To Do tickets from before the Backlog column have moved
-/// there, so To Do starts empty as autopilot's queue.
-const STAGES_MARKER: &str = "ticket-stages.json";
-const STAGES_VERSION: u32 = 2;
-
-#[derive(Serialize, Deserialize)]
-struct StagesMarker {
-    version: u32,
-    /// Tickets whose move couldn't be saved, to move on the next load; only
-    /// they, so tickets queued since stay queued.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pending: Vec<String>,
-}
-
-/// Moves this computer's To Do tickets to the Backlog, once.
-fn migrate_to_backlog(tickets: &mut [Ticket], marker: &Path) {
-    let recorded = std::fs::read(marker)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<StagesMarker>(&bytes).ok())
-        .filter(|m| m.version >= STAGES_VERSION);
-    if recorded.as_ref().is_some_and(|m| m.pending.is_empty()) {
-        return;
-    }
-    let due = |ticket: &Ticket| {
-        ticket.stage == Stage::Todo
-            && !ticket.remote
-            && recorded
-                .as_ref()
-                .is_none_or(|m| m.pending.contains(&ticket.id))
-    };
-    let mut pending = Vec::new();
-    for ticket in tickets.iter_mut().filter(|t| due(t)) {
-        ticket.set_stage(Stage::Backlog);
-        if let Err(error) = ticket.save() {
-            tracing::warn!("Cannot move ticket {} to the Backlog: {error:#}", ticket.id);
-            pending.push(ticket.id.clone());
-        }
-    }
-    let marker_value = StagesMarker {
-        version: STAGES_VERSION,
-        pending,
-    };
-    if let Err(error) = store::write_json(marker, &marker_value) {
-        tracing::warn!("Cannot record the Backlog migration: {error:#}");
-    }
-}
 pub fn remove(id: &str) -> Result<()> {
     match std::fs::remove_file(ticket_path(id)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

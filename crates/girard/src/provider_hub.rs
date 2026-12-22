@@ -196,7 +196,6 @@ impl ProviderHub {
                 detail: None,
                 models: vec![],
                 upstream: None,
-                direct: None,
                 env: vec![],
             })),
         );
@@ -278,7 +277,6 @@ impl ProviderHub {
                     .map(|name| ModelInfo::new(name.to_lowercase().replace(' ', "-"), *name))
                     .collect(),
                 upstream: None,
-                direct: None,
                 env: vec![],
             }))
         };
@@ -334,7 +332,6 @@ impl ProviderHub {
                 detail: Some("v0.23.1".into()),
                 models: models.iter().map(|m| ModelInfo::new(*m, *m)).collect(),
                 upstream: None,
-                direct: None,
                 env: vec![],
             })),
         };
@@ -357,7 +354,6 @@ impl ProviderHub {
                 detail: None,
                 models: vec![model, ModelInfo::new("basic-model", "Basic model")],
                 upstream: None,
-                direct: None,
                 env: vec![],
             })),
         );
@@ -772,23 +768,18 @@ impl ProviderHub {
     fn list_models_for(&self, harness: HarnessKind) -> Vec<ModelChoice> {
         let mut out = Vec::new();
         for p in self.providers() {
-            let Some(route) = agent_core::route(harness, p.kind()) else {
+            if agent_core::route(harness, p.kind()).is_none() {
                 continue;
-            };
+            }
             let Some(conn) = self.connection(p.id()) else {
                 continue;
             };
             let name = p.name();
-            out.extend(
-                conn.models
-                    .iter()
-                    .filter(|m| providers::usable(route, m))
-                    .map(|m| ModelChoice {
-                        provider_id: p.id().to_string(),
-                        provider_name: name.clone(),
-                        model: m.clone(),
-                    }),
-            );
+            out.extend(conn.models.iter().map(|m| ModelChoice {
+                provider_id: p.id().to_string(),
+                provider_name: name.clone(),
+                model: m.clone(),
+            }));
         }
         out
     }

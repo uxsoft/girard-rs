@@ -816,7 +816,7 @@ pub(super) fn sync_rows(
                         } else {
                             theme.muted_foreground
                         })
-                        .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(health))
+                        .child(crate::design::dot(7.).bg(health))
                         .child(div().min_w_0().child(sync.status.clone())),
                 )
                 .child(

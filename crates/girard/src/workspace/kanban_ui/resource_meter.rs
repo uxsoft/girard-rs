@@ -5,7 +5,8 @@
 //! shows changes, since that redraws the view around it.
 
 use crate::design::px;
-use std::sync::{Arc, Mutex, PoisonError};
+use agent_core::Locked as _;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::popover::PopoverState;
@@ -529,10 +530,7 @@ impl ResourceMeter {
     ) -> Task<Reading> {
         let sampler = self.sampler.clone();
         cx.background_executor().spawn(async move {
-            let sample = sampler
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .sample(&agents, containers);
+            let sample = sampler.locked().sample(&agents, containers);
             Reading::new(&agents, &sample)
         })
     }

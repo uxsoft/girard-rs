@@ -15,6 +15,7 @@ mod harness_spec;
 pub mod http;
 pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
+mod locked;
 mod mcp;
 pub mod models;
 pub mod patch;
@@ -23,6 +24,7 @@ pub mod read_only;
 pub mod rpc;
 pub mod sse;
 mod tools;
+pub use locked::Locked;
 
 use std::path::PathBuf;
 
@@ -143,8 +145,6 @@ pub enum Route {
     Native,
     /// Through Girard's local gateway, speaking this wire format.
     Gateway(WireApi),
-    /// Straight to the provider's endpoint with its API key.
-    Direct(WireApi),
     /// The harness runs inside Girard and calls the provider through the
     /// gateway's in-process client.
     InProcess,
@@ -206,10 +206,42 @@ impl ModelInfo {
     }
 }
 
+/// What a permission mode lets the agent do, whatever its harness calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModeKind {
+    /// Asks before anything that needs permission.
+    Ask,
+    /// Reads and answers; asks before any change.
+    ReadOnly,
+    /// Edits files without asking; asks before the rest.
+    AcceptEdits,
+    /// Explores, then proposes a plan for approval.
+    Plan,
+    /// A reviewer approves what it can and asks about the rest.
+    Auto,
+    /// Runs everything without asking.
+    FullAccess,
+}
+
+impl ModeKind {
+    /// The kind of every harness's mode `id`; an unknown one asks.
+    pub fn of(id: &str) -> Self {
+        match id {
+            "read-only" => Self::ReadOnly,
+            "acceptEdits" => Self::AcceptEdits,
+            "plan" => Self::Plan,
+            "auto" => Self::Auto,
+            "full-access" | "bypassPermissions" | "autopilot" => Self::FullAccess,
+            _ => Self::Ask,
+        }
+    }
+}
+
 /// A permission mode a harness supports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModeInfo {
     pub id: String,
+    pub kind: ModeKind,
     pub label: String,
     pub description: String,
 }
@@ -218,6 +250,7 @@ impl ModeInfo {
     pub fn new(id: &str, label: &str, description: &str) -> Self {
         Self {
             id: id.into(),
+            kind: ModeKind::of(id),
             label: label.into(),
             description: description.into(),
         }
@@ -419,37 +452,34 @@ pub trait Harness: Send + Sync {
     }
 
     /// Maps a stored mode id (possibly from another harness or an older
-    /// version) onto one this harness supports.
+    /// version) onto one this harness supports: the same id, else one of
+    /// the same [`ModeKind`], else the harness's first mode (Codex's Auto,
+    /// the others' asking mode). So Claude Code's Accept edits becomes
+    /// Girard's Manual rather than Full access, and Codex's legacy
+    /// `bypass_permissions`, which no kind names, becomes Auto.
     fn normalize_mode(&self, mode: &str) -> String {
-        if self.modes().iter().any(|m| m.id == mode) {
-            mode.to_string()
-        } else {
-            self.default_mode()
-        }
+        let modes = self.modes();
+        let kind = ModeKind::of(mode);
+        modes
+            .iter()
+            .find(|m| m.id == mode)
+            .or_else(|| modes.iter().find(|m| m.kind == kind))
+            .or(modes.first())
+            .map(|m| m.id.clone())
+            .unwrap_or_default()
     }
 
     /// The mode in which the agent proposes a plan for approval, if any.
     fn plan_mode(&self) -> Option<String> {
-        None
+        self.modes()
+            .into_iter()
+            .find(|m| m.kind == ModeKind::Plan)
+            .map(|m| m.id)
     }
 
-    /// Whether the agent proposes its plan as an `ExitPlanMode` permission
-    /// request. If not, Girard turns a plan in the reply into a plan card.
-    fn proposes_plans(&self) -> bool {
-        true
-    }
-
-    /// Whether the agent reads the message of a denial
-    /// ([`PermissionDecision::Deny`]). If not, Girard sends it separately.
-    fn denial_carries_text(&self) -> bool {
-        false
-    }
-
-    /// Whether the agent asks the user questions through a tool of its own
-    /// (an `AskUserQuestion` permission request). If not, sessions get
-    /// Girard's `ask_user` tool.
-    fn asks_questions(&self) -> bool {
-        true
+    /// Whether `mode` is [`Self::plan_mode`].
+    fn is_plan_mode(&self, mode: &str) -> bool {
+        self.plan_mode().as_deref() == Some(mode)
     }
 
     /// Launches the CLI. Must be called from within a tokio runtime context.
@@ -483,7 +513,7 @@ mod tests {
             (
                 CopilotCli,
                 OpenAiCompatible,
-                Some(Route::Direct(ChatCompletions)),
+                Some(Route::Gateway(ChatCompletions)),
             ),
             // Local models go through the gateway on every harness, so it
             // can size the model's context window and repair its errors.

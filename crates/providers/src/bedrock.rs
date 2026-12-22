@@ -7,9 +7,10 @@
 //! in Anthropic form — as Claude Code sends them, and translated by the
 //! gateway for Codex and Copilot CLI.
 
+use agent_core::Locked as _;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -114,14 +115,11 @@ struct SafeguardRefusals(Mutex<HashMap<String, Instant>>);
 
 impl SafeguardRefusals {
     fn record(&self, model: &str, now: Instant) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(model.to_string(), now);
+        self.0.locked().insert(model.to_string(), now);
     }
 
     fn active(&self, model: &str, now: Instant) -> bool {
-        let mut refusals = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut refusals = self.0.locked();
         let Some(at) = refusals.get(model) else {
             return false;
         };
@@ -334,7 +332,6 @@ impl Provider for BedrockProvider {
                     self.session.clone(),
                     &models,
                 ))),
-                direct: None,
                 env: Vec::new(),
             }))
         })

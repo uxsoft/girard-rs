@@ -1,5 +1,6 @@
 //! The computers this one controls, in `~/.girard/remote/hosts.json`.
 
+use agent_core::Locked as _;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -58,7 +59,7 @@ impl Hosts {
     /// order. Saves to one path take turns.
     pub fn save_as(&self, path: &std::path::Path, generation: u64) -> Result<()> {
         static WRITTEN: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
-        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut written = WRITTEN.locked();
         let ix = match written.iter().position(|(p, _)| p == path) {
             Some(ix) => ix,
             None => {

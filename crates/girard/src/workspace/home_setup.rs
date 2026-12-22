@@ -1,8 +1,7 @@
 //! Sets Home up: the Home brief agent and the automation that runs it,
 //! reading Microsoft 365 through Girard's Microsoft 365 tools; sends the
 //! user to Settings › Microsoft 365 when those aren't connected yet, and
-//! runs the brief once they are. Also moves a Home set up with Microsoft's
-//! Work IQ server over to the built-in tools.
+//! runs the brief once they are.
 
 use std::collections::BTreeSet;
 
@@ -67,7 +66,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        crate::settings_dialog::nav::open_at(crate::settings_dialog::nav::MICROSOFT_365, cx);
+        crate::settings_dialog::nav::open_at(crate::settings_dialog::Section::Microsoft365, cx);
         self.open_settings(window, cx);
     }
 
@@ -102,49 +101,6 @@ impl Workspace {
             };
         }
         cx.notify();
-    }
-
-    /// Moves a Home brief set up with Work IQ to the Microsoft 365 tools:
-    /// its agent gets them instead of the Work IQ server, and its
-    /// automation the new instructions. The Work IQ server itself is the
-    /// user's, and stays.
-    pub(super) fn migrate_home_brief(&mut self, cx: &mut Context<Self>) {
-        // Once: it reads agent files, and every launch runs this.
-        if self.settings.home.graph_migrated {
-            return;
-        }
-        self.settings.home.graph_migrated = true;
-        self.save_settings();
-        if let Some(id) = self.settings.home.agent_id.clone()
-            && let Some(agent) = agents::load().into_iter().find(|a| a.id == id)
-            && let Ok(mut config) = agent.config
-            && config
-                .mcp_servers
-                .as_ref()
-                .is_some_and(|s| s.contains(home::LEGACY_WORKIQ_ID))
-        {
-            config.girard_tools = Some(brief_tools());
-            config.mcp_servers = Some(BTreeSet::new());
-            match agents::update(&id, config, agents::IconChange::Keep) {
-                Ok(()) => agents::hub(cx).update(cx, |h, cx| h.reload(cx)),
-                Err(err) => {
-                    tracing::warn!("couldn't move the Home brief agent off Work IQ: {err:#}")
-                }
-            }
-        }
-        if let Some(mut automation) = self.home_automation(cx)
-            && automation
-                .instructions
-                .contains("using the Work IQ MCP server")
-        {
-            automation.instructions = home::INSTRUCTIONS.into();
-            if let Err(err) = self
-                .automations
-                .update(cx, |a, cx| a.update(automation, cx))
-            {
-                tracing::warn!("couldn't update the Home brief's instructions: {err:#}");
-            }
-        }
     }
 
     /// The Home brief agent, by the id Home keeps; creates it when it's

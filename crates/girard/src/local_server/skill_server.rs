@@ -3,6 +3,7 @@
 //! `skills/get`, and each skill's files through `resources/read` at
 //! `skill://<name>/<path>`. A session sees only the skills its scope names.
 
+use agent_core::Locked as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -32,7 +33,7 @@ fn allowed(names: &[String]) -> impl Iterator<Item = Skill> + '_ {
 /// `skills/list`: every skill `names` allows, within the size limits.
 pub fn list(names: &[String]) -> Value {
     let skills: Vec<Value> = allowed(names).filter_map(|s| entry(&s)).collect();
-    crate::mcp_protocol::uncached(json!({ "skills": skills }))
+    mcp_client::protocol::uncached(json!({ "skills": skills }))
 }
 
 /// `skills/get`: the skill whose SKILL.md is at `uri`.
@@ -89,7 +90,7 @@ fn digest(file: &Path) -> Option<(u64, String)> {
     let meta = std::fs::symlink_metadata(file).ok()?;
     let (size, modified) = (meta.len(), meta.modified().ok()?);
     let digests = DIGESTS.get_or_init(Mutex::default);
-    if let Some((s, m, digest)) = digests.lock().unwrap_or_else(|e| e.into_inner()).get(file)
+    if let Some((s, m, digest)) = digests.locked().get(file)
         && (*s, *m) == (size, modified)
     {
         return Some((size, digest.clone()));
@@ -98,8 +99,7 @@ fn digest(file: &Path) -> Option<(u64, String)> {
     let digest = sha256_digest(&bytes);
     let size = bytes.len() as u64;
     digests
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .locked()
         .insert(file.to_path_buf(), (size, modified, digest.clone()));
     Some((size, digest))
 }

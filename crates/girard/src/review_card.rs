@@ -233,12 +233,13 @@ impl Render for ReviewCard {
                     .flex_1()
                     .min_w_0()
                     .child(div().font_semibold().child("Code review"))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    .child(crate::form::muted(
                         match items.len() {
                             0 => format!("{reviewer} · no problems found"),
                             1 => format!("{reviewer} · 1 finding"),
                             n => format!("{reviewer} · {n} findings"),
                         },
+                        &theme,
                     )),
             )
             .when(reviewer_kept, |d| {

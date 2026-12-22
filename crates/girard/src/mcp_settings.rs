@@ -16,7 +16,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
-use gpui_kit::component::{Disableable as _, StyledExt as _, WindowExt as _};
+use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -172,7 +172,7 @@ impl McpSettings {
         cx: &mut Context<Self>,
     ) {
         if let Err(err) = self.hub.update(cx, |h, cx| h.set_trusted(id, trusted, cx)) {
-            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+            crate::notices::report_failure(window, "save", &err, cx);
         }
     }
 
@@ -198,7 +198,7 @@ impl McpSettings {
         let hub = self.hub.downgrade();
         alert.open(window, cx, move |window, cx| {
             if let Ok(Err(err)) = hub.update(cx, |hub, cx| hub.remove(&id, cx)) {
-                window.push_notification(format!("Couldn't remove the server: {err:#}"), cx);
+                crate::notices::report_failure(window, "remove the server", &err, cx);
             }
             true
         });

@@ -12,7 +12,7 @@ use anyhow::Result;
 use reqwest::Url;
 use serde_json::{Value, json};
 
-use crate::mcp_protocol::{self as protocol, MODERN};
+use mcp_client::protocol::{self, MODERN};
 
 const CARD_TYPE: &str = "application/mcp-server-card+json";
 /// How long each request of a lookup may take.

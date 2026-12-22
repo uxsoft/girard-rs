@@ -535,7 +535,7 @@ impl Workspace {
         }
         let (entries, recent) = (
             self.palette_entries(cx),
-            self.settings.recent_targets.clone(),
+            self.settings.ui.recent_targets.clone(),
         );
         let folder = self.canvas_cwd(cx).map(|dir| {
             let index = crate::file_index::hub(cx);
@@ -571,7 +571,7 @@ impl Workspace {
     /// The project the palette's "New ticket" goes to: that of the board or
     /// conversation on screen.
     fn palette_project(&self, cx: &App) -> Option<&ProjectRecord> {
-        let id = match &self.settings.active_board {
+        let id = match &self.settings.ui.active_board {
             Some(board) => Some(board.clone()),
             None => self
                 .active
@@ -590,7 +590,7 @@ impl Workspace {
     }
 
     pub(super) fn remember_target(&mut self, target: Target) {
-        palette::remember(&mut self.settings.recent_targets, target.key());
+        palette::remember(&mut self.settings.ui.recent_targets, target.key());
     }
 
     pub(super) fn palette_entries(&self, cx: &App) -> Vec<Entry> {
@@ -603,7 +603,7 @@ impl Workspace {
         let open = self.open_project(cx);
         let automation_open = self.automation_open(cx);
         let current = self.palette_project(cx).map(|p| p.id.clone());
-        let in_session = self.active.is_some() && self.settings.active_board.is_none();
+        let in_session = self.active.is_some() && self.settings.ui.active_board.is_none();
 
         let mut entries = Vec::new();
         if let Some((armed, counting)) = self.power_armed() {
@@ -726,11 +726,11 @@ impl Workspace {
                 continue;
             }
             let project = s.record.project_id.as_deref().map(project_name);
-            let detail = if s.record.automation_id.is_some() {
+            let detail = if s.record.automation_id().is_some() {
                 "Automation".to_string()
-            } else if s.record.skills_sync {
+            } else if s.record.is_skills_sync() {
                 "Skills sync".to_string()
-            } else if s.record.project_orchestrator {
+            } else if s.record.is_orchestrator() {
                 match &project {
                     Some(name) => format!("Orchestrator · {name}"),
                     None => "Orchestrator".to_string(),
@@ -774,6 +774,7 @@ impl Workspace {
         // before this is a keystroke away; what's shown already comes last.
         let recency = |key: &str| {
             self.settings
+                .ui
                 .recent_targets
                 .iter()
                 .position(|k| k == key)
@@ -872,8 +873,8 @@ impl Workspace {
                 PaletteAction::NewAutomation => self.open_automation_dialog(None, window, cx),
                 PaletteAction::RunAutomation { id } => self.run_automation_now(&id, window, cx),
                 PaletteAction::OpenCanvasTool(tool) => {
-                    if !self.settings.canvas_open {
-                        self.settings.canvas_open = true;
+                    if !self.settings.ui.canvas_open {
+                        self.settings.ui.canvas_open = true;
                         self.save_settings();
                     }
                     self.add_canvas_tab(tool, window, cx);

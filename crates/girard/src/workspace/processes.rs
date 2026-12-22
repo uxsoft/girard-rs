@@ -190,6 +190,7 @@ impl Workspace {
     ) {
         let tabs = self
             .settings
+            .ui
             .canvas_tabs
             .entry(project_id.to_string())
             .or_default();
@@ -203,7 +204,7 @@ impl Workspace {
             return;
         };
         tabs.select(&id);
-        self.settings.canvas_open = true;
+        self.settings.ui.canvas_open = true;
         self.save_settings();
         let view = self.processes_view(&id, project_id, cx);
         view.update(cx, |view, cx| match ticket_id {

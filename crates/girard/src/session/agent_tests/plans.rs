@@ -227,9 +227,12 @@ fn text_plans_need_plan_mode_outside_tickets_on_copilot(cx: &mut TestAppContext)
         s.record.ticket = Some(crate::session::TicketPhase::Planning);
         assert!(!s.text_plans());
         s.record.ticket = None;
-        s.record.review_of = Some("other".into());
+        s.record.role = crate::store::SessionRole::Reviewer {
+            ticket: "other".into(),
+            done: false,
+        };
         assert!(!s.text_plans());
-        s.record.review_of = None;
+        s.record.role = crate::store::SessionRole::Chat;
         // Codex proposes its plans itself.
         s.record.setup.harness = HarnessKind::Codex;
         s.record.setup.mode = harnesses_plan_mode(HarnessKind::Codex);
@@ -715,7 +718,10 @@ fn reviewers_run_native_reviews_without_plan_cards(cx: &mut TestAppContext) {
         let observed = Arc::new(Mutex::new(Observed::default()));
         let spawn = fake_spawn(kind, &observed);
         let mut record = SessionRecord::new(&project, setup_for(kind));
-        record.review_of = Some("ticket".into());
+        record.role = crate::store::SessionRole::Reviewer {
+            ticket: "ticket".into(),
+            done: false,
+        };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
             s.send("/review now", &spawn, cx);
@@ -774,7 +780,10 @@ fn review_findings_come_from_the_latest_attempt(cx: &mut TestAppContext) {
         edit: None,
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
-    record.review_of = Some("ticket".into());
+    record.role = crate::store::SessionRole::Reviewer {
+        ticket: "ticket".into(),
+        done: false,
+    };
     record.items = vec![user(), report.clone()].into();
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, _| {

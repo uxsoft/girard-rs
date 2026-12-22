@@ -13,9 +13,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::store;
 
-/// The id Home once gave Microsoft's Work IQ MCP server in `mcp.json`;
-/// a Home brief agent still limited to it is moved to the built-in tools.
-pub const LEGACY_WORKIQ_ID: &str = "workiq";
 /// The Microsoft 365 tools the brief reads with; it never writes.
 pub const BRIEF_TOOLS: [&str; 12] = [
     "list_events",
@@ -54,10 +51,6 @@ pub struct HomeSettings {
     /// The agent Home made for the brief, by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
-    /// A brief set up with Work IQ was moved to the Microsoft 365 tools,
-    /// or there was none to move.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub graph_migrated: bool,
 }
 
 /// What the agent publishes.

@@ -4,6 +4,7 @@
 //! Samples are kept in `girard.db` for Settings › Analytics › Speed. No UI
 //! here.
 
+use agent_core::Locked as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -101,7 +102,7 @@ static READY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// A connection to the database at `path`. The first one in a process
 /// runs the archive's migration and creates the table; later ones only open.
 fn connect_at(path: &Path) -> Result<Connection> {
-    let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ready = READY.locked();
     if !ready.iter().any(|p| p == path) {
         let conn = crate::archive::open_at(path)?;
         conn.execute_batch(SCHEMA)?;
@@ -120,10 +121,7 @@ fn with_connection<T>(f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T>
     let path = crate::archive::path();
     let result = connect_at(&path).and_then(|mut conn| f(&mut conn));
     if result.is_err() {
-        READY
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|p| p != &path);
+        READY.locked().retain(|p| p != &path);
     }
     result
 }

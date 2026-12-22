@@ -2,6 +2,7 @@
 //! inline data, copyable code blocks, links to files in the project, Mermaid
 //! diagrams and LaTeX math.
 
+use agent_core::Locked as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -205,9 +206,7 @@ fn data_url_image(url: &str) -> Option<Arc<Image>> {
     if !url.starts_with("data:") {
         return None;
     }
-    let mut decoded = DECODED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut decoded = DECODED.locked();
     if let Some(ix) = decoded.iter().position(|(k, _)| **k == *url) {
         let entry = decoded.remove(ix);
         let image = entry.1.clone();

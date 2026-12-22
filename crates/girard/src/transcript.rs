@@ -514,12 +514,11 @@ impl<'de> Deserialize<'de> for Transcript {
 /// with the backtrace that leads there.
 #[cfg(not(test))]
 fn unloaded_read(caller: &'static std::panic::Location<'static>) {
+    use agent_core::Locked as _;
     use std::sync::Mutex;
     // Few call sites read items: a list is enough.
     static LOGGED: Mutex<Vec<&'static std::panic::Location<'static>>> = Mutex::new(Vec::new());
-    let mut logged = LOGGED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut logged = LOGGED.locked();
     let first = !logged.contains(&caller);
     if first {
         logged.push(caller);

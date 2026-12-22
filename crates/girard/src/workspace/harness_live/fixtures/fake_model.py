@@ -2,7 +2,7 @@
 
 It stands in for the model behind every harness: Claude Code and Codex reach
 it through Girard's gateway on the Anthropic Messages API, and Copilot CLI
-directly on OpenAI Chat Completions. Each request's conversation is read
+on OpenAI Chat Completions. Each request's conversation is read
 into one shape, matched to the live scenario whose prompt it carries, and
 answered with that scenario's next step: a tool call or a reply.
 

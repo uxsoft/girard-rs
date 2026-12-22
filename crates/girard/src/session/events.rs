@@ -140,9 +140,9 @@ impl Session {
             Event::System { subtype, raw } if subtype == "task_notification" => {
                 let id = raw["task_id"].as_str().unwrap_or_default();
                 // It may come before or after the list without the task.
-                let task = match self.ended_background.iter().rposition(|t| t.id == id) {
-                    Some(ix) => Some(self.ended_background.remove(ix)),
-                    None => self.background_tasks.iter().find(|t| t.id == id).cloned(),
+                let task = match self.background.ended.iter().rposition(|t| t.id == id) {
+                    Some(ix) => Some(self.background.ended.remove(ix)),
+                    None => self.background.tasks.iter().find(|t| t.id == id).cloned(),
                 };
                 let Some(text) = cli_notices::task_notice(task.as_ref(), &raw) else {
                     return;
@@ -237,7 +237,7 @@ impl Session {
         let requested = harness.normalize_mode(&self.record.setup.mode);
         let known = harness.modes().iter().any(|m| m.id == permission_mode);
         if self.record.ticket == Some(TicketPhase::Planning)
-            && Some(permission_mode.clone()) != harness.plan_mode()
+            && !harness.is_plan_mode(&permission_mode)
         {
             self.stop(cx);
             self.notice(NoticeKind::Error, "Harness did not enter plan mode. Planning stopped; check the harness configuration and retry.".into());
@@ -293,9 +293,7 @@ in again; the session restarts to load it."
 
     fn mode_changed(&mut self, mode: String, cx: &mut Context<Self>) {
         let harness = harnesses::get(self.record.setup.harness);
-        if self.record.ticket == Some(TicketPhase::Planning)
-            && Some(mode.clone()) != harness.plan_mode()
-        {
+        if self.record.ticket == Some(TicketPhase::Planning) && !harness.is_plan_mode(&mode) {
             self.stop(cx);
             self.notice(
                 NoticeKind::Error,
@@ -475,7 +473,7 @@ in again; the session restarts to load it."
         // A reviewer runs in plan mode only to stay read-only; a plan it
         // proposes, or a question it asks after reporting, would hold the
         // review on a card nobody waits for.
-        if self.record.review_of.is_some()
+        if self.record.review_of().is_some()
             && matches!(req.tool_name.as_str(), "ExitPlanMode" | "AskUserQuestion")
         {
             if let Some(p) = &self.process {
@@ -621,29 +619,29 @@ in again; the session restarts to load it."
         tasks: Vec<agent_core::BackgroundTask>,
         cx: &mut Context<Self>,
     ) {
-        let all_ended = !self.background_tasks.is_empty() && tasks.is_empty();
-        let ended = std::mem::take(&mut self.background_tasks)
+        let all_ended = !self.background.tasks.is_empty() && tasks.is_empty();
+        let ended = std::mem::take(&mut self.background.tasks)
             .into_iter()
             .filter(|t| !tasks.iter().any(|now| now.id == t.id));
-        self.ended_background.extend(ended);
-        let over = self.ended_background.len().saturating_sub(ENDED_KEPT);
-        self.ended_background.drain(..over);
-        self.background_tasks = tasks;
+        self.background.ended.extend(ended);
+        let over = self.background.ended.len().saturating_sub(ENDED_KEPT);
+        self.background.ended.drain(..over);
+        self.background.tasks = tasks;
         if all_ended && !self.busy {
             // The harness usually acts on what finished in a turn of its
             // own, which begins moments later; a stopped task gets none.
             // Until then the session keeps working, so it doesn't flicker
             // idle (and alert) in between.
-            self.background_settling = true;
+            self.background.settling = true;
             self._background_settle = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(BACKGROUND_SETTLE).await;
                 this.update(cx, |s, cx| {
-                    if !std::mem::take(&mut s.background_settling) {
+                    if !std::mem::take(&mut s.background.settling) {
                         return;
                     }
-                    s.stop_next_turn = false;
+                    s.background.stop_next_turn = false;
                     // The turn that ended while the work ran is done now.
-                    if !s.is_working() && std::mem::take(&mut s.finish_pending) {
+                    if !s.is_working() && std::mem::take(&mut s.background.finish_pending) {
                         cx.emit(SessionEvent::TurnFinished);
                     }
                     s.changed(cx);
@@ -659,7 +657,7 @@ in again; the session restarts to load it."
         if self.busy {
             return;
         }
-        let stop = self.stop_next_turn;
+        let stop = self.background.stop_next_turn;
         self.begin_turn(self.record.items.len(), cx);
         if stop {
             self.request_stop(cx);
@@ -687,7 +685,7 @@ in again; the session restarts to load it."
         self.queue_ready = steering || !info.is_error && info.subtype != "interrupted";
         // Background work goes on: the turn is finished once it ends.
         if self.is_working() {
-            self.finish_pending = true;
+            self.background.finish_pending = true;
         } else {
             cx.emit(SessionEvent::TurnFinished);
         }
@@ -807,24 +805,27 @@ in again; the session restarts to load it."
         }
     }
 
-    /// The message that started a turn, item `ix`, and whether it was an
-    /// implementation request; `None` when `ix` is no such message.
-    pub(super) fn turn_message(&self, ix: usize) -> Option<(QueuedMessage, bool)> {
+    /// The message that started a turn, item `ix`; `None` when `ix` is no
+    /// such message.
+    pub(super) fn turn_message(&self, ix: usize) -> Option<TurnMessage> {
         match self.record.items.get(ix)? {
             ChatItem::User {
                 text,
                 presentation,
                 attachments,
                 at: _,
-            } => Some((
-                QueuedMessage {
+            } => Some(TurnMessage {
+                message: QueuedMessage {
                     text: text.clone(),
                     presentation: presentation.clone(),
                     attachments: attachments.clone(),
                 },
-                false,
-            )),
-            ChatItem::ImplementationRequest { text } => Some((text.clone().into(), true)),
+                implementation: false,
+            }),
+            ChatItem::ImplementationRequest { text } => Some(TurnMessage {
+                message: text.clone().into(),
+                implementation: true,
+            }),
             _ => None,
         }
     }
@@ -873,7 +874,7 @@ in again; the session restarts to load it."
         if self.effort_refused.take().is_some()
             && !self.killing
             && !self.got_init
-            && self.process_effort != (None, None)
+            && self.process_effort != ProcessEffort::default()
         {
             self.effort_refused_retry(turn_start, cx);
         } else if !self.killing && (was_busy || killed || code.is_some_and(|c| c != 0)) {

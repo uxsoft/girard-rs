@@ -71,7 +71,6 @@ fn profile_picker(cx: &mut Context<SettingsDialog>) -> impl IntoElement {
 fn route_mark(route: Option<Route>) -> (Lucide, &'static str) {
     match route {
         Some(Route::Native) => (Lucide::CircleDot, "Signs in itself"),
-        Some(Route::Direct(_)) => (Lucide::ArrowUpRight, "Calls it directly"),
         Some(Route::Gateway(_)) => (Lucide::ArrowLeftRight, "Through Girard's gateway"),
         Some(Route::InProcess) => (Lucide::ArrowLeftRight, "Inside Girard"),
         None => (Lucide::Minus, "Can't use it"),
@@ -89,7 +88,7 @@ impl SettingsDialog {
             .filter(|p| matches!(hub.status(p.id()), ProviderStatus::Connected(_)))
             .map(|p| p.kind())
             .collect();
-        let dot = || div().size(px(6.)).rounded_full().bg(theme.success);
+        let dot = || crate::design::dot(6.).bg(theme.success);
 
         let header = h_flex()
             .px_3()
@@ -236,7 +235,6 @@ impl SettingsDialog {
             .children(
                 [
                     Some(Route::Native),
-                    Some(Route::Direct(agent_core::WireApi::ChatCompletions)),
                     Some(Route::Gateway(agent_core::WireApi::ChatCompletions)),
                 ]
                 .into_iter()

@@ -29,18 +29,6 @@ fn clock(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local).format("%H:%M").to_string()
 }
 
-/// How long ago `at` was, in a few words.
-fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let minutes = (now - at).num_minutes().max(0);
-    match minutes {
-        0 => "just now".into(),
-        1..=59 => format!("{minutes} min ago"),
-        60..=1439 if home::is_today(at, now) => format!("{} h ago", minutes / 60),
-        _ if minutes < 2 * 1440 => "yesterday".into(),
-        _ => at.with_timezone(&Local).format("%-d %b").to_string(),
-    }
-}
-
 /// The brief's events that are today's: those starting today, and any
 /// still going since earlier. An older brief's are not.
 fn todays_events(events: &[Event], now: DateTime<Utc>) -> Vec<&Event> {
@@ -73,8 +61,8 @@ impl Workspace {
     pub(super) fn home_shown(&self) -> bool {
         self.settings.home.open
             || (self.active.is_none()
-                && self.settings.active_board.is_none()
-                && !self.settings.all_boards.open
+                && self.settings.ui.active_board.is_none()
+                && !self.settings.ui.all_boards.open
                 && self.settings.home.automation_id.is_some())
     }
 
@@ -124,7 +112,7 @@ impl Workspace {
                     if let InputEvent::PressEnter { .. } = event {
                         let text = input.read(cx).value().to_string();
                         if let Err(e) = this.home.update(cx, |h, cx| h.add(&text, None, cx)) {
-                            window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+                            crate::notices::report_failure(window, "save the to-do", &e, cx);
                             return;
                         }
                         input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -178,7 +166,7 @@ impl Workspace {
         };
         let text = edit.input.read(cx).value().to_string();
         if let Err(e) = self.home.update(cx, |h, cx| h.edit(&edit.id, &text, cx)) {
-            window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+            crate::notices::report_failure(window, "save the to-do", &e, cx);
         }
         cx.notify();
     }
@@ -217,7 +205,7 @@ impl Workspace {
                         .text_color(theme.muted_foreground)
                         .child(today),
                 ),
-            self.settings.canvas_open,
+            self.settings.ui.canvas_open,
             cx,
         );
         // Nothing to refresh before Home is set up.
@@ -359,7 +347,7 @@ read your day."
                 Some(b) if b.stale(now) => banner(false)
                     .child(text(format!(
                         "This brief is from {}; it may be out of date.",
-                        ago(b.published_at, now)
+                        crate::text::ago_long_at(b.published_at, now)
                     )))
                     .into_any_element(),
                 _ => return None,
@@ -408,7 +396,7 @@ Automations.",
 register once; Girard walks you through it.",
                     ))
                     .when_some(error, |d, error| {
-                        d.child(div().text_xs().text_color(theme.danger).child(error))
+                        d.child(crate::form::error_line(error, theme))
                     })
                     .child(
                         h_flex().gap_2().child(
@@ -482,7 +470,7 @@ register once; Girard walks you through it.",
                         .child(dot),
                 )
         };
-        let dot = || div().size(px(9.)).rounded_full().border_1();
+        let dot = || crate::design::dot(9.).border_1();
         let time = |text: String, strong: bool| {
             div()
                 .w(px(TIME_WIDTH))
@@ -609,7 +597,10 @@ register once; Girard walks you through it.",
             let copied = self.home.read(cx).has_todo_for(&item.id);
             let mut source = vec![item.source.label().to_uppercase()];
             source.extend(item.from.iter().map(|f| f.to_uppercase()));
-            source.extend(item.at.map(|at| ago(at, now).to_uppercase()));
+            source.extend(
+                item.at
+                    .map(|at| crate::text::ago_long_at(at, now).to_uppercase()),
+            );
             source.extend(item.due.iter().map(|d| d.to_uppercase()));
             let urgent = ix == 0;
             let add = {
@@ -623,7 +614,7 @@ register once; Girard walks you through it.",
                         .home
                         .update(cx, |h, cx| h.add(&item.title, Some(source), cx))
                     {
-                        window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+                        crate::notices::report_failure(window, "save the to-do", &e, cx);
                     }
                 })
             };
@@ -825,7 +816,7 @@ register once; Girard walks you through it.",
                 let id = id.clone();
                 move |this, _, window, cx| {
                     if let Err(e) = this.home.update(cx, |h, cx| h.toggle(&id, cx)) {
-                        window.push_notification(format!("Couldn't save the to-do: {e:#}"), cx);
+                        crate::notices::report_failure(window, "save the to-do", &e, cx);
                     }
                 }
             }));
@@ -870,8 +861,7 @@ register once; Girard walks you through it.",
                     .tooltip("Remove")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Err(e) = this.home.update(cx, |h, cx| h.remove(&id, cx)) {
-                            window
-                                .push_notification(format!("Couldn't remove the to-do: {e:#}"), cx);
+                            crate::notices::report_failure(window, "remove the to-do", &e, cx);
                         }
                     })),
             );
@@ -959,7 +949,7 @@ fn now_line(now: DateTime<Utc>, brand: design::Brand) -> Div {
                 .w(px(SPINE_WIDTH))
                 .flex()
                 .justify_center()
-                .child(div().size(px(11.)).rounded_full().bg(brand.accent)),
+                .child(crate::design::dot(11.).bg(brand.accent)),
         )
         .child(div().flex_1().h(px(2.)).rounded(px(1.)).bg(brand.accent))
 }
@@ -1060,8 +1050,9 @@ fn event_card(
 mod tests {
     use chrono::{DateTime, Duration, Utc};
 
-    use super::{ago, next_event, starts_in, todays_events};
+    use super::{next_event, starts_in, todays_events};
     use crate::home::Event;
+    use crate::text::ago_long_at as ago;
 
     fn event(start: DateTime<Utc>, minutes: i64) -> Event {
         Event {

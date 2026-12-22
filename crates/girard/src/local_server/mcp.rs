@@ -1,5 +1,5 @@
 //! The MCP endpoint sessions reach Girard's tools through. It speaks both
-//! eras of the protocol ([`crate::mcp_protocol`]): the `initialize`
+//! eras of the protocol ([`mcp_client::protocol`]): the `initialize`
 //! handshake, and the stateless 2026-07-28 revision, where it also runs
 //! calls that wait for the user as tasks and serves Girard's skills.
 
@@ -22,7 +22,7 @@ use super::{
     tools::{Tool, instructions, tool},
     waits_for_user, without_native_questions,
 };
-use crate::mcp_protocol::{self as protocol, Era, MODERN};
+use mcp_client::protocol::{self, Era, MODERN};
 
 /// What a session without a project hears when calling a project's tool.
 const NEEDS_PROJECT: &str = "This tool needs a project, and your session doesn't belong to one.";

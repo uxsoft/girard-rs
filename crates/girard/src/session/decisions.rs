@@ -322,7 +322,7 @@ impl Session {
         input: Value,
         cx: &mut Context<Self>,
     ) -> Result<oneshot::Receiver<Result<Value, String>>, String> {
-        if self.record.review_of.is_some() {
+        if self.record.review_of().is_some() {
             return Err(REVIEW_ASKS.into());
         }
         let n = input["questions"].as_array().map_or(0, Vec::len);
@@ -378,9 +378,9 @@ judgment."
         request: agent_core::ElicitationRequest,
         cx: &mut Context<Self>,
     ) {
-        let unattended = self.record.review_of.is_some()
-            || self.record.automation_id.is_some()
-            || self.record.skills_sync;
+        let unattended = self.record.review_of().is_some()
+            || self.record.automation_id().is_some()
+            || self.record.is_skills_sync();
         if unattended && let Some(p) = &self.process {
             p.respond_elicitation(&request.request_id, ElicitationAction::Decline, None);
         }

@@ -309,7 +309,7 @@ pub fn pill(title: String, cx: &App) -> Stateful<Div> {
             .bg(theme.background)
             .text_color(theme.foreground)
             .shadow_md()
-            .child(div().size(px(8.)).rounded_full().bg(brand.accent))
+            .child(crate::design::dot(8.).bg(brand.accent))
             .child(
                 div()
                     .flex_1()

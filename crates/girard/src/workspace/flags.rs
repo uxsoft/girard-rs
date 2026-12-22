@@ -71,14 +71,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self.ticket_mut(ticket_id) else {
-            return;
-        };
-        ticket.flagged = flagged;
-        if let Err(error) = ticket.save() {
-            ticket.flagged = !flagged;
-            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
-        }
+        self.change_ticket(ticket_id, "save ticket", window, cx, |t| {
+            t.flagged = flagged
+        });
         cx.notify();
     }
 

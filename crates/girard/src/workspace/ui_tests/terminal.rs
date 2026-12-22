@@ -36,15 +36,15 @@ fn terminal_preview() {
         });
         let (handle, workspace, ()) = cx.open_workspace_with((1240., 820.), |w, _window, cx| {
             let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-            record.project_orchestrator = true;
+            record.role = crate::store::SessionRole::Orchestrator;
             record.title = "Orchestrator".into();
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
             w.active = Some(session);
-            w.settings.active_board = None;
-            w.settings.canvas_tabs.clear();
-            w.settings.canvas_open = true;
-            w.settings.canvas_width = Some(620.);
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_tabs.clear();
+            w.settings.ui.canvas_open = true;
+            w.settings.ui.canvas_width = Some(620.);
             cx.notify();
         });
         // The shell runs on real threads: give it wall-clock time.
@@ -93,7 +93,7 @@ fn terminal_preview() {
         })
         .unwrap();
         settle(&mut cx, 30);
-        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        let tabs = cx.update(|cx| workspace.read(cx).settings.ui.canvas_tabs[&project.id].clone());
         assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Terminal);
         assert_eq!(
             tabs.active_tab().unwrap().path.as_deref(),
@@ -213,9 +213,9 @@ fn launch_dev_runs_in_a_terminal() {
         let session = cx.new(|cx| Session::new(record, cx));
         w.sessions.push(session.clone());
         w.active = Some(session);
-        w.settings.active_board = None;
-        w.settings.canvas_tabs.clear();
-        w.settings.canvas_open = false;
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_tabs.clear();
+        w.settings.ui.canvas_open = false;
         cx.notify();
     });
     // mise and the shell run on real threads: give them wall-clock time.
@@ -238,6 +238,7 @@ fn launch_dev_runs_in_a_terminal() {
         cx.update(|cx| {
             let w = workspace.read(cx);
             w.settings
+                .ui
                 .canvas_tabs
                 .get(&project.id)
                 .map(|tabs| {
@@ -280,7 +281,7 @@ fn launch_dev_runs_in_a_terminal() {
     let tabs = terminal_tabs(&mut cx);
     assert_eq!(tabs.len(), 1);
     assert_eq!(tabs[0].path.as_deref(), Some(checkout.as_path()));
-    assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+    assert!(cx.update(|cx| workspace.read(cx).settings.ui.canvas_open));
     let browsers = tabs_of(&mut cx, CanvasTool::Browser);
     assert_eq!(browsers.len(), 1, "the app opens in a browser tab");
     assert_eq!(
@@ -292,7 +293,7 @@ fn launch_dev_runs_in_a_terminal() {
     let terminal = tabs[0].id.clone();
     cx.update(|cx| {
         workspace.update(cx, |w, _| {
-            if let Some(tabs) = w.settings.canvas_tabs.get_mut(&project.id) {
+            if let Some(tabs) = w.settings.ui.canvas_tabs.get_mut(&project.id) {
                 tabs.select(&terminal);
             }
         })
@@ -568,8 +569,8 @@ fn processes_preview() {
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session);
             w.workflow.tickets = vec![ticket.clone()];
-            w.settings.active_board = Some(project.id.clone());
-            w.settings.canvas_width = Some(700.);
+            w.settings.ui.active_board = Some(project.id.clone());
+            w.settings.ui.canvas_width = Some(700.);
             cx.notify();
         });
         let settle = |cx: &mut HeadlessAppContext| {
@@ -595,7 +596,7 @@ fn processes_preview() {
         assert_canvas_drawn(&canvas, "Processes");
         cx.update(|cx| {
             let w = workspace.read(cx);
-            let tabs = &w.settings.canvas_tabs[&project.id];
+            let tabs = &w.settings.ui.canvas_tabs[&project.id];
             assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Processes);
         });
         let list = view(&mut cx).expect("the Processes tab is drawn");
@@ -759,7 +760,7 @@ fn open_test_terminal(
     cx: &mut gpui_kit::Context<Workspace>,
 ) -> (String, Entity<crate::canvas::terminal::view::TerminalView>) {
     std::fs::write(dir.join(".zshrc"), "").unwrap();
-    let tabs = w.settings.canvas_tabs.entry(scope.to_string());
+    let tabs = w.settings.ui.canvas_tabs.entry(scope.to_string());
     let id = tabs.or_default().add_terminal(dir.into());
     let env = vec![("ZDOTDIR".into(), dir.to_string_lossy().into_owned())];
     let shell = w.terminal_view_with_env(&id, Some(dir), env, cx);
@@ -813,13 +814,14 @@ fn the_canvas_closes_its_tab_from_the_keyboard() {
         let record = store::SessionRecord::new(&project, store::AgentSetup::default());
         let session = w.add_test_session(record, window, cx);
         w.active = Some(session);
-        w.settings.active_board = None;
-        w.settings.canvas_open = true;
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_open = true;
         // Room for every tab in the strip.
-        w.settings.canvas_width = Some(700.);
-        w.settings.canvas_tabs.clear();
+        w.settings.ui.canvas_width = Some(700.);
+        w.settings.ui.canvas_tabs.clear();
         let tabs = w
             .settings
+            .ui
             .canvas_tabs
             .entry(project.id.clone())
             .or_default();
@@ -929,7 +931,7 @@ fn the_canvas_closes_its_tab_from_the_keyboard() {
     };
     let tools = |cx: &mut HeadlessAppContext| {
         cx.update(|cx| {
-            let tabs = workspace.read(cx).settings.canvas_tabs.get(&project.id);
+            let tabs = workspace.read(cx).settings.ui.canvas_tabs.get(&project.id);
             tabs.map_or(Vec::new(), |t| t.tabs.iter().map(|t| t.tool).collect())
         })
     };
@@ -966,7 +968,7 @@ fn the_canvas_closes_its_tab_from_the_keyboard() {
     let terminal = open_terminal(&mut cx);
     press_tab(&mut cx, &terminal, MouseButton::Right);
     let rows = cx.update(|cx| {
-        let tabs = &workspace.read(cx).settings.canvas_tabs[&project.id].tabs;
+        let tabs = &workspace.read(cx).settings.ui.canvas_tabs[&project.id].tabs;
         tab_menu_rows(tabs.iter().find(|t| t.id == terminal).unwrap())
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1022,7 +1024,7 @@ fn the_canvas_closes_its_tab_from_the_keyboard() {
 
     // With no tab left it hides the canvas, for the message box.
     let canvas_open =
-        |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).settings.canvas_open);
+        |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).settings.ui.canvas_open);
     press(&mut cx);
     assert!(tools(&mut cx).is_empty());
     assert!(canvas_open(&mut cx));
@@ -1075,9 +1077,9 @@ fn the_close_key_asks_before_stopping_a_program() {
     });
     let mut terminal = None;
     let (handle, workspace, ()) = cx.open_workspace_with((1100., 720.), |w, window, cx| {
-        w.settings.active_board = Some(project.id.clone());
-        w.settings.canvas_open = true;
-        w.settings.canvas_tabs.clear();
+        w.settings.ui.active_board = Some(project.id.clone());
+        w.settings.ui.canvas_open = true;
+        w.settings.ui.canvas_tabs.clear();
         let opened = open_test_terminal(w, &project.id, temp.path(), window, cx);
         terminal = Some(opened.1);
     });

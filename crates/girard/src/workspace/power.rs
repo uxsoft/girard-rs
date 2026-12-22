@@ -382,6 +382,7 @@ impl Workspace {
     /// The canvas tabs with unsaved edits, by label.
     fn unsaved_canvas_files(&self, cx: &App) -> Vec<String> {
         self.settings
+            .ui
             .canvas_tabs
             .values()
             .flat_map(|tabs| &tabs.tabs)

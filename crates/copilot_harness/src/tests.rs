@@ -302,13 +302,13 @@ fn normalizes_modes() {
 #[test]
 fn plans_are_captured_from_replies() {
     // Girard turns a `<proposed_plan>` reply into the plan card instead.
-    assert!(!CopilotHarness.proposes_plans());
+    assert!(!HarnessKind::CopilotCli.spec().proposes_plans);
     assert_eq!(CopilotHarness.plan_mode().as_deref(), Some("plan"));
 }
 
 #[test]
 fn questions_go_through_girards_tool() {
-    assert!(!CopilotHarness.asks_questions());
+    assert!(!HarnessKind::CopilotCli.spec().asks_questions);
 }
 
 #[test]

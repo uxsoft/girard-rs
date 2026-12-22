@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
-use crate::consts::{ACCESS_TOKEN_URL, CLIENT_ID, DEVICE_CODE_URL, OAUTH_SCOPE};
+use crate::copilot_auth::consts::{ACCESS_TOKEN_URL, CLIENT_ID, DEVICE_CODE_URL, OAUTH_SCOPE};
 
 /// Per request; the device flow as a whole is bounded by the code's expiry.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);

@@ -73,7 +73,7 @@ impl Workspace {
 
     /// Shrinks the sidebar's usage card to a footer chip, or brings it back.
     fn set_usage_card_minimized(&mut self, minimized: bool, cx: &mut Context<Self>) {
-        self.settings.usage_card_minimized = minimized;
+        self.settings.ui.usage_card_minimized = minimized;
         self.save_settings();
         cx.notify();
     }
@@ -83,7 +83,7 @@ impl Workspace {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.settings.usage_card_minimized {
+        if self.settings.ui.usage_card_minimized {
             return None;
         }
         let record = &self.active.as_ref()?.read(cx).record;
@@ -203,15 +203,14 @@ impl Workspace {
                 );
             }
             if usage.meters.is_empty() {
-                card = card.child(
-                    div().text_xs().text_color(theme.muted_foreground).child(
-                        usage
-                            .spend
-                            .as_ref()
-                            .map(|s| s.summary())
-                            .unwrap_or_else(|| "No quota reported".into()),
-                    ),
-                );
+                card = card.child(crate::form::muted(
+                    usage
+                        .spend
+                        .as_ref()
+                        .map(|s| s.summary())
+                        .unwrap_or_else(|| "No quota reported".into()),
+                    theme,
+                ));
             }
         }
         let status = if !connected {
@@ -248,7 +247,7 @@ impl Workspace {
     /// The minimized usage card: the active provider's highest quota use,
     /// bringing the card back on click.
     fn render_usage_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.settings.usage_card_minimized {
+        if !self.settings.ui.usage_card_minimized {
             return None;
         }
         let id = self.active.as_ref()?.read(cx).record.setup.provider.clone();

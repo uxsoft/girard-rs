@@ -1,6 +1,6 @@
-//! `cargo run -p copilot_auth --example login` — signs in (if needed) and lists Claude models.
+//! `cargo run -p providers --example copilot_login` — signs in (if needed) and lists Claude models.
 use anyhow::Result;
-use copilot_auth::*;
+use providers::copilot_auth::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {

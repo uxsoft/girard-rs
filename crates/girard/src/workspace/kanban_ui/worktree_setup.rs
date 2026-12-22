@@ -66,7 +66,7 @@ impl Workspace {
         });
         ticket.error = None;
         if let Err(error) = ticket.save() {
-            window.push_notification(format!("Cannot start worktree setup: {error:#}"), cx);
+            crate::notices::report_failure(window, "start worktree setup", &error, cx);
             return;
         }
         self.replace_ticket(ticket.clone());
@@ -202,7 +202,7 @@ impl Workspace {
             });
         }
         if let Err(error) = saved {
-            window.push_notification(format!("Cannot save worktree setup: {error:#}"), cx);
+            crate::notices::report_failure(window, "save worktree setup", &error, cx);
         }
         match end.error {
             Some(error) => window.push_notification(format!("“{}”: {error}", ticket.title), cx),
@@ -243,7 +243,7 @@ impl Workspace {
         let saved = ticket.save();
         let ticket = ticket.clone();
         if let Err(error) = saved {
-            window.push_notification(format!("Cannot save worktree setup: {error:#}"), cx);
+            crate::notices::report_failure(window, "save worktree setup", &error, cx);
             return;
         }
         if let Some(session) = self.ticket_session(&ticket, cx) {
@@ -271,17 +271,14 @@ impl Workspace {
         if self.workflow.ticket_operations.contains(id) {
             return;
         }
-        let Some(ticket) = self.ticket_mut(id) else {
+        if !self.workflow.ticket(id).is_some_and(teardown_failed) {
+            return;
+        }
+        let Some(ticket) =
+            self.change_ticket(id, "save ticket", window, cx, |t| t.skip_teardown = true)
+        else {
             return;
         };
-        if !teardown_failed(ticket) {
-            return;
-        }
-        ticket.skip_teardown = true;
-        if let Err(error) = ticket.save() {
-            window.push_notification(format!("Cannot save ticket: {error:#}"), cx);
-            return;
-        }
         let (deleting, stage) = (ticket.deletion_pending, ticket.stage);
         if deleting {
             self.delete_ticket_now(id, window, cx);
@@ -352,14 +349,11 @@ impl Workspace {
         match self.spawn_context(&session, cx) {
             Ok(ctx) => {
                 // Persist intent first; explicit resume avoids duplicating a request after a crash.
-                let Some(t) = self.ticket_mut(id) else {
+                let Some(t) = self.change_ticket(id, "save send intent", window, cx, |t| {
+                    t.initial_sent = true
+                }) else {
                     return;
                 };
-                t.initial_sent = true;
-                if let Err(error) = t.save() {
-                    window.push_notification(format!("Cannot save send intent: {error:#}"), cx);
-                    return;
-                }
                 let message = kanban::ticket_message(t, prompt);
                 session.update(cx, |s, cx| s.send(message, &ctx, cx));
                 self.activate_workflow_session(session, window, cx);

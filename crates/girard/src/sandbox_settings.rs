@@ -402,15 +402,10 @@ impl SandboxSettings {
                         .text_color(theme.muted_foreground)
                         .child(used_by),
                 ),
-            Err(err) => v_flex().child(div().text_xs().text_color(theme.danger).child(err.clone())),
+            Err(err) => v_flex().child(crate::form::error_line(err.clone(), theme)),
         };
         let this = cx.entity().downgrade();
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
+        crate::form::item_card(theme)
             .child(
                 h_flex()
                     .gap_3()
@@ -718,15 +713,14 @@ impl SandboxSettings {
                                 h_flex()
                                     .gap_2()
                                     .child(div().text_sm().child(kind.label()))
-                                    .child(
-                                        div().text_xs().text_color(theme.muted_foreground).child(
-                                            if kind.read_only() {
-                                                "read-only"
-                                            } else {
-                                                "read-write"
-                                            },
-                                        ),
-                                    ),
+                                    .child(crate::form::muted(
+                                        if kind.read_only() {
+                                            "read-only"
+                                        } else {
+                                            "read-write"
+                                        },
+                                        theme,
+                                    )),
                             )
                             .child(
                                 div()
@@ -746,7 +740,7 @@ impl SandboxSettings {
 
     /// Why sandboxes can't run, with what to do about it.
     fn render_podman(&self, theme: &Theme) -> Option<AnyElement> {
-        let note = |text: &'static str| div().text_xs().text_color(theme.danger).child(text);
+        let note = |text: &'static str| crate::form::error_line(text, theme);
         if let Some(reason) = containers::unsupported_reason() {
             return Some(note(reason).into_any_element());
         }
@@ -854,7 +848,7 @@ impl Render for SandboxSettings {
             )
             .children(self.render_podman(&theme))
             .when_some(self.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
+                d.child(crate::form::error_line(err, &theme))
             });
         // A new sandbox's form opens at the top, under the button.
         if let Some(form) = form.as_ref().filter(|f| f.editing.is_none()) {

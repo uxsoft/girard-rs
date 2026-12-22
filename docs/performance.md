@@ -3,7 +3,7 @@
 How Girard's startup, rendering and memory are measured, what changed in the
 October 2026 pass, and what the numbers were before and after. The move to
 gpui-fast, a retained-mode GPUI, is measured in
-[gpui-fast-evaluation.md](gpui-fast-evaluation.md).
+[gpui-fast-evaluation.md](history/gpui-fast-evaluation.md).
 
 ## Measuring
 

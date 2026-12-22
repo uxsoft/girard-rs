@@ -143,7 +143,7 @@ fn sidebar_handle_ui_preview() {
         let state = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| {
                 let w = workspace.read(cx);
-                (w.settings.sidebar_collapsed, w.settings.sidebar_width)
+                (w.settings.ui.sidebar_collapsed, w.settings.ui.sidebar_width)
             })
         };
 
@@ -235,14 +235,14 @@ fn sidebar_handle_ui_preview() {
         );
         shot(&mut cx, "canvas-drag");
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.canvas_width),
+            cx.update(|cx| workspace.read(cx).settings.ui.canvas_width),
             Some(540.)
         );
         mouse_move(&mut cx, handle, point(px(1200.), canvas.y), true);
         shot(&mut cx, "canvas-pending");
-        assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        assert!(cx.update(|cx| workspace.read(cx).settings.ui.canvas_open));
         mouse_up(&mut cx, handle, point(px(1200.), canvas.y));
-        assert!(!cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        assert!(!cx.update(|cx| workspace.read(cx).settings.ui.canvas_open));
     }
 }
 
@@ -328,7 +328,9 @@ fn seed(
         let mut record = store::SessionRecord::new(project, store::AgentSetup::default());
         record.title = title.into();
         record.updated_at = now - chrono::Duration::minutes(ix as i64 * 7);
-        record.project_orchestrator = orchestrator;
+        if orchestrator {
+            record.role = crate::store::SessionRole::Orchestrator;
+        }
         record.flagged = title == "Processes tool design";
         if done {
             record.ticket = Some(TicketPhase::Done);
@@ -379,7 +381,7 @@ fn automation(
         next_run_at: None,
     };
     automation.reschedule(now);
-    record.automation_id = Some(automation.id.clone());
+    record.role = crate::store::SessionRole::Automation(automation.id.clone());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, _| s.preview_status(status));
     w.sessions.push(session);
@@ -422,7 +424,7 @@ fn click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: &'static str)
 
 /// The projects the tree has unfolded, by id.
 fn unfolded(workspace: &Entity<Workspace>, cx: &mut HeadlessAppContext) -> Vec<String> {
-    cx.update(|cx| workspace.read(cx).settings.sidebar_unfolded.clone())
+    cx.update(|cx| workspace.read(cx).settings.ui.sidebar_unfolded.clone())
 }
 
 /// The tree: what waits for you across projects on top, every project below,
@@ -532,7 +534,7 @@ fn sidebar_tree_ui_preview() {
         // idle Done tickets aren't listed at all.
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
-                w.settings.automations_unfolded = true;
+                w.settings.ui.automations_unfolded = true;
                 cx.notify();
             })
         });
@@ -599,7 +601,7 @@ fn sidebar_tree_ui_preview() {
         // chevron folds without leaving what's open.
         click(&mut cx, handle, "project-infra");
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
             Some("infra".to_string())
         );
         assert_eq!(unfolded(&workspace, &mut cx), ["girard", "infra"]);
@@ -607,34 +609,38 @@ fn sidebar_tree_ui_preview() {
         click(&mut cx, handle, "project-fold-girard");
         assert_eq!(unfolded(&workspace, &mut cx), ["infra"]);
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
             Some("infra".to_string()),
             "the fold opens nothing"
         );
         click(&mut cx, handle, "project-fold-docs");
         assert_eq!(unfolded(&workspace, &mut cx), ["infra", "docs"]);
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
             Some("infra".to_string())
         );
         // The unfolded projects are saved.
-        assert_eq!(store::load_settings().sidebar_unfolded, ["infra", "docs"]);
+        assert_eq!(
+            store::load_settings().ui.sidebar_unfolded,
+            ["infra", "docs"]
+        );
 
         // The palette's way reopens what a project showed last, or its board
         // when that's gone.
         go_to(&workspace, handle, &mut cx, "girard");
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_session.clone()),
             Some(ids["Sidebar redesign"].clone())
         );
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
             None
         );
         assert!(unfolded(&workspace, &mut cx).contains(&"girard".to_string()));
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
                 w.settings
+                    .ui
                     .project_last_session
                     .insert("girard".into(), "gone".into());
                 cx.notify();
@@ -642,7 +648,7 @@ fn sidebar_tree_ui_preview() {
         });
         go_to(&workspace, handle, &mut cx, "girard");
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
             Some("girard".to_string())
         );
 
@@ -674,15 +680,15 @@ fn sidebar_tree_ui_preview() {
         // it to list them, leaving the main pane be.
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
-                w.settings.automations_unfolded = false;
+                w.settings.ui.automations_unfolded = false;
                 w.toggle_sidebar(cx);
             })
         });
         settle(&mut cx, handle);
         shot(&mut cx, "rail");
         go_to(&workspace, handle, &mut cx, "infra");
-        assert!(cx.update(|cx| workspace.read(cx).settings.sidebar_collapsed));
-        let open_before = cx.update(|cx| workspace.read(cx).settings.active_board.clone());
+        assert!(cx.update(|cx| workspace.read(cx).settings.ui.sidebar_collapsed));
+        let open_before = cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone());
         cx.update_window(handle, |_, window, cx| {
             workspace.update(cx, |w, cx| w.show_automations(window, cx));
         })
@@ -690,9 +696,9 @@ fn sidebar_tree_ui_preview() {
         settle(&mut cx, handle);
         cx.update(|cx| {
             let w = workspace.read(cx);
-            assert!(!w.settings.sidebar_collapsed);
-            assert!(w.settings.automations_unfolded);
-            assert_eq!(w.settings.active_board, open_before);
+            assert!(!w.settings.ui.sidebar_collapsed);
+            assert!(w.settings.ui.automations_unfolded);
+            assert_eq!(w.settings.ui.active_board, open_before);
         });
 
         // A long project name gives way to the title of what waits for you.
@@ -744,7 +750,7 @@ fn the_app_icon_counts_what_needs_you() {
             let mut record =
                 store::SessionRecord::new(&w.projects[0], store::AgentSetup::default());
             record.project_id = None;
-            record.skills_sync = true;
+            record.role = crate::store::SessionRole::SkillsSync;
             let session = cx.new(|cx| Session::new(record, cx));
             session.update(cx, |s, _| s.preview_status(Status::NeedsInput));
             w.sessions.push(session);
@@ -812,7 +818,10 @@ fn the_app_icon_counts_what_needs_you() {
             );
             reviewed.session_id = ticket.read(cx).id().to_string();
             reviewed.review = Some(crate::kanban::Review::running(record.id.clone()));
-            record.review_of = Some(reviewed.id.clone());
+            record.role = crate::store::SessionRole::Reviewer {
+                ticket: reviewed.id.clone(),
+                done: false,
+            };
             w.workflow.tickets.push(reviewed);
             let reviewer = cx.new(|cx| Session::new(record, cx));
             reviewer.update(cx, |s, _| s.preview_status(Status::NeedsInput));
@@ -902,8 +911,8 @@ fn the_tree_puts_what_needs_you_first() {
     click(&mut cx, handle, "project-infra");
     cx.update(|cx| {
         let w = workspace.read(cx);
-        assert_eq!(w.settings.active_board.as_deref(), Some("infra"));
-        assert_eq!(w.settings.sidebar_unfolded, ["infra"]);
+        assert_eq!(w.settings.ui.active_board.as_deref(), Some("infra"));
+        assert_eq!(w.settings.ui.sidebar_unfolded, ["infra"]);
     });
     assert_eq!(
         rows(&workspace, &mut cx)[3..],
@@ -950,10 +959,10 @@ fn the_tree_puts_what_needs_you_first() {
     click(&mut cx, handle, "project-fold-infra");
     assert_eq!(unfolded(&workspace, &mut cx), ["girard"]);
     assert_eq!(
-        cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+        cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
         Some("infra".to_string())
     );
-    assert_eq!(store::load_settings().sidebar_unfolded, ["girard"]);
+    assert_eq!(store::load_settings().ui.sidebar_unfolded, ["girard"]);
 
     // The keys walk the tree as it's drawn, top first.
     cx.update_window(handle, |_, window, cx| {
@@ -962,7 +971,7 @@ fn the_tree_puts_what_needs_you_first() {
     .unwrap();
     settle(&mut cx, handle);
     assert_eq!(
-        cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+        cx.update(|cx| workspace.read(cx).settings.ui.active_session.clone()),
         cx.update(|cx| {
             let w = workspace.read(cx);
             w.automations
@@ -1062,7 +1071,7 @@ fn rail_menu_rows_fit_the_menu() {
                 Status::Idle,
                 cx,
             );
-            w.settings.sidebar_collapsed = true;
+            w.settings.ui.sidebar_collapsed = true;
             cx.notify();
             id
         })
@@ -1182,9 +1191,9 @@ fn the_tree_keeps_out_of_its_own_way() {
     assert_eq!(query(&mut cx), "");
     cx.update(|cx| {
         let w = workspace.read(cx);
-        assert!(!w.settings.sidebar_collapsed);
+        assert!(!w.settings.ui.sidebar_collapsed);
         assert!(w.renaming_project.is_some());
-        assert!(!w.settings.sidebar_unfolded.contains(&"docs".to_string()));
+        assert!(!w.settings.ui.sidebar_unfolded.contains(&"docs".to_string()));
     });
     // A click in its name field places the caret rather than open the board.
     cx.update_window(handle, |_, window, cx| {
@@ -1198,7 +1207,7 @@ fn the_tree_keeps_out_of_its_own_way() {
     click(&mut cx, handle, "project-docs");
     cx.update(|cx| {
         let w = workspace.read(cx);
-        assert_eq!(w.settings.active_board, None);
+        assert_eq!(w.settings.ui.active_board, None);
         assert!(w.renaming_project.is_some());
     });
 
@@ -1239,11 +1248,11 @@ fn the_tree_keeps_out_of_its_own_way() {
 /// sidebar showed one project beside it, still load.
 #[::core::prelude::v1::test]
 fn old_files_still_load() {
-    let settings: store::Settings =
+    let settings: store::UiState =
         serde_json::from_str(r#"{"active_session": null, "sidebar_collapsed": true}"#).unwrap();
     assert!(settings.sidebar_unfolded.is_empty());
     assert!(settings.project_last_session.is_empty());
-    let settings: store::Settings = serde_json::from_str(
+    let settings: store::UiState = serde_json::from_str(
         r#"{"active_session": null, "sidebar_panel": {"Project": "p"}, "sidebar_width": 320}"#,
     )
     .unwrap();
@@ -1334,7 +1343,7 @@ fn palette_switches_projects() {
         let listed = cx.update(|cx| {
             let w = workspace.read(cx);
             let entries = w.palette_entries(cx);
-            let recent = w.settings.recent_targets.clone();
+            let recent = w.settings.ui.recent_targets.clone();
             let sections = crate::palette::rank(&entries, "", &recent);
             assert_eq!(sections[0].heading, "Projects");
             sections[0]
@@ -1359,7 +1368,7 @@ fn palette_switches_projects() {
         press(&mut cx, "enter");
         assert_eq!(panel(&mut cx).as_deref(), Some("infra"));
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_session.clone()),
             Some(ids["Migrate CI runners"].clone())
         );
         shot(&mut cx, "switched");
@@ -1371,7 +1380,7 @@ fn palette_switches_projects() {
         press(&mut cx, "enter");
         assert_eq!(panel(&mut cx).as_deref(), Some("website"));
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
             Some("website".to_string()),
             "a first visit shows the board"
         );
@@ -1381,9 +1390,9 @@ fn palette_switches_projects() {
         press(&mut cx, crate::COMMAND_PALETTE_KEY);
         press(&mut cx, "a u t o m a t i o n s");
         press(&mut cx, "enter");
-        assert!(cx.update(|cx| workspace.read(cx).settings.automations_unfolded));
+        assert!(cx.update(|cx| workspace.read(cx).settings.ui.automations_unfolded));
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
             Some("website".to_string())
         );
     }
@@ -1440,7 +1449,7 @@ fn rail_menu_ui_preview() {
                     record.title = format!("Page copy {ix}");
                     w.sessions.push(cx.new(|cx| Session::new(record, cx)));
                 }
-                w.settings.sidebar_collapsed = true;
+                w.settings.ui.sidebar_collapsed = true;
                 cx.notify();
                 ids
             })
@@ -1481,9 +1490,9 @@ fn rail_menu_ui_preview() {
                 let w = workspace.read(cx);
                 (
                     w.open_project(cx),
-                    w.settings.active_board.clone(),
+                    w.settings.ui.active_board.clone(),
                     w.active.as_ref().map(|s| s.read(cx).record.title.clone()),
-                    w.settings.sidebar_collapsed,
+                    w.settings.ui.sidebar_collapsed,
                 )
             })
         };
@@ -1709,7 +1718,7 @@ fn sidebar_keeps_its_place_and_its_story() {
     assert_eq!(panel(&mut cx), in_project("girard"));
 
     // Folded, it still lists the automation that's open, and the keys reach it.
-    assert!(cx.update(|cx| !workspace.read(cx).settings.automations_unfolded));
+    assert!(cx.update(|cx| !workspace.read(cx).settings.ui.automations_unfolded));
     let listed = titles(&workspace, &mut cx);
     assert!(listed.iter().any(|t| t == "Flaky test triage"));
     assert!(!listed.iter().any(|t| t == "Weekly release notes"));
@@ -1732,7 +1741,7 @@ fn sidebar_keeps_its_place_and_its_story() {
         let active = w.active.as_ref().unwrap().read(cx);
         assert_eq!(active.record.title, "Morning brief");
         assert_eq!(
-            w.settings.project_last_session.get("girard"),
+            w.settings.ui.project_last_session.get("girard"),
             Some(&ids["Sidebar redesign"])
         );
     });
@@ -1743,6 +1752,7 @@ fn sidebar_keeps_its_place_and_its_story() {
         workspace
             .read(cx)
             .settings
+            .ui
             .project_last_session
             .get("infra")
             .cloned()
@@ -1779,7 +1789,7 @@ fn sidebar_keeps_its_place_and_its_story() {
         "the automation's project"
     );
     assert_eq!(
-        cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+        cx.update(|cx| workspace.read(cx).settings.ui.active_session.clone()),
         Some(ids["Sidebar redesign"].clone())
     );
     assert_eq!(
@@ -1787,6 +1797,7 @@ fn sidebar_keeps_its_place_and_its_story() {
             workspace
                 .read(cx)
                 .settings
+                .ui
                 .project_last_session
                 .get("infra")
                 .cloned()
@@ -1957,13 +1968,13 @@ fn sidebar_keeps_its_place_and_its_story() {
     );
 
     // Rename from a collapsed tile opens the sidebar to show its input.
-    assert!(cx.update(|cx| workspace.read(cx).settings.sidebar_collapsed));
+    assert!(cx.update(|cx| workspace.read(cx).settings.ui.sidebar_collapsed));
     cx.update_window(handle, |_, window, cx| {
         workspace.update(cx, |w, cx| w.rename_project("infra".into(), window, cx));
     })
     .unwrap();
     settle(&mut cx, handle);
-    assert!(cx.update(|cx| !workspace.read(cx).settings.sidebar_collapsed));
+    assert!(cx.update(|cx| !workspace.read(cx).settings.ui.sidebar_collapsed));
     assert!(unfolded(&workspace, &mut cx).contains(&"infra".to_string()));
     assert!(cx.update(|cx| workspace.read(cx).renaming_project.is_some()));
     shoot(&mut cx, handle, "review-rename-from-rail");
@@ -2003,7 +2014,10 @@ fn code_reviews_sit_under_their_ticket() {
                 ticket.session_id = ids[title].clone();
                 let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
                 record.title = format!("Review: {title}");
-                record.review_of = Some(ticket.id.clone());
+                record.role = crate::store::SessionRole::Reviewer {
+                    ticket: ticket.id.clone(),
+                    done: false,
+                };
                 ticket.review = Some(crate::kanban::Review::running(record.id.clone()));
                 reviewers.insert(title, record.id.clone());
                 let session = cx.new(|cx| Session::new(record, cx));
@@ -2114,7 +2128,10 @@ fn code_reviews_sit_under_their_ticket() {
                 .clone();
             let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
             record.title = "Review: Removed ticket".into();
-            record.review_of = Some("gone".into());
+            record.role = crate::store::SessionRole::Reviewer {
+                ticket: "gone".into(),
+                done: false,
+            };
             let session = cx.new(|cx| Session::new(record, cx));
             w.sessions.push(session.clone());
             cx.notify();
@@ -2147,7 +2164,7 @@ fn code_reviews_sit_under_their_ticket() {
         let active = w.active.as_ref().unwrap().read(cx);
         assert_eq!(active.record.title, "Review: Sidebar redesign");
         assert_eq!(w.open_project(cx).as_deref(), Some("girard"));
-        let last = w.settings.project_last_session.get("girard").unwrap();
+        let last = w.settings.ui.project_last_session.get("girard").unwrap();
         let last = w.session_by_id(last, cx).unwrap();
         assert_eq!(last.read(cx).record.title, "Sidebar redesign");
     });
@@ -2189,7 +2206,7 @@ fn code_reviews_sit_under_their_ticket() {
     // Collapsed, the tile's menu nests the reviews too.
     cx.update(|cx| {
         workspace.update(cx, |w, cx| {
-            w.settings.sidebar_collapsed = true;
+            w.settings.ui.sidebar_collapsed = true;
             cx.notify();
         })
     });
@@ -2330,9 +2347,9 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
     click(&mut cx, handle, "tree-all-boards");
     cx.update(|cx| {
         let w = workspace.read(cx);
-        assert!(w.settings.all_boards.open);
+        assert!(w.settings.ui.all_boards.open);
         assert!(!w.settings.home.open && !w.home_shown());
-        assert_eq!(w.settings.active_board, None);
+        assert_eq!(w.settings.ui.active_board, None);
         assert!(w.active.is_none());
     });
     assert_eq!(
@@ -2355,9 +2372,9 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
     // A fold stays.
     click(&mut cx, handle, "lane-toggle-infra");
     assert!(lanes(&mut cx)[2].1);
-    assert_eq!(store::load_settings().all_boards.collapsed, ["infra"]);
+    assert_eq!(store::load_settings().ui.all_boards.collapsed, ["infra"]);
     click(&mut cx, handle, "lane-toggle-infra");
-    assert!(store::load_settings().all_boards.collapsed.is_empty());
+    assert!(store::load_settings().ui.all_boards.collapsed.is_empty());
 
     // Four chips, then the fifth behind "+1 more".
     let shown = |cx: &mut HeadlessAppContext, id: &'static str| {
@@ -2425,7 +2442,7 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
     click(&mut cx, handle, chip("Started"));
     cx.update(|cx| {
         let w = workspace.read(cx);
-        assert!(!w.settings.all_boards.open);
+        assert!(!w.settings.ui.all_boards.open);
         let active = w.active.as_ref().map(|s| s.read(cx).id().to_string());
         let started = w.workflow.ticket(&tickets["Started"]).unwrap();
         assert_eq!(active.as_deref(), Some(started.session_id.as_str()));
@@ -2434,12 +2451,12 @@ fn all_boards_opens_from_the_tree_and_gives_way() {
     // A board or Home gives way the same.
     click(&mut cx, handle, "tree-all-boards");
     cx.update(|cx| workspace.update(cx, |w, cx| w.open_board("infra", cx)));
-    assert!(cx.update(|cx| !workspace.read(cx).settings.all_boards.open));
+    assert!(cx.update(|cx| !workspace.read(cx).settings.ui.all_boards.open));
     click(&mut cx, handle, "tree-all-boards");
     cx.update(|cx| workspace.update(cx, |w, cx| w.open_home(cx)));
     cx.update(|cx| {
         let w = workspace.read(cx);
-        assert!(!w.settings.all_boards.open && w.home_shown());
+        assert!(!w.settings.ui.all_boards.open && w.home_shown());
     });
     // And the palette opens it.
     cx.update_window(handle, |_, window, cx| {
@@ -2598,7 +2615,7 @@ fn all_boards_ui_preview() {
                         board_ticket(w, project, stage, title, status, cx);
                     }
                     // A folded lane; docs has no tickets.
-                    w.settings.all_boards.collapsed = vec!["website".into()];
+                    w.settings.ui.all_boards.collapsed = vec!["website".into()];
                     w.open_all_boards(cx);
                 })
             });

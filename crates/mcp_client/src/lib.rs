@@ -7,9 +7,10 @@
 pub mod oauth;
 pub mod protocol;
 
+use agent_core::Locked as _;
 use std::{
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -262,7 +263,7 @@ impl Client {
             .context("The MCP handshake failed")?;
         self.protocol = init["protocolVersion"].as_str().map(str::to_string);
         if let Transport::Http(http) = &self.transport {
-            *http.protocol.lock().unwrap_or_else(PoisonError::into_inner) = self.protocol.clone();
+            *http.protocol.locked() = self.protocol.clone();
         }
         self.notify("notifications/initialized").await;
         self.capabilities = init["capabilities"].clone();
@@ -418,20 +419,10 @@ impl Http {
         for (name, value) in &self.headers {
             req = req.header(name, value);
         }
-        if let Some(session) = self
-            .session
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
+        if let Some(session) = self.session.locked().clone() {
             req = req.header("Mcp-Session-Id", session);
         }
-        if let Some(protocol) = self
-            .protocol
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
+        if let Some(protocol) = self.protocol.locked().clone() {
             req = req.header("MCP-Protocol-Version", protocol);
         }
         req
@@ -472,8 +463,7 @@ impl Http {
             .get("mcp-session-id")
             .and_then(|v| v.to_str().ok())
         {
-            *self.session.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(session.to_string());
+            *self.session.locked() = Some(session.to_string());
         }
         Ok(response)
     }
@@ -536,12 +526,7 @@ impl Http {
     }
 
     async fn close(&self) {
-        if self
-            .session
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
-        {
+        if self.session.locked().is_some() {
             let req = self.with_headers(http_client().delete(&self.url));
             let _ = tokio::time::timeout(Duration::from_secs(5), req.send()).await;
         }

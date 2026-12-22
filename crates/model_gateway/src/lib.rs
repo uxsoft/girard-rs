@@ -98,19 +98,12 @@ pub enum UpstreamReply {
 /// attaches to its error, so the client sees the HTTP status the upstream
 /// meant rather than a blanket 502: a harness retries a 5xx, but should not
 /// retry an invalid request, and should report a rate limit as one.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct UpstreamError {
     pub status: u16,
     pub message: String,
 }
-
-impl std::fmt::Display for UpstreamError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for UpstreamError {}
 
 /// The Anthropic error `type` for an HTTP status; OpenAI clients go by the
 /// status and take the same names.

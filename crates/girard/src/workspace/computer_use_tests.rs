@@ -31,8 +31,8 @@ fn open(mut cx: HeadlessAppContext, project: &store::ProjectRecord) -> Fixture {
         record.title = "Check the build".into();
         let session = w.add_test_session(record, window, cx);
         w.active = Some(session.clone());
-        w.settings.active_board = None;
-        w.settings.canvas_open = false;
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_open = false;
         cx.notify();
         session
     });
@@ -199,7 +199,7 @@ fn computer_use_asks_runs_and_stops_on_input_to_girard() {
     assert_eq!(f.last_notice(), "Computer use ended: you used Girard.");
     let workspace = f.workspace.clone();
     assert_eq!(
-        f.cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+        f.cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
         None
     );
     let after = f.call(ComputerCall::Screenshot { display: None });

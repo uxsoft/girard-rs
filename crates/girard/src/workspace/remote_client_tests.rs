@@ -2,7 +2,6 @@
 //! each with its own workspace, talking through a real relay started here
 //! (`crates/relay`) over real sockets. The keychain is in memory.
 
-use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use crate::test_support::{HeadlessExt as _, drawing_cx, plain_cx, preview_output};
@@ -22,27 +21,8 @@ use crate::store::{ChatItem, Decision};
 
 /// A relay on a free loopback port, on the shared runtime; its `ws://` URL.
 fn start_relay() -> String {
-    let config = relay::RelayConfig {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        apns: relay::config::ApnsMode::Off,
-        limits: relay::config::Limits {
-            connects_per_ip_minute: 10_000,
-            pushes_per_host_minute: 10_000,
-            ..Default::default()
-        },
-        trust_proxy: relay::config::TrustProxy::Off,
-        push_secret: None,
-    };
-    let app = relay::router(&config)
-        .unwrap()
-        .into_make_service_with_connect_info::<SocketAddr>();
-    let listener = crate::runtime::rt()
-        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    crate::runtime::rt().spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    use relay::testing;
+    let addr = crate::runtime::rt().block_on(testing::start(testing::config(testing::limits())));
     format!("ws://{addr}")
 }
 

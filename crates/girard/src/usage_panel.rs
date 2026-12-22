@@ -247,7 +247,7 @@ impl Render for UsagePanel {
             );
         }
         if let Some(err) = &entry.error {
-            body = body.child(div().text_xs().text_color(theme.danger).child(err.clone()));
+            body = body.child(crate::form::error_line(err.clone(), &theme));
         }
 
         let id = self.provider_id.clone();

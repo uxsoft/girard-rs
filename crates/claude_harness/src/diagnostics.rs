@@ -1,9 +1,10 @@
 //! What to log when Claude Code's sign-in fails, to tell why: a sign-in it
 //! was refreshing is lost when it is killed mid-way.
 
+use agent_core::Locked as _;
 use std::{
     collections::VecDeque,
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
     time::{Duration, SystemTime},
 };
 
@@ -24,7 +25,7 @@ static EXITS: Mutex<VecDeque<Exit>> = Mutex::new(VecDeque::new());
 
 /// Notes that a Claude process ended.
 pub(crate) fn record_exit(pid: Option<u32>, code: Option<i32>, signal: Option<i32>) {
-    let mut exits = EXITS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut exits = EXITS.locked();
     if exits.len() == KEPT {
         exits.pop_front();
     }
@@ -51,8 +52,7 @@ pub fn log_auth_failure(expires_at: Option<i64>) {
     });
     let refreshed_ago = expires_in.map(|secs| ACCESS_TOKEN_LIFETIME.as_secs() as i64 - secs);
     let exits = EXITS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .iter()
         .map(|e| {
             format!(

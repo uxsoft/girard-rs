@@ -177,12 +177,11 @@ fn session_flags_default_off_and_round_trip() {
 
 #[test]
 fn layout_settings_persist_and_default_to_closed() {
-    let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
+    let legacy: UiState = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
     assert!(!legacy.sidebar_collapsed && !legacy.canvas_open);
     assert_eq!(legacy.sidebar_width, None);
     assert_eq!(legacy.canvas_width, None);
     assert!(legacy.canvas_tabs.is_empty());
-    assert_eq!(legacy.last_ticket, None);
     let prefs = AgentSetup {
         agent: None,
         harness: HarnessKind::ClaudeCode,
@@ -195,22 +194,53 @@ fn layout_settings_persist_and_default_to_closed() {
     tabs.add(crate::canvas::CanvasTool::Browser);
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().to_path_buf());
+    assert_eq!(load_settings().last_ticket, None);
     save_settings(&Settings {
-        sidebar_collapsed: true,
-        sidebar_width: Some(320.),
         last_ticket: Some(prefs.clone()),
-        canvas_open: true,
-        canvas_width: Some(500.),
-        canvas_tabs: HashMap::from([("project".to_string(), tabs.clone())]),
         ..Settings::default()
     })
     .unwrap();
+    save_ui_state(&UiState {
+        sidebar_collapsed: true,
+        sidebar_width: Some(320.),
+        canvas_open: true,
+        canvas_width: Some(500.),
+        canvas_tabs: HashMap::from([("project".to_string(), tabs.clone())]),
+        ..UiState::default()
+    })
+    .unwrap();
+    save_command_cache(&HashMap::from([(HarnessKind::ClaudeCode, Vec::new())])).unwrap();
     let loaded = load_settings();
-    assert!(loaded.sidebar_collapsed && loaded.canvas_open);
-    assert_eq!(loaded.sidebar_width, Some(320.));
+    assert!(loaded.ui.sidebar_collapsed && loaded.ui.canvas_open);
+    assert_eq!(loaded.ui.sidebar_width, Some(320.));
     assert_eq!(loaded.last_ticket, Some(prefs));
-    assert_eq!(loaded.canvas_width, Some(500.));
-    assert_eq!(loaded.canvas_tabs.get("project"), Some(&tabs));
+    assert_eq!(loaded.ui.canvas_width, Some(500.));
+    assert_eq!(loaded.ui.canvas_tabs.get("project"), Some(&tabs));
+    assert!(loaded.commands.contains_key(&HarnessKind::ClaudeCode));
+    let saved = std::fs::read_to_string(temp.path().join("settings.json")).unwrap();
+    assert!(!saved.contains("canvas_tabs"), "{saved}");
+}
+
+#[test]
+fn unreadable_settings_and_projects_are_kept_and_never_saved_over() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().to_path_buf());
+    for name in ["settings.json", "projects.json"] {
+        std::fs::write(temp.path().join(name), "{ not json").unwrap();
+    }
+    assert_eq!(load_settings().last_model, None);
+    assert!(load_projects().is_empty());
+    assert_eq!(load_errors().len(), 2, "{:?}", load_errors());
+    for name in ["settings.json", "projects.json"] {
+        let bad = temp.path().join(format!("{name}.bad"));
+        assert_eq!(std::fs::read_to_string(bad).unwrap(), "{ not json");
+    }
+    assert!(save_settings(&Settings::default()).is_err());
+    assert!(save_projects(&[]).is_err());
+    for name in ["settings.json", "projects.json"] {
+        let kept = std::fs::read_to_string(temp.path().join(name)).unwrap();
+        assert_eq!(kept, "{ not json");
+    }
 }
 
 fn session(cwd: &str, project_id: Option<&str>) -> SessionRecord {
@@ -320,9 +350,9 @@ fn assigns_sessions_to_projects_by_folder() {
 fn automation_sessions_keep_their_project_or_none() {
     let mut projects = Vec::new();
     let mut private = session("/data/automations/a", None);
-    private.automation_id = Some("a".into());
+    private.role = crate::store::SessionRole::Automation("a".into());
     let mut orphaned = session("/r/b", Some("gone"));
-    orphaned.automation_id = Some("b".into());
+    orphaned.role = crate::store::SessionRole::Automation("b".into());
     let mut sessions = vec![private, orphaned];
     assert!(assign_projects(&mut projects, &mut sessions).is_empty());
     assert!(projects.is_empty());
@@ -333,7 +363,10 @@ fn automation_sessions_keep_their_project_or_none() {
 fn orphaned_reviewers_make_no_project() {
     let mut projects = Vec::new();
     let mut reviewer = session("/data/worktrees/p/t", Some("gone"));
-    reviewer.review_of = Some("t".into());
+    reviewer.role = crate::store::SessionRole::Reviewer {
+        ticket: "t".into(),
+        done: false,
+    };
     let mut sessions = vec![reviewer];
     assert!(assign_projects(&mut projects, &mut sessions).is_empty());
     assert!(projects.is_empty());
@@ -665,4 +698,76 @@ fn concurrent_saves_of_one_file_all_succeed() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(names, ["ticket.json"], "no temporary files are left");
+}
+
+#[test]
+fn session_roles_read_and_write_the_fields_older_files_have() {
+    let cases = [
+        (serde_json::json!({}), SessionRole::Chat),
+        (
+            serde_json::json!({"project_orchestrator": true}),
+            SessionRole::Orchestrator,
+        ),
+        (
+            serde_json::json!({"review_of": "t", "review_done": true}),
+            SessionRole::Reviewer {
+                ticket: "t".into(),
+                done: true,
+            },
+        ),
+        (
+            serde_json::json!({"automation_id": "a"}),
+            SessionRole::Automation("a".into()),
+        ),
+        (
+            serde_json::json!({"skills_sync": true}),
+            SessionRole::SkillsSync,
+        ),
+    ];
+    let project = ProjectRecord::new("p".into(), PathBuf::from("/tmp/p"));
+    for (fields, role) in cases {
+        let mut saved =
+            serde_json::to_value(SessionRecord::new(&project, AgentSetup::default())).unwrap();
+        for key in [
+            "project_orchestrator",
+            "review_of",
+            "review_done",
+            "automation_id",
+            "skills_sync",
+        ] {
+            saved.as_object_mut().unwrap().remove(key);
+        }
+        saved
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let record: SessionRecord = serde_json::from_value(saved).unwrap();
+        assert_eq!(record.role, role);
+        let again: SessionRecord =
+            serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert_eq!(again.role, role);
+    }
+}
+
+#[test]
+fn window_state_and_commands_come_from_older_settings_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().to_path_buf());
+    std::fs::write(
+        temp.path().join("settings.json"),
+        r#"{"last_model": "opus", "active_session": "s", "sidebar_width": 320,
+            "recent_targets": ["a"], "commands": {"claude-code": []}}"#,
+    )
+    .unwrap();
+    let loaded = load_settings();
+    assert_eq!(loaded.last_model.as_deref(), Some("opus"));
+    assert_eq!(loaded.ui.active_session.as_deref(), Some("s"));
+    assert_eq!(loaded.ui.sidebar_width, Some(320.));
+    assert_eq!(loaded.ui.recent_targets, ["a"]);
+    assert!(loaded.commands.contains_key(&HarnessKind::ClaudeCode));
+    // Saved in their own files, so saving the preferences loses nothing.
+    save_settings(&loaded).unwrap();
+    let again = load_settings();
+    assert_eq!(again.ui.active_session.as_deref(), Some("s"));
+    assert!(again.commands.contains_key(&HarnessKind::ClaudeCode));
 }

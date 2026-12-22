@@ -512,7 +512,7 @@ fn a_role_change_closes_the_devices_channels() {
 
 #[test]
 fn reconnect_waits_double_up_to_a_minute() {
-    use super::host::backoff;
+    use super::socket::backoff;
     assert_eq!(backoff(0, 0.5).as_secs_f64(), 1.0);
     assert_eq!(backoff(3, 0.5).as_secs_f64(), 8.0);
     assert_eq!(backoff(20, 0.5).as_secs_f64(), 60.0);

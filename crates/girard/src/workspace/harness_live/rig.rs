@@ -213,7 +213,7 @@ impl LiveRig {
                 ..Default::default()
             },
         );
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         let mut extra = Vec::new();
         let mut seeded = Seed {
@@ -296,7 +296,7 @@ impl LiveRig {
         let active = rig.session.clone();
         rig.ws(|w, _, _| {
             w.active = Some(active);
-            w.settings.active_board = None;
+            w.settings.ui.active_board = None;
         });
         rig.connect()?;
         Ok(rig)

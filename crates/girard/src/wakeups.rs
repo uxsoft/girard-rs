@@ -284,6 +284,25 @@ schedule_wakeup.",
     text
 }
 
+/// Failed attempts at something due (a wake-up call's delivery, an
+/// automation's run) and when to try again.
+#[derive(Default)]
+pub struct Retry {
+    pub attempts: u32,
+    pub next_try: Option<DateTime<Utc>>,
+    /// The user was told it keeps failing.
+    pub notified: bool,
+}
+
+impl Retry {
+    /// Records a failed attempt at `now`, returning how many failed so far.
+    pub fn failed(&mut self, now: DateTime<Utc>) -> u32 {
+        self.attempts += 1;
+        self.next_try = Some(now + retry_delay(self.attempts));
+        self.attempts
+    }
+}
+
 /// How long to wait before delivering again after `attempts` failures.
 pub fn retry_delay(attempts: u32) -> Duration {
     match attempts {

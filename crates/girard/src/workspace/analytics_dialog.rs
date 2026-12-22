@@ -144,19 +144,19 @@ impl Render for ProjectAnalyticsView {
         };
         let prices = providers::api_cost::loaded_prices();
         let prices = prices.as_deref();
-        let header =
-            h_flex()
-                .gap_3()
-                .pb_1()
-                .child(project_settings::project_icon(icon, px(40.), &theme))
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .child(div().text_lg().font_semibold().truncate().child(name))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            "Estimated at public API prices; subscriptions bill differently.",
-                        )),
-                );
+        let header = h_flex()
+            .gap_3()
+            .pb_1()
+            .child(project_settings::project_icon(icon, px(40.), &theme))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(div().text_lg().font_semibold().truncate().child(name))
+                    .child(crate::form::muted(
+                        "Estimated at public API prices; subscriptions bill differently.",
+                        &theme,
+                    )),
+            );
         let body = match &self.analytics {
             None => muted("Counting…", &theme).into_any_element(),
             Some(a) if a.is_empty() => {
@@ -791,11 +791,11 @@ impl Workspace {
             .iter()
             .filter_map(|s| {
                 let r = &s.read(cx).record;
-                let source = match &r.automation_id {
+                let source = match r.automation_id() {
                     Some(a) if automations.contains(a) => Some(Source::Automations),
                     Some(_) => return None,
                     None if r.project_id.as_deref() != Some(project_id) => return None,
-                    None if r.review_of.is_some() || ticket_session(&r.id) => None,
+                    None if r.review_of().is_some() || ticket_session(&r.id) => None,
                     None => Some(Source::Chats),
                 };
                 Some(SessionInput {

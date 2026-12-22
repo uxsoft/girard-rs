@@ -2,6 +2,8 @@
 //! dev servers and MCP servers would otherwise be adopted by init and keep
 //! running after the session stops.
 
+use crate::Locked as _;
+
 /// How [`local`] starts a process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Isolation {
@@ -135,9 +137,7 @@ fn own_user_unit() -> Option<String> {
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     let unit = user_unit(&cgroup)?;
     static LOADED: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
-    let mut loaded = LOADED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut loaded = LOADED.locked();
     if let Some((_, known)) = loaded.iter().find(|(u, _)| *u == unit) {
         return known.then_some(unit);
     }
@@ -285,16 +285,12 @@ static LIVE: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 
 /// Counts `pid` as a running harness until [`untrack`].
 pub fn track(pid: u32) {
-    LIVE.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(pid);
+    LIVE.locked().push(pid);
 }
 
 /// `pid` was reaped (and what it left was killed).
 pub fn untrack(pid: u32) {
-    let mut live = LIVE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut live = LIVE.locked();
     if let Some(ix) = live.iter().position(|p| *p == pid) {
         live.swap_remove(ix);
     }
@@ -304,10 +300,7 @@ pub fn untrack(pid: u32) {
 /// for the [`track`]ed ones, those still ending included, then kills what
 /// is left of each, the processes they started too. Blocks.
 pub fn end_all(grace: std::time::Duration) {
-    let pids = LIVE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let pids = LIVE.locked().clone();
     let trees: Vec<Vec<u32>> = pids.iter().map(|p| descendants(*p)).collect();
     wait_or_kill(&pids, grace);
     for (pid, tree) in pids.iter().zip(&trees) {

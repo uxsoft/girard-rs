@@ -147,13 +147,7 @@ impl SettingsDialog {
             ProviderKind::Ollama => Icon::new(gpui_kit::assets::IconName::Cpu),
             ProviderKind::AnthropicApi => Icon::new(crate::assets::BrandIcon::Claude),
         };
-        let dot = |color: Hsla| {
-            div()
-                .size(px(6.))
-                .rounded_full()
-                .bg(color)
-                .into_any_element()
-        };
+        let dot = |color: Hsla| crate::design::dot(6.).bg(color).into_any_element();
         let (mark, line, error): (AnyElement, String, Option<String>) = match &status {
             ProviderStatus::Checking => (
                 Spinner::new().xsmall().into_any_element(),

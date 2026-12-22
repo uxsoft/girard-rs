@@ -149,7 +149,7 @@ pub enum McpCheck {
 pub struct ServerReport {
     /// The protocol revision it speaks, such as `2026-07-28`.
     pub protocol: Option<String>,
-    /// It speaks the stateless revision ([`crate::mcp_protocol::MODERN`]).
+    /// It speaks the stateless revision ([`mcp_client::protocol::MODERN`]).
     pub modern: bool,
     /// The names of its tools.
     pub tools: Vec<String>,

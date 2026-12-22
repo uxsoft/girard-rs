@@ -4,11 +4,12 @@
 //! `~/.claude/projects`, Codex's `~/.codex/sessions`), prices from LiteLLM's
 //! public price list, cached for a day.
 
+use agent_core::Locked as _;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime},
 };
 
@@ -103,19 +104,12 @@ static MEMORY: Mutex<Option<(SystemTime, Arc<Prices>)>> = Mutex::new(None);
 
 /// The price list [`prices`] last loaded, however old; `None` before it has.
 pub fn loaded_prices() -> Option<Arc<Prices>> {
-    MEMORY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .map(|(_, prices)| prices.clone())
+    MEMORY.locked().as_ref().map(|(_, prices)| prices.clone())
 }
 
 /// The price list, from memory, the cache file, or the web.
 pub async fn prices() -> Result<Arc<Prices>> {
-    if let Some((at, prices)) = MEMORY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    if let Some((at, prices)) = MEMORY.locked().clone()
         && at.elapsed().unwrap_or_default() < PRICES_MAX_AGE
     {
         return Ok(prices);
@@ -160,8 +154,7 @@ pub async fn prices() -> Result<Arc<Prices>> {
             .await
             .context("Parsing the price list")??,
     );
-    *MEMORY.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some((SystemTime::now(), prices.clone()));
+    *MEMORY.locked() = Some((SystemTime::now(), prices.clone()));
     Ok(prices)
 }
 
@@ -498,7 +491,7 @@ fn appended(
 
 /// Runs `f` on the remembered scan of `path`, made with `fresh` if none.
 fn with_scan<R>(path: &Path, fresh: fn() -> ScanKind, f: impl FnOnce(&mut Scan) -> R) -> R {
-    let mut scans = SCANS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut scans = SCANS.locked();
     let scans = scans.get_or_insert_with(HashMap::new);
     if scans.len() >= MAX_SCANS && !scans.contains_key(path) {
         scans.clear();

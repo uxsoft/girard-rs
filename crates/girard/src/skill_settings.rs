@@ -49,15 +49,17 @@ impl SkillSettings {
         let hub = skills::hub(cx);
         // Agents may have saved skills since the hub last looked.
         hub.update(cx, |hub, cx| hub.reload(cx));
-        let observe = cx.observe(&hub, |this: &mut Self, _, cx| {
+        // The editor shows a skill whenever there is one to show.
+        let observe = cx.observe_in(&hub, window, |this, _, window, cx| {
             this.origins = skills::marketplace_origins();
+            this.show_first(window, cx);
             cx.notify();
         });
+        cx.defer_in(window, |this, window, cx| this.show_first(window, cx));
         // Marketplace skills show when upstream has a newer version.
         let updates = crate::skill_install::updates(cx);
         let updated = cx.observe(&updates, |_, _, cx| cx.notify());
-        let remote =
-            cx.new(|cx| InputState::new(window, cx).placeholder("git@github.com:you/skills.git"));
+        let remote = crate::form::input("git@github.com:you/skills.git", "", false, window, cx);
         Self {
             hub,
             form: None,
@@ -146,10 +148,11 @@ impl SkillSettings {
         match remote {
             None => {
                 card = card
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    .child(crate::form::muted(
                         "Sync the skills folder with a Git repository to share skills \
                                  between computers. Local skills are committed and merged with \
                                  the repository's.",
+                        theme,
                     ))
                     .child(
                         h_flex()
@@ -228,7 +231,7 @@ impl SkillSettings {
             }
         }
         card.when_some(self.sync_error.clone(), |d, err| {
-            d.child(div().text_xs().text_color(theme.danger).child(err))
+            d.child(crate::form::error_line(err, theme))
         })
         .into_any_element()
     }
@@ -248,16 +251,14 @@ impl SkillSettings {
             get(|s| s.description.clone()),
             get(|s| s.body.clone()),
         );
-        let name_state = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("release-notes")
-                .default_value(name_value)
-        });
-        let description = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("What the skill does and when to use it")
-                .default_value(description_value)
-        });
+        let name_state = crate::form::input("release-notes", name_value, false, window, cx);
+        let description = crate::form::input(
+            "What the skill does and when to use it",
+            description_value,
+            false,
+            window,
+            cx,
+        );
         let body = cx.new(|cx| {
             CodeEditor::new(
                 body_value,
@@ -396,6 +397,17 @@ impl SkillSettings {
         self.open_form(name, window, cx);
     }
 
+    /// Opens the first skill when the editor is empty and sync is closed.
+    fn show_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() || self.sync_open {
+            return;
+        }
+        let first = self.hub.read(cx).skills().first().map(|s| s.name.clone());
+        if first.is_some() {
+            self.open_form(first, window, cx);
+        }
+    }
+
     fn report(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         self.error = result.err().map(|e| format!("{e:#}"));
         cx.notify();
@@ -513,8 +525,9 @@ impl SkillSettings {
                         .ghost()
                         .when(self.sync_open, |b| b.toggled(true))
                         .tooltip("Sync the skills with a Git repository")
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.sync_open = !this.sync_open;
+                            this.show_first(window, cx);
                             cx.notify();
                         })),
                 ),
@@ -649,6 +662,7 @@ impl SkillSettings {
                             this.open_form(editing.clone(), window, cx)
                         } else {
                             this.form = None;
+                            this.show_first(window, cx);
                             cx.notify();
                         }
                     })),
@@ -667,17 +681,8 @@ impl SkillSettings {
 }
 
 impl Render for SkillSettings {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let first = self.hub.read(cx).skills().first().map(|s| s.name.clone());
-        // The editor shows a skill whenever there is one to show.
-        if self.form.is_none() && !self.sync_open && first.is_some() {
-            cx.defer_in(window, move |this, window, cx| {
-                if this.form.is_none() && !this.sync_open {
-                    this.open_form(first.clone(), window, cx);
-                }
-            });
-        }
         let pane = if self.sync_open {
             div()
                 .flex_1()
@@ -708,7 +713,7 @@ impl Render for SkillSettings {
                          out of new sessions.",
             ))
             .when_some(self.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
+                d.child(crate::form::error_line(err, &theme))
             })
             .child(h_flex().items_start().gap_4().child(list).child(pane))
     }

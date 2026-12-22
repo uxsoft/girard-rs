@@ -279,7 +279,7 @@ fn chart(a: &SpeedAnalytics, theme: &Theme, cx: &App) -> AnyElement {
             h_flex()
                 .gap_1p5()
                 .text_xs()
-                .child(div().size(px(8.)).rounded_full().bg(color_of(m, theme, cx)))
+                .child(crate::design::dot(8.).bg(color_of(m, theme, cx)))
                 .child(m.model.clone())
                 .child(
                     div()
@@ -414,7 +414,7 @@ fn table(a: &SpeedAnalytics, icons: &dyn Fn(&str) -> Icon, theme: &Theme, cx: &A
                         .flex_1()
                         .min_w_0()
                         .gap_2()
-                        .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(color))
+                        .child(crate::design::dot(8.).bg(color))
                         .child(
                             div()
                                 .min_w_0()

@@ -28,11 +28,11 @@ impl Workspace {
 
     /// The ticket whose code review `record` is, while it still is.
     pub(in crate::workspace) fn review_ticket(&self, record: &SessionRecord) -> Option<&Ticket> {
-        let id = record.review_of.as_ref()?;
+        let id = record.review_of()?;
         self.workflow
             .tickets
             .iter()
-            .find(|t| &t.id == id && t.review.as_ref().is_some_and(|r| r.session_id == record.id))
+            .find(|t| t.id == id && t.review.as_ref().is_some_and(|r| r.session_id == record.id))
     }
 
     /// A running review whose reviewer stopped without returning findings,
@@ -106,7 +106,7 @@ impl Workspace {
             // A retry starts a fresh conversation, with the reviewer as set now.
             session.update(cx, |s, cx| {
                 s.stop(cx);
-                s.record.review_done = false;
+                s.record.set_review_done(false);
                 s.record.harness_session_id = None;
                 s.record.setup = reviewer.setup();
                 s.save();
@@ -118,9 +118,12 @@ impl Workspace {
             record.id = session_id.clone();
             record.title = format!("Review: {}", ticket.title);
             record.cwd = ticket.worktree.clone();
-            record.review_of = Some(ticket.id.clone());
+            record.role = crate::store::SessionRole::Reviewer {
+                ticket: ticket.id.clone(),
+                done: false,
+            };
             if let Err(error) = store::save_session(&record) {
-                window.push_notification(format!("Cannot create reviewer session: {error:#}"), cx);
+                crate::notices::report_failure(window, "create reviewer session", &error, cx);
                 return;
             }
             let session = cx.new(|cx| Session::new(record, cx));
@@ -129,12 +132,12 @@ impl Workspace {
             self.sessions.push(session.clone());
             session
         };
-        let Some(t) = self.ticket_mut(id) else {
-            return;
-        };
-        t.review = Some(Review::running(session_id));
-        if let Err(error) = t.save() {
-            window.push_notification(format!("Cannot save the code review: {error:#}"), cx);
+        if self
+            .change_ticket(id, "save the code review", window, cx, |t| {
+                t.review = Some(Review::running(session_id))
+            })
+            .is_none()
+        {
             return;
         }
         let plan = self
@@ -271,7 +274,7 @@ impl Workspace {
             .collect();
         session.update(cx, |s, cx| {
             s.stop(cx);
-            s.record.review_done = true;
+            s.record.set_review_done(true);
             s.save();
             cx.notify();
         });
@@ -289,7 +292,7 @@ impl Workspace {
             review.held = Some((reviewer, items));
         }
         if let Err(error) = t.save() {
-            window.push_notification(format!("Cannot save the code review: {error:#}"), cx);
+            crate::notices::report_failure(window, "save the code review", &error, cx);
         }
         self.deliver_review(&ticket.id, cx);
         self.schedule_autopilot(&ticket.project_id, window, cx);
@@ -528,7 +531,7 @@ impl Workspace {
         let counting = self.final_usage(&reviewer, cx);
         reviewer.update(cx, |s, cx| {
             s.stop(cx);
-            s.record.review_done = true;
+            s.record.set_review_done(true);
             s.save();
             cx.notify();
         });

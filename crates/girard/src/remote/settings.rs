@@ -5,7 +5,7 @@ use crate::design::px;
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme,
     button::ButtonVariants as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -53,7 +53,7 @@ impl RemoteSettings {
     fn report(result: anyhow::Result<()>, window: &mut Window, cx: &mut App) {
         if let Err(err) = result {
             tracing::warn!("remote: {err:#}");
-            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+            crate::notices::report_failure(window, "save", &err, cx);
         }
     }
 
@@ -87,7 +87,7 @@ impl RemoteSettings {
             .text_xs()
             .text_color(theme.muted_foreground)
             .min_w_0()
-            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
+            .child(crate::design::dot(7.).bg(dot))
             .child(div().flex_shrink_0().child(word))
             .when(prefs.enabled, |d| {
                 d.when_some(host, |d, host| {
@@ -322,14 +322,9 @@ impl RemoteSettings {
             );
         let revoke_id = device.device_id.clone();
         let name = device.name.clone();
-        v_flex()
+        crate::form::item_card(theme)
             .flex_1()
             .min_w_0()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
             .child(
                 h_flex()
                     .gap_2()

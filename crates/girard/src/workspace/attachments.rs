@@ -97,9 +97,7 @@ impl Workspace {
                         Ok(attachment) if attachments.contains(&attachment) => {}
                         Ok(_) if attachments.len() >= MAX_ATTACHMENTS => dropped += 1,
                         Ok(attachment) => attachments.push(attachment),
-                        Err(e) => {
-                            window.push_notification(format!("Cannot attach picture: {e:#}"), cx)
-                        }
+                        Err(e) => crate::notices::report_failure(window, "attach picture", &e, cx),
                     }
                 }
                 if dropped > 0 {

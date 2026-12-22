@@ -71,7 +71,7 @@ impl Fixture {
             cx.open_workspace_with((width, height), |w, window, cx| {
                 let session = add_session(w, &project, "Fix the login", window, cx);
                 w.active = Some(session.clone());
-                w.settings.active_board = None;
+                w.settings.ui.active_board = None;
                 session
             });
         let window: AnyWindowHandle = handle.into();
@@ -248,7 +248,7 @@ fn a_clicked_notification_opens_its_conversation() {
     f.update(|w, window, cx| w.open_notified(&id, window, cx));
     f.update(|w, _, _| {
         assert_eq!(w.active.as_ref(), Some(&other));
-        assert_eq!(w.settings.active_board, None);
+        assert_eq!(w.settings.ui.active_board, None);
     });
     // One about a conversation deleted since opens nothing else.
     f.update(|w, window, cx| w.open_notified("gone", window, cx));
@@ -679,7 +679,7 @@ fn qol_edit_preview() {
             .collect();
         let write = serde_json::json!({"file_path": cwd.join("docs/notes.md"), "content": long});
         let (tool, card) = f.update(|w, _, cx| {
-            w.settings.sidebar_collapsed = true;
+            w.settings.ui.sidebar_collapsed = true;
             session.update(cx, |s, cx| s.preview_edits(&input, &write, cx))
         });
         f.window(|_, _| ());
@@ -707,7 +707,7 @@ fn qol_turn_files_preview() {
         let mut f = Fixture::drawing(mode, (1240., 700.));
         let session = f.session.clone();
         f.update(|w, _, cx| {
-            w.settings.sidebar_collapsed = true;
+            w.settings.ui.sidebar_collapsed = true;
             session.update(cx, |s, cx| {
                 s.preview_turn(
                     "The queue now pauses after a failed turn, and the cards say so.",
@@ -799,7 +799,7 @@ fn a_changed_file_opens_where_its_change_is() {
         f.update(|w, _, cx| {
             let viewer = &w.canvas.diff_viewers.values().next().unwrap().view;
             let scope = w.canvas_scope(cx);
-            let tab = w.settings.canvas_tabs[&scope].active_tab().unwrap();
+            let tab = w.settings.ui.canvas_tabs[&scope].active_tab().unwrap();
             (viewer.read(cx).file_paths(), tab.tool)
         })
     };
@@ -933,9 +933,9 @@ fn the_palette_finds_files() {
     f.update(|w, _, cx| {
         assert!(palette_closed(w));
         let scope = w.canvas_scope(cx);
-        let tab = w.settings.canvas_tabs[&scope].active_tab().unwrap();
+        let tab = w.settings.ui.canvas_tabs[&scope].active_tab().unwrap();
         assert_eq!(tab.path.as_deref(), Some(&*path.join("retry_later.md")));
-        assert!(w.settings.recent_targets.is_empty());
+        assert!(w.settings.ui.recent_targets.is_empty());
     });
 }
 
@@ -1047,7 +1047,7 @@ fn paths_in_replies_show_and_open_their_file() {
     let opened = |f: &mut Fixture| {
         f.update(|w, _, cx| {
             let scope = w.canvas_scope(cx);
-            let tabs = w.settings.canvas_tabs.get(&scope);
+            let tabs = w.settings.ui.canvas_tabs.get(&scope);
             tabs.and_then(|tabs| tabs.active_tab()?.path.clone())
         })
     };
@@ -1139,8 +1139,8 @@ fn qol_branch_preview() {
         branch_repo(&path);
         f.update(|w, window, cx| {
             branch_ticket(w, &project, &session, cx);
-            w.settings.sidebar_collapsed = true;
-            w.settings.canvas_width = Some(560.);
+            w.settings.ui.sidebar_collapsed = true;
+            w.settings.ui.canvas_width = Some(560.);
             w.open_change(path.join("retry.rs"), window, cx);
         });
         let settle = |f: &mut Fixture| {
@@ -1170,7 +1170,7 @@ fn qol_recovery_preview() {
         let mut f = Fixture::drawing(mode, (1240., 820.));
         let session = f.session.clone();
         f.update(|w, window, cx| {
-            w.settings.sidebar_collapsed = true;
+            w.settings.ui.sidebar_collapsed = true;
             session.update(cx, |s, cx| s.preview_failure(&[], cx));
             w.focus_composer(window, cx);
         });
@@ -1225,7 +1225,12 @@ fn a_turn_that_ends_out_of_view_is_listed_until_seen() {
         let other = add_session(w, &project, "Other", window, cx);
         let done = add_ticket(w, &project, "Done", Stage::Done, window, cx);
         let review = add_session(w, &project, "Review", window, cx);
-        review.update(cx, |s, _| s.record.review_of = Some("gone".into()));
+        review.update(cx, |s, _| {
+            s.record.role = crate::store::SessionRole::Reviewer {
+                ticket: "gone".into(),
+                done: false,
+            }
+        });
         (other, done, review)
     });
     let unseen =
@@ -1306,7 +1311,7 @@ fn qol_finished_preview() {
         });
         f.screenshot(&format!("finished-{name}"));
         f.update(|w, _, cx| {
-            w.settings.sidebar_collapsed = true;
+            w.settings.ui.sidebar_collapsed = true;
             made[2].update(cx, |s, cx| {
                 s.preview_status(Status::Idle);
                 cx.notify();
@@ -1342,7 +1347,7 @@ fn board(f: &mut Fixture) {
                 });
             }
         }
-        w.settings.active_board = Some(project.id.clone());
+        w.settings.ui.active_board = Some(project.id.clone());
         cx.notify();
     });
 }
@@ -1463,7 +1468,7 @@ fn a_line_adds_a_ticket_from_anywhere() {
         let ticket = w.workflow.tickets.last().unwrap();
         assert_eq!(ticket.agent_prompt(), "Fix");
         assert_eq!(ticket.project_id, project.id);
-        assert!(w.settings.active_board.is_none(), "still where you were");
+        assert!(w.settings.ui.active_board.is_none(), "still where you were");
     });
 
     // Nothing to run it with: it stays in the Backlog.
@@ -1512,7 +1517,7 @@ fn qol_launch_preview() {
         let session = f.session.clone();
         f.update(|w, window, cx| {
             w.open_launch_terminal(&session, false, window, cx);
-            w.settings.canvas_open = false;
+            w.settings.ui.canvas_open = false;
             let launch = w.launches.values_mut().next().unwrap();
             launch.port = 4312;
             cx.notify();
@@ -1545,13 +1550,13 @@ fn zoom_keys_scale_the_interface_and_show_a_pill() {
     assert!(f.shows("zoom-pill-reset"));
     let zoomed = sidebar(&mut f);
     assert!((zoomed / before - 1.2).abs() < 0.02, "{before} → {zoomed}");
-    assert_eq!(f.update(|w, _, _| w.settings.sidebar_width), None);
+    assert_eq!(f.update(|w, _, _| w.settings.ui.sidebar_width), None);
     // Dragging the edge saves the width it has at 100%.
     f.update(|w, window, cx| {
         w.resize_sidebar(design::units(gpui_kit::px(480.)), 10., window, cx);
         w.finish_sidebar_drag(cx);
     });
-    let saved = f.update(|w, _, _| w.settings.sidebar_width).unwrap();
+    let saved = f.update(|w, _, _| w.settings.ui.sidebar_width).unwrap();
     assert!((saved - 400.).abs() < 0.1, "{saved}");
 
     f.cx.advance_clock(std::time::Duration::from_secs(2));
@@ -1601,7 +1606,7 @@ fn qol_zoom_preview() {
         });
         f.screenshot(&format!("zoom-chat-{percent}"));
         f.update(|w, window, cx| {
-            crate::settings_dialog::nav::open_at(8, cx);
+            crate::settings_dialog::nav::open_at(crate::settings_dialog::Section::General, cx);
             w.open_settings(window, cx)
         });
         f.screenshot(&format!("zoom-settings-{percent}"));

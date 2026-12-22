@@ -342,8 +342,6 @@ pub struct SessionRecord {
     #[serde(default)]
     pub approved_plan_item: Option<usize>,
     #[serde(default)]
-    pub project_orchestrator: bool,
-    #[serde(default)]
     pub workflow_blocked: bool,
     /// Flagged to come back to; ticket sessions use their ticket's flag instead.
     #[serde(default)]
@@ -358,22 +356,9 @@ pub struct SessionRecord {
     /// Owning project. Ticket sessions use a worktree; Orchestrator uses the project path.
     #[serde(default)]
     pub project_id: Option<String>,
-    /// The automation whose runs this session collects; such sessions are
-    /// listed under Automations, not their project.
-    #[serde(default)]
-    pub automation_id: Option<String>,
-    /// The chat that resolves conflicts syncing the global skills; it works
-    /// in the skills folder and is listed under Automations.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub skills_sync: bool,
-    /// The ticket this session reviews in the Code Review stage. The sidebar
-    /// lists it under the ticket's session, and it is deleted when the
-    /// ticket is Done, which keeps its turns (`Review::days`).
-    #[serde(default)]
-    pub review_of: Option<String>,
-    /// The review returned its findings; the reviewer is read-only since.
-    #[serde(default)]
-    pub review_done: bool,
+    /// What the session is for.
+    #[serde(flatten)]
+    pub role: SessionRole,
     /// Harness, provider, model, effort and mode.
     #[serde(flatten)]
     pub setup: AgentSetup,
@@ -403,6 +388,120 @@ pub struct SessionRecord {
     /// The cards a paired device answered, by request id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub remote_marks: BTreeMap<String, RemoteMark>,
+}
+
+/// What a session is for. Saved as the fields older files have.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RoleFields", into = "RoleFields")]
+pub enum SessionRole {
+    /// A conversation the user started.
+    #[default]
+    Chat,
+    /// Its project's Orchestrator, which works on the project's board.
+    Orchestrator,
+    /// Reviews ticket `ticket` in the Code Review stage. The sidebar lists
+    /// it under the ticket's session, and it is deleted when the ticket is
+    /// Done, which keeps its turns (`Review::days`).
+    Reviewer {
+        ticket: String,
+        /// The review returned its findings; the reviewer is read-only since.
+        done: bool,
+    },
+    /// Collects the runs of an automation, by id; listed under Automations,
+    /// not its project.
+    Automation(String),
+    /// Resolves conflicts syncing the global skills; it works in the skills
+    /// folder and is listed under Automations.
+    SkillsSync,
+}
+
+/// [`SessionRole`] as session files store it.
+#[derive(Default, Serialize, Deserialize)]
+struct RoleFields {
+    #[serde(default)]
+    project_orchestrator: bool,
+    #[serde(default)]
+    automation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skills_sync: bool,
+    #[serde(default)]
+    review_of: Option<String>,
+    #[serde(default)]
+    review_done: bool,
+}
+
+impl From<RoleFields> for SessionRole {
+    fn from(f: RoleFields) -> Self {
+        if f.skills_sync {
+            Self::SkillsSync
+        } else if let Some(id) = f.automation_id {
+            Self::Automation(id)
+        } else if let Some(ticket) = f.review_of {
+            Self::Reviewer {
+                ticket,
+                done: f.review_done,
+            }
+        } else if f.project_orchestrator {
+            Self::Orchestrator
+        } else {
+            Self::Chat
+        }
+    }
+}
+
+impl From<SessionRole> for RoleFields {
+    fn from(role: SessionRole) -> Self {
+        let mut f = Self::default();
+        match role {
+            SessionRole::Chat => {}
+            SessionRole::Orchestrator => f.project_orchestrator = true,
+            SessionRole::Reviewer { ticket, done } => {
+                f.review_of = Some(ticket);
+                f.review_done = done;
+            }
+            SessionRole::Automation(id) => f.automation_id = Some(id),
+            SessionRole::SkillsSync => f.skills_sync = true,
+        }
+        f
+    }
+}
+
+impl SessionRecord {
+    pub fn is_orchestrator(&self) -> bool {
+        self.role == SessionRole::Orchestrator
+    }
+
+    pub fn is_skills_sync(&self) -> bool {
+        self.role == SessionRole::SkillsSync
+    }
+
+    /// The automation whose runs it collects.
+    pub fn automation_id(&self) -> Option<&str> {
+        match &self.role {
+            SessionRole::Automation(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The ticket it reviews.
+    pub fn review_of(&self) -> Option<&str> {
+        match &self.role {
+            SessionRole::Reviewer { ticket, .. } => Some(ticket),
+            _ => None,
+        }
+    }
+
+    /// The review returned its findings.
+    pub fn review_done(&self) -> bool {
+        matches!(self.role, SessionRole::Reviewer { done: true, .. })
+    }
+
+    /// Marks a reviewer's review returned, or not.
+    pub fn set_review_done(&mut self, review_done: bool) {
+        if let SessionRole::Reviewer { done, .. } = &mut self.role {
+            *done = review_done;
+        }
+    }
 }
 
 /// Who answered a card from another device, and when.
@@ -447,16 +546,12 @@ impl SessionRecord {
             ticket: None,
             final_plan: None,
             approved_plan_item: None,
-            project_orchestrator: false,
             workflow_blocked: false,
             flagged: false,
             unseen: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
-            automation_id: None,
-            skills_sync: false,
-            review_of: None,
-            review_done: false,
+            role: SessionRole::Chat,
             setup,
             harness_session_id: None,
             handoff_pending: false,
@@ -556,7 +651,7 @@ pub fn assign_projects(
     for (ix, session) in sessions.iter_mut().enumerate() {
         // A reviewer of a removed project goes at startup with its ticket;
         // its worktree is no project's folder.
-        if session.automation_id.is_some() || session.skills_sync || session.review_of.is_some() {
+        if session.role != SessionRole::Chat && !session.is_orchestrator() {
             continue;
         }
         let known = session
@@ -605,6 +700,8 @@ pub fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// Preferences, saved in `settings.json`, with the window's [`UiState`]
+/// and the [`CommandCache`] kept in files of their own.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -619,6 +716,24 @@ pub struct Settings {
     /// created, offered for the next one.
     #[serde(default)]
     pub last_ticket: Option<AgentSetup>,
+    /// Where "Clone from GitHub" puts repositories (default `~/Repos`).
+    #[serde(default)]
+    pub clone_dir: Option<PathBuf>,
+    /// Whether Home is open, and the automation that writes its brief.
+    #[serde(default)]
+    pub home: crate::home::HomeSettings,
+    /// Where the window was left, saved in `ui-state.json`.
+    #[serde(skip)]
+    pub ui: UiState,
+    /// Saved in `commands.json`.
+    #[serde(skip)]
+    pub commands: CommandCache,
+}
+
+/// What the window shows and how it is laid out, saved in `ui-state.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UiState {
+    #[serde(default)]
     pub active_session: Option<String>,
     #[serde(default)]
     pub active_board: Option<String>,
@@ -654,25 +769,19 @@ pub struct Settings {
     /// project.
     #[serde(default)]
     pub canvas_tabs: HashMap<String, crate::canvas::CanvasTabs>,
-    /// The most recent slash-command list per harness, shown until the
-    /// active session's own process reports one.
-    #[serde(default)]
-    pub commands: HashMap<HarnessKind, Vec<SlashCommand>>,
-    /// Where "Clone from GitHub" puts repositories (default `~/Repos`).
-    #[serde(default)]
-    pub clone_dir: Option<PathBuf>,
     /// Command palette targets, most recent first (`palette::Target::key`).
     #[serde(default)]
     pub recent_targets: Vec<String>,
-    /// Whether Home is open, and the automation that writes its brief.
-    #[serde(default)]
-    pub home: crate::home::HomeSettings,
     /// Whether All Boards is open, and the lanes folded on it.
     #[serde(default)]
     pub all_boards: AllBoardsSettings,
 }
 
-/// All Boards' state in `settings.json`.
+/// The most recent slash-command list per harness, shown until the active
+/// session's own process reports one. Saved in `commands.json`.
+pub type CommandCache = HashMap<HarnessKind, Vec<SlashCommand>>;
+
+/// All Boards' state in `ui-state.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AllBoardsSettings {
     /// All Boards fills the main pane.

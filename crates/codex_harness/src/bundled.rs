@@ -1,12 +1,15 @@
 //! Which models the installed Codex has metadata for.
 
 use std::{
+    collections::BTreeMap,
     io::Read as _,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
-    time::Duration,
+    sync::{Mutex, mpsc},
+    time::{Duration, SystemTime},
 };
+
+use agent_core::Locked as _;
 
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
@@ -44,12 +47,26 @@ pub(super) struct Bundled {
 }
 
 impl Bundled {
-    /// Asks the Codex at `binary`, in the environment `env` adds to.
+    /// Asks the Codex at `binary`, in the environment `env` adds to, once
+    /// per build of it: its catalog is part of the binary.
     pub fn of(binary: &Path, env: &[(String, String)]) -> Self {
-        ask(binary, env).unwrap_or_else(|e| {
-            tracing::debug!("assuming which models Codex knows: {e:#}");
-            Self::assumed()
-        })
+        static ASKED: Mutex<BTreeMap<(PathBuf, Option<SystemTime>), Bundled>> =
+            Mutex::new(BTreeMap::new());
+        let build = std::fs::metadata(binary).and_then(|m| m.modified()).ok();
+        let key = (binary.to_path_buf(), build);
+        if let Some(known) = ASKED.locked().get(&key) {
+            return known.clone();
+        }
+        match ask(binary, env) {
+            Ok(bundled) => {
+                ASKED.locked().insert(key, bundled.clone());
+                bundled
+            }
+            Err(e) => {
+                tracing::debug!("assuming which models Codex knows: {e:#}");
+                Self::assumed()
+            }
+        }
     }
 
     /// For a Codex that isn't at hand, such as a container's.

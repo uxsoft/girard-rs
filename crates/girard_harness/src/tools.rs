@@ -2,13 +2,14 @@
 //! through tools named as Claude Code names them, so Girard's cards and
 //! transcript treat them alike.
 
+use agent_core::Locked as _;
 use std::{
     collections::HashSet,
     io::Read as _,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -100,17 +101,11 @@ impl Env {
     }
 
     pub fn allowed(&self, key: &str) -> bool {
-        self.allow
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(key)
+        self.allow.locked().contains(key)
     }
 
     pub fn allow(&self, key: String) {
-        self.allow
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key);
+        self.allow.locked().insert(key);
     }
 }
 
@@ -750,7 +745,7 @@ pub fn todo_write(env: &Env, args: &Value) -> ToolOutput {
     let Some(todos) = args["todos"].as_array() else {
         return ToolOutput::error("`todos` must be an array.");
     };
-    *env.todos.lock().unwrap_or_else(PoisonError::into_inner) = Value::Array(todos.clone());
+    *env.todos.locked() = Value::Array(todos.clone());
     ToolOutput::ok("Updated the to-do list.")
 }
 

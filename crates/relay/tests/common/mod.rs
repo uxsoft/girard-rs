@@ -7,40 +7,17 @@
 use std::{net::SocketAddr, time::Duration};
 
 use futures::{SinkExt as _, StreamExt as _};
-use relay::{
-    RelayConfig,
-    config::{ApnsMode, Limits, TrustProxy},
-};
+use relay::{RelayConfig, config::Limits};
 use remote_protocol::{
     HostId, RelayKey,
     relay::{AuthRole, ClientMessage, PendingPairing, RelayMessage, auth_message},
 };
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 const WAIT: Duration = Duration::from_secs(5);
 
-/// Limits for tests: the defaults, without the per-IP limit getting in the
-/// way of the many sockets one test opens, or the push limit in the way of
-/// [`Host::sync`].
-pub fn limits() -> Limits {
-    Limits {
-        connects_per_ip_minute: 10_000,
-        pushes_per_host_minute: 10_000,
-        ..Limits::default()
-    }
-}
-
-/// A relay on `127.0.0.1:0` without push.
-pub fn config(limits: Limits) -> RelayConfig {
-    RelayConfig {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        apns: ApnsMode::Off,
-        limits,
-        trust_proxy: TrustProxy::Off,
-        push_secret: None,
-    }
-}
+pub use relay::testing::{config, limits};
 
 /// Starts a relay on `127.0.0.1:0`.
 pub async fn start(limits: Limits) -> SocketAddr {
@@ -48,13 +25,7 @@ pub async fn start(limits: Limits) -> SocketAddr {
 }
 
 pub async fn start_with(config: RelayConfig) -> SocketAddr {
-    let listener = TcpListener::bind(config.bind).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = relay::router(&config)
-        .unwrap()
-        .into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    addr
+    relay::testing::start(config).await
 }
 
 pub fn unix_now() -> i64 {

@@ -90,10 +90,11 @@ impl Workspace {
             return;
         }
         let s = session.read(cx);
-        if s.read_only() || s.record.skills_sync {
+        if s.read_only() || s.record.is_skills_sync() {
             return;
         }
-        let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();
+        let in_view =
+            self.active.as_ref() == Some(session) && self.settings.ui.active_board.is_none();
         if in_view && window.is_window_active() {
             return;
         }

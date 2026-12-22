@@ -397,12 +397,10 @@ impl Workspace {
             } else {
                 kanban::ticket_message(&ticket, ticket.agent_prompt().into())
             };
-            let Some(t) = self.ticket_mut(id) else {
-                return;
-            };
-            t.initial_sent = true;
-            if let Err(error) = t.save() {
-                window.push_notification(format!("Cannot save ticket: {error:#}"), cx);
+            if self
+                .change_ticket(id, "save ticket", window, cx, |t| t.initial_sent = true)
+                .is_none()
+            {
                 return;
             }
             session.update(cx, |s, cx| s.send(text, &ctx, cx));
@@ -470,7 +468,7 @@ impl Workspace {
         let prompt = match kanban::merge_prompt(&project, &ticket) {
             Ok(prompt) => prompt,
             Err(error) => {
-                window.push_notification(format!("Cannot start merge: {error:#}"), cx);
+                crate::notices::report_failure(window, "start merge", &error, cx);
                 return;
             }
         };
@@ -505,7 +503,7 @@ impl Workspace {
     pub(in crate::workspace) fn project_orchestrator_busy(&self, project: &str, cx: &App) -> bool {
         self.sessions.iter().any(|s| {
             let s = s.read(cx);
-            s.record.project_orchestrator
+            s.record.is_orchestrator()
                 && s.record.project_id.as_deref() == Some(project)
                 && (s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty())
         })

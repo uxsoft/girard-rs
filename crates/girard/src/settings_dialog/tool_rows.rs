@@ -139,13 +139,8 @@ impl SettingsDialog {
     fn render_tool_list(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let group = &TOOL_GROUPS[ix];
         let on = girard_tools::enabled(group.id, cx);
-        v_flex()
-            .p_3()
-            .gap_2()
-            .rounded(theme.radius_lg)
+        crate::form::item_card(theme)
             .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
             .child(
                 h_flex()
                     .gap_2()

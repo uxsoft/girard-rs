@@ -558,7 +558,9 @@ fn settings_analytics_preview() {
                     output.join(format!("{name}-{appearance}-{width}.png")),
                 );
             };
-            settings.update(&mut cx, |s, cx| s.preview_section(10, cx));
+            settings.update(&mut cx, |s, cx| {
+                s.preview_section(crate::settings_dialog::Section::Analytics, cx)
+            });
             shoot(&mut cx, "analytics");
             let (analytics, _) = settings.read_with(&cx, |s, _| s.preview_tabs());
             let names: Vec<(String, bool)> = analytics.clone().unwrap().read_with(&cx, |a, _| {
@@ -594,7 +596,9 @@ fn settings_analytics_preview() {
             assert!(status.contains("tok/s median"), "{status}");
             analytics.update(&mut cx, |a, cx| a.show_speed(false, cx));
 
-            settings.update(&mut cx, |s, cx| s.preview_section(11, cx));
+            settings.update(&mut cx, |s, cx| {
+                s.preview_section(crate::settings_dialog::Section::DiskUsage, cx)
+            });
             shoot(&mut cx, "disk");
             let (_, disk) = settings.read_with(&cx, |s, _| s.preview_tabs());
             let (done, orphans) = disk.unwrap().read_with(&cx, |d, _| {

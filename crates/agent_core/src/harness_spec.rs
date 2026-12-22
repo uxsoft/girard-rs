@@ -23,9 +23,6 @@ pub struct HarnessSpec {
     /// harness (a user-configured CLI, say) only has to name the one it
     /// speaks.
     pub gateway_wire: Option<WireApi>,
-    /// The wire format it speaks to an OpenAI-compatible endpoint directly,
-    /// without the gateway.
-    pub direct_wire: Option<WireApi>,
     /// The effort levels the CLI takes.
     pub effort_levels: &'static [&'static str],
     /// The CLI only takes an effort for models that name a default one.
@@ -40,6 +37,17 @@ pub struct HarnessSpec {
     /// The CLI reports a stdio MCP server whose command doesn't exist;
     /// otherwise Girard checks for it ([`crate::missing_commands`]).
     pub reports_missing_mcp_commands: bool,
+    /// The agent proposes its plan as an `ExitPlanMode` permission request;
+    /// otherwise Girard turns a plan in the reply into a plan card.
+    pub proposes_plans: bool,
+    /// The agent reads the message of a denial
+    /// ([`crate::PermissionDecision::Deny`]); otherwise Girard sends it
+    /// separately.
+    pub denial_carries_text: bool,
+    /// The agent asks the user questions through a tool of its own (an
+    /// `AskUserQuestion` permission request); otherwise sessions get
+    /// Girard's `ask_user` tool.
+    pub asks_questions: bool,
 }
 
 /// Claude Code's switches to Bedrock, Vertex and Foundry, which Girard
@@ -57,7 +65,6 @@ const CLAUDE_CODE: HarnessSpec = HarnessSpec {
     native: Some(ProviderKind::ClaudeSubscription),
     in_process: false,
     gateway_wire: Some(WireApi::Messages),
-    direct_wire: None,
     effort_levels: &["low", "medium", "high", "xhigh", "max"],
     effort_needs_default: false,
     // The newest Opus.
@@ -66,6 +73,9 @@ const CLAUDE_CODE: HarnessSpec = HarnessSpec {
     config_default: ".claude",
     // In `system/init`'s `mcp_servers`.
     reports_missing_mcp_commands: true,
+    proposes_plans: true,
+    denial_carries_text: true,
+    asks_questions: true,
 };
 
 const CODEX: HarnessSpec = HarnessSpec {
@@ -75,7 +85,6 @@ const CODEX: HarnessSpec = HarnessSpec {
     native: Some(ProviderKind::ChatGpt),
     in_process: false,
     gateway_wire: Some(WireApi::Responses),
-    direct_wire: None,
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: true,
     preferred_family: None,
@@ -83,6 +92,9 @@ const CODEX: HarnessSpec = HarnessSpec {
     config_default: ".codex",
     // In its MCP startup status.
     reports_missing_mcp_commands: true,
+    proposes_plans: true,
+    denial_carries_text: false,
+    asks_questions: true,
 };
 
 const COPILOT_CLI: HarnessSpec = HarnessSpec {
@@ -91,10 +103,8 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     npm_package: "@github/copilot",
     native: Some(ProviderKind::Copilot),
     in_process: false,
-    // Copilot CLI takes one OpenAI-compatible endpoint; the gateway is one,
-    // and is the only way it reaches a provider it can't call directly.
+    // Copilot CLI takes one OpenAI-compatible endpoint: the gateway.
     gateway_wire: Some(WireApi::ChatCompletions),
-    direct_wire: Some(WireApi::ChatCompletions),
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: true,
     preferred_family: None,
@@ -102,6 +112,11 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     config_default: ".copilot",
     // Not even in its log (CLI 1.0.105).
     reports_missing_mcp_commands: false,
+    // ACP has no plan proposal (as of Copilot CLI 1.0.104).
+    proposes_plans: false,
+    denial_carries_text: false,
+    // ACP has no question request (as of Copilot CLI 1.0.105).
+    asks_questions: false,
 };
 
 const GIRARD: HarnessSpec = HarnessSpec {
@@ -111,7 +126,6 @@ const GIRARD: HarnessSpec = HarnessSpec {
     native: None,
     in_process: true,
     gateway_wire: None,
-    direct_wire: None,
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: false,
     preferred_family: Some(ClaudeFamily::Opus),
@@ -119,6 +133,9 @@ const GIRARD: HarnessSpec = HarnessSpec {
     config_default: ".girard",
     // In `Init.mcp_problems`.
     reports_missing_mcp_commands: true,
+    proposes_plans: true,
+    denial_carries_text: true,
+    asks_questions: true,
 };
 
 impl HarnessKind {
@@ -187,11 +204,6 @@ impl HarnessSpec {
         if self.in_process {
             return provider.serves_gateway().then_some(Route::InProcess);
         }
-        if provider.serves_directly()
-            && let Some(wire) = self.direct_wire
-        {
-            return Some(Route::Direct(wire));
-        }
         if provider.serves_gateway() {
             return self.gateway_wire.map(Route::Gateway);
         }
@@ -212,11 +224,6 @@ impl ProviderKind {
                 | Self::Ollama
                 | Self::AnthropicApi
         )
-    }
-
-    /// Harnesses can reach the provider's endpoint with its API key.
-    pub fn serves_directly(self) -> bool {
-        self == Self::OpenAiCompatible
     }
 }
 

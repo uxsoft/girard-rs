@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::consts::{
+use crate::copilot_auth::consts::{
     COPILOT_TOKEN_URL, COPILOT_USER_URL, DEFAULT_API_BASE, EDITOR_PLUGIN_VERSION, EDITOR_VERSION,
     GITHUB_USER_URL,
 };

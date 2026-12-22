@@ -70,14 +70,31 @@ pub(crate) fn field(
         .gap_1()
         .child(div().text_sm().font_medium().child(label))
         .child(input)
-        .when_some(hint, |d, hint| {
-            d.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(hint),
-            )
-        })
+        .when_some(hint, |d, hint| d.child(muted(hint, theme)))
+}
+
+/// A form's or a row's error: small text in the danger color.
+pub(crate) fn error_line(text: impl IntoElement, theme: &Theme) -> Div {
+    div().text_xs().text_color(theme.danger).child(text)
+}
+
+/// A secondary line: small muted text.
+pub(crate) fn muted(text: impl IntoElement, theme: &Theme) -> Div {
+    div()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(text)
+}
+
+/// A bordered card for one item of a settings list: a device, a sandbox, a
+/// tool group.
+pub(crate) fn item_card(theme: &Theme) -> Div {
+    v_flex()
+        .gap_2()
+        .p_3()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
 }
 
 /// The card a settings form sits in, headed by `title`.

@@ -10,7 +10,7 @@ impl Workspace {
     pub(super) fn skills_sync_session(&self, cx: &App) -> Option<Entity<Session>> {
         self.sessions
             .iter()
-            .find(|s| s.read(cx).record.skills_sync)
+            .find(|s| s.read(cx).record.is_skills_sync())
             .cloned()
     }
 
@@ -64,7 +64,7 @@ user if a conflict is ambiguous."
         let folder = ProjectRecord::new("Skills sync".into(), crate::skills::dir());
         let mut record = SessionRecord::new(&folder, self.defaults(cx));
         record.project_id = None;
-        record.skills_sync = true;
+        record.role = crate::store::SessionRole::SkillsSync;
         record.title = "Skills sync".into();
         store::save_session(&record).map_err(|e| format!("Cannot save the chat: {e:#}"))?;
         let session = cx.new(|cx| Session::new(record, cx));

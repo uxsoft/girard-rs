@@ -13,9 +13,9 @@ pub mod search;
 #[cfg(test)]
 mod tests;
 
+use agent_core::Locked as _;
 use std::{
     collections::{HashMap, HashSet},
-    fmt,
     sync::{Arc, LazyLock, Mutex, OnceLock, RwLock},
 };
 
@@ -35,20 +35,13 @@ use crate::{Connection, ListedModel, OLLAMA_ID, Provider, catalog_effort};
 /// Why Ollama can't be used now: missing, stopped or unreachable. It is the
 /// error [`OllamaProvider::connect`] returns then, so callers can tell it
 /// apart from a failure by downcasting rather than by its wording.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
 pub struct Unavailable {
     pub status: OllamaStatus,
     /// What to tell the user.
     pub message: String,
 }
-
-impl fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for Unavailable {}
 
 /// Details by model digest, which only changes when the model does. Shared
 /// by everything that lists Ollama's models, so each is read once.
@@ -64,13 +57,7 @@ pub async fn installed_models(client: &OllamaClient) -> Result<Vec<(LocalModel, 
 
 async fn details_of(client: &OllamaClient, model: &LocalModel) -> ModelDetails {
     let cached = (!model.digest.is_empty())
-        .then(|| {
-            DETAILS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&model.digest)
-                .cloned()
-        })
+        .then(|| DETAILS.locked().get(&model.digest).cloned())
         .flatten();
     if let Some(details) = cached {
         return details;
@@ -79,8 +66,7 @@ async fn details_of(client: &OllamaClient, model: &LocalModel) -> ModelDetails {
         Ok(details) => {
             if !model.digest.is_empty() {
                 DETAILS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .locked()
                     .insert(model.digest.clone(), details.clone());
             }
             details
@@ -213,7 +199,6 @@ impl Provider for OllamaProvider {
                 detail: (!version.is_empty()).then(|| format!("v{version}")),
                 models: listed.iter().map(ListedModel::model_info).collect(),
                 upstream: Some(upstream),
-                direct: None,
                 env: Vec::new(),
             }))
         })
@@ -251,8 +236,7 @@ impl OllamaUpstream {
     async fn prepare_model(&self, model: &str) -> Result<()> {
         let lock = self
             .preparing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .locked()
             .entry(model.to_string())
             .or_default()
             .clone();

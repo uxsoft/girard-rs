@@ -42,12 +42,7 @@ pub(in crate::workspace) fn carry_usage(tickets: &mut [Ticket], records: &[Sessi
     let mut changed = std::collections::BTreeSet::new();
     for record in records {
         if let Some(usage) = &record.usage {
-            changed.extend(apply_usage(
-                tickets,
-                &record.id,
-                record.review_of.as_deref(),
-                usage,
-            ));
+            changed.extend(apply_usage(tickets, &record.id, record.review_of(), usage));
         }
     }
     for ix in changed {
@@ -68,7 +63,7 @@ impl Workspace {
         let Some(usage) = record.usage.clone() else {
             return;
         };
-        let (id, review_of) = (record.id.clone(), record.review_of.clone());
+        let (id, review_of) = (record.id.clone(), record.review_of().map(str::to_owned));
         self.store_ticket_usage(&id, review_of.as_deref(), &usage, cx);
     }
 
@@ -111,7 +106,7 @@ impl Workspace {
         let Some(counting) = self.final_usage(&session, cx) else {
             return;
         };
-        let review_of = session.read(cx).record.review_of.clone();
+        let review_of = session.read(cx).record.review_of().map(str::to_owned);
         let session_id = session_id.to_string();
         cx.spawn(async move |this, cx| {
             let usage = counting.await;

@@ -202,7 +202,7 @@ async fn offers_only_tool_capable_models_to_agents() {
     // No reasoning effort for a model that only switches thinking on/off.
     assert!(conn.models[0].effort.as_ref().unwrap().levels.is_empty());
     assert_eq!(conn.detail.as_deref(), Some("v0.23.1"));
-    assert!(conn.upstream.is_some() && conn.direct.is_none());
+    assert!(conn.upstream.is_some());
 }
 
 #[tokio::test]

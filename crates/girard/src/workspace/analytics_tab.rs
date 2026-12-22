@@ -422,7 +422,7 @@ fn chart(
                 .gap_1p5()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(div().size(px(8.)).rounded_full().bg(*color))
+                .child(crate::design::dot(8.).bg(*color))
                 .child(p.key.name.clone()),
         );
     }
@@ -719,9 +719,9 @@ impl Workspace {
             .map(|s| &s.read(cx).record)
             .filter(|r| {
                 r.project_id.is_none()
-                    && r.automation_id.is_none()
-                    && !r.skills_sync
-                    && r.review_of.is_none()
+                    && r.automation_id().is_none()
+                    && !r.is_skills_sync()
+                    && r.review_of().is_none()
             })
             .map(|r| SessionInput {
                 source: Some(analytics::Source::Chats),

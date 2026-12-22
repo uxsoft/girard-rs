@@ -39,8 +39,8 @@ agent actually received: the history, tool results, attachments. Tool names
 come from the tools each request offers, never from the harness. The fake is
 Girard's dev provider (`GIRARD_DEV_UPSTREAM`). Claude Code and Codex reach it
 through Girard's gateway on the Messages API, Codex's Responses translated as
-on the real Codex-on-Copilot route. Copilot CLI reaches it directly on Chat
-Completions (BYOK), in place of its own sign-in. The harnesses run on
+on the real Codex-on-Copilot route. Copilot CLI reaches it through the
+gateway on Chat Completions (BYOK), in place of its own sign-in. The harnesses run on
 throwaway configuration folders (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `COPILOT_HOME`) and a keyring of their own. Each request the model got is
 logged to `target/harness-live/fake-requests.jsonl`. It shows Girard and the
@@ -88,8 +88,7 @@ says so in the notes.
 ## Local models (Ollama)
 
 Ollama is a built-in provider (`crates/providers/src/ollama`). Every harness
-reaches it through Girard's gateway, even Copilot CLI, which calls other
-OpenAI-compatible endpoints directly:
+reaches it through Girard's gateway:
 
 - **Context window.** Ollama's OpenAI-compatible API can't set a model's
   context window per request, and its default cuts off a harness's system
@@ -234,8 +233,8 @@ stands in for Copilot's Claude models:
 - **Codex** sends Responses through the gateway, which translates them to
   Messages. That is the route `GIRARD_LIVE_CODEX_PROVIDER=copilot` takes to
   Copilot's Haiku.
-- **Copilot CLI** reaches the fake directly on Chat Completions (BYOK), in
-  place of its own sign-in.
+- **Copilot CLI** reaches the fake through the gateway on Chat Completions
+  (BYOK), in place of its own sign-in.
 
 The MCP secret scenarios ran with GNOME Keyring and the browser under
 `xvfb-run`. The findings below come from the first simulated run

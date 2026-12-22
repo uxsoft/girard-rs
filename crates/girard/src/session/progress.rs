@@ -342,9 +342,7 @@ impl Session {
     pub(super) fn start_busy(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
         // A turn of its own reports when it finishes.
-        self.background_settling = false;
-        self.finish_pending = false;
-        self.stop_next_turn = false;
+        self.background.turn_began();
         self.progress.get_or_insert_with(TurnProgress::new);
         if self._clock.is_none() {
             // Redraw so the elapsed time moves, and while the transcript

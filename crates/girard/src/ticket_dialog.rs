@@ -477,7 +477,7 @@ impl Render for TicketDialog {
         );
         let modes = harnesses::modes_for(harness, &unsupported)
             .into_iter()
-            .filter(|m| Some(m.id.clone()) != harnesses::get(harness).plan_mode())
+            .filter(|m| !harnesses::get(harness).is_plan_mode(&m.id))
             .collect::<Vec<_>>();
         let mode_label = modes
             .iter()
@@ -588,7 +588,7 @@ impl Render for TicketDialog {
             .child(self.document.clone())
             .children(tray)
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().text_xs().text_color(theme.danger).child(error))
+                d.child(crate::form::error_line(error, &theme))
             })
             // How the ticket runs, as quiet chips beside the buttons.
             .child(

@@ -110,19 +110,6 @@ impl Harness for CodexHarness {
             .collect()
     }
 
-    fn normalize_mode(&self, mode: &str) -> String {
-        match mode {
-            m if MODES.iter().any(|x| x.id == m) => m,
-            "bypass_permissions" => "full-access",
-            _ => "auto",
-        }
-        .to_string()
-    }
-
-    fn plan_mode(&self) -> Option<String> {
-        Some("plan".into())
-    }
-
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let binary = match &req.container {
             Some(_) => HarnessKind::Codex.spec().binary.into(),

@@ -3,10 +3,11 @@
 //! resident memory, logged under the `girard::perf` target. Off, each helper is
 //! one relaxed load.
 
+use agent_core::Locked as _;
 use std::{
     collections::HashMap,
     sync::{
-        LazyLock, Mutex, OnceLock, PoisonError,
+        LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
@@ -67,10 +68,7 @@ pub fn mark_with(name: &'static str, detail: impl FnOnce() -> String) {
 
 fn push_mark(name: &'static str, detail: Option<String>) {
     let at = START.get().map_or(Duration::ZERO, Instant::elapsed);
-    MARKS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((name, at, detail));
+    MARKS.locked().push((name, at, detail));
 }
 
 /// Logs the startup timeline as one line, once the first frame is shown.
@@ -78,7 +76,7 @@ pub fn report_startup() {
     if !enabled() {
         return;
     }
-    let marks = std::mem::take(&mut *MARKS.lock().unwrap_or_else(PoisonError::into_inner));
+    let marks = std::mem::take(&mut *MARKS.locked());
     let mut line = String::from("startup");
     if let Some(Some(ms)) = PRE_MAIN.get() {
         line.push_str(&format!(" pre_main={ms:.0}ms"));
@@ -238,7 +236,7 @@ impl Drop for Span {
             return;
         };
         let took = start.elapsed();
-        let mut spans = SPANS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut spans = SPANS.locked();
         let stats = spans.entry(self.name).or_default();
         stats.count += 1;
         stats.total += took;
@@ -252,10 +250,7 @@ impl Drop for Span {
 
 /// The spans recorded since the last call, which clears them.
 pub fn take_spans() -> Vec<(&'static str, SpanStats)> {
-    let mut spans: Vec<_> =
-        std::mem::take(&mut *SPANS.lock().unwrap_or_else(PoisonError::into_inner))
-            .into_iter()
-            .collect();
+    let mut spans: Vec<_> = std::mem::take(&mut *SPANS.locked()).into_iter().collect();
     spans.sort_by_key(|(_, s)| std::cmp::Reverse(s.total));
     spans
 }

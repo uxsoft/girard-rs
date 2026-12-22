@@ -301,7 +301,7 @@ impl SandboxSettings {
             .gap_1()
             .child(row)
             .when_some(failure, |d, error| {
-                d.child(div().text_xs().text_color(theme.danger).child(error))
+                d.child(crate::form::error_line(error, theme))
             })
             .when(form.show_log && !log.is_empty(), |d| {
                 d.child(crate::chat::mono_block(

@@ -318,7 +318,7 @@ impl ImageViewer {
             Ok(bytes) => {
                 cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes)));
             }
-            Err(e) => window.push_notification(format!("Couldn't copy the picture: {e}"), cx),
+            Err(e) => crate::notices::report_failure(window, "copy the picture", &e, cx),
         }
     }
 

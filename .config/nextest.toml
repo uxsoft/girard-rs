@@ -13,3 +13,9 @@ slow-timeout = { period = "15s", terminate-after = 8 }
 # target/nextest/ci/.
 [profile.ci.junit]
 path = "junit.xml"
+
+# Two Girards and a relay in one test: under a loaded runner the pairing can
+# outlast its wait. It gates releases (bump.yml), so it gets retries.
+[[profile.ci.overrides]]
+filter = "test(two_girards_pair_list_subscribe_and_answer_a_card_through_a_real_relay)"
+retries = 2

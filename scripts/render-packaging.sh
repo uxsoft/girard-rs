@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fills the version and checksums into the cask and PKGBUILD templates in
-# packaging/, writing <out-dir>/homebrew/girard.rb and <out-dir>/aur/<pkg>/PKGBUILD.
+# packaging/, writing <out-dir>/homebrew/girard.rb and <out-dir>/aur/girard-bin/PKGBUILD.
 # <dist-dir> holds the release files and their SHA256SUMS. Without a DMG there
 # (an unsigned release has none), the cask is left out.
 set -euo pipefail
@@ -32,5 +32,4 @@ render() {
 }
 if [[ -n "$macos" ]]; then render packaging/homebrew/girard.rb "$out/homebrew/girard.rb"; fi
 render packaging/aur/girard-bin/PKGBUILD "$out/aur/girard-bin/PKGBUILD"
-render packaging/aur/girard-git/PKGBUILD "$out/aur/girard-git/PKGBUILD"
 echo "$out"

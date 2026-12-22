@@ -8,7 +8,7 @@ const WORKTREE: &str = "The worktree and everything in it";
 
 impl Workspace {
     pub(in crate::workspace) fn session_is_orchestrator(&self, session: &Session) -> bool {
-        session.record.project_orchestrator
+        session.record.is_orchestrator()
             || self
                 .projects
                 .iter()
@@ -51,7 +51,7 @@ impl Workspace {
                     session.id(),
                     (
                         session.deletion_idle(),
-                        session.record.project_orchestrator || orchestrators.contains(session.id()),
+                        session.record.is_orchestrator() || orchestrators.contains(session.id()),
                     ),
                 )
             })
@@ -346,8 +346,8 @@ impl Workspace {
                         .push(format!("Cannot save board order: {error:#}"));
                 }
                 self.workflow.merge_assisting.remove(&ticket.id);
-                if self.settings.active_session.as_deref().is_some_and(gone) {
-                    self.settings.active_session = None;
+                if self.settings.ui.active_session.as_deref().is_some_and(gone) {
+                    self.settings.ui.active_session = None;
                 }
                 if active {
                     self.open_board(&ticket.project_id, cx);

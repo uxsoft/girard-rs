@@ -1,8 +1,8 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::consts::copilot_api_headers;
-use crate::session::CopilotToken;
+use crate::copilot_auth::consts::copilot_api_headers;
+use crate::copilot_auth::session::CopilotToken;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Model {

@@ -40,10 +40,10 @@ impl Workspace {
             return None;
         }
         let mut record = SessionRecord::new(&project, self.defaults(cx));
-        record.project_orchestrator = true;
+        record.role = crate::store::SessionRole::Orchestrator;
         record.title = "Orchestrator".into();
         if let Err(error) = store::save_session(&record) {
-            window.push_notification(format!("Cannot save Orchestrator: {error:#}"), cx);
+            crate::notices::report_failure(window, "save Orchestrator", &error, cx);
             return None;
         }
         let id = record.id.clone();
@@ -59,7 +59,7 @@ impl Workspace {
     }
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
         self.show_pane(MainPane::Board(project_id.to_string()), cx);
-        self.settings.project_last_session.remove(project_id);
+        self.settings.ui.project_last_session.remove(project_id);
         self.unfold_project(project_id);
         self.remember_target(crate::palette::Target::Project(project_id.to_string()));
         self.save_settings();
@@ -93,7 +93,7 @@ impl Workspace {
                 let mode = if harnesses::modes_for(last.harness, &unsupported)
                     .iter()
                     .any(|m| m.id == last.mode)
-                    && Some(last.mode.clone()) != h.plan_mode()
+                    && !h.is_plan_mode(&last.mode)
                 {
                     last.mode.clone()
                 } else {
@@ -126,7 +126,7 @@ impl Workspace {
             }
         }
         let mut defaults = self.defaults(cx);
-        if Some(defaults.mode.clone()) == harnesses::get(defaults.harness).plan_mode() {
+        if harnesses::get(defaults.harness).is_plan_mode(&defaults.mode) {
             let unsupported = self
                 .hub
                 .read(cx)
@@ -208,7 +208,7 @@ impl Workspace {
                     before = t.attachments.clone();
                 }
                 if let Err(error) = ticket.save() {
-                    window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+                    crate::notices::report_failure(window, "save ticket", &error, cx);
                     return;
                 }
                 view.update(cx, |dialog, _| dialog.mark_saved(&ticket.attachments));
@@ -256,7 +256,7 @@ impl Workspace {
         let setup = self.new_ticket_defaults(cx);
         let ticket = Ticket::new(self.project(project)?, title, String::new(), setup);
         if let Err(error) = ticket.save() {
-            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+            crate::notices::report_failure(window, "save ticket", &error, cx);
             return None;
         }
         let id = ticket.id.clone();
@@ -309,7 +309,7 @@ impl Workspace {
             setup.effort = None;
         }
         if let Err(error) = ticket.save() {
-            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+            crate::notices::report_failure(window, "save ticket", &error, cx);
             return;
         }
         if let Some(t) = self.workflow.ticket_mut(id) {

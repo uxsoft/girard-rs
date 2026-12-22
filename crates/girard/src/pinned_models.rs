@@ -71,6 +71,40 @@ pub fn toggle(provider: &str, model: &str, window: &mut Window, cx: &mut App) {
     value.save(window, cx);
 }
 
+/// The items `pins` names, in pin order; `key` gives an item's provider
+/// and model ids.
+pub fn pinned_items<T: Clone>(
+    items: &[T],
+    pins: &[PinnedModel],
+    key: impl Fn(&T) -> (&str, &str),
+) -> Vec<T> {
+    pins.iter()
+        .filter_map(|pin| {
+            items
+                .iter()
+                .find(|item| key(item) == (pin.provider.as_str(), pin.model.as_str()))
+                .cloned()
+        })
+        .collect()
+}
+
+/// `items` grouped by provider id, providers in the order they first
+/// appear, items in their own order.
+pub fn by_provider<T>(
+    items: impl IntoIterator<Item = T>,
+    provider: impl Fn(&T) -> &str,
+) -> Vec<(String, Vec<T>)> {
+    let mut groups: Vec<(String, Vec<T>)> = Vec::new();
+    for item in items {
+        let id = provider(&item);
+        match groups.iter_mut().find(|(g, _)| g == id) {
+            Some((_, group)) => group.push(item),
+            None => groups.push((id.to_string(), vec![item])),
+        }
+    }
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PinnedModel, PinnedModels};

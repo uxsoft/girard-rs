@@ -111,7 +111,7 @@ impl Workspace {
             } else {
                 crate::design::segment(("mode", ix), selected, cx)
             }
-            .icon(mode_icon(&m.id).xsmall())
+            .icon(mode_icon(m.kind).xsmall())
             .label(m.label.clone())
             .disabled(planning)
             .tooltip(tooltip)

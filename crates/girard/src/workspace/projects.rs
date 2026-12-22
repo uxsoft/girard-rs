@@ -11,7 +11,7 @@ impl Workspace {
         self.follow_session_into_tree(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));
-        self.settings.active_session = Some(id);
+        self.settings.ui.active_session = Some(id);
         self.save_settings();
         // Opened anywhere but a row below the top of the tree, its copy on
         // top is the one chosen; `activate_row` says otherwise.
@@ -43,8 +43,8 @@ impl Workspace {
             .filter(|s| {
                 let r = &s.read(cx).record;
                 r.project_id.as_deref() == Some(project_id)
-                    && r.automation_id.is_none()
-                    && r.review_of.is_none()
+                    && r.automation_id().is_none()
+                    && r.review_of().is_none()
             })
             .cloned()
             .collect();
@@ -111,8 +111,8 @@ impl Workspace {
         // The name to edit is in the project's row of the tree, which a rail
         // tile's menu asks for with the sidebar collapsed, and a search hides.
         self.end_sidebar_search(window, cx);
-        if self.settings.sidebar_collapsed {
-            self.settings.sidebar_collapsed = false;
+        if self.settings.ui.sidebar_collapsed {
+            self.settings.ui.sidebar_collapsed = false;
         }
         self.save_settings();
         let input = cx.new(|cx| {
@@ -310,12 +310,16 @@ impl Workspace {
         self.workflow
             .background_tickets
             .retain(|id| self.workflow.tickets.iter().any(|ticket| &ticket.id == id));
-        if self.settings.active_board.as_deref() == Some(project_id) {
-            self.settings.active_board = None;
+        if self.settings.ui.active_board.as_deref() == Some(project_id) {
+            self.settings.ui.active_board = None;
         }
-        self.settings.project_last_session.remove(project_id);
-        self.settings.sidebar_unfolded.retain(|id| id != project_id);
+        self.settings.ui.project_last_session.remove(project_id);
         self.settings
+            .ui
+            .sidebar_unfolded
+            .retain(|id| id != project_id);
+        self.settings
+            .ui
             .all_boards
             .collapsed
             .retain(|id| id != project_id);
@@ -390,7 +394,7 @@ impl Workspace {
         use crate::agents::icons;
         let folder = store::project_dir(project_id);
         if let Err(error) = icons::write_folder_icon(&folder, &change) {
-            window.push_notification(format!("Could not save the icon: {error:#}"), cx);
+            crate::notices::report_failure(window, "save the icon", &error, cx);
         }
         match icons::read_folder_icon(&folder) {
             (Some(icon), _) => {
@@ -399,7 +403,7 @@ impl Workspace {
             (None, error) => {
                 self.project_icons.remove(project_id);
                 if let Some(error) = error {
-                    window.push_notification(format!("Could not show the icon: {error}"), cx);
+                    crate::notices::report_failure(window, "show the icon", &error, cx);
                 }
             }
         }
@@ -743,16 +747,16 @@ impl Workspace {
             (r.id.clone(), r.project_id.clone())
         };
         // A code review left without its ticket was counted with the ticket.
-        let entry = (session.read(cx).record.review_of.is_none())
+        let entry = (session.read(cx).record.review_of().is_none())
             .then(|| self.session_archive_entry(&session, cx));
         if let Err(error) = crate::archive::upsert(entry.as_slice()) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
-            window.push_notification(format!("Cannot keep the session's usage: {error:#}"), cx);
+            crate::notices::report_failure(window, "keep the session's usage", &error, cx);
             return;
         }
         if let Err(error) = store::delete_session(&id) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
-            window.push_notification(format!("Could not delete session: {error:#}"), cx);
+            crate::notices::report_failure(window, "delete session", &error, cx);
             return;
         }
         if self.forget_session(&session, &id, cx) {
@@ -779,8 +783,8 @@ impl Workspace {
         self.end_computer_use(id, crate::computer_use::EndReason::SessionClosed, cx);
         self.forget_draft(id);
         self.forget_canvas_tabs(&format!("session:{id}"), cx);
-        if self.settings.active_session.as_deref() == Some(id) {
-            self.settings.active_session = None;
+        if self.settings.ui.active_session.as_deref() == Some(id) {
+            self.settings.ui.active_session = None;
         }
         let active = self.active.as_ref() == Some(session);
         if active {
@@ -865,7 +869,7 @@ impl Workspace {
         // The old one goes first, so a restart never finds two.
         if let Err(error) = store::delete_session(&id) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
-            window.push_notification(format!("Could not reset the Orchestrator: {error:#}"), cx);
+            crate::notices::report_failure(window, "reset the Orchestrator", &error, cx);
             return;
         }
         let active = self.forget_session(&session, &id, cx);
@@ -888,7 +892,7 @@ impl Workspace {
 /// the project's, reviewers included, but its automations', which go with
 /// their automation.
 fn removed_with_project(record: &SessionRecord, project_id: &str) -> bool {
-    record.project_id.as_deref() == Some(project_id) && record.automation_id.is_none()
+    record.project_id.as_deref() == Some(project_id) && record.automation_id().is_none()
 }
 
 /// Moves those of `paths` that exist to the Trash in the background, and
@@ -988,10 +992,13 @@ mod tests {
         let session = SessionRecord::new(&project, AgentSetup::default());
         assert!(removed_with_project(&session, &project.id));
         let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
-        reviewer.review_of = Some("ticket".into());
+        reviewer.role = crate::store::SessionRole::Reviewer {
+            ticket: "ticket".into(),
+            done: false,
+        };
         assert!(removed_with_project(&reviewer, &project.id));
         let mut automation = SessionRecord::new(&project, AgentSetup::default());
-        automation.automation_id = Some("a".into());
+        automation.role = crate::store::SessionRole::Automation("a".into());
         assert!(!removed_with_project(&automation, &project.id));
         let elsewhere = SessionRecord::new(&other, AgentSetup::default());
         assert!(!removed_with_project(&elsewhere, &project.id));

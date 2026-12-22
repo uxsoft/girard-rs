@@ -14,9 +14,10 @@ use super::analytics_dialog::{caption, muted};
 use super::*;
 use crate::disk_usage::{
     self, Category, ChatDisk, DiskInput, DiskReport, ProjectDisk, ProjectReport, SessionDisk,
-    TicketDisk, human_bytes,
+    TicketDisk,
 };
 use crate::kanban::Stage;
+use crate::text::disk_bytes;
 
 /// The last measurement, so reopening Settings shows it at once.
 #[derive(Clone)]
@@ -87,7 +88,7 @@ impl DiskTab {
                     .format("%b %-d, %H:%M")
             ),
         };
-        Some(format!("{} · {when}", human_bytes(r.total())))
+        Some(format!("{} · {when}", disk_bytes(r.total())))
     }
 
     #[cfg(test)]
@@ -386,7 +387,7 @@ impl DiskTab {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} to reclaim", human_bytes(reclaim))),
+                            .child(format!("{} to reclaim", disk_bytes(reclaim))),
                     ),
             );
         for plan in plans {
@@ -460,7 +461,7 @@ impl DiskTab {
                             .w(px(64.))
                             .text_right()
                             .text_color(theme.muted_foreground)
-                            .child(human_bytes(plan.bytes)),
+                            .child(disk_bytes(plan.bytes)),
                     )
                     .child(
                         crate::design::compact_button(SharedString::from(format!(
@@ -515,7 +516,7 @@ impl DiskTab {
             let tooltip = Category::ALL
                 .into_iter()
                 .filter(|c| p.size(*c) > 0)
-                .map(|c| format!("{}: {}", c.label(), human_bytes(p.size(c))))
+                .map(|c| format!("{}: {}", c.label(), disk_bytes(p.size(c))))
                 .collect::<Vec<_>>()
                 .join("\n");
             let menu = {
@@ -535,7 +536,7 @@ impl DiskTab {
                             "{} {} · {}",
                             Self::verb(c),
                             self.title(&plan),
-                            human_bytes(plan.bytes)
+                            disk_bytes(plan.bytes)
                         );
                         (c, label)
                     })
@@ -581,7 +582,7 @@ impl DiskTab {
                             .w(px(64.))
                             .flex_shrink_0()
                             .text_right()
-                            .child(human_bytes(p.total())),
+                            .child(disk_bytes(p.total())),
                     )
                     .child(menu)
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
@@ -649,8 +650,8 @@ impl Render for DiskTab {
                     .gap_1p5()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(div().size(px(8.)).rounded_full().bg(color))
-                    .child(format!("{} {}", category.label(), human_bytes(bytes))),
+                    .child(crate::design::dot(8.).bg(color))
+                    .child(format!("{} {}", category.label(), disk_bytes(bytes))),
             );
         }
         v_flex()
@@ -704,9 +705,9 @@ impl Workspace {
                 let ticket = self.workflow.tickets.iter().find(|t| {
                     t.session_id == r.id
                         || t.review.as_ref().is_some_and(|v| v.session_id == r.id)
-                        || r.review_of.as_deref() == Some(t.id.as_str())
+                        || r.review_of() == Some(t.id.as_str())
                 });
-                let project_id = match (&r.automation_id, ticket) {
+                let project_id = match (r.automation_id(), ticket) {
                     (_, Some(t)) => Some(t.project_id.clone()),
                     (Some(a), None) => automations.get(a).cloned().flatten(),
                     (None, None) => r.project_id.clone(),
@@ -748,8 +749,8 @@ impl Workspace {
     fn old_chat_candidate(&self, session: &Entity<Session>, cx: &App) -> bool {
         let s = session.read(cx);
         let r = &s.record;
-        r.review_of.is_none()
-            && !r.skills_sync
+        r.review_of().is_none()
+            && !r.is_skills_sync()
             && !r.flagged
             && !self.session_is_orchestrator(s)
             && s.deletion_idle()

@@ -46,16 +46,20 @@ impl GraphSettings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = graph::hub(cx);
         let config = hub.read(cx).config().clone();
-        let tenant = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Directory (tenant) ID, e.g. 9b1c7e52-… or contoso.onmicrosoft.com")
-                .default_value(config.tenant.clone())
-        });
-        let client_id = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Application (client) ID")
-                .default_value(config.client_id.clone())
-        });
+        let tenant = crate::form::input(
+            "Directory (tenant) ID, e.g. 9b1c7e52-… or contoso.onmicrosoft.com",
+            config.tenant.clone(),
+            false,
+            window,
+            cx,
+        );
+        let client_id = crate::form::input(
+            "Application (client) ID",
+            config.client_id.clone(),
+            false,
+            window,
+            cx,
+        );
         let mut subscriptions = vec![cx.observe(&hub, |this, hub, cx| {
             let hub = hub.read(cx);
             if this.awaiting_sign_in && !hub.signing_in() {
@@ -125,13 +129,13 @@ impl GraphSettings {
 
     fn set_area(&mut self, area: Area, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = self.hub.update(cx, |hub, cx| hub.set_area(area, on, cx)) {
-            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+            crate::notices::report_failure(window, "save", &err, cx);
         }
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = self.hub.update(cx, |hub, cx| hub.reset(cx)) {
-            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+            crate::notices::report_failure(window, "save", &err, cx);
         }
         for input in [&self.tenant, &self.client_id] {
             input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -440,7 +444,7 @@ missing some gets only the tools they allow:",
                             ),
                     )
                     .when_some(error.filter(|_| !consent), |d, error| {
-                        d.child(div().text_xs().text_color(theme.danger).child(error))
+                        d.child(crate::form::error_line(error, theme))
                     })
                     .when(consent, |d| d.child(Self::render_consent(&config, theme)))
                     .child(
@@ -817,7 +821,7 @@ may register apps, or an IT admin who does it for you.",
             .gap_4()
             .child(card)
             .when_some(error, |d, error| {
-                d.child(div().text_xs().text_color(theme.danger).child(error))
+                d.child(crate::form::error_line(error, theme))
             })
             .when(!missing.is_empty(), |d| {
                 d.child(

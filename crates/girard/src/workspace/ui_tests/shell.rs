@@ -27,16 +27,18 @@ fn workspace_ui_preview() {
             crate::store::SessionRecord::new(&project, crate::store::AgentSetup::default());
         session.id = format!("preview-project-session-{ix}");
         session.title = title.into();
-        session.project_orchestrator = ix == 0;
+        if ix == 0 {
+            session.role = crate::store::SessionRole::Orchestrator;
+        }
         crate::store::save_session(&session).unwrap();
     }
     project.orchestrator_session_id = Some("preview-project-session-0".into());
     crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
-    let settings = crate::store::Settings {
+    crate::store::save_ui_state(&crate::store::UiState {
         active_session: Some("preview-project-session-1".into()),
         ..Default::default()
-    };
-    crate::store::save_settings(&settings).unwrap();
+    })
+    .unwrap();
     let output = preview_output("workspace-ui-test");
     for (width, height) in [(1240., 820.), (760., 480.)] {
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
@@ -237,8 +239,8 @@ fn find_ui_preview() {
         let (handle, workspace, ()) = cx.open_workspace_with((1000., 760.), |w, window, cx| {
             let session = w.add_test_session(record, window, cx);
             w.active = Some(session);
-            w.settings.active_board = None;
-            w.settings.canvas_open = false;
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_open = false;
             cx.notify();
         });
         let shot = |cx: &mut HeadlessAppContext, name: &str| {
@@ -348,8 +350,8 @@ fn transcript_motion_ui_preview() {
             .extend(Workspace::watch_session(&session, window, cx));
         w.sessions.push(session.clone());
         w.active = Some(session.clone());
-        w.settings.active_board = None;
-        w.settings.canvas_open = false;
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_open = false;
         cx.notify();
     });
     let draw = |cx: &mut HeadlessAppContext| {
@@ -459,15 +461,15 @@ fn palette_ui_preview() {
                 w.workflow.tickets.push(ticket.clone());
             }
             let mut orchestrator = store::SessionRecord::new(&girard, store::AgentSetup::default());
-            orchestrator.project_orchestrator = true;
+            orchestrator.role = crate::store::SessionRole::Orchestrator;
             orchestrator.title = "Orchestrator".into();
             for record in [record, orchestrator] {
                 let session = w.add_test_session(record, window, cx);
                 w.active = Some(session);
             }
-            w.settings.recent_targets = vec![format!("project:{}", atlas.id)];
-            w.settings.active_board = None;
-            w.settings.canvas_open = false;
+            w.settings.ui.recent_targets = vec![format!("project:{}", atlas.id)];
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_open = false;
             cx.notify();
         });
         cx.update(|cx| {
@@ -543,16 +545,17 @@ fn palette_ui_preview() {
                 Some(started.session_id.clone())
             );
             assert_eq!(
-                w.settings.recent_targets[0],
+                w.settings.ui.recent_targets[0],
                 format!("ticket:{}", started.id)
             );
             // Opening it brought the panel to its project.
             assert_eq!(
-                w.settings.recent_targets[1],
+                w.settings.ui.recent_targets[1],
                 format!("project:{}", started.project_id)
             );
             assert!(
                 w.settings
+                    .ui
                     .recent_targets
                     .contains(&format!("project:{}", atlas.id))
             );
@@ -575,7 +578,7 @@ fn palette_ui_preview() {
         let todo = ticket(&mut cx, "Write the README");
         cx.update(|cx| {
             assert_eq!(
-                workspace.read(cx).settings.recent_targets[0],
+                workspace.read(cx).settings.ui.recent_targets[0],
                 format!("ticket:{}", todo.id)
             );
         });
@@ -602,8 +605,8 @@ fn app_shortcuts_reach_the_workspace() {
         let session = w.add_test_session(record, window, cx);
         w.active = Some(session);
         // Another project was opened last; the keys follow the conversation.
-        w.settings.recent_targets = vec![format!("project:{}", atlas.id)];
-        w.settings.active_board = None;
+        w.settings.ui.recent_targets = vec![format!("project:{}", atlas.id)];
+        w.settings.ui.active_board = None;
         cx.notify();
     });
     cx.update(|cx| {
@@ -639,7 +642,7 @@ fn app_shortcuts_reach_the_workspace() {
     let panels = |cx: &mut HeadlessAppContext| {
         cx.update(|cx| {
             let settings = &workspace.read(cx).settings;
-            (settings.sidebar_collapsed, settings.canvas_open)
+            (settings.ui.sidebar_collapsed, settings.ui.canvas_open)
         })
     };
     let (collapsed, open) = panels(&mut cx);
@@ -654,7 +657,7 @@ fn app_shortcuts_reach_the_workspace() {
         "the board is shown"
     );
     assert_eq!(
-        cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+        cx.update(|cx| workspace.read(cx).settings.ui.active_board.clone()),
         Some(girard.id.clone())
     );
 
@@ -713,10 +716,10 @@ fn header_bands_line_up() {
         let session = cx.new(|cx| Session::new(record, cx));
         w.sessions.push(session.clone());
         w.active = Some(session);
-        w.settings.active_board = None;
-        w.settings.sidebar_collapsed = false;
-        w.settings.canvas_tabs.clear();
-        w.settings.canvas_open = true;
+        w.settings.ui.active_board = None;
+        w.settings.ui.sidebar_collapsed = false;
+        w.settings.ui.canvas_tabs.clear();
+        w.settings.ui.canvas_open = true;
         cx.notify();
     });
     let on_the_line = |cx: &mut HeadlessAppContext, ids: &[&'static str]| {
@@ -824,8 +827,8 @@ fn home_ui_preview() {
         let mut cx = preview_cx(mode);
         let (handle, workspace, ()) = cx.open_workspace_with((1440., 900.), |w, _window, cx| {
             w.active = None;
-            w.settings.active_board = None;
-            w.settings.canvas_open = false;
+            w.settings.ui.active_board = None;
+            w.settings.ui.canvas_open = false;
             w.settings.home = home::HomeSettings::default();
             w.open_home(cx);
         });

@@ -359,6 +359,7 @@ impl Workspace {
         };
         let Some(tabs) = self
             .settings
+            .ui
             .canvas_tabs
             .values_mut()
             .find(|tabs| tabs.tabs.iter().any(|t| t.id == tab))
@@ -367,7 +368,7 @@ impl Workspace {
             return false;
         };
         tabs.select(&tab);
-        self.settings.canvas_open = true;
+        self.settings.ui.canvas_open = true;
         self.save_settings();
         window.focus(&view.focus_handle(cx), cx);
         cx.notify();
@@ -410,12 +411,12 @@ impl Workspace {
             window.push_notification("No free port to launch the app on.", cx);
             return;
         };
-        let tabs = self.settings.canvas_tabs.entry(scope).or_default();
+        let tabs = self.settings.ui.canvas_tabs.entry(scope).or_default();
         let tab = tabs.add_terminal(cwd.clone());
         if in_sandbox && let Some(t) = tabs.tabs.iter_mut().find(|t| t.id == tab) {
             t.owner = Some(id.clone());
         }
-        self.settings.canvas_open = true;
+        self.settings.ui.canvas_open = true;
         self.save_settings();
         let mut env = if in_sandbox {
             sandbox_env(&cwd)
@@ -683,7 +684,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let scope = session_canvas_scope(&session.read(cx).record);
-        let tabs = self.settings.canvas_tabs.entry(scope.clone()).or_default();
+        let tabs = self
+            .settings
+            .ui
+            .canvas_tabs
+            .entry(scope.clone())
+            .or_default();
         let shown = tabs
             .tabs
             .iter()
@@ -699,7 +705,7 @@ impl Workspace {
             }
         }
         if self.canvas_scope(cx) == scope {
-            self.settings.canvas_open = true;
+            self.settings.ui.canvas_open = true;
         }
         self.save_settings();
         cx.notify();

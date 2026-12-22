@@ -17,7 +17,7 @@ fn kanban_ui_preview() {
     let mut project = ProjectRecord::new("Girard".into(), temp.path().into());
     project.target_branch = Some("main".into());
     let mut orchestrator = SessionRecord::new(&project, AgentSetup::default());
-    orchestrator.project_orchestrator = true;
+    orchestrator.role = crate::store::SessionRole::Orchestrator;
     orchestrator.title = "Orchestrator".into();
     project.orchestrator_session_id = Some(orchestrator.id.clone());
     store::save_session(&orchestrator).unwrap();
@@ -136,11 +136,11 @@ fn kanban_ui_preview() {
             ticket.save().unwrap();
         }
     }
-    let settings = Settings {
+    let ui = store::UiState {
         active_board: Some(project.id.clone()),
         ..Default::default()
     };
-    store::save_settings(&settings).unwrap();
+    store::save_ui_state(&ui).unwrap();
     // Invalid presentation metadata must warn after Root is installed, never
     // prevent the workspace from opening or lock the ticket workflow.
     store::write_atomic(
@@ -419,7 +419,7 @@ fn kanban_ui_preview() {
                     let orchestrator = w
                         .sessions
                         .iter()
-                        .find(|s| s.read(cx).record.project_orchestrator)
+                        .find(|s| s.read(cx).record.is_orchestrator())
                         .unwrap()
                         .clone();
                     let mut linked_orchestrator = ticket.clone();
@@ -493,7 +493,7 @@ fn kanban_ui_preview() {
                     workspace.read(cx).workflow.board_orders[&project.id]
                 );
                 assert_eq!(
-                    workspace.read(cx).settings.active_board.as_deref(),
+                    workspace.read(cx).settings.ui.active_board.as_deref(),
                     Some(project.id.as_str())
                 );
                 assert!(workspace.read(cx).active.is_none());
@@ -606,7 +606,7 @@ fn kanban_ui_preview() {
                         Stage::Merge
                     );
                     assert_eq!(
-                        workspace.read(cx).settings.active_board.as_deref(),
+                        workspace.read(cx).settings.ui.active_board.as_deref(),
                         Some(project.id.as_str())
                     );
                     assert!(workspace.read(cx).active.is_none());
@@ -692,7 +692,7 @@ fn kanban_ui_preview() {
                         w.activate_workflow_session(session, window, cx);
                         assert!(w.active.is_none());
                         assert_eq!(
-                            w.settings.active_board.as_deref(),
+                            w.settings.ui.active_board.as_deref(),
                             Some(project.id.as_str())
                         );
                     });
@@ -954,7 +954,7 @@ fn kanban_ui_preview() {
                     output.join(format!("ticket-header-{appearance}-{width}-{index}.png")),
                 );
             }
-            store::save_settings(&settings).unwrap();
+            store::save_ui_state(&ui).unwrap();
         }
     }
 }
@@ -1037,7 +1037,10 @@ fn code_review_moves_and_findings() {
 
             // The reviewer stays out of the project's session list.
             let mut reviewer = SessionRecord::new(&project, setup.clone());
-            reviewer.review_of = Some(id.clone());
+            reviewer.role = crate::store::SessionRole::Reviewer {
+ ticket: id.clone(),
+ done: false,
+};
             reviewer.cwd = ticket.worktree.clone();
             // Codex's review, as it renders its findings.
             reviewer.items.push(store::ChatItem::Assistant {
@@ -1143,11 +1146,11 @@ fn review_card_preview() {
         record.items.push(findings(false));
         let id = record.id.clone();
         store::save_session(&record).unwrap();
-        let settings = Settings {
+        store::save_ui_state(&store::UiState {
             active_session: Some(id),
             ..Default::default()
-        };
-        store::save_settings(&settings).unwrap();
+        })
+        .unwrap();
         let mut cx = preview_cx(mode);
         let (handle, _view) = cx.open_workspace((1100., 900.));
         cx.run_until_parked();
@@ -1574,7 +1577,7 @@ fn resetting_the_orchestrator_replaces_it_unless_merging() {
         let fresh = w.session_by_id(&new, cx).unwrap();
         assert_eq!(w.active.as_ref(), Some(&fresh));
         let record = &fresh.read(cx).record;
-        assert!(record.project_orchestrator);
+        assert!(record.is_orchestrator());
         assert_eq!(record.title, "Orchestrator");
         assert!(record.items.is_empty());
         assert_eq!(record.harness_session_id, None);
@@ -1626,7 +1629,10 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
     };
     let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
     reviewer.title = "Review: Review me".into();
-    reviewer.review_of = Some(ticket.id.clone());
+    reviewer.role = crate::store::SessionRole::Reviewer {
+        ticket: ticket.id.clone(),
+        done: false,
+    };
     reviewer.items = crate::transcript::Transcript::from(vec![footer.clone(), footer]);
     store::save_session(&reviewer).unwrap();
     ticket.review = Some(Review::running(reviewer.id.clone()));
@@ -1652,7 +1658,7 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
         let reviewer = w.session_by_id(&reviewer_id, cx).expect("kept");
         let r = &reviewer.read(cx).record;
         assert!(
-            r.review_done && !r.workflow_blocked,
+            r.review_done() && !r.workflow_blocked,
             "read-only, not detached"
         );
         assert!(
@@ -1925,7 +1931,7 @@ fn ticket_attachments_preview() {
     let mut project = ProjectRecord::new("Girard".into(), temp.path().into());
     project.target_branch = Some("main".into());
     let mut orchestrator = SessionRecord::new(&project, AgentSetup::default());
-    orchestrator.project_orchestrator = true;
+    orchestrator.role = crate::store::SessionRole::Orchestrator;
     orchestrator.title = "Orchestrator".into();
     project.orchestrator_session_id = Some(orchestrator.id.clone());
     store::save_session(&orchestrator).unwrap();
@@ -1975,7 +1981,7 @@ fn ticket_attachments_preview() {
     );
     plain.stage = Stage::Todo;
     plain.save().unwrap();
-    store::save_settings(&Settings {
+    store::save_ui_state(&store::UiState {
         active_board: Some(project.id.clone()),
         ..Default::default()
     })

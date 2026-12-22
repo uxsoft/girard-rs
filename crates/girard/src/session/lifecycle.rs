@@ -25,7 +25,7 @@ impl Session {
         if effort != self.process_effort
             && let Some(process) = &self.process
         {
-            if process.set_effort(effort.0.as_deref(), effort.1.as_deref()) {
+            if process.set_effort(effort.effort.as_deref(), effort.default.as_deref()) {
                 self.process_effort = effort;
             } else {
                 self.configuration_changed(cx);
@@ -60,7 +60,12 @@ impl Session {
         cx: &mut Context<Self>,
     ) {
         match &self.resend {
-            None => self.resend = Some((message, implementation)),
+            None => {
+                self.resend = Some(TurnMessage {
+                    message,
+                    implementation,
+                })
+            }
             Some(_) => self.queue.insert(0, message),
         }
         self.queue_ready = true;
@@ -93,14 +98,14 @@ impl Session {
 
     /// The session's effort and the model's default, as the harness is
     /// given them.
-    fn launch_effort(&self, spawn: &SpawnContext) -> (Option<String>, Option<String>) {
+    fn launch_effort(&self, spawn: &SpawnContext) -> ProcessEffort {
         if self.record.no_effort.as_ref() == Some(&self.effort_key()) {
-            return (None, None);
+            return ProcessEffort::default();
         }
-        (
-            self.record.setup.effort.clone(),
-            spawn.effort.as_ref().and_then(|c| c.default.clone()),
-        )
+        ProcessEffort {
+            effort: self.record.setup.effort.clone(),
+            default: spawn.effort.as_ref().and_then(|c| c.default.clone()),
+        }
     }
 
     /// What [`store::SessionRecord::no_effort`] is kept for.
@@ -216,7 +221,7 @@ impl Session {
             cx.emit(SessionEvent::ModeChanged);
         }
         let mut env = spawn.env.clone();
-        if self.record.review_of.is_some()
+        if self.record.review_of().is_some()
             && self.record.setup.harness == agent_core::HarnessKind::ClaudeCode
         {
             let (name, value) = crate::kanban::review::CLAUDE_REVIEW_ENV;
@@ -239,7 +244,10 @@ impl Session {
                 self.record.cwd.clone(),
             )
         });
-        let (effort, default_effort) = self.launch_effort(spawn);
+        let ProcessEffort {
+            effort,
+            default: default_effort,
+        } = self.launch_effort(spawn);
         let req = SpawnRequest {
             effort,
             default_effort,
@@ -288,7 +296,10 @@ impl Session {
                 )
             })
             .collect();
-        let process_effort = (req.effort.clone(), req.default_effort.clone());
+        let process_effort = ProcessEffort {
+            effort: req.effort.clone(),
+            default: req.default_effort.clone(),
+        };
         let (process, events) = {
             let _guard = runtime::rt().enter();
             spawn.harness.spawn(req)?
@@ -409,10 +420,10 @@ impl Session {
     /// turn the harness is about to begin on it.
     pub fn request_stop(&mut self, cx: &mut Context<Self>) {
         if !self.busy {
-            if self.background_settling && self.background_tasks.is_empty() {
-                self.stop_next_turn = true;
+            if self.background.settling && self.background.tasks.is_empty() {
+                self.background.stop_next_turn = true;
             } else if let Some(p) = &self.process {
-                let ids: Vec<_> = self.background_tasks.iter().map(|t| t.id.clone()).collect();
+                let ids: Vec<_> = self.background.tasks.iter().map(|t| t.id.clone()).collect();
                 p.stop_background_tasks(&ids);
             }
             return;
@@ -634,7 +645,7 @@ impl Session {
 
     pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
         if self.record.ticket == Some(TicketPhase::Planning)
-            && Some(mode.clone()) != harnesses::get(self.record.setup.harness).plan_mode()
+            && !harnesses::get(self.record.setup.harness).is_plan_mode(&mode)
         {
             return;
         }

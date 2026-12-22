@@ -84,7 +84,7 @@ pub(super) struct TurnEnd {
     why: Why,
     /// The message it was for, and whether that asks to implement a plan;
     /// none when the harness began the turn, or the failure is past retrying.
-    message: Option<(QueuedMessage, bool)>,
+    message: Option<TurnMessage>,
     /// The notice that says it failed.
     notice: Option<usize>,
 }
@@ -189,9 +189,9 @@ impl Session {
         if !self.can_retry() {
             return;
         }
-        if let Some((message, implementation)) = self.turn_end.take().and_then(|end| end.message) {
+        if let Some(turn) = self.turn_end.take().and_then(|end| end.message) {
             self.queue_held = false;
-            self.dispatch_message(message, implementation, spawn, cx);
+            self.dispatch_message(turn.message, turn.implementation, spawn, cx);
         }
     }
 
@@ -228,10 +228,7 @@ impl Session {
                     provider: provider.into(),
                 });
             }
-            self.auth_retry = turn_start.and_then(|ix| {
-                self.turn_message(ix)
-                    .map(|(m, implementation)| (ix, m, implementation))
-            });
+            self.auth_retry = turn_start.and_then(|ix| Some((ix, self.turn_message(ix)?)));
             if provider == providers::CLAUDE_ID {
                 // Reading the Keychain may wait on the user.
                 std::thread::spawn(
@@ -335,11 +332,11 @@ impl Session {
     /// another was sent since, or it is gone.
     pub(super) fn resend_after_sign_in(&mut self, cx: &mut Context<Self>) {
         self.auth_resend_pending = false;
-        let Some((ix, message, implementation)) = self.auth_retry.take() else {
+        let Some((ix, turn)) = self.auth_retry.take() else {
             return;
         };
         if self.read_only()
-            || self.turn_message(ix) != Some((message.clone(), implementation))
+            || self.turn_message(ix).as_ref() != Some(&turn)
             || self.record.items.iter().skip(ix + 1).any(|item| {
                 matches!(
                     item,
@@ -351,7 +348,7 @@ impl Session {
         }
         // Taken out of the transcript: sending it again shows it again.
         self.record.items.remove(ix);
-        self.resend = Some((message, implementation));
+        self.resend = Some(turn);
         self.queue_ready = true;
         cx.emit(SessionEvent::SendQueued);
     }

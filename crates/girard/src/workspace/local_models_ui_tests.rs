@@ -182,7 +182,7 @@ fn local_models_preview() {
                     let view =
                         cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx));
                     view.update(cx, |s, cx| {
-                        s.preview_section(settings_dialog::PROVIDERS, cx)
+                        s.preview_section(settings_dialog::Section::Providers, cx)
                     });
                     let dialog = view.clone();
                     window.open_movable_dialog(cx, "Settings", move |d, _, _| {

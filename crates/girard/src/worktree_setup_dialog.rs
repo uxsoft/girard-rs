@@ -305,7 +305,7 @@ impl Render for WorktreeSetupDialog {
                     .gap_1()
                     .child(self.copy.clone())
                     .when_some(invalid.clone(), |d, invalid| {
-                        d.child(div().text_xs().text_color(theme.danger).child(invalid))
+                        d.child(crate::form::error_line(invalid, &theme))
                     })
                     .when(!self.include.is_empty(), |d| {
                         d.child(

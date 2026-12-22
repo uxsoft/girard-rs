@@ -102,16 +102,22 @@ fn compact_until(secs: i64) -> String {
     }
 }
 
-/// "just now", "5 min ago", "3 h ago".
+/// "just now", "5 min ago", "3 h ago" today, then "yesterday" or "4 Dec".
 pub(crate) fn ago_long(at: DateTime<Utc>) -> String {
-    long_ago((Utc::now() - at).num_seconds())
+    ago_long_at(at, Utc::now())
 }
 
-fn long_ago(secs: i64) -> String {
-    match secs {
-        ..=59 => "just now".into(),
-        s if s < 3_600 => format!("{} min ago", s / 60),
-        s => format!("{} h ago", s / 3_600),
+/// [`ago_long`] as of `now`.
+pub(crate) fn ago_long_at(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (now - at).num_minutes().max(0);
+    let day = at.with_timezone(&Local).date_naive();
+    let today = now.with_timezone(&Local).date_naive();
+    match minutes {
+        0 => "just now".into(),
+        1..=59 => format!("{minutes} min ago"),
+        _ if day == today => format!("{} h ago", minutes / 60),
+        _ if today.pred_opt() == Some(day) => "yesterday".into(),
+        _ => at.with_timezone(&Local).format("%-d %b").to_string(),
     }
 }
 
@@ -175,16 +181,33 @@ pub(crate) fn join_and(items: &[impl AsRef<str>]) -> String {
     }
 }
 
-/// `12 KB`, `12 MB`, `1.4 GB`.
+/// A size in binary units (1 KB = 1024 B), as memory is counted: a tenth
+/// below ten, e.g. "1.5 KB", "520 MB".
 pub(crate) fn human_bytes(bytes: u64) -> String {
-    const MB: f64 = 1024. * 1024.;
-    let mb = bytes as f64 / MB;
-    if mb >= 1024. {
-        format!("{:.1} GB", mb / 1024.)
-    } else if mb >= 1. {
-        format!("{mb:.0} MB")
-    } else {
-        format!("{} KB", bytes.div_ceil(1024))
+    bytes_in(bytes, 1024.)
+}
+
+/// A size on disk in decimal units (1 KB = 1000 B), as Finder and Nautilus
+/// show it: "9.6 GB" for 9 600 000 000 bytes.
+pub(crate) fn disk_bytes(bytes: u64) -> String {
+    bytes_in(bytes, 1000.)
+}
+
+fn bytes_in(bytes: u64, base: f64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= base && unit < UNITS.len() - 1 {
+        value /= base;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{bytes} B"),
+        _ if value < 10. => {
+            let tenths = format!("{value:.1}");
+            format!("{} {}", tenths.trim_end_matches(".0"), UNITS[unit])
+        }
+        _ => format!("{value:.0} {}", UNITS[unit]),
     }
 }
 
@@ -254,9 +277,33 @@ mod tests {
         assert_eq!(compact_until(30), "soon");
         assert_eq!(compact_until(300), "in 5m");
         assert_eq!(compact_until(1_209_600), "in 2w");
-        assert_eq!(long_ago(10), "just now");
-        assert_eq!(long_ago(300), "5 min ago");
-        assert_eq!(long_ago(200_000), "55 h ago");
+        use chrono::TimeZone as _;
+        let local = |d, h| {
+            Local
+                .with_ymd_and_hms(2026, 6, d, h, 0, 0)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let now = local(10, 1);
+        let ago = |secs| ago_long_at(now - chrono::Duration::seconds(secs), now);
+        assert_eq!(ago(10), "just now");
+        assert_eq!(ago(300), "5 min ago");
+        // Calendar days, not 24 h spans: 22:00 the day before is yesterday,
+        // 23:00 two days before (26 h ago) is a date.
+        assert_eq!(ago_long_at(local(9, 22), now), "yesterday");
+        assert_eq!(ago_long_at(local(8, 23), now), "8 Jun");
+        assert_eq!(ago_long_at(local(10, 0), local(10, 15)), "15 h ago");
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(1_536), "1.5 KB");
+        assert_eq!(human_bytes(520 << 20), "520 MB");
+        assert_eq!(human_bytes(3 << 20), "3 MB");
+        assert_eq!(human_bytes(9_600 << 20), "9.4 GB");
+        // Disk sizes read like a file manager's.
+        assert_eq!(disk_bytes(512), "512 B");
+        assert_eq!(disk_bytes(1_500), "1.5 KB");
+        assert_eq!(disk_bytes(520_000_000), "520 MB");
+        assert_eq!(disk_bytes(14_800_000_000), "15 GB");
+        assert_eq!(disk_bytes(9_600_000_000), "9.6 GB");
         assert_eq!(duration_ms(65_000), "1m 05s");
         assert_eq!(human_tokens(950), "950");
         assert_eq!(human_tokens(12_345), "12.3k");

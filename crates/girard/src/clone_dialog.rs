@@ -69,29 +69,6 @@ impl Prefs {
     }
 }
 
-/// Scores `text` when every character of `query` (lowercase) appears in it
-/// in order; contiguous runs, segment starts and substrings score higher.
-fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
-    let lower = text.to_lowercase();
-    let chars: Vec<char> = lower.chars().collect();
-    let mut score = if lower.contains(query) { 20 } else { 0 };
-    let mut from = 0;
-    let mut last: Option<usize> = None;
-    for q in query.chars() {
-        let i = from + chars[from..].iter().position(|&c| c == q)?;
-        score += 1;
-        if last.is_some_and(|l| l + 1 == i) {
-            score += 5;
-        }
-        if i == 0 || matches!(chars[i - 1], '/' | '-' | '_' | '.' | ' ') {
-            score += 8;
-        }
-        last = Some(i);
-        from = i + 1;
-    }
-    Some(score)
-}
-
 /// `None` while loading.
 type Loaded<T> = Option<Result<T, String>>;
 
@@ -150,9 +127,9 @@ impl EventEmitter<CloneDialogEvent> for CloneDialog {}
 
 impl CloneDialog {
     pub fn new(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo or URL"));
-        let branch = cx.new(|cx| InputState::new(window, cx).placeholder("Default branch"));
-        let folder = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
+        let input = crate::form::input("owner/repo or URL", "", false, window, cx);
+        let branch = crate::form::input("Default branch", "", false, window, cx);
+        let folder = crate::form::input("Folder name", "", false, window, cx);
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
@@ -298,7 +275,7 @@ impl CloneDialog {
                 let score = if query.is_empty() {
                     Some(0)
                 } else {
-                    fuzzy_score(query, &lower).or_else(|| {
+                    crate::palette::score(query, &repo.name_with_owner).or_else(|| {
                         repo.description
                             .as_deref()
                             .filter(|d| d.to_lowercase().contains(query))
@@ -1180,7 +1157,8 @@ impl Render for CloneDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{Account, CloneDialog, CloneDialogEvent, Prefs, Repo, fuzzy_score};
+    use super::{Account, CloneDialog, CloneDialogEvent, Prefs, Repo};
+    use crate::palette::score as fuzzy_score;
     use gpui_kit::{AppContext as _, TestAppContext};
 
     fn repo(name: &str) -> Repo {

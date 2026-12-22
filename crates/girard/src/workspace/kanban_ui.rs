@@ -21,8 +21,7 @@ fn resumable(ticket: &Ticket, session: &Session) -> bool {
         && !session.is_busy()
         && ((ticket.stage == Stage::Planning && !session.plan_ready())
             || (ticket.stage == Stage::InProgress
-                && Some(session.record.setup.mode.clone())
-                    == harnesses::get(ticket.setup.harness).plan_mode()))
+                && harnesses::get(ticket.setup.harness).is_plan_mode(&session.record.setup.mode)))
 }
 
 /// What a ticket card's picker chose.
@@ -364,7 +363,7 @@ impl ActivityPresentation {
             Some(blocked) => format!("{}\n{blocked}", self.tooltip),
             None => self.tooltip.clone(),
         };
-        let dot = div().size(px(7.)).rounded_full();
+        let dot = crate::design::dot(7.);
         let mark = match self.activity {
             TicketActivity::Idle if queue.is_some() => div()
                 .min_w(px(18.))
@@ -499,6 +498,28 @@ fn deletion_reason(
 
 impl Workspace {
     /// The board's copy of ticket `id`; it may be gone after an await.
+    /// Changes ticket `id` with `edit` and saves it. A ticket that can't be
+    /// saved goes back to what it was, and the user is told it `what`
+    /// couldn't be done; `None` then, and when the ticket is gone.
+    pub(in crate::workspace) fn change_ticket(
+        &mut self,
+        id: &str,
+        what: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Ticket),
+    ) -> Option<&mut Ticket> {
+        let ticket = self.ticket_mut(id)?;
+        let before = ticket.clone();
+        edit(ticket);
+        if let Err(error) = ticket.save() {
+            *ticket = before;
+            crate::notices::report_failure(window, what, &error, cx);
+            return None;
+        }
+        self.workflow.ticket_mut(id)
+    }
+
     pub(in crate::workspace) fn ticket_mut(&mut self, id: &str) -> Option<&mut Ticket> {
         let ticket = self.workflow.ticket_mut(id);
         if ticket.is_none() {
@@ -681,7 +702,7 @@ impl Workspace {
                 ..self.workflow.issue_sync.status(&project)
             },
             columns: Default::default(),
-            canvas_open: self.settings.canvas_open,
+            canvas_open: self.settings.ui.canvas_open,
             autopilot: None,
         };
         let sessions = session_map(&self.sessions, cx);
@@ -711,7 +732,7 @@ impl Workspace {
             error: self.workflow.workflow_error.clone(),
             sync: Default::default(),
             columns: Default::default(),
-            canvas_open: self.settings.canvas_open,
+            canvas_open: self.settings.ui.canvas_open,
             autopilot: None,
         };
         self.fill_board(&mut model, project, sessions, Detail::Chips, cx);

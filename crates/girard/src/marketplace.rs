@@ -7,9 +7,10 @@
 //! `skills/<id>/` holds a `skill.json` naming Agent Skills in a Git
 //! repository, which [`crate::skill_install`] copies into the global skills.
 
+use agent_core::Locked as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use agent_core::HarnessKind;
@@ -302,16 +303,13 @@ pub fn sync(dir: &Path, force: bool) -> Result<()> {
     // One sync at a time: the Marketplace tab and the skill update check
     // may both ask, and a second one waits, then finds the clone fresh.
     static RUNNING: Mutex<()> = Mutex::new(());
-    let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    let fresh = LAST_SYNC
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .is_some_and(|at| at.elapsed() < FRESH);
+    let _running = RUNNING.locked();
+    let fresh = LAST_SYNC.locked().is_some_and(|at| at.elapsed() < FRESH);
     if fresh && !force && dir.join(".git").exists() {
         return Ok(());
     }
     sync_from(dir, REPO_URL)?;
-    *LAST_SYNC.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    *LAST_SYNC.locked() = Some(Instant::now());
     Ok(())
 }
 
