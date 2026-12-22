@@ -90,6 +90,8 @@ pub(super) const SECTIONS: [Section; 15] = [
     },
 ];
 
+/// The Marketplace section's index.
+pub const MARKETPLACE: usize = 3;
 /// The Microsoft 365 section's index.
 pub const MICROSOFT_365: usize = 13;
 /// The Remote access section's index.
@@ -214,6 +216,18 @@ impl SettingsDialog {
             REMOTE_ACCESS => {
                 let (status, warn) = crate::remote::status(cx);
                 (Some(status), warn.then_some(Badge::Warning))
+            }
+            MARKETPLACE => {
+                let updates = crate::hub::try_get::<crate::skill_install::SkillUpdates>(cx)
+                    .map_or(0, |u| u.read(cx).count());
+                if updates == 0 {
+                    return (None, None);
+                }
+                let status = format!(
+                    "{} available",
+                    crate::text::count(updates, "skill update", "skill updates")
+                );
+                (Some(status), Some(Badge::Count(updates)))
             }
             _ => (None, None),
         }

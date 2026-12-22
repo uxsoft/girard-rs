@@ -16,6 +16,8 @@ use crate::store;
 
 mod sync;
 
+pub(crate) use sync::is_repo;
+
 const DIR: &str = "skills";
 const FILE: &str = "skills.json";
 /// Longest skill name, in characters.
@@ -46,12 +48,30 @@ pub struct Skill {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct Saved {
+pub(crate) struct Saved {
     #[serde(default)]
     disabled: BTreeSet<String>,
     /// The Git remote the skills folder syncs with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote: Option<String>,
+    /// Skills installed from the marketplace, by marketplace entry id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) marketplace: BTreeMap<String, MarketInstall>,
+    /// The last version announced for each marketplace entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) notified: BTreeMap<String, String>,
+}
+
+/// What a marketplace entry installed, kept per computer: these skills
+/// don't sync with the skills remote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketInstall {
+    pub source: String,
+    /// The skill folders it wrote.
+    pub skills: Vec<String>,
+    /// The release tag, or for a branch the short commit.
+    pub version: String,
+    pub commit: String,
 }
 
 /// Whether `name` can name a skill folder: lowercase letters, digits and dashes.
@@ -117,11 +137,11 @@ pub fn dir() -> PathBuf {
     store::data_dir().join(DIR)
 }
 
-fn saved() -> Saved {
+pub(crate) fn saved() -> Saved {
     store::read_json::<Saved>(&store::data_dir().join(FILE)).unwrap_or_default()
 }
 
-fn write_saved(saved: &Saved) -> Result<()> {
+pub(crate) fn write_saved(saved: &Saved) -> Result<()> {
     store::write_json(&store::data_dir().join(FILE), saved)
 }
 
@@ -351,7 +371,18 @@ pub fn rename(old: &str, new: &str, description: &str, body: &str) -> Result<Pat
         !to.exists(),
         "A folder named {new} already exists in the skills folder."
     );
-    std::fs::rename(&from, &to).with_context(|| format!("Renaming skill {old}"))?;
+    // A marketplace skill stays one under its new name, out of the sync:
+    // recorded before the folder moves, so no sync sees it unlisted.
+    crate::skill_install::rename_skill(old, new)?;
+    let undo_record = || {
+        if let Err(error) = crate::skill_install::rename_skill(new, old) {
+            tracing::warn!("Cannot restore the marketplace record of {old}: {error:#}");
+        }
+    };
+    if let Err(error) = std::fs::rename(&from, &to) {
+        undo_record();
+        return Err(error).with_context(|| format!("Renaming skill {old}"));
+    }
     match save(new, description, body) {
         Ok(path) => {
             let mut saved = saved();
@@ -363,6 +394,7 @@ pub fn rename(old: &str, new: &str, description: &str, body: &str) -> Result<Pat
         }
         Err(error) => {
             let _ = std::fs::rename(&to, &from);
+            undo_record();
             Err(error)
         }
     }
@@ -375,7 +407,22 @@ pub fn delete(name: &str) -> Result<()> {
         bail!("There is no skill named {name}.");
     }
     std::fs::remove_dir_all(folder).with_context(|| format!("Deleting skill {name}"))?;
-    set_enabled(name, true)
+    set_enabled(name, true)?;
+    crate::skill_install::forget_skill(name)
+}
+
+/// For each skill installed from the marketplace, its entry and version.
+pub fn marketplace_origins() -> BTreeMap<String, (String, String)> {
+    saved()
+        .marketplace
+        .into_iter()
+        .flat_map(|(id, install)| {
+            install
+                .skills
+                .into_iter()
+                .map(move |skill| (skill, (id.clone(), install.version.clone())))
+        })
+        .collect()
 }
 
 pub fn set_enabled(name: &str, on: bool) -> Result<()> {

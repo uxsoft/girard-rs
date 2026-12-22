@@ -39,6 +39,8 @@ pub struct SkillSettings {
     /// The editor pane shows the sync settings instead of a skill.
     sync_open: bool,
     sync_error: Option<String>,
+    /// Skills from the marketplace: their entry and version.
+    origins: std::collections::BTreeMap<String, (String, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -47,7 +49,13 @@ impl SkillSettings {
         let hub = skills::hub(cx);
         // Agents may have saved skills since the hub last looked.
         hub.update(cx, |hub, cx| hub.reload(cx));
-        let observe = cx.observe(&hub, |_, _, cx| cx.notify());
+        let observe = cx.observe(&hub, |this: &mut Self, _, cx| {
+            this.origins = skills::marketplace_origins();
+            cx.notify();
+        });
+        // Marketplace skills show when upstream has a newer version.
+        let updates = crate::skill_install::updates(cx);
+        let updated = cx.observe(&updates, |_, _, cx| cx.notify());
         let remote =
             cx.new(|cx| InputState::new(window, cx).placeholder("git@github.com:you/skills.git"));
         Self {
@@ -57,7 +65,8 @@ impl SkillSettings {
             remote,
             sync_open: false,
             sync_error: None,
-            _subscriptions: vec![observe],
+            origins: skills::marketplace_origins(),
+            _subscriptions: vec![observe, updated],
         }
     }
 
@@ -402,6 +411,7 @@ impl SkillSettings {
             .filter(|_| !self.sync_open)
             .and_then(|f| f.editing.clone());
         let adding = !self.sync_open && self.form.as_ref().is_some_and(|f| f.editing.is_none());
+        let updates = crate::hub::try_get::<crate::skill_install::SkillUpdates>(cx);
         let sync_label = match hub.remote() {
             None => "Not synced".to_string(),
             Some(_) if hub.syncing() => "Syncing…".to_string(),
@@ -454,6 +464,35 @@ impl SkillSettings {
                             .when(!s.enabled, |d| d.text_color(theme.muted_foreground))
                             .child(s.name.clone()),
                     )
+                    .when_some(self.origins.get(&s.name), |d, (entry, version)| {
+                        let newer = updates
+                            .as_ref()
+                            .and_then(|u| u.read(cx).available(entry).map(|r| r.version.clone()));
+                        let tip = match &newer {
+                            Some(new) => format!(
+                                "From the marketplace, {version}. {new} is available: update it under Marketplace → Skills."
+                            ),
+                            None => format!(
+                                "From the marketplace, {version}. Installed on this computer only: it doesn't sync."
+                            ),
+                        };
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("skill-origin-{}", s.name)))
+                                .flex_shrink_0()
+                                .child(Icon::new(Lucide::Store).size(px(12.)).text_color(
+                                    if newer.is_some() {
+                                        theme.link
+                                    } else {
+                                        theme.muted_foreground
+                                    },
+                                ))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                }),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select(Some(name.clone()), window, cx)
                     }))
@@ -559,6 +598,20 @@ impl SkillSettings {
                     gpui_kit::component::tooltip::Tooltip::new(list.clone()).build(window, cx)
                 })
         });
+        let origin = form
+            .editing
+            .as_ref()
+            .and_then(|name| self.origins.get(name))
+            .map(|(_, version)| {
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(Lucide::Store).size(px(12.)))
+                    .child(format!(
+                        "From the marketplace, {version}. Updates replace edits made here, and it doesn't sync."
+                    ))
+            });
         let editing = form.editing.clone();
         v_flex()
             .flex_1()
@@ -568,6 +621,7 @@ impl SkillSettings {
             .border_l_1()
             .border_color(theme.border)
             .child(header)
+            .children(origin)
             .child(
                 v_flex()
                     .gap_1()
