@@ -345,41 +345,6 @@ impl Workspace {
         self.project_icons.get(project_id).cloned()
     }
 
-    /// Asks for an SVG or PNG and makes it `project_id`'s icon.
-    pub(super) fn pick_project_icon(
-        &mut self,
-        project_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose icon".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let read = crate::agents::Icon::read(&path);
-            this.update_in(cx, |this, window, cx| match read {
-                Ok(icon) => this.set_project_icon(
-                    &project_id,
-                    crate::agents::IconChange::Set(icon),
-                    window,
-                    cx,
-                ),
-                Err(error) => window.push_notification(format!("{error:#}"), cx),
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// Saves `change` to `project_id`'s icon.
     pub(super) fn set_project_icon(
         &mut self,
