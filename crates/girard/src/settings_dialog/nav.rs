@@ -4,6 +4,7 @@
 use super::*;
 use crate::design::px;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
 /// A section of Settings, in the order of [`SECTIONS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +184,14 @@ const GROUPS: [&[Section]; 5] = {
 };
 
 pub(super) const NAV_WIDTH: f32 = 220.;
+/// Content narrower than this shows the sections as a dropdown instead of
+/// the column beside the page, which would leave the page too little room.
+const NARROW_BELOW: f32 = 700.;
+
+/// Whether content `width` wide is too narrow for the sections' column.
+pub(super) fn is_narrow(width: Pixels) -> bool {
+    width < crate::design::layout_px(NARROW_BELOW)
+}
 
 /// The section Settings last showed, so it reopens there.
 #[derive(Clone, Copy)]
@@ -414,6 +423,95 @@ impl SettingsDialog {
                     .text_color(theme.muted_foreground)
                     .child("Changes save automatically."),
             )
+            .into_any_element()
+    }
+
+    /// Whether the sections show as a dropdown: the content's width as last
+    /// drawn, or before that the width the dialog will take in `window`.
+    pub(super) fn narrow(&self, window: &Window, cx: &App) -> bool {
+        let width = self.width.get().unwrap_or_else(|| {
+            // As the dialog sizes its surface: the window's own paddings and
+            // the theme's margin clear on each side, then its unscaled 16px
+            // padding either side of the content.
+            let paddings = gpui_kit::component::window_paddings(window);
+            let margin = cx.theme().spacing_tokens().lg;
+            let room = window.viewport_size().width - paddings.left - paddings.right - margin * 2.;
+            crate::design::layout_px(super::WIDTH).min(room) - gpui_kit::px(32.)
+        });
+        is_narrow(width)
+    }
+
+    /// The search and a dropdown of the sections, in place of the sidebar
+    /// when the dialog is narrow. The search narrows the dropdown, and Enter
+    /// opens its first match.
+    pub(super) fn render_nav_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.nav_search.read(cx).value().to_string();
+        let current = self.tab;
+        let weak = cx.entity().downgrade();
+        let sections = h_flex().flex_shrink_0().child(
+            crate::design::button("settings-sections")
+                .outline()
+                .icon(Icon::new(current.info().icon))
+                .label(current.label())
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    let hits = matching(&query);
+                    let mut first = true;
+                    for group in GROUPS {
+                        let shown: Vec<Section> =
+                            group.iter().copied().filter(|s| hits.contains(s)).collect();
+                        if shown.is_empty() {
+                            continue;
+                        }
+                        if !first {
+                            menu = menu.separator();
+                        }
+                        first = false;
+                        for section in shown {
+                            let weak = weak.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(section.label())
+                                    .icon(Icon::new(section.info().icon))
+                                    .checked(section == current)
+                                    .on_click(move |_, _, cx| {
+                                        weak.update(cx, |this, cx| this.select(section, cx)).ok();
+                                    }),
+                            );
+                        }
+                    }
+                    if first {
+                        menu = menu.label("No settings match.");
+                    }
+                    menu
+                }),
+        );
+        h_flex()
+            .id("settings-nav-row")
+            .gap_2()
+            .pb_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // Esc clears a search before it closes the dialog.
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape"
+                            && !this.nav_search.read(cx).value().is_empty()
+                        {
+                            cx.stop_propagation();
+                            this.nav_search
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                    }))
+                    .child(
+                        Input::new(&self.nav_search)
+                            .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                            .cleanable(true),
+                    ),
+            )
+            .child(sections)
             .into_any_element()
     }
 

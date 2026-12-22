@@ -95,6 +95,9 @@ pub struct SettingsDialog {
     /// Made the first time their sections show.
     analytics: Option<Entity<crate::workspace::analytics_tab::AnalyticsTab>>,
     disk: Option<Entity<crate::workspace::disk_tab::DiskTab>>,
+    /// How wide the dialog's content was last drawn; narrow, the sections
+    /// are a dropdown above the page instead of a column beside it.
+    width: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -331,6 +334,7 @@ impl SettingsDialog {
             workspace: None,
             analytics: None,
             disk: None,
+            width: Default::default(),
             _subscriptions: vec![observe, search, added, nav_change, updated],
         }
     }
@@ -505,9 +509,9 @@ impl Render for SettingsDialog {
         // its content's starting height.
         let content = div()
             .id("settings-content")
-            .h((window.viewport_size().height - px(280.))
-                .min(crate::design::layout_px(540.))
-                .max(px(120.)))
+            // As tall as this when the window has room; a dialog
+            // filling the window squeezes it (see `movable_dialog`).
+            .h(crate::design::layout_px(540.))
             .flex_grow(1.)
             .flex_shrink(1.)
             .min_h(px(120.))
@@ -516,13 +520,34 @@ impl Render for SettingsDialog {
             .child(content);
         #[cfg(test)]
         let content = content.test_support();
+        let narrow = self.narrow(window, cx);
+        // Measures the width it is drawn at; crossing the narrow width
+        // draws it again in the other layout.
+        let width = self.width.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                let was = width.replace(Some(bounds.size.width));
+                if was.is_some_and(|was| nav::is_narrow(was) != nav::is_narrow(bounds.size.width)) {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         // The sidebar spans the column beside the content without adding to
         // its height, so the content alone sets how tall the dialog starts.
+        // Narrow, a row with the search and the sections takes its place.
         v_flex()
-            .size_full()
+            .id("settings-dialog")
+            // Fills the dialog by flexing (see `fit_child`).
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .relative()
-            .pl(px(nav::NAV_WIDTH) + px(20.))
+            .when(!narrow, |d| d.pl(px(nav::NAV_WIDTH) + px(20.)))
             .gap_3()
+            .child(measure)
             // Cmd+F (Ctrl+F elsewhere) searches the sections.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "f" && event.keystroke.modifiers.secondary(cx) {
@@ -530,7 +555,13 @@ impl Render for SettingsDialog {
                     this.nav_search.update(cx, |i, cx| i.focus(window, cx));
                 }
             }))
-            .child(self.render_nav(&theme, cx))
+            .map(|d| {
+                if narrow {
+                    d.child(self.render_nav_row(&theme, cx))
+                } else {
+                    d.child(self.render_nav(&theme, cx))
+                }
+            })
             .child(self.render_page_header(&theme, cx))
             // Each page fades in as it's picked.
             .child(crate::motion::enter(

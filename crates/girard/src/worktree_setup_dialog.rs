@@ -291,10 +291,14 @@ impl Render for WorktreeSetupDialog {
         } else {
             self.repo_files.join(", ")
         };
-        v_flex()
+        // The steps scroll when the window is too short for them; the
+        // buttons stay below them in view.
+        let steps = v_flex()
+            .id("worktree-setup-steps")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .gap_2()
-            // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
-            .capture_key_down(cx.listener(Self::save_on_key))
             .child(step(
                 "1",
                 "Copy files from the main checkout",
@@ -363,6 +367,7 @@ impl Render for WorktreeSetupDialog {
             ))
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .pt_2()
                     .border_t_1()
@@ -388,9 +393,19 @@ impl Render for WorktreeSetupDialog {
                             .text_color(theme.muted_foreground)
                             .child(found),
                     ),
-            )
+            );
+        v_flex()
+            // Fills the dialog by flexing (see `fit_child`).
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
+            .capture_key_down(cx.listener(Self::save_on_key))
+            .child(steps)
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap_2()
                     .pt_1()
                     .child(div().flex_1())

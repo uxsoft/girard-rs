@@ -1021,6 +1021,10 @@ impl Render for CloneDialog {
         );
 
         v_flex()
+            // Fills the dialog by flexing (see `fit_child`).
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .gap_3()
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 this.move_highlight(-1, cx);
@@ -1039,7 +1043,10 @@ impl Render for CloneDialog {
             .child(
                 v_flex()
                     .id("repo-list")
+                    // Shorter in a short window, so the buttons stay in view.
                     .h(crate::design::layout_px(240.))
+                    .flex_shrink(1.)
+                    .min_h(crate::design::layout_px(72.))
                     .py_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
@@ -1269,10 +1276,13 @@ mod tests {
     #[ignore = "requires Vulkan; writes isolated screenshots under target/clone-ui-test"]
     fn clone_ui_preview() {
         use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
-        use crate::{movable_dialog::MovableDialogExt as _, store};
+        use crate::{
+            movable_dialog::{FitChildExt as _, MovableDialogExt as _},
+            store,
+        };
         use gpui_kit::component::ThemeMode;
 
-        use gpui_kit::{ParentElement as _, px, size};
+        use gpui_kit::{px, size};
 
         struct Host;
         impl gpui_kit::Render for Host {
@@ -1343,7 +1353,7 @@ mod tests {
                 window.open_movable_dialog(cx, "Clone from GitHub", move |dialog, _, _| {
                     dialog
                         .w(crate::design::layout_px(super::WIDTH))
-                        .child(view.clone())
+                        .fit_child(view.clone())
                 });
             })
             .unwrap();

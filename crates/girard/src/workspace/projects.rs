@@ -614,7 +614,7 @@ impl Workspace {
         window.open_movable_dialog(cx, "New Project", move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(crate::new_project_dialog::WIDTH))
-                .child(view.clone())
+                .fit_child(view.clone())
         });
     }
 
@@ -633,7 +633,7 @@ impl Workspace {
         window.open_movable_dialog(cx, "Clone from GitHub", move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(crate::clone_dialog::WIDTH))
-                .child(view.clone())
+                .fit_child(view.clone())
         });
     }
 

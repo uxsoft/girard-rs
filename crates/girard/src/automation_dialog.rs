@@ -90,7 +90,7 @@ impl AutomationDialog {
             CodeEditor::new(
                 titled_doc::initial(&form.name, &form.instructions),
                 code_editor::Options::language("markdown")
-                    .lines(10)
+                    .grow(10)
                     .soft_wrap()
                     .borderless()
                     .placeholder("# Daily issue triage\n\nWhat should the agent do on every run?"),
@@ -363,7 +363,13 @@ impl Render for AutomationDialog {
         let next_runs = self.preview(cx);
         let hint = || div().text_xs().text_color(theme.muted_foreground);
 
+        // A dialog resized or squeezed stretches the document, keeping the
+        // buttons at its bottom.
         v_flex()
+            // Fills the dialog by flexing (see `fit_child`).
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .gap_3()
             // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
             .capture_key_down(cx.listener(Self::save_on_key))
@@ -409,16 +415,22 @@ impl Render for AutomationDialog {
                             })),
                     )
                     .children(menu)
-                    .child(div().flex_1())
-                    .children(self.buttons(
-                        if self.editing {
-                            "Save"
-                        } else {
-                            "Add automation"
-                        },
-                        false,
-                        cx,
-                    )),
+                    // The buttons wrap together, to the right.
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .justify_end()
+                            .gap_1()
+                            .children(self.buttons(
+                                if self.editing {
+                                    "Save"
+                                } else {
+                                    "Add automation"
+                                },
+                                false,
+                                cx,
+                            )),
+                    ),
             )
             .child(
                 hint().child(match next_runs {

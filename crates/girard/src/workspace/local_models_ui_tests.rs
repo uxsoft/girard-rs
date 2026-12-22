@@ -4,10 +4,11 @@
 
 use std::time::Duration;
 
+use crate::movable_dialog::FitChildExt as _;
 use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, ParentElement as _, px};
+use gpui_kit::{AppContext as _, px};
 use providers::ollama::{
     LibraryModel, LibraryTag, LocalModel, ModelDetails, OllamaStatus, PullProgress,
 };
@@ -187,7 +188,7 @@ fn local_models_preview() {
                     let dialog = view.clone();
                     window.open_movable_dialog(cx, "Settings", move |d, _, _| {
                         d.w(design::layout_px(settings_dialog::WIDTH))
-                            .child(dialog.clone())
+                            .fit_child(dialog.clone())
                     });
                 })
             })

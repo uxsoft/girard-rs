@@ -1,6 +1,7 @@
 //! Agents, skills, sandboxes and the effort and agent pickers.
 
 use super::*;
+use crate::movable_dialog::FitChildExt as _;
 
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/effort-ui-test"]
@@ -327,7 +328,7 @@ fn agents_ui_preview() {
             window.open_dialog(cx, move |d, _, _| {
                 d.title("Settings")
                     .w(design::layout_px(crate::settings_dialog::WIDTH))
-                    .child(dialog.clone())
+                    .fit_child(dialog.clone())
             });
         })
         .unwrap();
@@ -494,7 +495,7 @@ fn skills_ui_preview() {
             window.open_dialog(cx, move |d, _, _| {
                 d.title("Settings")
                     .w(design::layout_px(crate::settings_dialog::WIDTH))
-                    .child(dialog.clone())
+                    .fit_child(dialog.clone())
             });
         })
         .unwrap();

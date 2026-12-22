@@ -183,6 +183,8 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
+            // What doesn't fit a narrow pane stays out of the canvas beside it.
+            .overflow_x_hidden()
             .child(view.clone())
             .into_any_element()
     }
@@ -768,11 +770,13 @@ impl Workspace {
                     // wraps under the setup chip.
                     .child(
                         h_flex()
+                            .relative()
                             .w_full()
                             .gap_1p5()
                             .px_0p5()
                             .items_center()
                             .flex_wrap()
+                            .child(composer_width_probe(self.composer_narrow.clone()))
                             .children(self.render_pickers(cx))
                             .child(div().flex_1().min_w_0().flex().justify_end().children(
                                 composer_hint(busy, has_draft, self.stop_armed.is_some(), &theme),
@@ -806,6 +810,26 @@ impl Workspace {
             })
             .into_any_element()
     }
+}
+
+/// The caption narrower than this shows the mode switch's icons without
+/// their labels (they stay in its tooltips).
+const COMPOSER_LABELS_FROM: f32 = 440.;
+
+/// Measures the composer's caption: `narrow` says whether it is too narrow
+/// for the mode switch's labels, and a change draws the window again.
+fn composer_width_probe(narrow: std::rc::Rc<std::cell::Cell<bool>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let now = bounds.size.width < px(COMPOSER_LABELS_FROM);
+            if narrow.replace(now) != now {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// What the keys do in the composer, under it: how to start a command and a
