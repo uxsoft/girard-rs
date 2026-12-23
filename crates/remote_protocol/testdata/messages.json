@@ -11,7 +11,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 4
+        "minor": 5
       },
       "type": "hello"
     },
@@ -24,7 +24,7 @@
       "device_name": "Jan's iPhone",
       "protocol": {
         "major": 1,
-        "minor": 4
+        "minor": 5
       },
       "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU",
       "type": "pair"
@@ -295,7 +295,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 4
+        "minor": 5
       },
       "role": "full",
       "type": "welcome"
@@ -614,6 +614,14 @@
     {
       "id": 23,
       "ok": {
+        "approve_mode": "acceptEdits",
+        "approve_modes": [
+          {
+            "description": "Edits files without asking",
+            "id": "acceptEdits",
+            "label": "Accept edits"
+          }
+        ],
         "kind": "session_options",
         "mode": "acceptEdits",
         "model": {

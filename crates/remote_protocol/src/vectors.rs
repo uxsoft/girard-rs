@@ -692,6 +692,12 @@ fn messages(f: &Fixture) -> Value {
                 mode: "acceptEdits".into(),
                 model_locked: Some("Set by agent “Reviewer”".into()),
                 mode_locked: None,
+                approve_modes: vec![ModeOption {
+                    id: "acceptEdits".into(),
+                    label: "Accept edits".into(),
+                    description: "Edits files without asking".into(),
+                }],
+                approve_mode: Some("acceptEdits".into()),
             }),
         )),
         event(Event::ProjectsChanged {

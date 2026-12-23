@@ -138,6 +138,17 @@ pub fn modes_for(kind: HarnessKind, unsupported: &[String]) -> Vec<ModeInfo> {
         .collect()
 }
 
+/// The modes a plan can be approved in: `kind`'s modes but its plan mode,
+/// most autonomous first, as the plan card's buttons.
+pub fn approve_modes(kind: HarnessKind, unsupported: &[String]) -> Vec<ModeInfo> {
+    let plan_mode = get(kind).plan_mode();
+    modes_for(kind, unsupported)
+        .into_iter()
+        .rev()
+        .filter(|m| Some(&m.id) != plan_mode.as_ref())
+        .collect()
+}
+
 /// The mode a new session starts in: `kind`'s default, or its first mode
 /// when the model refuses the default.
 pub fn default_mode_for(kind: HarnessKind, unsupported: &[String]) -> String {

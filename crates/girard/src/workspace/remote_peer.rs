@@ -225,7 +225,7 @@ impl Workspace {
                 session_id,
                 request_id,
                 answer,
-            } => self.remote_respond(&device, &session_id, &request_id, answer, cx),
+            } => return self.remote_respond(&device, &session_id, &request_id, answer, cx),
             Call::TicketsList { project_id, stages } => {
                 if self.project(&project_id).is_none() {
                     refuse(ErrorCode::NotFound, "There's no such project.")
@@ -638,8 +638,168 @@ impl Workspace {
         Ok(Reply::Done)
     }
 
-    /// Answers a card, found by its request id.
+    /// Answers a card, found by its request id. Approving a ticket's plan
+    /// moves the ticket to In Progress, answered once that finished.
     fn remote_respond(
+        &mut self,
+        device: &RemoteDevice,
+        session_id: &str,
+        request_id: &str,
+        answer: Answer,
+        cx: &mut Context<Self>,
+    ) -> RemoteReply {
+        if let Answer::Plan {
+            approve: true,
+            mode,
+            ..
+        } = &answer
+            && let Some(reply) =
+                self.remote_approve_ticket_plan(device, session_id, request_id, mode.as_deref(), cx)
+        {
+            return reply;
+        }
+        RemoteReply::Now(self.remote_answer(device, session_id, request_id, answer, cx))
+    }
+
+    /// Approves the pending plan of a ticket that plans, as the desktop's
+    /// "Approve plan" does: the ticket moves to In Progress and runs in
+    /// `mode`, which becomes its execution mode, or in its own. `None` for
+    /// any other card, which [`Self::remote_answer`] answers.
+    fn remote_approve_ticket_plan(
+        &mut self,
+        device: &RemoteDevice,
+        session_id: &str,
+        request_id: &str,
+        mode: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<RemoteReply> {
+        let (session, title) = self.remote_target(session_id, cx).ok()?;
+        session.update(cx, |s, cx| s.ensure_transcript(cx));
+        let s = session.read(cx);
+        if s.record.ticket != Some(crate::session::TicketPhase::Planning) {
+            return None;
+        }
+        let ix = s.record.items.find_request(request_id)?;
+        let item = s.record.items.get(ix)?;
+        if !matches!(item, ChatItem::Plan { .. }) || !item.is_pending() {
+            return None;
+        }
+        let now = |code, message: &str| Some(RemoteReply::Now(refuse(code, message)));
+        if s.plan_approval_item() != Some(ix) || !s.plan_ready() {
+            return now(
+                ErrorCode::Conflict,
+                "Finish planning and answer every question before approving.",
+            );
+        }
+        let modes = Self::remote_approve_modes(s);
+        let Some(ticket) = self.workflow.ticket_of_session(s.id()).cloned() else {
+            return now(ErrorCode::NotFound, "There's no such ticket.");
+        };
+        let mode = match mode {
+            Some(mode) if modes.iter().any(|m| m.id == mode) => mode.to_string(),
+            Some(_) => return now(ErrorCode::Invalid, "There's no such mode."),
+            None => ticket.setup.mode.clone(),
+        };
+        let previous = ticket.setup.mode.clone();
+        if mode != previous {
+            let mut changed = ticket.clone();
+            changed.setup.mode = mode.clone();
+            if let Err(error) = changed.save() {
+                return now(
+                    ErrorCode::Unavailable,
+                    &format!("Couldn't save the ticket's mode: {error:#}"),
+                );
+            }
+            self.replace_ticket(changed);
+        }
+        let finished = match self.move_ticket(&ticket.id, Stage::InProgress, MoveOrigin::Remote, cx)
+        {
+            Ok(finished) => finished,
+            Err(reason) => {
+                if mode != previous
+                    && let Some(mut changed) = self.workflow.ticket(&ticket.id).cloned()
+                {
+                    changed.setup.mode = previous;
+                    if changed.save().is_ok() {
+                        self.replace_ticket(changed);
+                    }
+                }
+                self.remote_log(
+                    device,
+                    "Refused: approve a plan",
+                    &format!("{title} · {reason}"),
+                    Some(session_id),
+                    Some(&ticket.id),
+                    cx,
+                );
+                return Some(RemoteReply::Now(refuse(ErrorCode::Conflict, reason)));
+            }
+        };
+        let (device, session_id, request_id) = (
+            device.clone(),
+            session_id.to_string(),
+            request_id.to_string(),
+        );
+        Some(
+            self.remote_when_moved(finished, cx, move |this, outcome, cx| match outcome {
+                Ok(()) => {
+                    let mark = RemoteMark {
+                        device: device.name.clone(),
+                        at: Utc::now(),
+                    };
+                    session.update(cx, |s, cx| {
+                        s.record.remote_marks.insert(request_id, mark);
+                        s.save();
+                        cx.notify();
+                    });
+                    this.remote_log(
+                        &device,
+                        "Approved the plan",
+                        &title,
+                        Some(&session_id),
+                        Some(&ticket.id),
+                        cx,
+                    );
+                    Ok(Reply::Done)
+                }
+                Err(reason) => {
+                    this.remote_log(
+                        &device,
+                        "Couldn't approve a plan",
+                        &format!("{title} · {reason}"),
+                        Some(&session_id),
+                        Some(&ticket.id),
+                        cx,
+                    );
+                    Err((ErrorCode::Conflict, reason))
+                }
+            }),
+        )
+    }
+
+    /// Answers once the move `finished` did, with what `done` makes of it.
+    fn remote_when_moved(
+        &mut self,
+        finished: oneshot::Receiver<Result<(), String>>,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) -> RemoteResult + 'static,
+    ) -> RemoteReply {
+        let (reply, answer) = oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            let outcome = finished
+                .await
+                .unwrap_or_else(|_| Err("The move didn't finish: Girard's window closed.".into()));
+            let result = this
+                .update(cx, |this, cx| done(this, outcome, cx))
+                .unwrap_or_else(|_| refuse(ErrorCode::Unavailable, "Girard is closing."));
+            reply.send(result).ok();
+        })
+        .detach();
+        RemoteReply::Later(answer)
+    }
+
+    /// Answers any other card.
+    fn remote_answer(
         &mut self,
         device: &RemoteDevice,
         session_id: &str,
@@ -706,19 +866,17 @@ impl Workspace {
                 },
             ) => {
                 if *approve {
+                    // A ticket that plans was approved above, unless its
+                    // plan isn't the one to approve.
                     if s.record.ticket == Some(crate::session::TicketPhase::Planning) {
                         return refuse(
                             ErrorCode::Conflict,
-                            "Move the ticket to In Progress to start implementing.",
+                            "This plan can't be approved: the ticket's latest plan can.",
                         );
                     }
-                    let harness = s.record.setup.harness;
-                    let plan_mode = harnesses::get(harness).plan_mode();
-                    let modes: Vec<String> = harnesses::modes_for(harness, &s.unsupported_modes)
+                    let modes: Vec<String> = Self::remote_approve_modes(s)
                         .into_iter()
-                        .rev()
                         .map(|m| m.id)
-                        .filter(|id| Some(id) != plan_mode.as_ref())
                         .collect();
                     let mode = match mode {
                         Some(mode) if modes.contains(mode) => mode.clone(),
@@ -855,28 +1013,17 @@ impl Workspace {
                 return RemoteReply::Now(refuse(ErrorCode::Conflict, reason));
             }
         };
-        let (reply, answer) = oneshot::channel();
         let ticket_id = ticket_id.to_string();
-        cx.spawn(async move |this, cx| {
-            let outcome = finished
-                .await
-                .unwrap_or_else(|_| Err("The move didn't finish: Girard's window closed.".into()));
-            let result = this
-                .update(cx, |this, cx| {
-                    let (what, detail) = match &outcome {
-                        Ok(()) => ("Moved a ticket", detail),
-                        Err(reason) => ("Couldn't move a ticket", format!("{detail} · {reason}")),
-                    };
-                    this.remote_log(&device, what, &detail, None, Some(&ticket_id), cx);
-                    outcome
-                        .map(|()| Reply::Done)
-                        .map_err(|reason| (ErrorCode::Conflict, reason))
-                })
-                .unwrap_or_else(|_| refuse(ErrorCode::Unavailable, "Girard is closing."));
-            reply.send(result).ok();
+        self.remote_when_moved(finished, cx, move |this, outcome, cx| {
+            let (what, detail) = match &outcome {
+                Ok(()) => ("Moved a ticket", detail),
+                Err(reason) => ("Couldn't move a ticket", format!("{detail} · {reason}")),
+            };
+            this.remote_log(&device, what, &detail, None, Some(&ticket_id), cx);
+            outcome
+                .map(|()| Reply::Done)
+                .map_err(|reason| (ErrorCode::Conflict, reason))
         })
-        .detach();
-        RemoteReply::Later(answer)
     }
 
     // MARK: Events

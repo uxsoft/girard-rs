@@ -222,7 +222,11 @@ public struct Fixtures: Sendable {
                 ModeOption(id: "plan", label: "Plan"),
                 ModeOption(id: "acceptEdits", label: "Accept edits", description: "Edits files without asking"),
                 ModeOption(id: "bypassPermissions", label: "Bypass"),
-            ], mode: "acceptEdits")
+            ], mode: "acceptEdits",
+            approveModes: [
+                ModeOption(id: "bypassPermissions", label: "Bypass"),
+                ModeOption(id: "acceptEdits", label: "Accept edits", description: "Edits files without asking"),
+            ], approveMode: "acceptEdits")
     }
 
     /// What ticket `id` asks for.

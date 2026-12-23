@@ -837,6 +837,14 @@ pub struct SessionOptions {
     /// Why the mode can't change here, such as a ticket planning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_locked: Option<String>,
+    /// The modes a plan card can be approved in, most autonomous first.
+    /// Since 1.5.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approve_modes: Vec<ModeOption>,
+    /// The one of `approve_modes` to offer first: a ticket's execution
+    /// mode while it plans. Since 1.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_mode: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

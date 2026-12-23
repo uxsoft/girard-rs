@@ -173,7 +173,7 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
   to. Since 1.1, `items` carries the transcript's `total`. Since 1.2, `device.set_push` takes
   `finished`. Since 1.3, a device can rename itself with `device.rename`. Since 1.4, a device can
   add, read, edit and delete tickets, answer code reviews, switch a session's model and mode, and
-  send pictures; projects carry `orchestrator_session_id` and sessions their `mode`. Items from
+  send pictures; projects carry `orchestrator_session_id` and sessions their `mode`. Since 1.5, `session.options` lists the modes a plan can be approved in (`approve_modes`, `approve_mode`), and approving a ticket's plan moves the ticket to In Progress. Items from
   that index on are gone, for example after the conversation was rewound, and the controller
   drops them.
 
@@ -188,11 +188,11 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `device.rename{name}` | view | renames this device as the desktop's settings and activity show it (1–64 characters, trimmed); the phone uses it when the name is edited while the desktop approves the pairing, and from its settings |
 | `ticket.get{ticket_id}` | view | 1.4: `ticket_detail`: the ticket, its description (Markdown), its attachments (`name`, `image`), whether `ticket.edit` takes it, and why `ticket.delete` would be refused (`delete_block`) |
 | `ticket.attachment{ticket_id, name}` | view | 1.4: `file{name, mime, data}`, one attached picture (images only, at most 8 MiB) |
-| `session.options{session_id}` | view | 1.4: `session_options`: the models the session's harness offers (as the desktop's Custom picker), the modes, the current ones, and why either is fixed (`model_locked` when an agent preset sets the model, `mode_locked` while a ticket plans) |
+| `session.options{session_id}` | view | 1.4: `session_options`: the models the session's harness offers (as the desktop's Custom picker), the modes, the current ones, and why either is fixed (`model_locked` when an agent preset sets the model, `mode_locked` while a ticket plans). Since 1.5 also `approve_modes`, the modes a plan card can be approved in (most autonomous first, never the plan mode), and `approve_mode`, the one to offer first: the ticket's execution mode while it plans |
 | `session.send{session_id, text, images?}` | full | sends as the user: steers a running turn or starts one. Since 1.4 with up to 4 pictures (`{mime, data}`, JPEG or PNG, at most 6 MiB each); the text may then be empty |
 | `session.stop{session_id}` | full | the Stop button |
 | `session.configure{session_id, model?, mode?}` | full | 1.4: switches the model (`{provider, id}`, one `session.options` lists) or the mode; a fixed one is `forbidden` |
-| `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id, or since 1.4 a code review (`review:<ix>`, answer `{kind: "review", findings, send}`) |
+| `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id, or since 1.4 a code review (`review:<ix>`, answer `{kind: "review", findings, send}`). Approving the plan of a ticket that plans moves the ticket to In Progress, as the desktop's Approve plan does, answered once the move finished; its `mode` becomes the ticket's execution mode. A plan that isn't final yet is a `conflict` that says so |
 | `ticket.move{ticket_id, stage}` | full | moves a ticket, as dragging it would |
 | `ticket.create{project_id, title, description?, stage, images?}` | full | 1.4: adds a ticket to Backlog or To Do (title ≤ 500 characters, description ≤ 100,000, up to 4 pictures). `ticket{ticket, notice?}`; `notice` says why a ticket meant for To Do stayed in Backlog |
 | `ticket.edit{ticket_id, title?, description?, add_images?, remove?}` | full | 1.4: changes a ticket that hasn't started, as the desktop's edit dialog; `remove` names attachments to drop |

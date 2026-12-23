@@ -593,7 +593,35 @@ impl Workspace {
             mode: setup.mode.clone(),
             model_locked,
             mode_locked,
+            approve_modes: Self::remote_approve_modes(s)
+                .into_iter()
+                .map(|m| rpc::ModeOption {
+                    id: m.id,
+                    label: m.label,
+                    description: m.description,
+                })
+                .collect(),
+            approve_mode: self.remote_approve_mode(s),
         }))
+    }
+
+    /// The modes `session`'s plan can be approved in, most autonomous first.
+    pub(super) fn remote_approve_modes(session: &Session) -> Vec<agent_core::ModeInfo> {
+        harnesses::approve_modes(session.record.setup.harness, &session.unsupported_modes)
+    }
+
+    /// The approve mode a device offers first: the ticket's execution mode
+    /// while it plans, otherwise the most autonomous.
+    fn remote_approve_mode(&self, session: &Session) -> Option<String> {
+        let modes = Self::remote_approve_modes(session);
+        let ticket_mode = (session.record.ticket == Some(crate::session::TicketPhase::Planning))
+            .then(|| self.workflow.ticket_of_session(session.id()))
+            .flatten()
+            .map(|ticket| &ticket.setup.mode)
+            .filter(|mode| modes.iter().any(|m| &m.id == *mode));
+        ticket_mode
+            .cloned()
+            .or_else(|| modes.first().map(|m| m.id.clone()))
     }
 
     /// `session.configure`: switches the model or mode, as the pickers do.
