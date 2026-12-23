@@ -258,6 +258,32 @@ fn subagents(h: HarnessKind) -> Outcome {
                 !(background && idle),
                 "the session showed idle while its background subagent ran"
             );
+            // Girard's live model of it: launched, ended, with its steps.
+            let session = rig.session.clone();
+            let (followed, steps, ended, task) = rig.cx.update(|cx| {
+                let s = session.read(cx);
+                let list = s.subagents.list();
+                (
+                    !list.is_empty(),
+                    list.iter().map(|a| a.tool_count()).sum::<usize>(),
+                    list.iter().all(|a| !a.is_running()),
+                    list.iter().any(|a| a.task_id.is_some()),
+                )
+            });
+            ensure!(followed, "Girard didn't follow the subagent it launched");
+            ensure!(
+                ended,
+                "Girard still shows the subagent running after it finished"
+            );
+            ensure!(
+                !background || task,
+                "the background subagent's task wasn't matched, so it can't be stopped"
+            );
+            if nested && steps == 0 {
+                return Ok(Outcome::Partial(
+                    "the subagents tab didn't get the subagent's tool calls".into(),
+                ));
+            }
             if !nested {
                 return Ok(Outcome::Partial(format!(
                     "the subagent's own tool calls aren't shown nested{}",

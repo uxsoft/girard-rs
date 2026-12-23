@@ -155,6 +155,136 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn subagents_are_followed_live_and_background_ones_stop(cx: &mut TestAppContext) {
+    use crate::subagents::{Step, SubagentStatus};
+    use agent_core::{ContentBlock, ToolResult};
+    use serde_json::json;
+    let (temp, _data) = data_dir();
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    let launch = |id: &str, input: serde_json::Value| Event::Assistant {
+        message_id: None,
+        parent_tool_use_id: None,
+        content: vec![ContentBlock::ToolUse {
+            id: id.into(),
+            name: "Agent".into(),
+            input,
+        }],
+    };
+    let results = |parent: Option<&str>, id: &str, content: &str| Event::ToolResults {
+        parent_tool_use_id: parent.map(str::to_string),
+        results: vec![ToolResult {
+            tool_use_id: id.into(),
+            content: content.into(),
+            images: vec![],
+            is_error: false,
+            patch: None,
+        }],
+    };
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let seen = opened.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if let SessionEvent::OpenSubagent { launch_id } = event {
+                seen.lock().unwrap().push(launch_id.clone());
+            }
+        })
+    });
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        s.handle_event(
+            launch(
+                "explore",
+                json!({"subagent_type": "Explore", "description": "Find checks", "prompt": "Find them"}),
+            ),
+            cx,
+        );
+        s.handle_event(
+            launch(
+                "tests",
+                json!({"description": "Write tests", "prompt": "Write them", "run_in_background": true}),
+            ),
+            cx,
+        );
+        s.handle_event(
+            Event::ThinkingDelta {
+                parent_tool_use_id: Some("explore".into()),
+                text: "Looking".into(),
+            },
+            cx,
+        );
+        s.handle_event(
+            Event::Assistant {
+                message_id: None,
+                parent_tool_use_id: Some("explore".into()),
+                content: vec![
+                    ContentBlock::Thinking("Looking in auth".into()),
+                    ContentBlock::ToolUse {
+                        id: "grep".into(),
+                        name: "Grep".into(),
+                        input: json!({"pattern": "session_token"}),
+                    },
+                ],
+            },
+            cx,
+        );
+        s.handle_event(results(Some("explore"), "grep", "middleware.rs:12"), cx);
+        s.handle_event(
+            Event::OutputTokens {
+                parent_tool_use_id: Some("explore".into()),
+                tokens: 42,
+            },
+            cx,
+        );
+        assert_eq!(s.subagents.running(), 2);
+        // The transcript still nests the subagent's tool call.
+        assert!(s.record.items.iter().any(
+            |i| matches!(i, ChatItem::Tool { name, nested: true, .. } if name == "Grep")
+        ));
+        s.handle_event(results(None, "explore", "It's in middleware.rs"), cx);
+        s.handle_event(
+            results(None, "tests", "Async agent launched successfully.\nagentId: a7f3"),
+            cx,
+        );
+        s.handle_event(
+            Event::BackgroundTasks(vec![agent_core::BackgroundTask {
+                id: "a7f3".into(),
+                kind: "local_agent".into(),
+                description: "Write tests".into(),
+            }]),
+            cx,
+        );
+        let explore = s.subagents.get("explore").unwrap();
+        assert_eq!(explore.status, SubagentStatus::Done);
+        assert_eq!(explore.tokens, 42);
+        assert_eq!(
+            explore.steps[0],
+            Step::Thinking("Looking in auth".into()),
+            "the streamed thinking gives way to the message"
+        );
+        assert_eq!(explore.tool_count(), 1);
+        s.handle_event(result(false), cx);
+        // The turn ended; the background subagent runs on, and stops.
+        assert!(s.subagents.get("tests").unwrap().can_stop());
+        s.stop_subagent("explore", cx);
+        s.stop_subagent("tests", cx);
+        assert_eq!(s.subagents.get("tests").unwrap().status, SubagentStatus::Stopped);
+        s.open_subagent(Some("tests".into()), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(observed.lock().unwrap().stopped_tasks, ["a7f3"]);
+    assert_eq!(*opened.lock().unwrap(), [Some("tests".to_string())]);
+    // Clearing the conversation forgets them.
+    session.update(cx, |s, cx| {
+        s.handle_event(Event::ConversationReset, cx);
+    });
+    session.read_with(cx, |s, _| assert!(s.subagents.list().is_empty()));
+}
+
+#[gpui_kit::test]
 fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
     use crate::session::Status;
     let (temp, _data) = data_dir();

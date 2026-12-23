@@ -918,3 +918,214 @@ fn editor_preview() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/subagents-ui-test"]
+fn subagents_ui_preview() {
+    use crate::{
+        session::Session,
+        store::{self, ChatItem},
+    };
+    use agent_core::{BackgroundTask, ContentBlock, Event, ToolResult};
+    use serde_json::json;
+    let output = preview_output("subagents-ui-test");
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Subagents preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let assistant = |parent: Option<&str>, content: Vec<ContentBlock>| Event::Assistant {
+        message_id: None,
+        parent_tool_use_id: parent.map(str::to_string),
+        content,
+    };
+    let tool = |id: &str, name: &str, input: serde_json::Value| ContentBlock::ToolUse {
+        id: id.into(),
+        name: name.into(),
+        input,
+    };
+    let done = |parent: Option<&str>, id: &str, content: &str, is_error: bool| Event::ToolResults {
+        parent_tool_use_id: parent.map(str::to_string),
+        results: vec![ToolResult {
+            tool_use_id: id.into(),
+            content: content.into(),
+            images: vec![],
+            is_error,
+            patch: None,
+        }],
+    };
+    let events = vec![
+        assistant(None, vec![ContentBlock::Text("I'll find where tokens are checked, review the token API and write the tests in parallel.".into())]),
+        assistant(None, vec![
+            tool("plan", "Agent", json!({"subagent_type": "Plan", "description": "Review the token API", "prompt": "Review the session token API and propose the change."})),
+            tool("explore", "Agent", json!({"subagent_type": "Explore", "description": "Find where session tokens are checked", "prompt": "Find where session tokens are checked and how they expire today.", "model": "haiku"})),
+            tool("tests", "Agent", json!({"subagent_type": "general-purpose", "description": "Write expiry tests", "prompt": "Write integration tests for session expiry in crates/api/tests. Cover an expired token, a token renewed within the grace window, and clock skew. Run them and report failures.", "run_in_background": true})),
+        ]),
+        assistant(Some("plan"), vec![tool("p1", "Read", json!({"file_path": "crates/api/src/auth/session.rs"}))]),
+        done(Some("plan"), "p1", "pub struct Session { … }", false),
+        assistant(Some("plan"), vec![ContentBlock::Text("Expiry belongs in the session row.".into())]),
+        done(None, "plan", "1. Add expires_at to the session row\n2. Check it in the middleware\n3. Renew within a grace window", false),
+        assistant(Some("explore"), vec![ContentBlock::Thinking("The middleware probably reads the token from the cookie.".into()), tool("e1", "Glob", json!({"pattern": "crates/api/**/*token*.rs"}))]),
+        done(Some("explore"), "e1", "crates/api/src/auth/token.rs", false),
+        assistant(Some("explore"), vec![tool("e2", "Read", json!({"file_path": "crates/api/src/auth/session.rs"}))]),
+        done(Some("explore"), "e2", "…", false),
+        assistant(Some("explore"), vec![tool("e3", "Grep", json!({"pattern": "session_token"}))]),
+        done(None, "tests", "Async agent launched successfully.\nagentId: a7f3", false),
+        Event::BackgroundTasks(vec![BackgroundTask { id: "a7f3".into(), kind: "local_agent".into(), description: "Write expiry tests".into() }]),
+        assistant(Some("tests"), vec![ContentBlock::Thinking("The middleware reads expires_at from the session row, so the tests can fake time with the Clock trait.".into()), tool("t1", "Read", json!({"file_path": "crates/api/src/clock.rs"}))]),
+        done(Some("tests"), "t1", "pub trait Clock { … }", false),
+        assistant(Some("tests"), vec![tool("t2", "Write", json!({"file_path": "crates/api/tests/session_expiry.rs", "content": "use api::*;\n".repeat(118)}))]),
+        done(Some("tests"), "t2", "File created", false),
+        assistant(Some("tests"), vec![tool("t3", "Bash", json!({"command": "cargo test -p api auth::"}))]),
+        done(Some("tests"), "t3", "test auth::expired_token_is_rejected ... ok\ntest auth::renewal_in_grace_window ... FAILED\n  left: Status(401)  right: Status(200)", true),
+        assistant(Some("tests"), vec![ContentBlock::Text("The grace-window test fails because renewal checks expiry before the grace period. Fixing the fixture, not the middleware.".into()), tool("t4", "Bash", json!({"command": "cargo test -p api auth::"}))]),
+        Event::OutputTokens { parent_tool_use_id: Some("tests".into()), tokens: 18_400 },
+    ];
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = preview_cx(mode);
+        let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+        record.title = "Add session expiry to auth middleware".into();
+        record.items = crate::transcript::Transcript::from(vec![ChatItem::User {
+            text: "Add expiry to session tokens and cover it with tests.".into(),
+            presentation: None,
+            attachments: Vec::new(),
+            at: None,
+        }]);
+        let events = events.clone();
+        let (handle, workspace, session) =
+            cx.open_workspace_with((1300., 820.), |w, window, cx| {
+                let session = cx.new(|cx| Session::new(record, cx));
+                w._subscriptions
+                    .extend(Workspace::watch_session(&session, window, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session.clone());
+                w.settings.ui.active_board = None;
+                w.settings.ui.canvas_open = false;
+                session.update(cx, |s, cx| {
+                    s.preview_status(crate::session::Status::Working);
+                    s.preview_events(events, cx);
+                });
+                cx.notify();
+                session
+            });
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            cx.frames(handle, 6, Duration::from_millis(100));
+            cx.save_shot(handle, output.join(format!("{name}-{appearance}.png")));
+        };
+        shot(&mut cx, "chips");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.subagent_peek = Some("explore".into());
+                cx.notify();
+            })
+        });
+        shot(&mut cx, "peek");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.subagent_peek = None;
+                w.show_subagent(&session, Some("tests".into()), cx);
+            })
+        });
+        shot(&mut cx, "inspector");
+        let tab = cx.update(|cx| {
+            let w = workspace.read(cx);
+            let scope = w.canvas_scope(cx);
+            w.settings.ui.canvas_tabs[&scope]
+                .active_tab()
+                .cloned()
+                .unwrap()
+        });
+        assert_eq!(tab.tool, crate::canvas::CanvasTool::Subagents);
+        let selected = cx.update(|cx| {
+            workspace.read(cx).canvas.subagent_panels[&tab.id]
+                .read(cx)
+                .selected()
+                .map(str::to_string)
+        });
+        assert_eq!(selected.as_deref(), Some("tests"));
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.show_subagent(&session, Some("plan".into()), cx)
+            })
+        });
+        shot(&mut cx, "inspector-done");
+    }
+}
+
+/// Inspect picks a subagent once: a row clicked afterwards stays selected,
+/// and "All in canvas" clears the pick.
+#[test]
+fn inspecting_a_subagent_leaves_later_row_clicks_alone() {
+    use crate::{session::Session, store};
+    use agent_core::{ContentBlock, Event};
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Subagents".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let launch = |id: &str, kind: &str| ContentBlock::ToolUse {
+        id: id.into(),
+        name: "Agent".into(),
+        input: json!({"subagent_type": kind, "description": kind, "prompt": kind}),
+    };
+    let events = vec![Event::Assistant {
+        message_id: None,
+        parent_tool_use_id: None,
+        content: vec![launch("explore", "Explore"), launch("tests", "Plan")],
+    }];
+    let mut cx = plain_cx();
+    let record = store::SessionRecord::new(&project, store::AgentSetup::default());
+    let (handle, workspace, session) = cx.open_workspace_with((1300., 820.), |w, window, cx| {
+        let session = cx.new(|cx| Session::new(record, cx));
+        w._subscriptions
+            .extend(Workspace::watch_session(&session, window, cx));
+        w.sessions.push(session.clone());
+        w.active = Some(session.clone());
+        w.settings.ui.active_board = None;
+        w.settings.ui.canvas_open = false;
+        session.update(cx, |s, cx| {
+            s.preview_status(crate::session::Status::Working);
+            s.preview_events(events, cx);
+        });
+        cx.notify();
+        session
+    });
+    let settle = |cx: &mut HeadlessAppContext| {
+        cx.run_until_parked();
+        cx.redraw(handle);
+        cx.run_until_parked();
+    };
+    let panel = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            let scope = w.canvas_scope(cx);
+            let tab = w.settings.ui.canvas_tabs[&scope]
+                .active_tab()
+                .cloned()
+                .unwrap();
+            assert_eq!(tab.tool, crate::canvas::CanvasTool::Subagents);
+            w.canvas.subagent_panels[&tab.id].clone()
+        })
+    };
+    let selected = |cx: &mut HeadlessAppContext| {
+        let panel = panel(cx);
+        cx.update(|cx| panel.read(cx).selected().map(str::to_string))
+    };
+    settle(&mut cx);
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            w.show_subagent(&session, Some("tests".into()), cx)
+        })
+    });
+    settle(&mut cx);
+    assert_eq!(selected(&mut cx).as_deref(), Some("tests"));
+
+    let shown = panel(&mut cx);
+    cx.update(|cx| shown.update(cx, |p, cx| p.select("explore".into(), cx)));
+    settle(&mut cx);
+    settle(&mut cx);
+    assert_eq!(selected(&mut cx).as_deref(), Some("explore"));
+
+    cx.update(|cx| workspace.update(cx, |w, cx| w.show_subagent(&session, None, cx)));
+    settle(&mut cx);
+    assert_eq!(selected(&mut cx), None);
+}

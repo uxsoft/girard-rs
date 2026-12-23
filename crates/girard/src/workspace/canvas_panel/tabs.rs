@@ -65,7 +65,10 @@ impl Workspace {
             }
             return;
         }
-        if matches!(tool, CanvasTool::Todos | CanvasTool::Processes) {
+        if matches!(
+            tool,
+            CanvasTool::Todos | CanvasTool::Subagents | CanvasTool::Processes
+        ) {
             // One task list and one process list per scope: the task list
             // follows the session on screen.
             self.update_canvas_tabs(cx, |tabs| {

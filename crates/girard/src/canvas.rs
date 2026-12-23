@@ -1,9 +1,10 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
 //! project. Diff tabs show a checkout's uncommitted changes, Files tabs browse
 //! its folder, Markdown tabs show a document or picture, Editor tabs edit a
-//! text file, To-dos tabs show the open session's task list, Browser tabs
-//! show web pages, Terminal tabs run a shell and Processes tabs list what
-//! the project's tickets and sessions have running.
+//! text file, To-dos tabs show the open session's task list, Subagents tabs
+//! show what the open session's subagents are doing, Browser tabs show web
+//! pages, Terminal tabs run a shell and Processes tabs list what the
+//! project's tickets and sessions have running.
 
 use crate::design::px;
 use std::collections::VecDeque;
@@ -20,6 +21,7 @@ pub mod findings_panel;
 pub mod markdown_viewer;
 mod poll;
 pub mod processes;
+pub mod subagents_panel;
 pub mod terminal;
 pub mod todo_panel;
 
@@ -38,6 +40,8 @@ pub enum CanvasTool {
     Files,
     Markdown,
     Todos,
+    /// The open session's subagents: what each is doing, live.
+    Subagents,
     Browser,
     Terminal,
     Processes,
@@ -50,11 +54,12 @@ pub enum CanvasTool {
 }
 
 impl CanvasTool {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Diff,
         Self::Files,
         Self::Markdown,
         Self::Todos,
+        Self::Subagents,
         Self::Browser,
         Self::Terminal,
         Self::Processes,
@@ -66,6 +71,7 @@ impl CanvasTool {
             Self::Files => "Files",
             Self::Markdown => "Markdown",
             Self::Todos => "To-dos",
+            Self::Subagents => "Subagents",
             Self::Browser => "Browser",
             Self::Terminal => "Terminal",
             Self::Processes => "Processes",
@@ -90,6 +96,7 @@ impl CanvasTool {
             Self::Files => Lucide::FolderTree,
             Self::Markdown => Lucide::FileText,
             Self::Todos => Lucide::ListChecks,
+            Self::Subagents => Lucide::Bot,
             Self::Browser => Lucide::Globe,
             Self::Terminal => Lucide::SquareTerminal,
             Self::Processes => Lucide::Activity,
@@ -125,6 +132,7 @@ impl CanvasTab {
             CanvasTool::Diff
                 | CanvasTool::Files
                 | CanvasTool::Todos
+                | CanvasTool::Subagents
                 | CanvasTool::Processes
                 | CanvasTool::Findings
         ) {
@@ -265,7 +273,10 @@ impl CanvasTabs {
     pub fn restore(&mut self, closed: ClosedTab) -> String {
         let ClosedTab { mut tab, index } = closed;
         match tab.tool {
-            CanvasTool::Todos | CanvasTool::Processes | CanvasTool::Findings
+            CanvasTool::Todos
+            | CanvasTool::Subagents
+            | CanvasTool::Processes
+            | CanvasTool::Findings
                 if self.tabs.iter().any(|t| t.tool == tab.tool) =>
             {
                 return self.show(tab.tool);
@@ -442,6 +453,7 @@ pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
     let note = match tool {
         CanvasTool::Markdown => "Agents open Markdown files here",
         CanvasTool::Todos => "Open a session to see its to-dos",
+        CanvasTool::Subagents => "Open a session to see its subagents",
         CanvasTool::Diff => "Open a session or board to see its changes",
         CanvasTool::Files => "Open a session or board to see its files",
         CanvasTool::Browser => "Open a session or board to browse",
