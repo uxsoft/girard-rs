@@ -25,8 +25,9 @@ impl QuickTicket {
             return;
         }
         let (workspace, project) = (self.workspace.clone(), self.project.clone());
-        // The bar is updating, and the dialog's closing may draw it.
-        cx.defer_in(window, move |_, window, cx| {
+        // The bar is updating, and the dialog's closing may draw it; nor may
+        // the bar be held while the workspace runs.
+        window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |w, cx| {
                     w.add_quick_ticket(&project, title, stage, window, cx)
@@ -39,7 +40,7 @@ impl QuickTicket {
     fn details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.title(cx);
         let (workspace, project) = (self.workspace.clone(), self.project.clone());
-        cx.defer_in(window, move |_, window, cx| {
+        window.defer(cx, move |window, cx| {
             window.close_dialog(cx);
             workspace
                 .update(cx, |w, cx| {

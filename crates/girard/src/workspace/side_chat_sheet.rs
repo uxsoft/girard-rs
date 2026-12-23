@@ -102,14 +102,18 @@ impl SideChatSheet {
     }
 
     /// Hands the last answer to the session's composer, as a quote.
-    fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// This and `hide` and `discard` reach the workspace through
+    /// `Window::defer`, not `defer_in`: the workspace reads its sheets, and
+    /// `defer_in` would still hold this one.
+    pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.chat.read(cx);
         let (Some(session_id), Some(answer)) = (chat.session_id(), chat.last_answer()) else {
             return;
         };
         let (session_id, answer) = (session_id.to_string(), answer.to_string());
         let workspace = self.workspace.clone();
-        cx.defer_in(window, move |_, window, cx| {
+        window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |w, cx| {
                     w.steer_with_side_answer(&session_id, &answer, window, cx)
@@ -118,18 +122,18 @@ impl SideChatSheet {
         });
     }
 
-    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self.workspace.clone();
-        cx.defer_in(window, move |_, window, cx| {
+        window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |w, cx| w.hide_side_chat(window, cx))
                 .ok();
         });
     }
 
-    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (workspace, id) = (self.workspace.clone(), self.chat.read(cx).id);
-        cx.defer_in(window, move |_, window, cx| {
+        window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |w, cx| w.discard_side_chat(id, window, cx))
                 .ok();
