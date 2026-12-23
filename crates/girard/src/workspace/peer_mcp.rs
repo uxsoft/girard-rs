@@ -692,7 +692,8 @@ fn draft(config: &McpServerConfig, values: &mut BTreeMap<String, String>) -> Mcp
         oauth: config.oauth,
         oauth_client_name: config.oauth_client_name.clone(),
         oauth_client: config.oauth_client.clone(),
-        instructions: Some(config.instructions.clone()),
+        // Agents can't change them, so they keep what is stored when saved.
+        instructions: None,
     }
 }
 

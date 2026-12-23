@@ -483,6 +483,7 @@ impl McpHub {
 
     /// The enabled servers ready to hand to a harness, and notes about any
     /// that had to be left out.
+    #[cfg(test)]
     pub fn resolved(&self) -> (Vec<McpServer>, Vec<McpSkip>) {
         self.resolved_excluding(&[])
     }
@@ -503,14 +504,18 @@ impl McpHub {
         (servers, skipped)
     }
 
-    /// What agents are told about the servers in `given`, those resolved
-    /// for their session: a Markdown block, empty when none has any.
-    pub fn instructions_block(&self, given: &[McpServer]) -> String {
+    /// What agents are told about the servers a session gets: the enabled
+    /// ones not in `excluded` that resolve, as [`Self::resolved_excluding`]
+    /// hands them out. A Markdown block, empty when none has any. Matched
+    /// by id, never by the name of a server in the session, which may be
+    /// one of Girard's own.
+    pub fn instructions_block(&self, excluded: &[String]) -> String {
         let notes: Vec<String> = self
             .servers
             .iter()
+            .filter(|s| s.enabled && !excluded.contains(&s.id))
             .filter(|s| !s.instructions.trim().is_empty())
-            .filter(|s| given.iter().any(|g| g.name == s.id))
+            .filter(|s| self.resolve(s).is_ok())
             .map(|s| {
                 format!(
                     "## {} (`{}` MCP server)\n{}",
@@ -811,6 +816,25 @@ isn't running.",
         Ok(())
     }
 
+    /// Sets what agents given server `id` are told about it.
+    pub fn set_instructions(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.writable()?;
+        let Some(s) = self.servers.iter_mut().find(|s| s.id == id) else {
+            return Ok(());
+        };
+        let was = std::mem::replace(&mut s.instructions, text.trim().to_string());
+        if let Err(err) = self.write() {
+            if let Some(s) = self.servers.iter_mut().find(|s| s.id == id) {
+                s.instructions = was;
+            }
+            tracing::warn!("{err:#}");
+            return Err(err);
+        }
+        self.revision += 1;
+        cx.notify();
+        Ok(())
+    }
+
     /// Removes server `id` with its stored values. A failed save is logged
     /// and returned; the server is gone until restart.
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
@@ -1055,16 +1079,18 @@ mod tests {
         let mut zword = server("zword", true);
         zword.name = "Zword".into();
         zword.instructions = " Use it instead of Ghidra. ".into();
-        let mut off = server("off", false);
-        off.instructions = "Never shown.".into();
-        let global = hub(vec![zword, server("docs", true), off], cx);
-        let given = global.resolved().0;
+        // Named like Girard's built-in browser server, but switched off.
+        let mut browser = server("browser", false);
+        browser.instructions = "Never shown.".into();
+        let mut locked = server("locked", true);
+        locked.instructions = "Its keys are missing.".into();
+        locked.value_names = vec!["TOKEN".into()];
+        let global = hub(vec![zword, server("docs", true), browser, locked], cx);
         assert_eq!(
-            global.instructions_block(&given),
+            global.instructions_block(&[]),
             "\n# MCP server notes\n\n## Zword (`zword` MCP server)\nUse it instead of Ghidra.\n"
         );
-        let (others, _) = global.resolved_excluding(&["zword".to_string()]);
-        assert_eq!(global.instructions_block(&others), "");
+        assert_eq!(global.instructions_block(&["zword".to_string()]), "");
     }
 
     #[test]
