@@ -17,12 +17,22 @@ const COMPOSER_GAP: f32 = 8.;
 /// The least a sheet over the composer keeps of its height.
 const SHEET_MIN_HEIGHT: f32 = 160.;
 
+/// A chat and its sheet, with what the workspace needs of the sheet kept
+/// beside it: the workspace never reads a sheet, which may be the one
+/// calling it (gpui panics on reading an entity that is being updated).
+#[derive(Clone)]
+struct Slot {
+    id: u64,
+    chat: Entity<SideChat>,
+    input: Entity<TextareaState>,
+    sheet: Entity<SideChatSheet>,
+}
+
 pub(crate) struct SideChats {
-    /// Each chat's id and sheet, which keeps its draft while hidden; newest
-    /// last. The id is kept here so finding a chat never reads its sheet,
-    /// which may be the one calling.
-    sheets: Vec<(u64, Entity<SideChatSheet>)>,
-    shown: Option<(u64, Entity<SideChatSheet>, Anchor)>,
+    /// Each chat's slot; its sheet keeps its draft while hidden. Newest
+    /// last.
+    sheets: Vec<Slot>,
+    shown: Option<(Slot, Anchor)>,
     next_id: u64,
     /// The session composer's height as last drawn, in pixels.
     composer_room: Rc<Cell<f32>>,
@@ -91,10 +101,10 @@ impl Workspace {
                 .sheets
                 .iter()
                 .rev()
-                .find(|(_, s)| s.read(cx).chat.read(cx).session_id() == Some(id.as_str()))
+                .find(|s| s.chat.read(cx).session_id() == Some(id.as_str()))
                 .cloned();
-            if let Some((id, sheet)) = latest {
-                self.show_sheet(id, sheet, window, cx);
+            if let Some(slot) = latest {
+                self.show_sheet(slot, window, cx);
                 return;
             }
         }
@@ -119,8 +129,16 @@ impl Workspace {
         let chat = cx.new(|_| SideChat::new(id, scope, digest, model));
         let (hub, workspace) = (self.hub.clone(), cx.weak_entity());
         let sheet = cx.new(|cx| SideChatSheet::new(chat.clone(), hub, workspace, window, cx));
-        self.side_chats.sheets.push((id, sheet.clone()));
-        self.show_sheet(id, sheet, window, cx);
+        // Just made, so nothing is updating it.
+        let input = sheet.read(cx).input();
+        let slot = Slot {
+            id,
+            chat: chat.clone(),
+            input,
+            sheet,
+        };
+        self.side_chats.sheets.push(slot.clone());
+        self.show_sheet(slot, window, cx);
         if !first.is_empty() {
             chat.update(cx, |c, cx| c.send(first, cx));
         }
@@ -128,8 +146,9 @@ impl Workspace {
 
     /// Shows the chat with `id` again.
     pub(crate) fn show_side_chat(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(sheet) = self.sheet_of(id) {
-            self.show_sheet(id, sheet, window, cx);
+        let slot = self.side_chats.sheets.iter().find(|s| s.id == id).cloned();
+        if let Some(slot) = slot {
+            self.show_sheet(slot, window, cx);
         }
     }
 
@@ -149,21 +168,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let chats = &mut self.side_chats;
-        let Some(ix) = chats.sheets.iter().position(|(i, _)| *i == id) else {
+        let Some(ix) = chats.sheets.iter().position(|s| s.id == id) else {
             return;
         };
-        let (_, sheet) = chats.sheets.remove(ix);
-        if chats.shown.as_ref().is_some_and(|(i, ..)| *i == id) {
+        let slot = chats.sheets.remove(ix);
+        if chats.shown.as_ref().is_some_and(|(s, _)| s.id == id) {
             chats.shown = None;
             self.focus_composer(window, cx);
         }
         // Stop it now, rather than whenever the last handle to it goes.
-        // The sheet may be the caller's, so its chat is fetched once it is
-        // free again.
-        cx.defer(move |cx| {
-            let chat = sheet.read(cx).chat.clone();
-            chat.update(cx, |c, cx| c.cancel(cx));
-        });
+        slot.chat.update(cx, |c, cx| c.cancel(cx));
         cx.notify();
     }
 
@@ -207,8 +221,8 @@ impl Workspace {
             .sheets
             .iter()
             .rev()
-            .map(|(_, s)| {
-                let c = s.read(cx).chat.read(cx);
+            .map(|s| {
+                let c = s.chat.read(cx);
                 SideChatEntry {
                     id: c.id,
                     title: c.label(),
@@ -222,29 +236,10 @@ impl Workspace {
             .collect()
     }
 
-    fn sheet_of(&self, id: u64) -> Option<Entity<SideChatSheet>> {
-        let sheets = &self.side_chats.sheets;
-        sheets
-            .iter()
-            .find(|(i, _)| *i == id)
-            .map(|(_, s)| s.clone())
-    }
-
-    /// Shows `sheet`: over the composer when its session is in view, else
-    /// centred.
-    fn show_sheet(
-        &mut self,
-        id: u64,
-        sheet: Entity<SideChatSheet>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let session_id = sheet
-            .read(cx)
-            .chat
-            .read(cx)
-            .session_id()
-            .map(str::to_string);
+    /// Shows `slot`'s sheet: over the composer when its session is in view,
+    /// else centred.
+    fn show_sheet(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        let session_id = slot.chat.read(cx).session_id().map(str::to_string);
         let in_view = matches!(
             (&session_id, self.pane()),
             (Some(id), MainPane::Session(s)) if s.read(cx).id() == id
@@ -254,16 +249,14 @@ impl Workspace {
         } else {
             Anchor::Centered
         };
-        let input = sheet.read(cx).input();
-        input.update(cx, |i, cx| i.focus(window, cx));
-        self.side_chats.shown = Some((id, sheet, anchor));
+        slot.input.update(cx, |i, cx| i.focus(window, cx));
+        self.side_chats.shown = Some((slot, anchor));
         cx.notify();
     }
 
-    /// Notes on `sheet`'s chat whether its session is still there, as it
-    /// can be archived or deleted while the chat is shown.
-    fn mark_gone_session(&self, sheet: &Entity<SideChatSheet>, cx: &mut Context<Self>) {
-        let chat = sheet.read(cx).chat.clone();
+    /// Notes on `chat` whether its session is still there, as it can be
+    /// archived or deleted while the chat is shown.
+    fn mark_gone_session(&self, chat: &Entity<SideChat>, cx: &mut Context<Self>) {
         let Some(id) = chat.read(cx).session_id().map(str::to_string) else {
             return;
         };
@@ -283,20 +276,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let main = self.render_main(window, cx);
-        let Some((_, sheet, anchor)) = self.side_chats.shown.clone() else {
+        let Some((Slot { chat, sheet, .. }, anchor)) = self.side_chats.shown.clone() else {
             return main;
         };
-        self.mark_gone_session(&sheet, cx);
+        self.mark_gone_session(&chat, cx);
         // A `/btw` sheet over a session no longer in view moves to the
         // middle.
         let anchor = match anchor {
             Anchor::OverComposer => {
-                let id = sheet
-                    .read(cx)
-                    .chat
-                    .read(cx)
-                    .session_id()
-                    .map(str::to_string);
+                let id = chat.read(cx).session_id().map(str::to_string);
                 match (id, self.pane()) {
                     (Some(id), MainPane::Session(s)) if s.read(cx).id() == id => {
                         Anchor::OverComposer
@@ -350,11 +338,11 @@ mod tests {
     use crate::workspace::qol_tests::Fixture;
 
     fn shown(f: &mut Fixture) -> Option<(Entity<SideChat>, Anchor)> {
-        f.update(|w, _, cx| {
+        f.update(|w, _, _| {
             w.side_chats
                 .shown
                 .as_ref()
-                .map(|(_, s, a)| (s.read(cx).chat.clone(), *a))
+                .map(|(s, a)| (s.chat.clone(), *a))
         })
     }
 
@@ -468,40 +456,40 @@ mod tests {
         assert_eq!(f.update(|w, _, cx| w.side_chat_entries(cx).len()), 1);
     }
 
-    /// Opens a `/btw` chat and returns its sheet, as shown.
-    fn open_btw(f: &mut Fixture) -> Entity<SideChatSheet> {
+    /// Opens a `/btw` chat, its input focused.
+    fn open_btw(f: &mut Fixture) -> Entity<SideChat> {
         f.update(|w, window, cx| {
             w.focus_composer(window, cx);
             w.composer
                 .update(cx, |c, cx| c.set_value("/btw why jitter?", window, cx));
             w.send(window, cx);
         });
-        f.update(|w, _, _| w.side_chats.shown.as_ref().map(|s| s.1.clone()))
-            .expect("a sheet")
+        shown(f).expect("a sheet").0
     }
 
     fn composer_focused(f: &mut Fixture) -> bool {
         f.update(|w, window, cx| w.composer.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    /// The sheet's ✕, Esc and quote run from inside the sheet, which calls
-    /// back into the workspace: none of them may find it still borrowed.
+    /// Esc, the quote's key and the ✕ button run inside the sheet and call
+    /// back into the workspace, which must not find the sheet still being
+    /// updated. Driven as the user does, so a handler that holds the sheet
+    /// again fails here.
     #[::core::prelude::v1::test]
-    fn the_sheet_hides_discards_and_quotes_from_inside() {
+    fn the_sheet_hides_quotes_and_discards_as_the_user_does() {
         let mut f = Fixture::new();
 
-        // Esc (hide) keeps the chat listed.
-        let sheet = open_btw(&mut f);
-        f.update(|_, window, cx| sheet.update(cx, |s, cx| s.hide(window, cx)));
+        // Esc hides; the chat stays listed.
+        let chat = open_btw(&mut f);
+        f.press("escape");
         assert!(shown(&mut f).is_none());
         assert_eq!(f.update(|w, _, cx| w.side_chat_entries(cx).len()), 1);
         assert!(composer_focused(&mut f));
 
-        // Quoting hands the answer to the composer and hides the sheet.
+        // The quote's key hands the answer to the composer and hides.
         f.update(|w, window, cx| w.show_side_chat(1, window, cx));
-        let (chat, _) = shown(&mut f).expect("shown again");
         converse(&chat, &mut f);
-        f.update(|_, window, cx| sheet.update(cx, |s, cx| s.steer(window, cx)));
+        f.press("secondary-enter");
         assert!(shown(&mut f).is_none());
         let draft = f.update(|w, _, cx| w.composer.read(cx).value().to_string());
         assert!(draft.starts_with("> Not yet"), "{draft:?}");
@@ -509,7 +497,7 @@ mod tests {
         // ✕ forgets the chat and stops it.
         f.update(|w, window, cx| w.show_side_chat(1, window, cx));
         f.update(|_, _, cx| chat.update(cx, |c, _| c.status = Status::Streaming));
-        f.update(|_, window, cx| sheet.update(cx, |s, cx| s.discard(window, cx)));
+        f.click_on("side-chat-close");
         assert!(shown(&mut f).is_none());
         assert_eq!(f.update(|w, _, cx| w.side_chat_entries(cx).len()), 0);
         assert!(composer_focused(&mut f));

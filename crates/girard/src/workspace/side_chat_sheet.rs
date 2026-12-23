@@ -106,7 +106,7 @@ impl SideChatSheet {
     /// This and `hide` and `discard` reach the workspace through
     /// `Window::defer`, not `defer_in`: the workspace reads its sheets, and
     /// `defer_in` would still hold this one.
-    pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.chat.read(cx);
         let (Some(session_id), Some(answer)) = (chat.session_id(), chat.last_answer()) else {
             return;
@@ -122,7 +122,7 @@ impl SideChatSheet {
         });
     }
 
-    pub(super) fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
             workspace
@@ -131,7 +131,7 @@ impl SideChatSheet {
         });
     }
 
-    pub(super) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (workspace, id) = (self.workspace.clone(), self.chat.read(cx).id);
         window.defer(cx, move |window, cx| {
             workspace
