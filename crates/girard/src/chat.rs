@@ -443,6 +443,7 @@ fn render_row(
     // Rows draw on every frame the transcript does; copy only what they show,
     // not whole tool outputs and messages.
     if let Some(ChatItem::Tool {
+        id,
         name,
         input,
         result,
@@ -452,6 +453,8 @@ fn render_row(
         ..
     }) = s.record.items.get(ix)
     {
+        let inspect =
+            (crate::subagents::launches(name) && s.subagents.get(id).is_some()).then(|| id.clone());
         let link = (name == artifact::ARTIFACT_TOOL)
             .then(|| artifact::artifact_link(input, result.as_deref(), *is_error))
             .flatten();
@@ -474,6 +477,7 @@ fn render_row(
             images: images.clone(),
             is_error: *is_error,
             nested: *nested,
+            inspect,
         };
         let nested = *nested;
         let row = tool::render(session, ix, row, window, cx);

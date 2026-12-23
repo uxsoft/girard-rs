@@ -8,6 +8,9 @@ const ENDED_KEPT: usize = 16;
 /// harness begins on it before the session's work counts as finished.
 pub(super) const BACKGROUND_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How often subagents' streamed text redraws the views.
+const SUBAGENT_REDRAW: std::time::Duration = std::time::Duration::from_millis(250);
+
 #[derive(Clone, Copy)]
 enum StreamKind {
     Text,
@@ -37,6 +40,7 @@ impl Session {
         if progress::from_subagent(&event) {
             self.time_nested();
         }
+        self.feed_subagents(&event, cx);
         match event {
             Event::ImplementationRequest { text } => {
                 self.push(ChatItem::ImplementationRequest { text });
@@ -183,6 +187,85 @@ impl Session {
             _ => return,
         }
         self.change_soon(cx);
+    }
+
+    /// Keeps [`Self::subagents`] up to date with `event`. Streamed text and
+    /// token counts redraw the views at most a few times a second; the
+    /// rest redraw as the transcript does.
+    fn feed_subagents(&mut self, event: &Event, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let turn = self.turn_serial;
+        let subagents = &mut self.subagents;
+        let streamed = match event {
+            Event::Assistant {
+                parent_tool_use_id,
+                content,
+                ..
+            } => {
+                subagents.assistant(parent_tool_use_id.as_deref(), content, turn, now);
+                false
+            }
+            Event::ToolResults { results, .. } => {
+                for r in results {
+                    let content = strip_reminders(&r.content);
+                    subagents.tool_result(&r.tool_use_id, &content, r.is_error, now);
+                }
+                false
+            }
+            Event::TextDelta {
+                parent_tool_use_id: Some(parent),
+                text,
+            } => subagents.delta(parent, crate::subagents::StreamKind::Text, text),
+            Event::ThinkingDelta {
+                parent_tool_use_id: Some(parent),
+                text,
+            } => subagents.delta(parent, crate::subagents::StreamKind::Thinking, text),
+            Event::MessageStart {
+                parent_tool_use_id: Some(parent),
+            } => {
+                subagents.message_start(parent);
+                false
+            }
+            Event::OutputTokens {
+                parent_tool_use_id: Some(parent),
+                tokens,
+            } => subagents.tokens(parent, *tokens),
+            Event::BackgroundTasks(tasks) => {
+                subagents.background_tasks(tasks, now);
+                false
+            }
+            Event::Result(_) => {
+                subagents.turn_ended(false, now);
+                false
+            }
+            Event::Exited { .. } => {
+                subagents.turn_ended(true, now);
+                false
+            }
+            _ => false,
+        };
+        if !streamed {
+            return;
+        }
+        let since = now.saturating_duration_since(self.subagents_drawn);
+        if since >= SUBAGENT_REDRAW {
+            self.subagents_drawn = now;
+            self._subagents_redraw = None;
+            cx.notify();
+        } else if self._subagents_redraw.is_none() {
+            // The rest of the burst is drawn at the window's end, should
+            // nothing else draw it first.
+            let wait = SUBAGENT_REDRAW - since;
+            self._subagents_redraw = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |s, cx| {
+                    s._subagents_redraw = None;
+                    s.subagents_drawn = cx.background_executor().now();
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
     }
 
     /// [`Self::changed`], once the events being handled together are.
@@ -609,6 +692,7 @@ in again; the session restarts to load it."
         self.streaming_thinking = None;
         self.touched = None;
         self.todos = None;
+        self.subagents.clear();
         self.notice(NoticeKind::Info, "Conversation cleared".into());
         self.save();
         self.changed(cx);

@@ -536,6 +536,50 @@ impl Workspace {
         panel.into_any_element()
     }
 
+    /// The Subagents tab `id`'s view of `session`'s subagents.
+    pub(super) fn subagents_panel(
+        &mut self,
+        id: &str,
+        session: &Entity<Session>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let panel = self
+            .canvas
+            .subagent_panels
+            .entry(id.to_string())
+            .or_insert_with(|| cx.new(|_| crate::canvas::subagents_panel::SubagentsPanel::new()))
+            .clone();
+        // A request from Inspect or All in canvas applies once; after it,
+        // what the user picks in the tab stays.
+        let request = self.canvas.subagent_selection.remove(session.read(cx).id());
+        panel.update(cx, |panel, cx| panel.show(session, request, cx));
+        panel.into_any_element()
+    }
+
+    /// Shows `session`'s subagents in the Subagents tab of its scope, with
+    /// the one launched by call `launch_id` selected when given.
+    pub(in crate::workspace) fn show_subagent(
+        &mut self,
+        session: &Entity<Session>,
+        launch_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (scope, id) = {
+            let record = &session.read(cx).record;
+            (session_canvas_scope(record), record.id.clone())
+        };
+        self.canvas.subagent_selection.insert(id, launch_id);
+        self.settings
+            .ui
+            .canvas_tabs
+            .entry(scope.clone())
+            .or_default()
+            .show(CanvasTool::Subagents);
+        self.show_in_scope(&scope, cx);
+        self.save_settings();
+        cx.notify();
+    }
+
     /// Shows `session`'s code review findings in a Findings tab of its
     /// scope: those of item `item`, else its latest.
     pub(in crate::workspace) fn show_findings(

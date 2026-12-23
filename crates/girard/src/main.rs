@@ -102,6 +102,7 @@ mod speed;
 mod stall_watch;
 mod stderr_log;
 mod store;
+mod subagents;
 mod text;
 mod ticket_dialog;
 mod titled_doc;

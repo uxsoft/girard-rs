@@ -108,6 +108,11 @@ pub enum SessionEvent {
     CommandsChanged,
     /// The turn ended and the next queued message should be sent.
     SendQueued,
+    /// The user asked to see the session's subagents in the canvas: the
+    /// one launched by call `launch_id`, when given.
+    OpenSubagent {
+        launch_id: Option<String>,
+    },
     /// The user asked to see a file's change in the canvas.
     OpenChange {
         path: std::path::PathBuf,
@@ -444,6 +449,12 @@ pub struct Session {
     /// The agent's task list, re-read from the transcript when tool calls or
     /// their results arrive rather than on every streamed token.
     pub todos: Option<Arc<[Todo]>>,
+    /// What the session's subagents are doing, live; not saved.
+    pub subagents: crate::subagents::Subagents,
+    /// When streamed subagent text last redrew the views.
+    subagents_drawn: std::time::Instant,
+    /// Draws streamed subagent text the throttle held back.
+    _subagents_redraw: Option<Task<()>>,
     /// The model the running process said it uses.
     init_model: Option<String>,
     /// The process was started and hasn't said it's ready yet.
@@ -627,6 +638,9 @@ impl Session {
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
             todos,
+            subagents: Default::default(),
+            subagents_drawn: cx.background_executor().now(),
+            _subagents_redraw: None,
             init_model: None,
             process_fresh: false,
             unsupported_modes: Vec::new(),
@@ -731,6 +745,12 @@ impl Session {
             },
             cx,
         );
+    }
+
+    /// Handles `events` as if the harness sent them, for previews.
+    #[cfg(test)]
+    pub(crate) fn preview_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        self.handle_events(events, cx);
     }
 
     /// Makes the session report `status`, for checks of what shows it. Idle
@@ -1015,6 +1035,31 @@ impl Session {
 
     pub fn background_tasks(&self) -> &[agent_core::BackgroundTask] {
         &self.background.tasks
+    }
+
+    /// Asks for the session's subagents in the canvas: the one launched by
+    /// call `launch_id`, when given.
+    pub fn open_subagent(&mut self, launch_id: Option<String>, cx: &mut Context<Self>) {
+        cx.emit(SessionEvent::OpenSubagent { launch_id });
+    }
+
+    /// Counts the turns dispatched so far.
+    pub fn turn_serial(&self) -> u64 {
+        self.turn_serial
+    }
+
+    /// Stops the background subagent launched by call `launch_id`, when
+    /// Stop can stop it.
+    pub fn stop_subagent(&mut self, launch_id: &str, cx: &mut Context<Self>) {
+        let Some(task) = self.subagents.stoppable_task(launch_id) else {
+            return;
+        };
+        if let Some(p) = &self.process {
+            p.stop_background_tasks(std::slice::from_ref(&task));
+        }
+        let now = cx.background_executor().now();
+        self.subagents.stopped(launch_id, now);
+        cx.notify();
     }
 
     /// The harness's pid while it runs on this computer.
