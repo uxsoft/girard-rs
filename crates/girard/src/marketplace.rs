@@ -18,7 +18,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 
 use crate::git::git;
-use crate::mcp::{McpDraft, McpKind};
+use crate::mcp::{McpDraft, McpKind, McpServerConfig};
 use crate::store;
 
 pub const REPO_URL: &str = "https://github.com/uxsoft/girard-marketplace.git";
@@ -57,6 +57,10 @@ pub struct Entry {
     pub inputs: Vec<Input>,
     #[serde(default)]
     pub secrets: Vec<Secret>,
+    /// Told to every agent given the server, with `{id}` filled in like
+    /// the arguments. The card shows it, so the user sees it before adding.
+    #[serde(default)]
+    pub instructions: String,
     /// The icon, rendered to a cached PNG.
     #[serde(skip)]
     pub icon: Option<PathBuf>,
@@ -564,7 +568,98 @@ pub fn draft(entry: &Entry, inputs: &[String], secrets: &[String]) -> Result<Mcp
         oauth,
         oauth_client_name: entry.oauth_client_name.clone().filter(|_| oauth),
         oauth_client: entry.oauth_client.clone().filter(|_| oauth),
+        instructions: Some(fill(&entry.instructions)).filter(|text| !text.trim().is_empty()),
     })
+}
+
+/// The instructions of `entry` for server `config`, added from it, when
+/// they differ from the stored ones: the entry gained or changed them since.
+/// The inputs are read back from what the server runs. `None` when they
+/// match, when the entry has none (a user's own text is kept), or when an
+/// input can't be read back.
+pub fn instructions_update(entry: &Entry, config: &McpServerConfig) -> Option<String> {
+    if entry.instructions.trim().is_empty() {
+        return None;
+    }
+    let ids: Vec<&str> = entry.inputs.iter().map(|i| i.id.as_str()).collect();
+    let mut values = Vec::new();
+    let templates = std::iter::once((&entry.command, &config.command))
+        .chain(std::iter::once((&entry.url, &config.url)));
+    let args = (entry.args.len() == config.args.len())
+        .then(|| entry.args.iter().zip(&config.args))
+        .into_iter()
+        .flatten();
+    for (template, text) in templates.chain(args) {
+        if let Some(found) = match_template(template, text, &ids) {
+            values.extend(found);
+        }
+    }
+    let mut filled = entry.instructions.trim().to_string();
+    for id in &ids {
+        let key = format!("{{{id}}}");
+        if !filled.contains(&key) {
+            continue;
+        }
+        let (_, value) = values.iter().find(|(found, _)| found == id)?;
+        filled = filled.replace(&key, value);
+    }
+    (filled != config.instructions.trim()).then_some(filled)
+}
+
+/// The values of the `{id}` placeholders (`ids` only) of `template` as they
+/// appear in `text`; `None` when `text` doesn't follow it, or two
+/// placeholders touch so that the split is a guess.
+fn match_template(template: &str, text: &str, ids: &[&str]) -> Option<Vec<(String, String)>> {
+    enum Part<'a> {
+        Text(&'a str),
+        Input(&'a str),
+    }
+    let mut parts = Vec::new();
+    let mut rest = template;
+    while !rest.is_empty() {
+        let next = ids
+            .iter()
+            .filter_map(|id| rest.find(&format!("{{{id}}}")).map(|at| (at, *id)))
+            .min_by_key(|(at, _)| *at);
+        match next {
+            Some((at, id)) => {
+                if at > 0 {
+                    parts.push(Part::Text(&rest[..at]));
+                }
+                parts.push(Part::Input(id));
+                rest = &rest[at + id.len() + 2..];
+            }
+            None => {
+                parts.push(Part::Text(rest));
+                rest = "";
+            }
+        }
+    }
+    let mut values = Vec::new();
+    let mut at = 0;
+    for (ix, part) in parts.iter().enumerate() {
+        match part {
+            Part::Text(literal) => {
+                if !text[at..].starts_with(literal) {
+                    return None;
+                }
+                at += literal.len();
+            }
+            Part::Input(id) => {
+                let end = match parts.get(ix + 1) {
+                    None => text.len(),
+                    Some(Part::Text(literal)) => at + text[at..].find(literal)?,
+                    Some(Part::Input(_)) => return None,
+                };
+                if end == at {
+                    return None;
+                }
+                values.push((id.to_string(), text[at..end].to_string()));
+                at = end;
+            }
+        }
+    }
+    (at == text.len()).then_some(values)
 }
 
 #[cfg(test)]
@@ -612,6 +707,80 @@ mod tests {
         let pasted = super::draft(&entry, &inputs, &["bearer abc".into(), "x".into()]).unwrap();
         assert_eq!(pasted.values[0].1.as_deref(), Some("bearer abc"));
         assert_eq!(pasted.values[1].1.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn draft_fills_inputs_into_instructions() {
+        let secrets = ["abc".to_string(), String::new()];
+        let draft_of = |entry: &Entry| draft(entry, &["/data/app.db".into()], &secrets).unwrap();
+        assert_eq!(draft_of(&sqlite()).instructions, None);
+        let mut entry = sqlite();
+        entry.instructions = "Prefer it over sqlite3 for {db_path}.".into();
+        assert_eq!(
+            draft_of(&entry).instructions.as_deref(),
+            Some("Prefer it over sqlite3 for /data/app.db.")
+        );
+    }
+
+    #[test]
+    fn templates_give_back_their_inputs() {
+        let ids = ["db_path", "port"];
+        assert_eq!(
+            match_template("--db={db_path}:{port}", "--db=/a.db:80", &ids),
+            Some(vec![
+                ("db_path".into(), "/a.db".into()),
+                ("port".into(), "80".into())
+            ])
+        );
+        assert_eq!(match_template("plain", "plain", &ids), Some(Vec::new()));
+        assert_eq!(match_template("plain", "other", &ids), None);
+        assert_eq!(match_template("{db_path}{port}", "ab", &ids), None);
+        assert_eq!(match_template("--db={db_path}", "--db=", &ids), None);
+        assert_eq!(
+            match_template("{other}", "{other}", &ids),
+            Some(Vec::new()),
+            "braces that aren't inputs are text"
+        );
+    }
+
+    #[test]
+    fn instructions_update_when_the_entry_changes_them() {
+        let mut entry = sqlite();
+        let inputs = ["/data/app.db".to_string()];
+        let draft = draft(&entry, &inputs, &["abc".into(), String::new()]).unwrap();
+        let mut config = McpServerConfig {
+            id: "sqlite".into(),
+            name: draft.name,
+            enabled: true,
+            kind: draft.kind,
+            command: draft.command,
+            args: draft.args,
+            url: draft.url,
+            value_names: Vec::new(),
+            oauth: false,
+            oauth_client_name: None,
+            oauth_client: None,
+            trusted: false,
+            instructions: String::new(),
+        };
+        assert_eq!(
+            instructions_update(&entry, &config),
+            None,
+            "the entry has none"
+        );
+        entry.instructions = "Prefer it for {db_path}.".into();
+        assert_eq!(
+            instructions_update(&entry, &config).as_deref(),
+            Some("Prefer it for /data/app.db.")
+        );
+        config.instructions = "Prefer it for /data/app.db.".into();
+        assert_eq!(instructions_update(&entry, &config), None, "up to date");
+        config.args = vec!["something-else".into()];
+        assert_eq!(
+            instructions_update(&entry, &config),
+            None,
+            "the input can't be read back"
+        );
     }
 
     #[test]

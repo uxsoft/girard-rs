@@ -11,7 +11,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
     button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
     v_flex,

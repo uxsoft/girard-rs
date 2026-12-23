@@ -464,7 +464,44 @@ impl MarketplaceSettings {
         };
         let homepage = entry.homepage.clone();
         let add_id = entry.id.clone();
-        let action = if added {
+        let config = self
+            .hub
+            .read(cx)
+            .server(&entry.id)
+            .cloned()
+            .filter(|_| added);
+        // The entry gained or changed its instructions since it was added.
+        let update = config
+            .as_ref()
+            .and_then(|c| marketplace::instructions_update(entry, c));
+        // What agents are told, shown before adding so nothing reaches them
+        // unseen: the new text, the stored one, or the entry's own.
+        let told = match (&update, &config) {
+            (Some(new), _) => Some(format!("New instructions for agents: {new}")),
+            (None, Some(c)) => Some(c.instructions.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .map(|t| format!("Tells agents: {t}")),
+            (None, None) => Some(entry.instructions.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .map(|t| format!("Tells agents: {t}")),
+        };
+        let action = if let Some(new) = update.clone() {
+            let id = entry.id.clone();
+            crate::design::compact_button(btn("update"))
+                .icon(IconName::Check)
+                .label("Update")
+                .xsmall()
+                .secondary()
+                .tooltip("Tell agents its new instructions, shown below")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let saved = this
+                        .hub
+                        .update(cx, |hub, cx| hub.set_instructions(&id, &new, cx));
+                    if saved.is_ok() {
+                        cx.notify();
+                    }
+                }))
+        } else if added {
             crate::design::compact_button(btn("added"))
                 .icon(IconName::Check)
                 .label("Added")
@@ -532,7 +569,26 @@ impl MarketplaceSettings {
                                         )
                                         .build(window, cx)
                                     }),
-                            ),
+                            )
+                            .when_some(told, |d, told| {
+                                let tip = told.clone();
+                                d.child(
+                                    div()
+                                        .id(btn("told"))
+                                        .text_xs()
+                                        .text_color(if update.is_some() {
+                                            theme.warning
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .truncate()
+                                        .child(told)
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                                .build(window, cx)
+                                        }),
+                                )
+                            }),
                     )
                     .child(
                         h_flex()

@@ -279,22 +279,21 @@ impl Workspace {
             ctx.env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), token));
         }
         ctx.container = container;
-        if let Some(agent) = &agent {
-            let excluded = match &agent.mcp_servers {
-                Some(allowed) => self
-                    .mcp
-                    .read(cx)
-                    .servers()
-                    .iter()
-                    .filter(|s| !allowed.contains(&s.id))
-                    .map(|s| s.id.clone())
-                    .collect(),
-                None => Vec::new(),
-            };
-            (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved_excluding(&excluded);
-        } else {
-            (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
-        }
+        // The servers the agent preset leaves out (`None` allows them all).
+        let excluded: Vec<String> = match agent.as_ref().and_then(|a| a.mcp_servers.as_ref()) {
+            Some(allowed) => self
+                .mcp
+                .read(cx)
+                .servers()
+                .iter()
+                .filter(|s| !allowed.contains(&s.id))
+                .map(|s| s.id.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved_excluding(&excluded);
+        // What agents are told about those servers, such as which to prefer.
+        let mcp_notes = self.mcp.read(cx).instructions_block(&excluded);
         let agent_tools = agent.as_ref().and_then(|a| a.girard_tools.as_ref());
         let has_project = r.project_id.is_some();
         // A harness without a question tool of its own gets Girard's.
@@ -358,6 +357,7 @@ impl Workspace {
                 .zip(r.project_id.as_deref().and_then(|p| self.project(p)))
                 .is_some_and(|(t, p)| crate::kanban::via_pull_request(p, t));
         ctx.agent_context = instructions(r, phase, via_pr, offers_ask_user).map(str::to_string);
+        ctx.agent_context = crate::skills::with_context(ctx.agent_context, &mcp_notes);
         // The port its worktree scripts get, for the dev servers it starts.
         if r.review_of().is_none()
             && let Some(ticket) = self.workflow.ticket_of_session(&r.id)

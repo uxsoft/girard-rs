@@ -30,6 +30,8 @@ pub(super) struct McpForm {
     /// register one.
     pub(super) client_id: Entity<InputState>,
     pub(super) redirect_port: Entity<InputState>,
+    /// What every agent given the server is told about it.
+    pub(super) instructions: Entity<TextareaState>,
     pub(super) values: Vec<ValueRow>,
     /// Keeps row element ids stable as rows come and go.
     pub(super) next_row: usize,
@@ -271,6 +273,12 @@ impl McpSettings {
             window,
             cx,
         );
+        let instructions = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder("Optional, e.g. Use it instead of Ghidra for reverse engineering.")
+                .default_value(get(|s| s.instructions.clone()))
+        });
         let values: Vec<ValueRow> = existing
             .iter()
             .flat_map(|s| s.value_names.clone())
@@ -288,6 +296,18 @@ impl McpSettings {
         .map(|state| Self::watch(state, window, cx))
         .collect::<Vec<_>>();
         let mut subscriptions = subscriptions;
+        // Enter makes a new line here, so edits only clear the error.
+        subscriptions.push(cx.subscribe_in(
+            &instructions,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change)
+                    && this.form.as_mut().is_some_and(|f| f.error.take().is_some())
+                {
+                    cx.notify();
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe_in(&url, window, |this, _, event, window, cx| {
             if matches!(event, gpui_kit::component::input::InputEvent::Change) {
                 this.url_changed(window, cx);
@@ -305,6 +325,7 @@ impl McpSettings {
             client_name,
             client_id,
             redirect_port,
+            instructions,
             values,
             next_row: rows,
             row_ids: (0..rows).collect(),
@@ -552,6 +573,7 @@ impl McpSettings {
                     redirect_port,
                 },
             ),
+            instructions: Some(form.instructions.read(cx).value().trim().to_string()),
         })
     }
 
@@ -865,6 +887,12 @@ impl McpSettings {
                     values_hint
                 }),
                 values.into_any_element(),
+            ))
+            .child(field(
+                "Instructions for agents",
+                Some("Every agent given this server is told this, such as when to use it and \
+                      what to prefer it over. Marketplace servers can fill it in."),
+                Textarea::new(&form.instructions).w_full().small().into_any_element(),
             ))
             .children(crate::form::editor_footer(
                 form.error.clone(),
