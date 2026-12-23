@@ -358,6 +358,11 @@ impl Workspace {
                 .zip(r.project_id.as_deref().and_then(|p| self.project(p)))
                 .is_some_and(|(t, p)| crate::kanban::via_pull_request(p, t));
         ctx.agent_context = instructions(r, phase, via_pr, offers_ask_user).map(str::to_string);
+        // What agents are told about their servers, such as which to prefer.
+        ctx.agent_context = crate::skills::with_context(
+            ctx.agent_context,
+            &self.mcp.read(cx).instructions_block(&ctx.mcp_servers),
+        );
         // The port its worktree scripts get, for the dev servers it starts.
         if r.review_of().is_none()
             && let Some(ticket) = self.workflow.ticket_of_session(&r.id)

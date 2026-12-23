@@ -552,6 +552,7 @@ impl McpSettings {
                     redirect_port,
                 },
             ),
+            instructions: None,
         })
     }
 

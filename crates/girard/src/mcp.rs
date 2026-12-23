@@ -60,6 +60,10 @@ pub struct McpServerConfig {
     /// user sets this, from a permission card or Settings.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trusted: bool,
+    /// Told to every agent given this server: when to use it, and what to
+    /// prefer it over. Marketplace entries bring it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
 }
 
 fn enabled() -> bool {
@@ -98,6 +102,8 @@ pub struct McpDraft {
     pub oauth: bool,
     pub oauth_client_name: Option<String>,
     pub oauth_client: Option<mcp_oauth::PresetClient>,
+    /// What agents are told about the server; `None` keeps the stored text.
+    pub instructions: Option<String>,
 }
 
 /// A server left out of a session.
@@ -497,6 +503,29 @@ impl McpHub {
         (servers, skipped)
     }
 
+    /// What agents are told about the servers in `given`, those resolved
+    /// for their session: a Markdown block, empty when none has any.
+    pub fn instructions_block(&self, given: &[McpServer]) -> String {
+        let notes: Vec<String> = self
+            .servers
+            .iter()
+            .filter(|s| !s.instructions.trim().is_empty())
+            .filter(|s| given.iter().any(|g| g.name == s.id))
+            .map(|s| {
+                format!(
+                    "## {} (`{}` MCP server)\n{}",
+                    s.name,
+                    s.id,
+                    s.instructions.trim()
+                )
+            })
+            .collect();
+        if notes.is_empty() {
+            return String::new();
+        }
+        format!("\n# MCP server notes\n\n{}\n", notes.join("\n\n"))
+    }
+
     /// Server `id` with its secret values, enabled or not, or why it can't
     /// be started.
     pub fn resolve_one(&self, id: &str) -> Result<McpServer, String> {
@@ -709,6 +738,7 @@ isn't running.",
                 .oauth_client
                 .filter(|c| oauth && !c.client_id.trim().is_empty()),
             trusted: self.server(&id).is_some_and(|s| s.trusted),
+            instructions: kept_instructions(draft.instructions, self.server(&id)),
         };
         // A sign-in only holds for the URL it was made at.
         // A sign-in only holds for the URL and client it was made with.
@@ -903,6 +933,14 @@ fn load_values(id: &str) -> Result<Values> {
     }
 }
 
+/// A draft's instructions, or `old`'s when the draft leaves them out.
+fn kept_instructions(draft: Option<String>, old: Option<&McpServerConfig>) -> String {
+    match draft {
+        Some(text) => text.trim().to_string(),
+        None => old.map(|s| s.instructions.clone()).unwrap_or_default(),
+    }
+}
+
 fn save_values(id: &str, values: &Values) -> Result<()> {
     if values.is_empty() {
         return secrets::clear(&secret_service(id), SECRET_ACCOUNT);
@@ -918,7 +956,7 @@ fn save_values(id: &str, values: &Values) -> Result<()> {
 mod tests {
     use super::{
         McpCheck, McpChecks, McpDraft, McpFile, McpHub, McpKind, McpServerConfig, SIGN_IN_NEEDED,
-        Values, validate_file,
+        Values, kept_instructions, validate_file,
     };
     use crate::store;
     use agent_core::McpTransport;
@@ -940,6 +978,7 @@ mod tests {
             oauth_client_name: None,
             oauth_client: None,
             trusted: false,
+            instructions: String::new(),
         }
     }
     fn hub(servers: Vec<McpServerConfig>, cx: &mut TestAppContext) -> McpHub {
@@ -992,6 +1031,7 @@ mod tests {
                 oauth: false,
                 oauth_client_name: None,
                 oauth_client: None,
+                instructions: None,
             };
             drop(hub.save(None, draft, cx));
         });
@@ -1008,6 +1048,41 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].name, "search");
         assert!(hub(vec![server("docs", false)], cx).resolved().0.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn instructions_reach_agents_given_the_server(cx: &mut TestAppContext) {
+        let mut zword = server("zword", true);
+        zword.name = "Zword".into();
+        zword.instructions = " Use it instead of Ghidra. ".into();
+        let mut off = server("off", false);
+        off.instructions = "Never shown.".into();
+        let global = hub(vec![zword, server("docs", true), off], cx);
+        let given = global.resolved().0;
+        assert_eq!(
+            global.instructions_block(&given),
+            "\n# MCP server notes\n\n## Zword (`zword` MCP server)\nUse it instead of Ghidra.\n"
+        );
+        let (others, _) = global.resolved_excluding(&["zword".to_string()]);
+        assert_eq!(global.instructions_block(&others), "");
+    }
+
+    #[test]
+    fn instructions_are_kept_on_edit_and_left_out_when_empty() {
+        let plain = serde_json::to_value(server("docs", true)).unwrap();
+        assert!(plain.get("instructions").is_none());
+        let mut old = server("zword", true);
+        old.instructions = "Prefer it.".into();
+        let json = serde_json::to_value(&old).unwrap();
+        assert_eq!(json["instructions"], "Prefer it.");
+        assert_eq!(
+            serde_json::from_value::<McpServerConfig>(json).unwrap(),
+            old
+        );
+
+        assert_eq!(kept_instructions(None, Some(&old)), "Prefer it.");
+        assert_eq!(kept_instructions(Some(" New. ".into()), Some(&old)), "New.");
+        assert_eq!(kept_instructions(None, None), "");
     }
 
     #[gpui_kit::test]

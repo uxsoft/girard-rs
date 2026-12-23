@@ -501,6 +501,7 @@ fn create_request(hub: &McpHub, id: Option<String>, change: McpChange) -> Reques
         oauth_client_name: None,
         oauth_client: None,
         trusted: false,
+        instructions: String::new(),
     };
     let mut config = apply(blank, &change);
     let create = match id {
@@ -691,6 +692,7 @@ fn draft(config: &McpServerConfig, values: &mut BTreeMap<String, String>) -> Mcp
         oauth: config.oauth,
         oauth_client_name: config.oauth_client_name.clone(),
         oauth_client: config.oauth_client.clone(),
+        instructions: Some(config.instructions.clone()),
     }
 }
 
@@ -712,6 +714,7 @@ mod tests {
             oauth_client_name: None,
             oauth_client: None,
             trusted: false,
+            instructions: String::new(),
         }
     }
 

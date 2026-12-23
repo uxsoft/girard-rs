@@ -140,6 +140,7 @@ fn draft(name: &str, kind: McpKind, command: &str, args: Vec<String>, url: &str)
         oauth: false,
         oauth_client_name: None,
         oauth_client: None,
+        instructions: None,
     }
 }
 

@@ -57,6 +57,10 @@ pub struct Entry {
     pub inputs: Vec<Input>,
     #[serde(default)]
     pub secrets: Vec<Secret>,
+    /// Told to every agent given the server, with `{id}` filled in like
+    /// the arguments; not shown on the card.
+    #[serde(default)]
+    pub instructions: String,
     /// The icon, rendered to a cached PNG.
     #[serde(skip)]
     pub icon: Option<PathBuf>,
@@ -564,6 +568,7 @@ pub fn draft(entry: &Entry, inputs: &[String], secrets: &[String]) -> Result<Mcp
         oauth,
         oauth_client_name: entry.oauth_client_name.clone().filter(|_| oauth),
         oauth_client: entry.oauth_client.clone().filter(|_| oauth),
+        instructions: Some(fill(&entry.instructions)).filter(|text| !text.trim().is_empty()),
     })
 }
 
@@ -612,6 +617,19 @@ mod tests {
         let pasted = super::draft(&entry, &inputs, &["bearer abc".into(), "x".into()]).unwrap();
         assert_eq!(pasted.values[0].1.as_deref(), Some("bearer abc"));
         assert_eq!(pasted.values[1].1.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn draft_fills_inputs_into_instructions() {
+        let secrets = ["abc".to_string(), String::new()];
+        let draft_of = |entry: &Entry| draft(entry, &["/data/app.db".into()], &secrets).unwrap();
+        assert_eq!(draft_of(&sqlite()).instructions, None);
+        let mut entry = sqlite();
+        entry.instructions = "Prefer it over sqlite3 for {db_path}.".into();
+        assert_eq!(
+            draft_of(&entry).instructions.as_deref(),
+            Some("Prefer it over sqlite3 for /data/app.db.")
+        );
     }
 
     #[test]
