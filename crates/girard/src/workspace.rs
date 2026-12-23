@@ -158,6 +158,8 @@ pub struct Workspace {
     chat_search: Option<chat_search::ChatSearch>,
     /// The quick ticket bar, alive while its dialog is open.
     quick_ticket: Option<WeakEntity<quick_ticket::QuickTicket>>,
+    /// This run's side chats (`/btw` and the palette's Chat); never saved.
+    side_chats: side_chats::SideChats,
     /// The command palette, alive while its dialog is open.
     palette: Option<WeakEntity<command_palette::PaletteView>>,
     /// The cached PNGs of projects' icons, by project id.
@@ -425,6 +427,7 @@ impl Workspace {
             active,
             chat_search: None,
             quick_ticket: None,
+            side_chats: Default::default(),
             palette: None,
             project_icons,
             renaming_project: None,
@@ -1297,7 +1300,7 @@ impl Render for Workspace {
                                 .flex_shrink_0(),
                         ),
                     )
-                    .child(self.render_main(window, cx))
+                    .child(self.render_main_with_side_chat(window, cx))
                     .children(self.render_canvas(window, cx))
                     .child(self.sidebar_resize_handle(cx))
                     .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx)))
@@ -1473,6 +1476,8 @@ mod remote_push;
 mod remote_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod responsive_tests;
+mod side_chat_sheet;
+pub(crate) mod side_chats;
 mod unseen;
 mod wakeups;
 mod zoom;

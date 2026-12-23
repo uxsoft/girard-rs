@@ -500,11 +500,19 @@ impl Workspace {
                     .pt_2()
                     .child(div().w_full().max_w(px(design::CONTENT_WIDTH)).child(link))
             }))
-            .child(if session.read(cx).read_only() {
-                Self::read_only_notice(project_id, &theme, cx)
-            } else {
-                composer.into_any_element()
-            })
+            .child(
+                div()
+                    .relative()
+                    .child(if session.read(cx).read_only() {
+                        Self::read_only_notice(project_id, &theme, cx)
+                    } else {
+                        composer.into_any_element()
+                    })
+                    // A `/btw` sheet stays above the composer as it grows.
+                    .child(super::side_chats::composer_height_probe(
+                        self.side_chats.composer_room(),
+                    )),
+            )
             .into_any_element()
     }
 

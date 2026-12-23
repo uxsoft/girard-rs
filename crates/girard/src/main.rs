@@ -95,6 +95,7 @@ mod session;
 mod settings_dialog;
 mod shell_env;
 mod shortcuts;
+mod side_chat;
 mod skill_install;
 mod skill_settings;
 mod skills;

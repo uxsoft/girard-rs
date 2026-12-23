@@ -8,7 +8,12 @@ use crate::provider_hub::ModelChoice;
 
 /// `(name, description, argument hint)` of the commands Girard handles.
 /// They take precedence over the harness's commands of the same name.
-const LOCAL: [(&str, &str, &str); 3] = [
+const LOCAL: [(&str, &str, &str); 4] = [
+    (
+        "btw",
+        "Ask a side question; the agent won't see it",
+        "<question>",
+    ),
     ("model", "Set the AI model for this session", "[model]"),
     (
         "plan",
@@ -150,8 +155,9 @@ mod tests {
     fn merges_local_over_claude() {
         let all = merged(&[cmd("model"), cmd("compact"), cmd("__internal")]);
         let names: Vec<_> = all.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["compact", "model", "plan", "restart"]);
-        assert_eq!(all[1].argument_hint, "[model]");
+        assert_eq!(names, ["btw", "compact", "model", "plan", "restart"]);
+        assert_eq!(all[2].argument_hint, "[model]");
+        assert!(is_local("btw"));
     }
 
     #[test]
