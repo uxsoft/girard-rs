@@ -6,7 +6,8 @@ struct PlanSheet: View {
     let model: CardModel
     let card: RemoteItem.Plan
     /// The modes the host lets the plan continue in, most autonomous first;
-    /// `nil` until they load. Empty from a host too old to say.
+    /// `nil` until they load. Empty from a host too old to say. Approve
+    /// doesn't wait for them: without a mode the host picks its default.
     @State private var modes: [ModeOption]?
     @State private var mode: String?
     @State private var askingFeedback = false
@@ -106,7 +107,6 @@ struct PlanSheet: View {
                         Task { await model.respond(.plan(approve: true, mode: mode, feedback: nil)) }
                     }
                     .buttonStyle(PrimaryButtonStyle())
-                    .disabled(modes == nil)
                 }
                 .disabled(!model.canAnswer)
             }

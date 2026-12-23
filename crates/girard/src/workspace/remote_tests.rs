@@ -2255,10 +2255,18 @@ fn a_device_approves_a_tickets_plan_by_moving_it_to_in_progress() {
         .status()
         .unwrap();
     assert!(git.success());
+    // The ticket runs in a mode other than the most autonomous, so the
+    // phone's first offer is visibly the ticket's.
+    let approvable: Vec<String> = crate::harnesses::approve_modes(setup().harness, &[])
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert!(approvable.len() >= 2, "{approvable:?}");
     let mut ticket = seed.ticket("Planned", Stage::Planning);
     ticket.prepared = true;
     ticket.initial_sent = true;
     ticket.target = Some("main".into());
+    ticket.setup.mode = approvable[1].clone();
     ticket.save().unwrap();
     let phone = paired(IPHONE, Role::Full);
     let mut rig = Rig::start(&[&phone]);
@@ -2274,18 +2282,25 @@ fn a_device_approves_a_tickets_plan_by_moving_it_to_in_progress() {
         session.update(cx, |s, cx| {
             s.ensure_transcript(cx);
             s.record.ticket = Some(crate::session::TicketPhase::Planning);
+            // An older proposal, from before the last message.
+            s.record.items.push(plan(0));
             s.record.items.push(user("Plan it"));
             s.record.items.push(plan(1));
         })
     });
-    let respond = |mode: Option<&str>| Call::CardRespond {
+    let respond = |request_id: &str, mode: Option<&str>| Call::CardRespond {
         session_id: ticket.session_id.clone(),
-        request_id: "plan1".into(),
+        request_id: request_id.into(),
         answer: Answer::Plan {
             approve: true,
             mode: mode.map(str::to_string),
             feedback: None,
         },
+    };
+    let refusal = |rig: &mut Rig, call: Call| {
+        let error = rig.call(d, call).error.expect("refused");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        error.message
     };
 
     // The phone offers the modes a plan continues in, the ticket's first.
@@ -2297,47 +2312,65 @@ fn a_device_approves_a_tickets_plan_by_moving_it_to_in_progress() {
     ) else {
         panic!("expected options");
     };
-    let ids: Vec<&str> = options
-        .approve_modes
-        .iter()
-        .map(|m| m.id.as_str())
-        .collect();
-    assert!(ids.contains(&"auto"), "{ids:?}");
-    assert!(!ids.contains(&"plan"), "{ids:?}");
-    assert_eq!(options.approve_mode.as_deref(), Some("auto"));
+    let ids: Vec<String> = options.approve_modes.iter().map(|m| m.id.clone()).collect();
+    assert_eq!(ids, approvable);
+    assert!(!ids.iter().any(|id| id == "plan"), "{ids:?}");
+    assert_eq!(options.approve_mode.as_ref(), Some(&approvable[1]));
 
     // Without a final plan there's nothing to approve yet, and it says so.
-    let response = rig.call(d, respond(None));
-    let error = response.error.expect("refused");
-    assert_eq!(error.code, ErrorCode::Conflict);
-    assert!(
-        error.message.contains("Finish planning"),
-        "{}",
-        error.message
-    );
+    let message = refusal(&mut rig, respond("plan1", None));
+    assert!(message.contains("Finish planning"), "{message}");
 
     rig.cx.update(|cx| {
         session.update(cx, |s, _| {
             s.record.final_plan = Some("# Plan\nDo it".into())
         })
     });
-    assert_eq!(rig.error(d, respond(Some("nowhere"))), ErrorCode::Invalid);
-    let other = ids.iter().find(|id| **id != "auto").unwrap().to_string();
-    let response = rig.call(d, respond(Some(&other)));
+    // Only the latest proposal can be approved, and the older one says so.
+    let message = refusal(&mut rig, respond("plan0", None));
+    assert!(message.contains("latest plan"), "{message}");
+    assert_eq!(
+        rig.error(d, respond("plan1", Some("nowhere"))),
+        ErrorCode::Invalid
+    );
+    assert_eq!(rig.ticket(&ticket.id).unwrap().setup.mode, approvable[1]);
+
+    let response = rig.call(d, respond("plan1", Some(&approvable[0])));
+    assert!(response.error.is_none(), "{:?}", response.error);
     let saved = rig.ticket(&ticket.id).unwrap();
-    match response.error {
-        None => {
-            assert_eq!(saved.stage, Stage::InProgress);
-            assert_eq!(saved.setup.mode, other);
-            let marked = rig
-                .cx
-                .update(|cx| session.read(cx).record.remote_marks.contains_key("plan1"));
-            assert!(marked);
-            assert!(
-                rig.activity()
-                    .contains(&format!("Approved the plan · {IPHONE}"))
-            );
-        }
-        Some(error) => panic!("expected the move, got {error:?}"),
-    }
+    assert_eq!(saved.stage, Stage::InProgress);
+    assert_eq!(saved.setup.mode, approvable[0]);
+    // On disk too: the move saved the mode with the stage.
+    let on_disk = crate::kanban::load()
+        .unwrap()
+        .tickets
+        .into_iter()
+        .find(|t| t.id == ticket.id)
+        .unwrap();
+    assert_eq!(on_disk.setup.mode, approvable[0]);
+    // No process waited on the card, yet it is approved: the phone and the
+    // attention list stop offering it.
+    let (decision, marked) = rig.cx.update(|cx| {
+        let s = session.read(cx);
+        let ix = s.record.items.find_request("plan1").unwrap();
+        (
+            s.record.items.get(ix).and_then(ChatItem::decision),
+            s.record.remote_marks.contains_key("plan1"),
+        )
+    });
+    assert_eq!(decision, Some(Decision::Allowed));
+    assert!(marked);
+    assert!(
+        rig.activity()
+            .contains(&format!("Approved the plan · {IPHONE}"))
+    );
+    let Reply::Attention { items } = rig.ok(d, Call::AttentionList) else {
+        panic!("expected attention");
+    };
+    assert!(
+        !items
+            .iter()
+            .any(|a| a.request_id.as_deref() == Some("plan1")),
+        "{items:?}"
+    );
 }

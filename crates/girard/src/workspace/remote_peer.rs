@@ -685,11 +685,20 @@ impl Workspace {
             return None;
         }
         let now = |code, message: &str| Some(RemoteReply::Now(refuse(code, message)));
-        if s.plan_approval_item() != Some(ix) || !s.plan_ready() {
-            return now(
-                ErrorCode::Conflict,
-                "Finish planning and answer every question before approving.",
-            );
+        match s.plan_approval_item() {
+            Some(current) if current != ix => {
+                return now(
+                    ErrorCode::Conflict,
+                    "This plan can't be approved: the ticket's latest plan can.",
+                );
+            }
+            Some(_) if s.plan_ready() => {}
+            _ => {
+                return now(
+                    ErrorCode::Conflict,
+                    "Finish planning and answer every question before approving.",
+                );
+            }
         }
         let modes = Self::remote_approve_modes(s);
         let Some(ticket) = self.workflow.ticket_of_session(s.id()).cloned() else {
@@ -700,30 +709,20 @@ impl Workspace {
             Some(_) => return now(ErrorCode::Invalid, "There's no such mode."),
             None => ticket.setup.mode.clone(),
         };
+        // The move saves the ticket with its new stage, so the mode is only
+        // changed in memory before it: a refused move leaves the disk alone.
         let previous = ticket.setup.mode.clone();
-        if mode != previous {
-            let mut changed = ticket.clone();
-            changed.setup.mode = mode.clone();
-            if let Err(error) = changed.save() {
-                return now(
-                    ErrorCode::Unavailable,
-                    &format!("Couldn't save the ticket's mode: {error:#}"),
-                );
+        let set_mode = |this: &mut Self, mode: &str| {
+            if let Some(t) = this.workflow.ticket_mut(&ticket.id) {
+                t.setup.mode = mode.to_string();
             }
-            self.replace_ticket(changed);
-        }
+        };
+        set_mode(self, &mode);
         let finished = match self.move_ticket(&ticket.id, Stage::InProgress, MoveOrigin::Remote, cx)
         {
             Ok(finished) => finished,
             Err(reason) => {
-                if mode != previous
-                    && let Some(mut changed) = self.workflow.ticket(&ticket.id).cloned()
-                {
-                    changed.setup.mode = previous;
-                    if changed.save().is_ok() {
-                        self.replace_ticket(changed);
-                    }
-                }
+                set_mode(self, &previous);
                 self.remote_log(
                     device,
                     "Refused: approve a plan",

@@ -144,11 +144,13 @@ struct ReviewDraft: Equatable, Sendable {
     /// computer; any other refusal, such as a plan that isn't ready, is the
     /// host's own reason.
     nonisolated static func conflict(_ error: RPCError, host: String) -> String {
+        alreadyAnswered(error) ? "Already answered on \(host)." : error.message
+    }
+
+    /// Whether a conflict means the card was answered somewhere else.
+    nonisolated static func alreadyAnswered(_ error: RPCError) -> Bool {
         let message = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        if message.isEmpty || message.localizedCaseInsensitiveContains("already answered") {
-            return "Already answered on \(host)."
-        }
-        return message
+        return message.isEmpty || message.localizedCaseInsensitiveContains("already answered")
     }
 
     let transcript: TranscriptModel
@@ -226,7 +228,11 @@ struct ReviewDraft: Equatable, Sendable {
             // Stays in `answering` until the transcript shows the decision.
             outcome = .answered
         } catch HostConnectionError.rpc(let error) where error.code == .conflict {
-            transcript.answering.remove(requestId)
+            // Answered elsewhere: stays locked until the transcript shows
+            // the decision. Any other refusal can be tried again.
+            if !Self.alreadyAnswered(error) {
+                transcript.answering.remove(requestId)
+            }
             outcome = .failed(Self.conflict(error, host: host.name))
         } catch {
             transcript.answering.remove(requestId)

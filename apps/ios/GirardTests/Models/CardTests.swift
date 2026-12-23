@@ -56,6 +56,8 @@ import Testing
             requestId: Fixtures.answeredRequest, session: Fixtures.loginSession, fixtures: fixtures)
         await card.respond(.permission(choice: .allow, message: nil))
         #expect(card.outcome == .failed("Already answered on Jan’s workstation."))
+        // It stays locked until the transcript shows the desktop's decision.
+        #expect(!card.canAnswer)
     }
 
     @Test func aRefusalSaysWhy() {
