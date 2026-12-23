@@ -500,11 +500,19 @@ impl Workspace {
                     .pt_2()
                     .child(div().w_full().max_w(px(design::CONTENT_WIDTH)).child(link))
             }))
-            .child(if session.read(cx).read_only() {
-                Self::read_only_notice(project_id, &theme, cx)
-            } else {
-                composer.into_any_element()
-            })
+            .child(
+                div()
+                    .relative()
+                    .child(if session.read(cx).read_only() {
+                        Self::read_only_notice(project_id, &theme, cx)
+                    } else {
+                        composer.into_any_element()
+                    })
+                    // A `/btw` sheet stays above the composer as it grows.
+                    .child(super::side_chats::composer_height_probe(
+                        self.side_chats.composer_room(),
+                    )),
+            )
             .into_any_element()
     }
 
@@ -581,6 +589,7 @@ impl Workspace {
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
         let todos = self.render_todos(session, &theme, window, cx);
+        let subagents = self.render_subagent_chips(session, &theme, cx);
         let paused = session.read(cx).paused();
         let queued = self.render_queue(session, &queue, paused.is_some(), &theme, window, cx);
         let paused = paused.map(|paused| {
@@ -609,6 +618,7 @@ impl Workspace {
                     .w_full()
                     .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
+                    .children(subagents)
                     .children(todos)
                     .children(paused)
                     .children(queued)

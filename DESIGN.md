@@ -66,6 +66,15 @@ Ollama's local models were chosen from four directions (variant A · Inside the 
 with the states, an agent on a local model in the sandbox, and the architecture:
 https://claude.ai/artifact/5sggGXgHjQa58UWU8Tdj6W
 
+The side chat (`/btw` and the palette's Chat) was chosen over two rounds: round 1 tried four
+directions (A /btw sheet, B scratch popover, C canvas tab, D inline aside) and round 2 drew
+four of both modes on one component, choosing V1 · One sheet, two anchors (the "Round 2 · Two
+modes" page): https://claude.ai/artifact/Af9WMPusDBCvf22hR2Wtoo
+
+Subagent transparency has two pages of four directions each: the chat's active subagents
+(variant B · Chips with a peek card) and the canvas's inspector (variant A · List and
+timeline): https://claude.ai/artifact/EbsxNBweyxwdcohZ9G8LAP
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -288,6 +297,19 @@ tint, is too faint to tell on from off.
     the rest are muted and show their × on hover. **+** follows the tabs and opens a menu of tools,
     and the same tool can be open more than once. A tab working in a ticket's worktree has a small
     muted `git-branch` after its label, and its tooltip adds the ticket's title. With no tabs, the body offers a button per tool.
+  - Subagents (subagents canvas, A) follows the open session's subagents live; Girard doesn't
+    save them, so the tab empties after a restart. A list on the left (34% of the canvas,
+    150–220px) groups them under "This turn" and "Earlier this run", each row a status mark,
+    the name, the clock and the description, nested ones indented 12px; the selected row is
+    `sidebar.accent.background`. The right side has the name and Stop (background subagents
+    only), a muted `text_xs` line of tags (kind, Background) and stats (status and clock, model,
+    tool calls, tokens, files edited), and the prompt in a `muted` block clamped to three lines,
+    which a click opens. Under it a timeline of steps on a hairline rail: thinking in italic
+    muted, tool rows (name, mono summary, then duration, `+n −n` for writes or "Failed" in
+    `danger`), text, and the result in a bordered box ("Returned to the main agent"). Failed and
+    running calls show their output's last 40 lines; a click toggles any. The running step has
+    the spinner, and the steps stay scrolled to the end until you scroll up. "Follows live" or
+    "Done after m:ss" sits in the footer.
   - Files is a tree of 24px rows indented 12px per level: chevron, Lucide folder or file icon,
     the name in `text_sm`, and a trailing git status letter in the diff colours (success for
     new, warning for modified, danger for conflicts). Folders with changes inside get a warning
@@ -412,6 +434,7 @@ tint, is too faint to tell on from off.
   fill, muted, until the port answers, then a 7px dot and text in success on success at 10%. Its menu
   opens, shows and copies, then, under a separator, restarts and stops.
 - **Quick ticket bar.** Cmd/Ctrl+N, from anywhere: a 560px dialog without a title or close button, 80px from the top like the command palette. A 16px Plus, the title field and the project picker (compact, secondary; the current project), then under a hairline its keys in `key_hint`s: Enter Backlog, Cmd/Ctrl+Enter To Do, Tab Add a prompt (the ticket form, with the title typed so far), Esc Close. A toast names where it went, with **Open**, and why when To Do refused it. A ticket with only a title sends the title as its prompt.
+- **Side chat sheet** (variant V1 · One sheet, two anchors). A tool-less chat that never reaches the agent, kept in memory until Girard quits. One floating `popover.background` sheet with 11px corners, a 1px `border` and the popover shadow, at most 760px wide: `/btw <question>` in a session's composer anchors it above that composer, seeing a frozen digest of the session; Cmd/Ctrl+K → type → **Ask: …** opens it near the top of any view with no project (⌥↵ asks about the session in view instead). The palette lists the "Chat" rows after what the query matches, first only when nothing else does, and **Open chats** lists this run's chats. A 44px header: a mono `/btw` token in `accent_soft`/`accent_text` for a session's chat, the title (600) and a muted "sees ‹session› · no files, no tools" (or "no project · …"), the model picker (Sonnet-class by default) and a ghost ✕ that discards the chat. Turns follow the transcript's look (muted bubbles, plain prose); older turns fold into a hairline-bordered "So far · N turns summarised" row. A footer input with the send button, and key hints: Esc hides (the chat keeps going), Cmd/Ctrl+Enter quotes the last answer into the session's composer, "Kept until Girard quits".
 - **Board filter.** In the board's toolbar after its tools, past a divider: a 180x28 search field on `sidebar.accent`, then two outlined 28px toggles with counts, **Needs you** (waiting, ready or failed, as All Boards counts) and **Flagged**, in `accent_soft` / `accent_text` while on. Every word typed must be in the title or issue, and the toggles narrow further. Columns then count "1 of 3", and one with nothing left says "Nothing matches here" in a dashed box. Esc clears the text. It lasts with the board until Girard closes. In a toolbar under 1060px (1640px while autopilot shows its ticket at the end) it folds into a ListFilter button, tinted while on, with the same controls in a popover. A card dropped under the last one shown lands right after it, before the hidden ones; Move to top and bottom use the whole column.
 - **Code review card.** While a ticket is in Code Review, its conversation has a card over the
   composer that follows the reviewer, until the findings join the chat. The whole card opens the
@@ -498,6 +521,18 @@ tint, is too faint to tell on from off.
   the buttons. **Retry turn** is primary with **Skip and send queue**
   secondary; without a turn to retry, **Send queue** is the primary. With nothing waiting there
   is no card: **Retry** (primary) sits at the right of the error notice.
+- **Subagent chips** (subagents canvas, B). A wrapping row directly above the todos strip,
+  one 28px pill per subagent of the running turn, and per background subagent still running;
+  the row goes once the turn is over and none runs. Each pill has its status mark (an accent
+  spinner while it runs, a `success`, `danger` or muted dot once done, failed or stopped), its
+  name (its kind, or what it was asked when general-purpose) and, muted, its `m:ss` clock or
+  its status in words; a background one adds a `bg` tag. Finished pills are ghost. A ghost
+  **All in canvas** sits at the row's right. A pill opens its **peek**, a 380px popover above
+  it: status, name, a model or kind tag and `clock · tokens`; the description; under a
+  hairline its last three tool calls (name, then the summary in mono, the running one in
+  `accent_text`); **Stop** (ghost, background subagents only) and **Inspect in canvas**. The
+  clocks tick once a second, only while one runs. In the transcript an Agent or Task row whose
+  subagent Girard is following has a ghost **Inspect** before its chevron.
 - **Composer.** Chosen from five directions (variant E, quiet line + setup chip).
   - A `background` box with a 1px `border`, 11px corners and a 6px inset. It holds the
     attachment tray, if any, then one row: Attach (`+`, ghost), the text, which starts at one
@@ -753,6 +788,7 @@ the theme's motion tokens: 120ms (`duration_fast`), 180ms (`duration_normal`) an
   - tool rows, Thinking and "Implementation requested";
   - the sidebar's Automations fold;
   - the todos strip;
+  - a subagent chip's peek, which opens as other popovers do;
   - an All Boards lane, its gutter's details and its cells together;
   - the chips behind an All Boards cell's "+N more", which fold away again on "Show less".
 - **The conversation slides.** A transcript row added while you watch (your message, a tool

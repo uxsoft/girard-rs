@@ -52,6 +52,10 @@ impl Workspace {
                 }
                 None => canvas::placeholder(CanvasTool::Todos, cx),
             },
+            (CanvasTool::Subagents, _) => match self.canvas_session().cloned() {
+                Some(session) => self.subagents_panel(&tab.id, &session, cx),
+                None => canvas::placeholder(CanvasTool::Subagents, cx),
+            },
             (CanvasTool::Findings, _) => match self.canvas_session().cloned() {
                 Some(session) => self.findings_panel(&tab.id, &session, window, cx),
                 None => canvas::placeholder(CanvasTool::Findings, cx),

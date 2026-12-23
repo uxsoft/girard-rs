@@ -14,6 +14,8 @@ pub(super) struct ToolRow {
     pub images: Vec<SavedImage>,
     pub is_error: bool,
     pub nested: bool,
+    /// The subagent this call launched, which the canvas can show.
+    pub inspect: Option<String>,
 }
 pub(super) fn render(
     session: &Entity<Session>,
@@ -33,6 +35,7 @@ pub(super) fn render(
         images,
         is_error,
         nested,
+        inspect,
     } = row;
     let expanded = s.expanded.contains(&ix);
     let busy = s.is_busy();
@@ -121,6 +124,23 @@ pub(super) fn render(
                         .text_color(theme.muted_foreground)
                         .child(summary),
                 )
+                .when_some(inspect, |d, launch_id| {
+                    let session = session.clone();
+                    d.child(
+                        crate::design::compact_button(("tool-inspect", ix))
+                            .label("Inspect")
+                            .xsmall()
+                            .ghost()
+                            .h(px(20.))
+                            .tooltip("Show what this subagent did in the canvas")
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                session.update(cx, |s, cx| {
+                                    s.open_subagent(Some(launch_id.clone()), cx)
+                                });
+                            }),
+                    )
+                })
                 .child(crate::motion::chevron(("tool", ix), expanded, window, cx).xsmall())
                 .on_click(toggle),
         )

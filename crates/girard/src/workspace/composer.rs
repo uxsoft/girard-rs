@@ -404,10 +404,17 @@ impl Workspace {
         let Some(session) = self.active.clone() else {
             return;
         };
+        let text = self.composer.read(cx).value().trim().to_string();
+        // A side question needs nothing of the session but its transcript,
+        // so it works in a session that can't take messages too.
+        if let Some(("btw", args)) = commands::parse(&text) {
+            let args = args.to_string();
+            self.run_local_command("btw", args, &session, window, cx);
+            return;
+        }
         if session.read(cx).read_only() {
             return;
         }
-        let text = self.composer.read(cx).value().trim().to_string();
         if text.is_empty() && self.composer_attachments.is_empty() {
             return;
         }
@@ -839,6 +846,20 @@ impl Workspace {
                     return;
                 };
                 self.select_model(&choice, session, window, cx);
+            }
+            "btw" => {
+                // A side chat takes text only: keep the draft whole rather
+                // than drop what's attached.
+                if !self.composer_attachments.is_empty() {
+                    window.push_notification(
+                        "Side chats can't take attachments. Remove them to ask with /btw.",
+                        cx,
+                    );
+                    return;
+                }
+                self.composer
+                    .update(cx, |c, cx| c.set_value("", window, cx));
+                self.open_side_chat(Some(session.clone()), args, window, cx);
             }
             "restart" => {
                 session.update(cx, |s, cx| s.restart_harness(cx));

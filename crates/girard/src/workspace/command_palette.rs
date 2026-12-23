@@ -48,6 +48,10 @@ pub(super) struct PaletteView {
     found_for: String,
     /// The query changed: the first row takes the highlight.
     highlight_first: bool,
+    /// The session in view (id, title), which "Ask about" asks about.
+    about_session: Option<(String, String)>,
+    /// How many "Ask" rows end the entries.
+    asks: usize,
     _search: Option<Task<()>>,
     workspace: WeakEntity<Workspace>,
     _subscriptions: Vec<Subscription>,
@@ -85,6 +89,9 @@ impl PaletteView {
             folder,
             found_for: String::new(),
             highlight_first: false,
+            // Set by the opener; nothing is typed yet to ask with.
+            about_session: None,
+            asks: 0,
             _search: None,
             workspace,
             _subscriptions: subscriptions,
@@ -210,6 +217,7 @@ impl PaletteView {
         self.found_for = query;
         let entries = Rc::make_mut(&mut self.entries);
         entries.truncate(self.places);
+        self.asks = 0;
         let files = hits.changed.iter().chain(&hits.others);
         entries.extend(files.take(FILES_SHOWN).map(Entry::file));
         self.rank(cx);
@@ -219,21 +227,79 @@ impl PaletteView {
     /// Lists what matches the query.
     fn rank(&mut self, cx: &App) {
         let query = self.query(cx);
+        let asks = self.set_asks(&query);
         let files = Section {
             heading: match &self.folder {
                 Some(folder) => format!("Files in {}", folder.project),
                 None => String::new(),
             },
-            entries: (self.places..self.entries.len()).collect(),
+            entries: (self.places..self.entries.len() - self.asks).collect(),
         };
         let files = Some(files).filter(|files| !files.entries.is_empty());
         let places = || palette::rank(&self.entries[..self.places], &query, &self.recent);
-        let sections = match self.files_first {
+        let sections: Vec<Section> = match self.files_first {
             true if query.is_empty() => files.into_iter().collect(),
             true => files.into_iter().chain(places()).collect(),
-            false => places().into_iter().chain(files).collect(),
+            // Enter still goes to what the query names; asking leads only
+            // when nothing else matches.
+            false => {
+                let places = places();
+                match places.is_empty() {
+                    true => asks.into_iter().chain(files).collect(),
+                    false => places.into_iter().chain(asks).chain(files).collect(),
+                }
+            }
         };
         self.sections = Rc::new(sections);
+    }
+
+    /// Puts the "Ask" rows for `query` at the end of the entries: a chat
+    /// with no project, and one about the session in view.
+    fn set_asks(&mut self, query: &str) -> Option<Section> {
+        let entries = Rc::make_mut(&mut self.entries);
+        entries.truncate(entries.len() - self.asks);
+        self.asks = 0;
+        if query.is_empty() || self.files_first {
+            return None;
+        }
+        let start = entries.len();
+        entries.push(Entry::new(
+            Target::Action(PaletteAction::AskChat {
+                text: query.to_string(),
+            }),
+            format!("Ask: {query}"),
+            "New chat · no project",
+        ));
+        if let Some((session_id, title)) = &self.about_session {
+            entries.push(
+                Entry::new(
+                    Target::Action(PaletteAction::AskAboutSession {
+                        session_id: session_id.clone(),
+                        text: query.to_string(),
+                    }),
+                    format!("Ask about {title}: {query}"),
+                    "Same as /btw",
+                )
+                .keys(&["alt-enter"]),
+            );
+        }
+        self.asks = entries.len() - start;
+        Some(Section {
+            heading: "Chat".into(),
+            entries: (start..entries.len()).collect(),
+        })
+    }
+
+    /// ⌥↵ asks about the session in view, whatever row is highlighted.
+    fn ask_about_session(&self, cx: &App) -> Option<Target> {
+        let query = self.query(cx);
+        let (session_id, _) = self.about_session.as_ref()?;
+        (!query.is_empty()).then(|| {
+            Target::Action(PaletteAction::AskAboutSession {
+                session_id: session_id.clone(),
+                text: query,
+            })
+        })
     }
 
     /// What the row at `ix` stands for. Files still listed for an earlier
@@ -348,6 +414,10 @@ fn target_icon(target: &Target) -> Icon {
                 Icon::new(Lucide::Power)
             }
             PaletteAction::CancelPowerWhenDone => Icon::new(Lucide::X),
+            PaletteAction::NewChat
+            | PaletteAction::AskChat { .. }
+            | PaletteAction::OpenSideChat { .. } => Icon::new(Lucide::MessageSquare),
+            PaletteAction::AskAboutSession { .. } => Icon::new(Lucide::MessagesSquare),
         },
     }
 }
@@ -497,10 +567,25 @@ impl Render for PaletteView {
             let group = CommandGroup::new().label(section.heading.clone());
             command = command.group(group.items(items));
         }
+        let workspace = self.workspace.clone();
         div()
             .w_full()
             .capture_action(cx.listener(Self::escape))
             .capture_action(cx.listener(Self::backspace))
+            .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                let m = &event.keystroke.modifiers;
+                if event.keystroke.key != "enter" || !m.alt || m.shift || m.platform || m.control {
+                    return;
+                }
+                let Some(target) = view.ask_about_session(cx) else {
+                    return;
+                };
+                cx.stop_propagation();
+                window.close_dialog(cx);
+                workspace
+                    .update(cx, |w, cx| w.run_palette_target(target, window, cx))
+                    .ok();
+            }))
             .child(command)
     }
 }
@@ -556,9 +641,19 @@ impl Workspace {
                 index,
             }
         });
+        let about_session = match self.pane() {
+            MainPane::Session(s) => {
+                let r = &s.read(cx).record;
+                Some((r.id.clone(), r.title.clone()))
+            }
+            _ => None,
+        };
         let workspace = cx.entity().downgrade();
-        let view =
-            cx.new(|cx| PaletteView::new(entries, recent, folder, files, workspace, window, cx));
+        let view = cx.new(|cx| {
+            let mut view = PaletteView::new(entries, recent, folder, files, workspace, window, cx);
+            view.about_session = about_session;
+            view
+        });
         // Only the dialog holds the view: it lives while the palette is open.
         self.palette = Some(view.downgrade());
         let input = view.read(cx).input.clone();
@@ -707,6 +802,28 @@ impl Workspace {
         ));
         entries.push(action(PaletteAction::CloneFromGitHub, "Clone from GitHub…"));
         entries.push(action(PaletteAction::NewProject, "New project…"));
+        entries.push(Entry::new(
+            Target::Action(PaletteAction::NewChat),
+            "New chat",
+            "No project · no files",
+        ));
+        for chat in self.side_chat_entries(cx) {
+            let minutes = chat.opened.elapsed().as_secs() / 60;
+            let age = match minutes {
+                0 => "just now".to_string(),
+                m if m < 60 => format!("{m} min ago"),
+                m => format!("{} h ago", m / 60),
+            };
+            let detail = match chat.about {
+                Some(about) => format!("/btw · {about} · {age}"),
+                None => format!("No project · {age}"),
+            };
+            entries.push(Entry::new(
+                Target::Action(PaletteAction::OpenSideChat { id: chat.id }),
+                chat.title,
+                detail,
+            ));
+        }
         // Armed, it shows how to stop it among the first actions, which an
         // empty query lists only so many of.
         if crate::power::supported() && self.power_armed().is_none() {
@@ -854,8 +971,20 @@ impl Workspace {
             self.open_file_at(path, None, window, cx);
             return;
         }
-        self.remember_target(target.clone());
-        self.save_settings();
+        // Side chats are forgotten at quit: none goes in the saved recents.
+        let ephemeral = matches!(
+            &target,
+            Target::Action(
+                PaletteAction::NewChat
+                    | PaletteAction::AskChat { .. }
+                    | PaletteAction::AskAboutSession { .. }
+                    | PaletteAction::OpenSideChat { .. }
+            )
+        );
+        if !ephemeral {
+            self.remember_target(target.clone());
+            self.save_settings();
+        }
         match target {
             Target::File(_) => {}
             Target::Session(id) => {
@@ -899,6 +1028,15 @@ impl Workspace {
                 PaletteAction::NewProject => self.open_new_project_dialog(window, cx),
                 PaletteAction::PowerWhenDone(armed) => self.arm_power(armed, window, cx),
                 PaletteAction::CancelPowerWhenDone => self.disarm_power(true, window, cx),
+                PaletteAction::NewChat => self.open_side_chat(None, String::new(), window, cx),
+                PaletteAction::AskChat { text } => self.open_side_chat(None, text, window, cx),
+                PaletteAction::AskAboutSession { session_id, text } => {
+                    let session = self.session_by_id(&session_id, cx);
+                    if session.is_some() {
+                        self.open_side_chat(session, text, window, cx);
+                    }
+                }
+                PaletteAction::OpenSideChat { id } => self.show_side_chat(id, window, cx),
             },
         }
     }
