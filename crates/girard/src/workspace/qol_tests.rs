@@ -922,7 +922,9 @@ fn the_palette_finds_files() {
     f.press("e t r y");
     settle_files(&mut f);
     let listed = palette_listed(&mut f);
+    // What matches leads; asking it in a side chat follows.
     assert_eq!(listed[0].0, "Results");
+    assert_eq!(listed[1].0, "Chat");
     assert_eq!(listed.last().unwrap().0, files());
 
     // The key turns an open palette to files, and Enter opens the best one,

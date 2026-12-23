@@ -43,6 +43,21 @@ pub(crate) enum PaletteAction {
     PowerWhenDone(crate::power::PowerAction),
     /// Disarms it.
     CancelPowerWhenDone,
+    /// A side chat with no project.
+    NewChat,
+    /// A side chat with no project, asking `text`.
+    AskChat {
+        text: String,
+    },
+    /// A side chat about a session (`/btw`), asking `text`.
+    AskAboutSession {
+        session_id: String,
+        text: String,
+    },
+    /// One of this run's side chats, again.
+    OpenSideChat {
+        id: u64,
+    },
 }
 
 /// Where a palette entry goes, or what it does.
@@ -65,6 +80,8 @@ pub(crate) enum Target {
 /// The palette's sections, in the order they are listed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
+    /// This run's side chats.
+    Chat,
     Action,
     Session,
     Ticket,
@@ -74,10 +91,11 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// What follows the projects and the recent targets.
-    const REST: [Self; 3] = [Self::Action, Self::Session, Self::Ticket];
+    const REST: [Self; 4] = [Self::Chat, Self::Action, Self::Session, Self::Ticket];
 
     fn heading(self) -> &'static str {
         match self {
+            Self::Chat => "Open chats",
             Self::Action => "Actions",
             Self::Session => "Sessions",
             Self::Ticket => "Tickets",
@@ -120,12 +138,17 @@ impl Target {
                 PaletteAction::NewProject => "action:new-project-idea".into(),
                 PaletteAction::PowerWhenDone(action) => format!("action:power:{}", action.key()),
                 PaletteAction::CancelPowerWhenDone => "action:power:cancel".into(),
+                PaletteAction::NewChat => "action:new-chat".into(),
+                PaletteAction::AskChat { .. } => "action:ask-chat".into(),
+                PaletteAction::AskAboutSession { .. } => "action:ask-about-session".into(),
+                PaletteAction::OpenSideChat { id } => format!("action:side-chat:{id}"),
             },
         }
     }
 
     pub(crate) fn kind(&self) -> Kind {
         match self {
+            Self::Action(PaletteAction::OpenSideChat { .. }) => Kind::Chat,
             Self::Action(_) => Kind::Action,
             Self::File(_) => Kind::File,
             Self::Session(_) => Kind::Session,

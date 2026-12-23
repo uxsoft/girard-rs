@@ -80,7 +80,7 @@ pub struct ModelChoice {
 /// requests: `haiku`, `flash` or `mini` as a word of the id (so not
 /// `gemini` or `minimax`), and never a reasoning model like `o4-mini`, which
 /// spends its answer on thinking.
-fn is_small_model(id: &str) -> bool {
+pub(crate) fn is_small_model(id: &str) -> bool {
     let id = id.to_ascii_lowercase();
     let words: Vec<&str> = id
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -104,6 +104,23 @@ pub struct UtilityEndpoint {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+}
+
+/// How a side chat reaches a model: no tools, no files.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SideChatVia {
+    /// The gateway's OpenAI-style chat route for the provider.
+    Gateway { base_url: String, api_key: String },
+    /// A tool-less Claude Code on the Claude subscription, which the
+    /// gateway can't reach.
+    ClaudeCode { env: Vec<(String, String)> },
+}
+
+/// A model a side chat can use, and how it is reached.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideChatChoice {
+    pub choice: ModelChoice,
+    pub via: SideChatVia,
 }
 
 pub enum HubEvent {
@@ -918,6 +935,42 @@ impl ProviderHub {
             api_key: gateway.secret.clone(),
             model: small.unwrap_or(choice.model.id),
         })
+    }
+
+    /// The models a side chat can use, by provider, in provider order: every
+    /// connected provider the gateway serves, and the Claude subscription
+    /// through a tool-less Claude Code when it is installed.
+    pub fn side_chat_choices(&self) -> Vec<SideChatChoice> {
+        let mut out = Vec::new();
+        for p in self.providers() {
+            let Some(conn) = self.connection(p.id()) else {
+                continue;
+            };
+            let via = match &self.gateway {
+                Some(g) if g.has_upstream(p.id()) => SideChatVia::Gateway {
+                    base_url: g.openai_base(p.id()),
+                    api_key: g.secret.clone(),
+                },
+                _ if p.kind() == ProviderKind::ClaudeSubscription
+                    && HarnessKind::ClaudeCode.spec().find().is_some() =>
+                {
+                    SideChatVia::ClaudeCode {
+                        env: conn.env.clone(),
+                    }
+                }
+                _ => continue,
+            };
+            let name = p.name();
+            out.extend(conn.models.iter().map(|m| SideChatChoice {
+                choice: ModelChoice {
+                    provider_id: p.id().to_string(),
+                    provider_name: name.clone(),
+                    model: m.clone(),
+                },
+                via: via.clone(),
+            }));
+        }
+        out
     }
 
     /// Effort supported by the complete provider/model/harness route.
