@@ -25,7 +25,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([crate::key_binding(cx, SAVE_KEY, SaveFile, Some(CONTEXT))]);
 }
 
-/// Dockerfiles, highlighted with their `RUN` bodies as shell.
+/// Dockerfiles, highlighted with their `RUN` bodies as shell, and Rattle.
 fn register_languages() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -40,10 +40,77 @@ fn register_languages() {
         let registry = LanguageRegistry::singleton();
         registry.register(DOCKERFILE, &config);
         registry.register("containerfile", &config);
+        register_rattle(registry);
     });
 }
 
 pub const DOCKERFILE: &str = "dockerfile";
+pub const RATTLE: &str = "rattle";
+
+/// Rattle's own words, which Rust's grammar reads as identifiers (or, in
+/// `requires { … }`, as the type of a struct literal): its contract
+/// keywords and the words it reserves. `from` is a keyword only in a ghost
+/// import, `ghost { from Lib.specs use spec }`, which Rust parses as a
+/// struct literal or, with a longer path, as an error, so it's matched only
+/// there and `T::from(x)` keeps its colors.
+///
+/// The highlighter keeps the first capture of a word, and Rust's pattern for
+/// a call, `requires(x)`, comes before any pattern for a lone identifier, so
+/// calls get a pattern of their own here.
+const RATTLE_HIGHLIGHTS: &str = r#"
+(call_expression
+  function: (identifier) @keyword
+  (#match? @keyword "^(ghost|requires|ensures|final|do|abstract|become|box|override|priv|try|typeof|unsized|virtual)$"))
+
+([(identifier) (type_identifier)] @keyword
+  (#match? @keyword "^(ghost|requires|ensures|final|do|abstract|become|box|override|priv|try|typeof|unsized|virtual)$"))
+
+(struct_expression
+  name: (type_identifier) @_ghost
+  body: (field_initializer_list
+    (shorthand_field_initializer (identifier) @keyword))
+  (#eq? @_ghost "ghost")
+  (#eq? @keyword "from"))
+
+(ERROR (identifier) @keyword (#eq? @keyword "from"))
+"#;
+
+/// Rattle (`.rt`): Rust with contracts. It has no grammar of its own, so
+/// it's parsed as Rust, with its contract keywords highlighted as keywords.
+/// Macro bodies are injected as Rattle too, not Rust, so the keywords keep
+/// their color inside `assert!(…)`.
+///
+/// Every `.rt` file is taken for Rattle: the other formats that use the
+/// extension (RealText, for one) are rare and have no grammar here anyway.
+fn register_rattle(registry: &LanguageRegistry) {
+    let Some(rust) = registry.language("rust").filter(|c| c.has_grammar()) else {
+        return;
+    };
+    let injections = rust.injections.replace(
+        r#"injection.language "rust""#,
+        &format!(r#"injection.language "{RATTLE}""#),
+    );
+    let injection_languages = rust
+        .injection_languages
+        .iter()
+        .map(|name| {
+            if name == "rust" {
+                RATTLE.into()
+            } else {
+                name.clone()
+            }
+        })
+        .collect();
+    let config = GrammarConfig {
+        name: RATTLE.into(),
+        highlights: format!("{RATTLE_HIGHLIGHTS}\n{}", rust.highlights).into(),
+        injections: injections.into(),
+        injection_languages,
+        ..rust
+    };
+    registry.register(RATTLE, &config);
+    registry.register("rt", &config);
+}
 
 /// Whether `name` has a grammar.
 fn has_grammar(name: &str) -> bool {
@@ -380,6 +447,7 @@ mod tests {
             Some(DOCKERFILE)
         );
         assert_eq!(language_for_path("icon.svg").as_deref(), Some("html"));
+        assert_eq!(language_for_path("src/lib.rt").as_deref(), Some("rt"));
         assert_eq!(language_for_path("Makefile"), None, "make isn't enabled");
         assert_eq!(language_for_path("notes.unknownext"), None);
     }
@@ -404,5 +472,57 @@ mod tests {
         assert!(styled("RUN"));
         assert!(styled("# tools"));
         assert!(styled("\"hi\""), "the shell is highlighted too");
+    }
+
+    #[::core::prelude::v1::test]
+    fn highlights_rattle() {
+        use gpui_kit::base::input::Rope;
+        use gpui_kit::component::highlighter::SyntaxHighlighter;
+        register_languages();
+        let text = "ghost { from Lib.specs use spec };\n\
+            ghost { from Rattle.syntax.specs.Internal.Keywords use entry_at, keyword_hash };\n\
+            fn hash(word: &[u8]) -> usize\n\
+            \x20   requires { word.len() > 0 }\n\
+            \x20   ensures { result \u{2261} spec word }\n\
+            {\n\
+            \x20   let n = word.len(); // count\n\
+            \x20   debug_assert!(requires(n) && final);\n\
+            \x20   let k = Key::from(n);\n\
+            \x20   n\n\
+            }\n";
+        let theme = HighlightTheme::default_light();
+        for language in [RATTLE, "rt"] {
+            let mut highlighter = SyntaxHighlighter::new(language);
+            highlighter.update(None, &Rope::from_str(text), None);
+            let styles = highlighter.styles(&(0..text.len()), &*theme);
+            let style_at = |at: usize| {
+                styles
+                    .iter()
+                    .find(|(range, _)| range.start <= at && at < range.end)
+                    .map(|(_, style)| *style)
+                    .unwrap_or_default()
+            };
+            let style = |needle: &str| style_at(text.find(needle).unwrap());
+            let keyword = style("fn");
+            assert_ne!(keyword, HighlightStyle::default(), "{styles:?}");
+            assert_eq!(style("let"), keyword);
+            for word in ["ghost", "requires", "ensures"] {
+                assert_eq!(style(word), keyword, "{word} in {language}: {styles:?}");
+            }
+            assert_ne!(style("// count"), HighlightStyle::default());
+            // A ghost import's `from`, with a short and a long path.
+            for (at, _) in text.match_indices("{ from") {
+                assert_eq!(style_at(at + 2), keyword, "from in {language}: {styles:?}");
+            }
+            // Inside a macro, injected as Rattle rather than Rust.
+            // Rust would color `requires(n)` as a function call.
+            let in_macro = text.find("assert!(").unwrap();
+            for word in ["requires", "final"] {
+                let at = in_macro + text[in_macro..].find(word).unwrap();
+                assert_eq!(style_at(at), keyword, "{word} in a macro: {styles:?}");
+            }
+            // `from` elsewhere is a plain function name.
+            assert_ne!(style_at(text.find("::from").unwrap() + 2), keyword);
+        }
     }
 }
