@@ -622,6 +622,16 @@ judgment."
             self.respond_plan(ix, Some(mode), cx);
             return;
         }
+        // No process waits on the plan card: the implementation starts as a
+        // new message, and the card is approved all the same, so devices
+        // and the attention list stop offering it.
+        if let Some(ix) = self.record.approved_plan_item
+            && let Some(ChatItem::Plan { decision, .. }) = self.record.items.get_mut(ix)
+            && *decision == Decision::Pending
+        {
+            *decision = Decision::Allowed;
+            self.after_decision(ix, cx);
+        }
         self.set_mode(mode, cx);
         let plan = self.record.final_plan.clone().unwrap_or_default();
         self.dispatch_message(format!("{lead}{plan}").into(), true, spawn, cx);

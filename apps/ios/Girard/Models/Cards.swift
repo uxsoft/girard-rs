@@ -131,20 +131,6 @@ struct ReviewDraft: Equatable, Sendable {
     }
 }
 
-/// The permission mode a plan continues in, as the desktop names them.
-enum PlanMode: String, CaseIterable, Identifiable, Sendable {
-    case acceptEdits
-    case askEachTime = "default"
-
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .acceptEdits: "Accept edits"
-        case .askEachTime: "Ask each time"
-        }
-    }
-}
-
 /// One card, answered from a sheet: finds it in the session's transcript
 /// and sends the answer, after Face ID when the lock is on.
 @MainActor @Observable final class CardModel: Identifiable {
@@ -152,6 +138,19 @@ enum PlanMode: String, CaseIterable, Identifiable, Sendable {
         case answered
         /// Already answered somewhere else, or the answer can't be sent.
         case failed(String)
+    }
+
+    /// What a refused answer tells the user: "already answered" names the
+    /// computer; any other refusal, such as a plan that isn't ready, is the
+    /// host's own reason.
+    nonisolated static func conflict(_ error: RPCError, host: String) -> String {
+        alreadyAnswered(error) ? "Already answered on \(host)." : error.message
+    }
+
+    /// Whether a conflict means the card was answered somewhere else.
+    nonisolated static func alreadyAnswered(_ error: RPCError) -> Bool {
+        let message = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty || message.localizedCaseInsensitiveContains("already answered")
     }
 
     let transcript: TranscriptModel
@@ -229,7 +228,12 @@ enum PlanMode: String, CaseIterable, Identifiable, Sendable {
             // Stays in `answering` until the transcript shows the decision.
             outcome = .answered
         } catch HostConnectionError.rpc(let error) where error.code == .conflict {
-            outcome = .failed("Already answered on \(host.name).")
+            // Answered elsewhere: stays locked until the transcript shows
+            // the decision. Any other refusal can be tried again.
+            if !Self.alreadyAnswered(error) {
+                transcript.answering.remove(requestId)
+            }
+            outcome = .failed(Self.conflict(error, host: host.name))
         } catch {
             transcript.answering.remove(requestId)
             outcome = .failed(TranscriptModel.message(error, host: host.name))

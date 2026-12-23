@@ -6,7 +6,7 @@ import Foundation
 // decode as `.unknown`; and methods.
 
 /// The protocol version this package speaks.
-public let protocolVersion = Version(major: 1, minor: 4)
+public let protocolVersion = Version(major: 1, minor: 5)
 
 public struct Version: Codable, Sendable, Equatable {
     public var major: UInt16
@@ -1545,10 +1545,16 @@ public struct SessionOptions: Codable, Sendable, Equatable {
     public var modelLocked: String?
     /// Why the mode can't change here, such as a ticket planning.
     public var modeLocked: String?
+    /// The modes a plan card can be approved in, most autonomous first.
+    /// Since 1.5; empty from older hosts.
+    public var approveModes: [ModeOption]
+    /// The one of `approveModes` to offer first: a ticket's execution mode
+    /// while it plans. Since 1.5.
+    public var approveMode: String?
 
     public init(
         models: [ModelOption], model: ModelRef? = nil, modes: [ModeOption], mode: String, modelLocked: String? = nil,
-        modeLocked: String? = nil
+        modeLocked: String? = nil, approveModes: [ModeOption] = [], approveMode: String? = nil
     ) {
         self.models = models
         self.model = model
@@ -1556,12 +1562,40 @@ public struct SessionOptions: Codable, Sendable, Equatable {
         self.mode = mode
         self.modelLocked = modelLocked
         self.modeLocked = modeLocked
+        self.approveModes = approveModes
+        self.approveMode = approveMode
     }
 
     enum CodingKeys: String, CodingKey {
         case models, model, modes, mode
         case modelLocked = "model_locked"
         case modeLocked = "mode_locked"
+        case approveModes = "approve_modes"
+        case approveMode = "approve_mode"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        models = try c.decode([ModelOption].self, forKey: .models)
+        model = try c.decodeIfPresent(ModelRef.self, forKey: .model)
+        modes = try c.decode([ModeOption].self, forKey: .modes)
+        mode = try c.decode(String.self, forKey: .mode)
+        modelLocked = try c.decodeIfPresent(String.self, forKey: .modelLocked)
+        modeLocked = try c.decodeIfPresent(String.self, forKey: .modeLocked)
+        approveModes = try c.decode([ModeOption].self, forKey: .approveModes, default: [])
+        approveMode = try c.decodeIfPresent(String.self, forKey: .approveMode)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(models, forKey: .models)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encode(modes, forKey: .modes)
+        try c.encode(mode, forKey: .mode)
+        try c.encodeIfPresent(modelLocked, forKey: .modelLocked)
+        try c.encodeIfPresent(modeLocked, forKey: .modeLocked)
+        if !approveModes.isEmpty { try c.encode(approveModes, forKey: .approveModes) }
+        try c.encodeIfPresent(approveMode, forKey: .approveMode)
     }
 }
 

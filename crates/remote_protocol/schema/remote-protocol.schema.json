@@ -2514,6 +2514,20 @@
     "SessionOptions": {
       "description": "The answer to `session.options`.",
       "properties": {
+        "approve_mode": {
+          "description": "The one of `approve_modes` to offer first: a ticket's execution\nmode while it plans. Since 1.5.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "approve_modes": {
+          "description": "The modes a plan card can be approved in, most autonomous first.\nSince 1.5.",
+          "items": {
+            "$ref": "#/$defs/ModeOption"
+          },
+          "type": "array"
+        },
         "mode": {
           "type": "string"
         },

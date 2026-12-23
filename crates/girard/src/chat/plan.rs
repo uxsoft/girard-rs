@@ -53,15 +53,14 @@ pub(super) fn render(
         } else if pending {
             // Most autonomous first; the plan mode itself is what
             // "Keep planning" stays in.
-            let plan_mode = harnesses::get(harness).plan_mode();
-            let modes: Vec<_> = harnesses::modes_for(harness, &session.read(cx).unsupported_modes)
-                .into_iter()
-                .rev()
-                .filter(|m| Some(&m.id) != plan_mode.as_ref())
-                .filter(|_| {
-                    session.read(cx).record.ticket != Some(crate::session::TicketPhase::Planning)
-                })
-                .collect();
+            let modes: Vec<_> =
+                harnesses::approve_modes(harness, &session.read(cx).unsupported_modes)
+                    .into_iter()
+                    .filter(|_| {
+                        session.read(cx).record.ticket
+                            != Some(crate::session::TicketPhase::Planning)
+                    })
+                    .collect();
             h_flex()
                 .gap_2()
                 .flex_wrap()

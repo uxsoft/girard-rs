@@ -216,7 +216,7 @@ enum AppTab: Hashable, Sendable {
 
     static func answerError(_ error: any Error, host: String) -> String {
         if case HostConnectionError.rpc(let rpc) = error, rpc.code == .conflict {
-            return "Already answered on \(host)."
+            return CardModel.conflict(rpc, host: host)
         }
         return TranscriptModel.message(error, host: host)
     }

@@ -56,19 +56,33 @@ import Testing
             requestId: Fixtures.answeredRequest, session: Fixtures.loginSession, fixtures: fixtures)
         await card.respond(.permission(choice: .allow, message: nil))
         #expect(card.outcome == .failed("Already answered on Jan’s workstation."))
+        // It stays locked until the transcript shows the desktop's decision.
+        #expect(!card.canAnswer)
+    }
+
+    @Test func aRefusalSaysWhy() {
+        let host = "Jan’s workstation"
+        #expect(
+            CardModel.conflict(RPCError(code: .conflict, message: "The card was already answered."), host: host)
+                == "Already answered on Jan’s workstation.")
+        #expect(CardModel.conflict(RPCError(code: .conflict, message: ""), host: host) == "Already answered on Jan’s workstation.")
+        #expect(
+            CardModel.conflict(
+                RPCError(code: .conflict, message: "Finish planning and answer every question before approving."),
+                host: host) == "Finish planning and answer every question before approving.")
     }
 
     @Test func faceIDGuardsAnswersWhenOn() async throws {
         let (card, fake, authenticator) = try await model(
             requestId: Fixtures.planRequest, session: Fixtures.searchSession, lockOn: true, answer: false)
         let before = await fake.calls.count
-        await card.respond(.plan(approve: true, mode: PlanMode.acceptEdits.rawValue, feedback: nil))
+        await card.respond(.plan(approve: true, mode: "acceptEdits", feedback: nil))
         #expect(authenticator.asks == 1)
         #expect(card.outcome == nil)
         #expect(await fake.calls.count == before)
 
         authenticator.set(true)
-        await card.respond(.plan(approve: true, mode: PlanMode.acceptEdits.rawValue, feedback: nil))
+        await card.respond(.plan(approve: true, mode: "acceptEdits", feedback: nil))
         #expect(card.outcome == .answered)
         #expect(
             await fake.calls.last
