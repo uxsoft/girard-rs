@@ -69,6 +69,7 @@ pub struct SettingsDialog {
     /// Made the first time Sandboxes shows: it looks for podman.
     sandboxes: Option<Entity<crate::sandbox_settings::SandboxSettings>>,
     graph: Entity<crate::graph_settings::GraphSettings>,
+    auto_mode: Entity<crate::auto_mode_settings::AutoModeSettings>,
     remote: Entity<crate::remote::settings::RemoteSettings>,
     /// The section shown.
     tab: Section,
@@ -309,8 +310,11 @@ impl SettingsDialog {
         let updates = crate::skill_install::updates(cx);
         let updated = cx.observe(&updates, |_, _, cx| cx.notify());
         let local = local_models::LocalModelsForm::new(&hub, window, cx);
+        let auto_mode =
+            cx.new(|cx| crate::auto_mode_settings::AutoModeSettings::new(hub.clone(), window, cx));
         Self {
             hub,
+            auto_mode,
             agents,
             sandboxes: None,
             graph: cx.new(|cx| crate::graph_settings::GraphSettings::new(window, cx)),
@@ -484,6 +488,7 @@ impl Render for SettingsDialog {
         let content = match self.tab {
             Section::Providers => self.render_providers(&theme, cx),
             Section::Harnesses => self.render_harnesses(&theme, cx),
+            Section::AutoMode => self.auto_mode.clone().into_any_element(),
             Section::McpServers => self.mcp.clone().into_any_element(),
             Section::Marketplace => self.marketplace.clone().into_any_element(),
             Section::Skills => self.skills.clone().into_any_element(),

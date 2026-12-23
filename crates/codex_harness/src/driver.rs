@@ -79,7 +79,7 @@ impl Driver {
             "model": self.model,
             "modelProvider": self.model_provider,
             "approvalPolicy": m.approval,
-            "approvalsReviewer": m.reviewer,
+            "approvalsReviewer": reviewer(m, self.auto_by_girard),
             "sandbox": m.sandbox,
         });
         let resp = match resume {
@@ -256,7 +256,7 @@ impl Driver {
             "effort": effort,
             "model": self.model,
             "approvalPolicy": m.approval,
-            "approvalsReviewer": m.reviewer,
+            "approvalsReviewer": reviewer(m, self.auto_by_girard),
             "sandboxPolicy": sandbox_policy(m.sandbox),
         });
         // The collaboration mode sticks to the thread, so every turn sets it.

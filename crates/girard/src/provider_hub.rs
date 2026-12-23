@@ -131,6 +131,11 @@ pub struct ProviderHub {
     /// Ollama's models changed (a download finished, a model was deleted,
     /// Ollama started or stopped), wherever that was seen.
     _ollama_models: Option<Subscription>,
+    /// Who decides auto mode's permission requests (Settings → Auto mode).
+    auto_decider: crate::auto_mode::Decider,
+    /// The decision model's API key, read from the keychain when the
+    /// decider is set rather than on every spawn.
+    decider_key: Option<String>,
     _gateway_task: Task<()>,
 }
 
@@ -176,8 +181,11 @@ impl ProviderHub {
             ollama_recheck: None,
             ollama_wanted: false,
             _ollama_models: None,
+            auto_decider: Default::default(),
+            decider_key: None,
             _gateway_task: gateway_task,
         };
+        this.load_decider(crate::auto_mode::load(), cx);
         // The model manager lives as long as the app, so downloads and
         // deletes finishing after Settings closed still reach the pickers.
         let models = crate::ollama_models::models(cx, &this.registry.ollama_host());
@@ -208,6 +216,8 @@ impl ProviderHub {
             ollama_recheck: None,
             ollama_wanted: false,
             _ollama_models: None,
+            auto_decider: Default::default(),
+            decider_key: None,
             _gateway_task: Task::ready(()),
         }
     }
@@ -937,6 +947,145 @@ impl ProviderHub {
         self.connection(provider).is_some()
     }
 
+    /// The model offered first as auto mode's decider: a small, fast one
+    /// of a connected provider Girard can reach, else any.
+    pub fn suggested_decider_model(&self) -> Option<ModelChoice> {
+        let models = self.models_for(HarnessKind::Girard);
+        models
+            .iter()
+            .find(|c| is_small_model(&c.model.id))
+            .or(models.first())
+            .cloned()
+    }
+
+    /// Who decides auto mode's permission requests.
+    pub fn auto_decider(&self) -> &crate::auto_mode::Decider {
+        &self.auto_decider
+    }
+
+    /// Changes who decides, from the next message of each session on.
+    pub fn set_auto_decider(&mut self, decider: crate::auto_mode::Decider, cx: &mut Context<Self>) {
+        if decider == self.auto_decider {
+            return;
+        }
+        if let Err(e) = crate::auto_mode::save(&decider) {
+            tracing::warn!("saving auto mode's decider: {e:#}");
+        }
+        self.load_decider(decider, cx);
+        cx.notify();
+    }
+
+    /// The decision model's key changed in the keychain.
+    pub fn decider_key_changed(&mut self, cx: &mut Context<Self>) {
+        self.load_decider(self.auto_decider.clone(), cx);
+        cx.notify();
+    }
+
+    /// Makes `decider` the decider, and reads its key off the UI thread: the
+    /// keychain may wait on an unlock prompt. Until it arrives, reviews go
+    /// without a key.
+    fn load_decider(&mut self, decider: crate::auto_mode::Decider, cx: &mut Context<Self>) {
+        self.decider_key = None;
+        self.auto_decider = decider.clone();
+        let crate::auto_mode::Decider::DecisionModel { base_url, .. } = &decider else {
+            return;
+        };
+        let base_url = base_url.clone();
+        let read = cx.background_spawn(async move { crate::auto_mode::api_key(&base_url) });
+        cx.spawn(async move |this, cx| {
+            let key = read.await;
+            this.update(cx, |this, cx| {
+                if this.auto_decider == decider {
+                    this.decider_key = key;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether Girard's gateway serves `provider`.
+    fn reaches(&self, provider: &str) -> bool {
+        self.gateway
+            .as_ref()
+            .is_some_and(|g| g.has_upstream(provider))
+    }
+
+    /// Whether the chosen decider can review at all: a model picked and
+    /// connected, a decision model with an address and a model. The
+    /// session's model depends on the session ([`Self::effective_decider`]).
+    pub fn decider_reachable(&self) -> bool {
+        use crate::auto_mode::Decider;
+        match &self.auto_decider {
+            Decider::HarnessDefault | Decider::SessionModel => true,
+            Decider::Model {
+                provider_id,
+                model_id,
+            } => !model_id.is_empty() && self.reaches(provider_id),
+            Decider::DecisionModel {
+                base_url, model, ..
+            } => !base_url.trim().is_empty() && !model.trim().is_empty(),
+        }
+    }
+
+    /// The decider for a session on `provider`: the chosen one where Girard
+    /// can reach it, else the harness default, so a session never loses its
+    /// harness's own reviewer to one that can't answer. (The session's model
+    /// on a provider Girard doesn't serve, a Claude subscription or ChatGPT,
+    /// can't review through Girard.)
+    pub fn effective_decider(&self, provider: &str) -> crate::auto_mode::Decider {
+        use crate::auto_mode::Decider;
+        let reachable = match &self.auto_decider {
+            Decider::SessionModel => self.reaches(provider),
+            _ => self.decider_reachable(),
+        };
+        if reachable {
+            self.auto_decider.clone()
+        } else {
+            Decider::HarnessDefault
+        }
+    }
+
+    /// Girard's reviewer for a session on `provider`'s `model`, as the
+    /// decider says; `None` when Girard can't reach a reviewer, and the user
+    /// decides.
+    pub fn reviewer(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Option<crate::session::auto_review::Reviewer> {
+        use crate::auto_mode::Decider;
+        use crate::session::auto_review::Reviewer;
+        let llm = |provider: &str, model: &str| {
+            let gateway = self.gateway.as_ref()?;
+            gateway.has_upstream(provider).then(|| Reviewer::Llm {
+                base_url: gateway.openai_base(provider),
+                api_key: gateway.secret.clone(),
+                model: model.to_string(),
+            })
+        };
+        match self.effective_decider(provider) {
+            Decider::HarnessDefault | Decider::SessionModel => {
+                llm(provider, model.unwrap_or_default())
+            }
+            Decider::Model {
+                provider_id,
+                model_id,
+            } => llm(&provider_id, &model_id),
+            Decider::DecisionModel {
+                base_url,
+                model,
+                threshold,
+            } => Some(Reviewer::DecisionModel {
+                base_url,
+                api_key: self.decider_key.clone(),
+                model,
+                threshold,
+            }),
+        }
+    }
+
     /// How to launch `harness` against `provider`'s `model`, or why it can't
     /// be; `containerized` when it runs in its session's container rather than
     /// on the host.
@@ -993,20 +1142,14 @@ impl ProviderHub {
         }
         let (binding, env) = providers::launch(harness, &*p, conn, self.gateway.as_ref(), model)
             .map_err(|e| format!("{e:#}"))?;
-        let auto_review = self
-            .gateway
-            .as_ref()
-            .filter(|_| {
-                providers::auto_by_girard(
-                    harness,
-                    p.kind(),
-                    providers::upstream_reviews(conn, model),
-                )
-            })
-            .map(|gateway| crate::session::auto_review::Reviewer::Gateway {
-                base_url: gateway.openai_base(provider),
-                api_key: gateway.secret.clone(),
-            });
+        let auto_review = providers::auto_by_girard(
+            harness,
+            p.kind(),
+            providers::upstream_reviews(conn, model),
+            self.effective_decider(provider).girard_decides(),
+        )
+        .then(|| self.reviewer(provider, model))
+        .flatten();
         // Only Codex is told about the provider's models, and only away from
         // its own sign-in.
         let models = match (harness, &binding) {
@@ -1197,5 +1340,89 @@ mod reviewer_tests {
         });
         let modes = crate::harnesses::modes_for(claude, &unsupported);
         assert!(modes.iter().any(|m| m.id == "auto"), "{modes:?}");
+    }
+
+    /// A decider chosen in Settings › Auto mode reviews for every harness,
+    /// Codex included: a chosen model through the gateway, a decision model
+    /// at its own address. One Girard can't reach (a model not connected or
+    /// not picked, the session's model on a provider the gateway doesn't
+    /// serve) leaves each harness to its own reviewer.
+    #[gpui_kit::test]
+    fn a_chosen_decider_reviews_every_harness(cx: &mut TestAppContext) {
+        use crate::auto_mode::Decider;
+        use crate::session::auto_review::Reviewer;
+        secrets::use_memory_store();
+        let hub = cx.new(ProviderHub::empty);
+        hub.update(cx, |hub, _| {
+            hub.seed_upstream(
+                providers::OLLAMA_ID,
+                vec![ModelInfo::new("qwen3:8b", "qwen3:8b")],
+                Arc::new(Fake { reviews: "" }),
+            );
+        });
+        let mut reviewer = |decider: Decider, harness| {
+            hub.update(cx, |hub, cx| {
+                hub.load_decider(decider, cx);
+                hub.spawn_context(harness, providers::OLLAMA_ID, Some("qwen3:8b"), true)
+                    .map(|spawn| spawn.auto_review)
+            })
+        };
+        let chosen = Decider::Model {
+            provider_id: providers::OLLAMA_ID.into(),
+            model_id: "qwen3:8b".into(),
+        };
+        assert!(matches!(
+            reviewer(chosen, HarnessKind::Codex),
+            Ok(Some(Reviewer::Llm { model, .. })) if model == "qwen3:8b"
+        ));
+        for unreachable in [
+            Decider::Model {
+                provider_id: "nowhere".into(),
+                model_id: "m".into(),
+            },
+            Decider::Model {
+                provider_id: String::new(),
+                model_id: String::new(),
+            },
+        ] {
+            assert!(matches!(
+                reviewer(unreachable.clone(), HarnessKind::Codex),
+                Ok(None)
+            ));
+            // Copilot CLI, with no reviewer of its own, gets Girard's on
+            // the session's model.
+            assert!(matches!(
+                reviewer(unreachable, HarnessKind::CopilotCli),
+                Ok(Some(Reviewer::Llm { model, .. })) if model == "qwen3:8b"
+            ));
+        }
+        let laya = Decider::DecisionModel {
+            base_url: "http://localhost:8000".into(),
+            model: "english".into(),
+            threshold: 0.8,
+        };
+        assert!(matches!(
+            reviewer(laya, HarnessKind::Codex),
+            Ok(Some(Reviewer::DecisionModel { model, threshold, .. }))
+                if model == "english" && threshold == 0.8
+        ));
+        // The default leaves Codex to its own reviewer.
+        assert!(matches!(
+            reviewer(Decider::HarnessDefault, HarnessKind::Codex),
+            Ok(None)
+        ));
+        // The session's model where the gateway doesn't serve the session's
+        // provider (a Claude subscription) is the harness default there.
+        hub.update(cx, |hub, cx| {
+            hub.load_decider(Decider::SessionModel, cx);
+            assert_eq!(
+                hub.effective_decider(providers::CLAUDE_ID),
+                Decider::HarnessDefault
+            );
+            assert_eq!(
+                hub.effective_decider(providers::OLLAMA_ID),
+                Decider::SessionModel
+            );
+        });
     }
 }

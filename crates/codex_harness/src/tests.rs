@@ -70,6 +70,7 @@ pub(super) fn test_driver(
         interrupt_pending: false,
         stopping: false,
         mode: "plan".into(),
+        auto_by_girard: false,
         model: Some("selected-model".into()),
         effort: None,
         default_effort: Some("medium".into()),
@@ -401,6 +402,17 @@ fn normalizes_modes() {
     assert_eq!(h.normalize_mode("acceptEdits"), "auto");
     assert_eq!(h.normalize_mode("bypass_permissions"), "auto");
     assert_eq!(h.default_mode(), "auto");
+}
+
+/// With Girard's reviewer, auto mode's approvals go to Girard (as the
+/// user) rather than Codex's `auto_review`; other modes are unchanged.
+#[test]
+fn girards_reviewer_answers_auto_mode() {
+    assert_eq!(reviewer(mode("auto"), false), "auto_review");
+    assert_eq!(reviewer(mode("auto"), true), "user");
+    for id in ["plan", "read-only", "full-access"] {
+        assert_eq!(reviewer(mode(id), true), "user", "{id}");
+    }
 }
 
 #[test]

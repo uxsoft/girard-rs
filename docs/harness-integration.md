@@ -121,9 +121,35 @@ reaches it through Girard's gateway:
   (`Upstream::refused_safeguards`). Since whether Girard reviews depends on the
   model and on those refusals, a session whose next message's spawn context
   says otherwise restarts its idle process first (`restart_if_reviewer_changed`).
-  Codex keeps
+  Under *Harness default*, Codex keeps
   its own `auto_review` reviewer, which runs on the same local model through
-  the gateway; Copilot CLI's autopilot works on any model.
+  the gateway. Copilot CLI has no auto mode of its own: Girard's `auto` runs
+  it as ACP `agent` (`copilot_harness::acp_mode`) and Girard's reviewer
+  answers; its autopilot (full access) works on any model.
+- **Auto mode's decider.** Settings › Auto mode (`auto_mode_settings.rs`,
+  saved in `auto-mode.json` by `auto_mode::Decider`) picks who decides:
+  *Harness default* (the above), *Session's model*, *A model* (any model of
+  a provider the gateway serves, through its OpenAI base) or a *Decision
+  model* behind TypeSafe's `POST /v1/systemone` (hosted Jev, or Laya and
+  Ollaya on this computer; `session/auto_review/decision_model.rs`), asked
+  one `choice` question (allow / deny / ask) and trusted only above its
+  threshold. Any but the default sets `auto_by_girard` for every harness:
+  Codex then runs auto with `approvalsReviewer: "user"`, so its approvals
+  reach Girard. The decision model's key is in the keychain
+  (`dev.uxsoft.girard.auto-decider`, read off the UI thread by
+  `ProviderHub::load_decider`). A decider Girard can't reach (a model whose
+  provider isn't connected, a decision model without an address or model,
+  or the session's model on a Claude subscription or ChatGPT) falls back to
+  the harness default (`ProviderHub::effective_decider`), so no session loses
+  its harness's own reviewer; the table in Settings shows the same. The
+  address and model are saved on blur or Enter, not per keystroke. Changing
+  whether Girard reviews restarts an idle process before its next message;
+  changing only which decider swaps it in place. In auto, Girard's own
+  harness edits files inside the working directory without asking, as Claude
+  Code's `acceptEdits` does, but only in a git repository and never files
+  that configure or run code (`.git`, `.vscode`, `.claude`, `.husky`,
+  `.cargo`, `.github`, `.envrc`, `.mcp.json` and the like;
+  `girard_harness::fs::edits_workspace`): those go to the decider.
 - **Web search.** As on every gateway provider, the harnesses' own search
   needs their vendor's servers and is off. Agents search with Girard's
   `web_search` tool, which any model that calls tools can use.

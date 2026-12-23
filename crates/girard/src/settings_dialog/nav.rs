@@ -11,6 +11,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 pub enum Section {
     Providers,
     Harnesses,
+    AutoMode,
     McpServers,
     Marketplace,
     Skills,
@@ -27,9 +28,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 15] = [
+    pub const ALL: [Section; 16] = [
         Section::Providers,
         Section::Harnesses,
+        Section::AutoMode,
         Section::McpServers,
         Section::Marketplace,
         Section::Skills,
@@ -58,6 +60,7 @@ impl Section {
         match self {
             Section::Providers => "providers",
             Section::Harnesses => "harnesses",
+            Section::AutoMode => "auto-mode",
             Section::McpServers => "mcp-servers",
             Section::Marketplace => "marketplace",
             Section::Skills => "skills",
@@ -86,7 +89,7 @@ struct SectionInfo {
     keywords: &'static str,
 }
 
-const SECTIONS: [SectionInfo; 15] = [
+const SECTIONS: [SectionInfo; 16] = [
     SectionInfo {
         label: "Providers",
         icon: Lucide::Cloud,
@@ -96,6 +99,11 @@ const SECTIONS: [SectionInfo; 15] = [
         label: "Harnesses",
         icon: Lucide::SquareTerminal,
         keywords: "claude code codex copilot cli install binary path",
+    },
+    SectionInfo {
+        label: "Auto mode",
+        icon: Lucide::ShieldCheck,
+        keywords: "auto mode permissions approve reviewer decider decision model jev laya ollaya haiku luna classifier safeguards",
     },
     SectionInfo {
         label: "MCP servers",
@@ -168,7 +176,7 @@ const SECTIONS: [SectionInfo; 15] = [
 const GROUPS: [&[Section]; 5] = {
     use Section::*;
     [
-        &[Providers, Harnesses],
+        &[Providers, Harnesses, AutoMode],
         &[
             McpServers,
             Marketplace,
@@ -536,7 +544,8 @@ mod tests {
     #[test]
     fn search_finds_sections_by_label_and_contents() {
         use Section::*;
-        assert_eq!(matching("").len(), 15);
+        assert_eq!(matching("").len(), 16);
+        assert_eq!(matching("jev"), vec![AutoMode]);
         assert_eq!(matching("iphone"), vec![RemoteAccess]);
         assert_eq!(matching("ollama"), vec![Providers]);
         assert_eq!(matching("cost"), vec![Analytics]);

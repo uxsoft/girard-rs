@@ -291,6 +291,10 @@ fn normalizes_modes() {
     assert_eq!(h.normalize_mode(&format!("{MODE_URI}plan")), "plan");
     assert_eq!(h.normalize_mode("acceptEdits"), "agent");
     assert_eq!(h.normalize_mode("full-access"), "autopilot");
+    assert_eq!(h.normalize_mode("auto"), "auto");
+    // Girard's auto mode runs as Copilot's `agent`, Girard reviewing.
+    assert_eq!(acp_mode("auto"), format!("{MODE_URI}agent"));
+    assert_eq!(acp_mode("plan"), format!("{MODE_URI}plan"));
     assert_eq!(
         current_mode(
             &json!({"configOptions": [{"id": "mode", "currentValue": format!("{MODE_URI}autopilot")}]})

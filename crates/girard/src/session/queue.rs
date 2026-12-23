@@ -353,13 +353,15 @@ impl Session {
         self.compacted = false;
     }
 
-    /// Restarts the idle process when who reviews auto mode changed since it
-    /// started: whether Girard does depends on the model (an in-place model
-    /// switch) and on what the upstream answers (a provider that just refused
-    /// Claude Code's `safeguards`). The process was launched for the old
-    /// answer (Claude Code in its own auto mode, or in `acceptEdits` for
-    /// Girard's reviewer), so a new one starts for the new answer and resumes
-    /// the conversation.
+    /// Restarts the idle process when whether Girard reviews auto mode
+    /// changed since it started: that depends on the model (an in-place
+    /// model switch), on what the upstream answers (a provider that just
+    /// refused Claude Code's `safeguards`) and on the decider chosen in
+    /// Settings → Auto mode. The process was launched for the old answer
+    /// (Claude Code in its own auto mode or in `acceptEdits`, Codex with its
+    /// own reviewer or not), so a new one starts for the new answer and
+    /// resumes the conversation. Another reviewer for a process that already
+    /// has Girard's just takes its place.
     fn restart_if_reviewer_changed(&mut self, spawn: &SpawnContext) {
         if self.process.is_some()
             && self.process_harness == self.record.setup.harness
@@ -371,6 +373,8 @@ impl Session {
                 self.harness_label()
             );
             self.restart();
+        } else if self.process.is_some() && spawn.auto_review.is_some() {
+            self.auto_review = spawn.auto_review.clone();
         }
     }
 }

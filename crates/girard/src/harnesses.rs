@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(to(Girard, "read-only"), "manual");
         assert_eq!(to(Girard, "auto"), "auto");
         assert_eq!(to(CopilotCli, "full-access"), "autopilot");
-        assert_eq!(to(CopilotCli, "auto"), "agent");
+        assert_eq!(to(CopilotCli, "auto"), "auto");
         assert_eq!(to(ClaudeCode, "default"), "manual");
         assert_eq!(to(ClaudeCode, "full-access"), "manual");
         assert_eq!(to(ClaudeCode, "plan"), "plan");

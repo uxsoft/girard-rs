@@ -23,11 +23,16 @@ use tokio::sync::mpsc;
 
 const MODE_URI: &str = "https://agentclientprotocol.com/protocol/session-modes#";
 
-const MODES: [(&str, &str, &str); 3] = [
+const MODES: [(&str, &str, &str); 4] = [
     (
         "agent",
         "Agent",
         "Ask before running commands or editing files",
+    ),
+    (
+        "auto",
+        "Auto",
+        "Girard reviews each request and asks only when unsure",
     ),
     ("plan", "Plan", "Plan multi-step work before making changes"),
     (
@@ -36,6 +41,13 @@ const MODES: [(&str, &str, &str); 3] = [
         "Allow everything and run until the task is done (experimental)",
     ),
 ];
+
+/// The ACP mode Copilot runs `mode` in: Girard's auto mode is Copilot's
+/// `agent`, whose permission requests Girard's reviewer answers.
+fn acp_mode(mode: &str) -> String {
+    let id = if mode == "auto" { "agent" } else { mode };
+    format!("{MODE_URI}{id}")
+}
 
 #[derive(Default)]
 pub struct CopilotHarness;

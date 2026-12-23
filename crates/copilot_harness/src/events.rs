@@ -161,7 +161,7 @@ impl Driver {
             "current_mode_update" => {
                 if let Some(mode) = u["currentModeId"].as_str() {
                     let mode = CopilotHarness.normalize_mode(mode);
-                    if mode != self.mode {
+                    if !self.runs_in(&mode) {
                         self.mode = mode.clone();
                         self.emit(Event::ModeChanged { mode });
                     }
@@ -169,7 +169,7 @@ impl Driver {
             }
             "config_option_update" => {
                 if let Some(mode) = current_mode(u)
-                    && mode != self.mode
+                    && !self.runs_in(&mode)
                 {
                     self.mode = mode.clone();
                     self.emit(Event::ModeChanged { mode });
