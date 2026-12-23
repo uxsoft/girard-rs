@@ -589,6 +589,7 @@ impl Workspace {
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
         let todos = self.render_todos(session, &theme, window, cx);
+        let subagents = self.render_subagent_chips(session, &theme, cx);
         let paused = session.read(cx).paused();
         let queued = self.render_queue(session, &queue, paused.is_some(), &theme, window, cx);
         let paused = paused.map(|paused| {
@@ -617,6 +618,7 @@ impl Workspace {
                     .w_full()
                     .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
+                    .children(subagents)
                     .children(todos)
                     .children(paused)
                     .children(queued)

@@ -71,6 +71,10 @@ directions (A /btw sheet, B scratch popover, C canvas tab, D inline aside) and r
 four of both modes on one component, choosing V1 · One sheet, two anchors (the "Round 2 · Two
 modes" page): https://claude.ai/artifact/Af9WMPusDBCvf22hR2Wtoo
 
+Subagent transparency has two pages of four directions each: the chat's active subagents
+(variant B · Chips with a peek card) and the canvas's inspector (variant A · List and
+timeline): https://claude.ai/artifact/EbsxNBweyxwdcohZ9G8LAP
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -293,6 +297,19 @@ tint, is too faint to tell on from off.
     the rest are muted and show their × on hover. **+** follows the tabs and opens a menu of tools,
     and the same tool can be open more than once. A tab working in a ticket's worktree has a small
     muted `git-branch` after its label, and its tooltip adds the ticket's title. With no tabs, the body offers a button per tool.
+  - Subagents (subagents canvas, A) follows the open session's subagents live; Girard doesn't
+    save them, so the tab empties after a restart. A list on the left (34% of the canvas,
+    150–220px) groups them under "This turn" and "Earlier this run", each row a status mark,
+    the name, the clock and the description, nested ones indented 12px; the selected row is
+    `sidebar.accent.background`. The right side has the name and Stop (background subagents
+    only), a muted `text_xs` line of tags (kind, Background) and stats (status and clock, model,
+    tool calls, tokens, files edited), and the prompt in a `muted` block clamped to three lines,
+    which a click opens. Under it a timeline of steps on a hairline rail: thinking in italic
+    muted, tool rows (name, mono summary, then duration, `+n −n` for writes or "Failed" in
+    `danger`), text, and the result in a bordered box ("Returned to the main agent"). Failed and
+    running calls show their output's last 40 lines; a click toggles any. The running step has
+    the spinner, and the steps stay scrolled to the end until you scroll up. "Follows live" or
+    "Done after m:ss" sits in the footer.
   - Files is a tree of 24px rows indented 12px per level: chevron, Lucide folder or file icon,
     the name in `text_sm`, and a trailing git status letter in the diff colours (success for
     new, warning for modified, danger for conflicts). Folders with changes inside get a warning
@@ -504,6 +521,18 @@ tint, is too faint to tell on from off.
   the buttons. **Retry turn** is primary with **Skip and send queue**
   secondary; without a turn to retry, **Send queue** is the primary. With nothing waiting there
   is no card: **Retry** (primary) sits at the right of the error notice.
+- **Subagent chips** (subagents canvas, B). A wrapping row directly above the todos strip,
+  one 28px pill per subagent of the running turn, and per background subagent still running;
+  the row goes once the turn is over and none runs. Each pill has its status mark (an accent
+  spinner while it runs, a `success`, `danger` or muted dot once done, failed or stopped), its
+  name (its kind, or what it was asked when general-purpose) and, muted, its `m:ss` clock or
+  its status in words; a background one adds a `bg` tag. Finished pills are ghost. A ghost
+  **All in canvas** sits at the row's right. A pill opens its **peek**, a 380px popover above
+  it: status, name, a model or kind tag and `clock · tokens`; the description; under a
+  hairline its last three tool calls (name, then the summary in mono, the running one in
+  `accent_text`); **Stop** (ghost, background subagents only) and **Inspect in canvas**. The
+  clocks tick once a second, only while one runs. In the transcript an Agent or Task row whose
+  subagent Girard is following has a ghost **Inspect** before its chevron.
 - **Composer.** Chosen from five directions (variant E, quiet line + setup chip).
   - A `background` box with a 1px `border`, 11px corners and a 6px inset. It holds the
     attachment tray, if any, then one row: Attach (`+`, ghost), the text, which starts at one
@@ -759,6 +788,7 @@ the theme's motion tokens: 120ms (`duration_fast`), 180ms (`duration_normal`) an
   - tool rows, Thinking and "Implementation requested";
   - the sidebar's Automations fold;
   - the todos strip;
+  - a subagent chip's peek, which opens as other popovers do;
   - an All Boards lane, its gutter's details and its cells together;
   - the chips behind an All Boards cell's "+N more", which fold away again on "Show less".
 - **The conversation slides.** A transcript row added while you watch (your message, a tool

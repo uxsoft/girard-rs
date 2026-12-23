@@ -75,6 +75,12 @@ pub(super) struct CanvasViews {
     /// The `ReportFindings` item Findings tabs show for each session, by
     /// session id, when the user picked one; else its latest.
     pub(super) findings_items: HashMap<String, usize>,
+    pub(super) subagent_panels:
+        HashMap<String, Entity<crate::canvas::subagents_panel::SubagentsPanel>>,
+    /// What Inspect (a subagent's launch id) or All in canvas (`None`)
+    /// asked the Subagents tab to show for each session, by session id,
+    /// until the tab has shown it.
+    pub(super) subagent_selection: HashMap<String, Option<String>>,
     /// Browser tabs drawn so far.
     pub(super) browsers: HashMap<String, TabView<BrowserView>>,
     /// Pages opened for browser tabs not drawn yet: their scope and page.
@@ -98,6 +104,8 @@ impl CanvasViews {
             processes: HashMap::new(),
             findings_panels: HashMap::new(),
             findings_items: HashMap::new(),
+            subagent_panels: HashMap::new(),
+            subagent_selection: HashMap::new(),
             browsers: HashMap::new(),
             browser_targets: HashMap::new(),
         }
@@ -118,6 +126,7 @@ impl CanvasViews {
         self.terminals.retain(|id, _| open(id));
         self.processes.retain(|id, _| open(id));
         self.findings_panels.retain(|id, _| open(id));
+        self.subagent_panels.retain(|id, _| open(id));
         let mut closing = Vec::new();
         self.browsers.retain(|id, tab| {
             let keep = open(id);

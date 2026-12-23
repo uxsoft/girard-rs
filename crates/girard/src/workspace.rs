@@ -189,6 +189,10 @@ pub struct Workspace {
     _file_search: Option<Task<()>>,
     /// Sessions whose task list above the composer is expanded.
     todos_expanded: HashSet<String>,
+    /// Redraws the subagent chips while one runs, for their clocks.
+    subagent_tick: Option<Task<()>>,
+    /// The subagent chip whose peek card is open, by launch id.
+    subagent_peek: Option<String>,
     /// What each session's Launch button runs, by session id.
     launches: HashMap<String, launch_dev::Launch>,
     /// Sessions whose Launch button is still checking for a `dev` task.
@@ -441,6 +445,8 @@ impl Workspace {
             file_hits: None,
             _file_search: None,
             todos_expanded: HashSet::new(),
+            subagent_tick: None,
+            subagent_peek: None,
             launches: HashMap::new(),
             launch_probes: HashSet::new(),
             peers,
@@ -945,6 +951,9 @@ impl Workspace {
                             this.show_findings(session, None, cx)
                         }
                     }
+                    SessionEvent::OpenSubagent { launch_id } => {
+                        this.show_subagent(session, launch_id.clone(), cx)
+                    }
                     SessionEvent::OpenFindings { item } => {
                         this.show_findings(session, Some(*item), cx)
                     }
@@ -1426,6 +1435,7 @@ mod sidebar;
 #[cfg(test)]
 mod sidebar_ui_tests;
 mod skills_sync;
+mod subagent_chips;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(all(test, target_os = "linux"))]
