@@ -31,6 +31,12 @@ impl agent_core::rpc::Driver for Driver {
 }
 
 impl Driver {
+    /// Whether Copilot reporting `mode` means the session's mode is
+    /// unchanged: Girard's auto mode runs as Copilot's `agent`.
+    pub(super) fn runs_in(&self, mode: &str) -> bool {
+        acp_mode(mode) == acp_mode(&self.mode)
+    }
+
     pub(super) async fn run(
         mut self,
         req: SpawnRequest,
@@ -162,10 +168,10 @@ impl Driver {
             ));
             model = wanted.clone();
         }
-        if current_mode(resp).as_deref() != Some(self.mode.as_str()) {
+        if current_mode(resp).map(|m| acp_mode(&m)) != Some(acp_mode(&self.mode)) {
             follow_up.push((
                 "session/set_mode",
-                json!({"sessionId": self.session_id, "modeId": format!("{MODE_URI}{}", self.mode)}),
+                json!({"sessionId": self.session_id, "modeId": acp_mode(&self.mode)}),
             ));
         }
         (model, follow_up)
@@ -273,7 +279,7 @@ impl Driver {
                 self.mode = CopilotHarness.normalize_mode(&mode);
                 self.rpc.request_detached(
                     "session/set_mode",
-                    json!({"sessionId": self.session_id, "modeId": format!("{MODE_URI}{}", self.mode)}),
+                    json!({"sessionId": self.session_id, "modeId": acp_mode(&self.mode)}),
                 );
             }
             ProcessCommand::Model(model) => {

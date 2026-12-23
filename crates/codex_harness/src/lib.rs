@@ -83,6 +83,17 @@ const MODES: [Mode; 4] = [
 /// Sent after the user approves a plan, as Codex's own TUI does.
 const IMPLEMENT_PLAN: &str = "Implement the plan.";
 
+/// Who answers `m`'s approval requests: in auto mode with Girard's
+/// reviewer, Girard (as the `user`), so they reach it rather than Codex's
+/// own `auto_review`.
+fn reviewer(m: &Mode, auto_by_girard: bool) -> &'static str {
+    if auto_by_girard && m.id == "auto" {
+        "user"
+    } else {
+        m.reviewer
+    }
+}
+
 fn mode(id: &str) -> &'static Mode {
     MODES.iter().find(|m| m.id == id).unwrap_or(&MODES[0])
 }
@@ -135,6 +146,7 @@ impl Harness for CodexHarness {
             interrupt_pending: false,
             stopping: false,
             mode: self.normalize_mode(&req.mode),
+            auto_by_girard: req.auto_by_girard,
             model: req.model.clone(),
             effort: req.effort.clone(),
             default_effort: req.default_effort.clone(),
@@ -195,6 +207,9 @@ struct Driver {
     /// interrupted for another reason.
     stopping: bool,
     mode: String,
+    /// Girard, not Codex's `auto_review`, answers auto mode's approval
+    /// requests (see [`agent_core::SpawnRequest::auto_by_girard`]).
+    auto_by_girard: bool,
     model: Option<String>,
     effort: Option<String>,
     default_effort: Option<String>,

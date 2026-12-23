@@ -59,6 +59,9 @@ the components are described below.
 The icon picker was chosen from four directions (variant D · Popover at the icon), with the
 agent editor's header before and after: https://claude.ai/artifact/EVfBdo8RTjGACnZ97xZn52
 
+Settings › Auto mode was chosen from five directions (variant E · decider cards under a "Who
+decides now" matrix): https://claude.ai/artifact/N6jVjhAw3m8DkPSooWmZzX
+
 Ollama's local models were chosen from four directions (variant A · Inside the provider row),
 with the states, an agent on a local model in the sandbox, and the architecture:
 https://claude.ai/artifact/5sggGXgHjQa58UWU8Tdj6W

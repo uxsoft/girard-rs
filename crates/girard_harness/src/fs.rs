@@ -1,13 +1,17 @@
 //! The guided profile's file tools, named and shaped like Claude Code's:
 //! Read, Edit and Write work on files directly; Grep and Glob run ripgrep.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use model_gateway::ir;
 use serde_json::{Value, json};
 
 use crate::{
-    FULL_ACCESS, PLAN,
+    AUTO, FULL_ACCESS, PLAN,
     agent::Ctx,
     process::CancelToken,
     tools::{self, ToolOutput},
@@ -90,6 +94,77 @@ fn resolve(ctx: &Ctx, path: &str) -> PathBuf {
     }
 }
 
+/// Whether auto mode changes `path` without asking, as Claude Code's does:
+/// inside the working directory, in a git repository that can undo it, and
+/// not a file that configures or runs code on its own (hooks, editor tasks,
+/// agent settings, environment loaders). Everything else goes to auto mode's
+/// reviewer.
+fn edits_workspace(ctx: &Ctx, path: &Path) -> bool {
+    edits_workspace_in(&ctx.env.cwd, path)
+}
+
+/// Folders whose files configure or run code: git's own, hooks, editor
+/// tasks, agent and MCP settings, CI and dev containers.
+const PROTECTED_DIRS: &[&str] = &[
+    ".git",
+    ".githooks",
+    ".husky",
+    ".vscode",
+    ".idea",
+    ".claude",
+    ".cargo",
+    ".github",
+    ".devcontainer",
+];
+
+/// Files that configure or run code wherever they are.
+const PROTECTED_FILES: &[&str] = &[
+    ".envrc",
+    ".mcp.json",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".pre-commit-config.yaml",
+    "mise.toml",
+    ".mise.toml",
+    ".tool-versions",
+    ".gitmodules",
+    ".gitattributes",
+    ".gitconfig",
+];
+
+fn edits_workspace_in(cwd: &Path, path: &Path) -> bool {
+    let dirs = agent_core::read_only::canonical_dirs(&[cwd.to_path_buf()]);
+    let root = &dirs[0];
+    if !root.ancestors().any(|dir| dir.join(".git").exists())
+        || !agent_core::read_only::path_within(&path.to_string_lossy(), &dirs)
+    {
+        return false;
+    }
+    // The path as written, and through its folder's real location, so
+    // neither `src/../.vscode` nor a link into `.git` slips past.
+    let real = path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .zip(path.file_name())
+        .map(|(parent, name)| parent.join(name));
+    std::iter::once(path.to_path_buf()).chain(real).all(|path| {
+        let inside = path
+            .strip_prefix(root)
+            .or_else(|_| path.strip_prefix(cwd))
+            .unwrap_or(&path);
+        let names: Vec<_> = inside
+            .components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect();
+        let file = names.last().copied().unwrap_or_default();
+        !names.iter().any(|name| PROTECTED_DIRS.contains(name)) && !PROTECTED_FILES.contains(&file)
+    })
+}
+
 const READ_LINES: usize = 2000;
 
 pub async fn call(
@@ -114,7 +189,10 @@ pub async fn call(
                     "Plan mode doesn't change files. Propose your plan with ExitPlanMode.",
                 );
             }
-            if mode != FULL_ACCESS && !ctx.env.allowed(&call.name) {
+            if mode != FULL_ACCESS
+                && !ctx.env.allowed(&call.name)
+                && !(mode == AUTO && edits_workspace(ctx, &path))
+            {
                 let mut input = args.clone();
                 input["file_path"] = json!(path);
                 if let Err(refused) =
@@ -289,6 +367,42 @@ fn edit(path: &std::path::Path, args: &Value) -> ToolOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Auto mode edits only what git can undo and nothing that runs code
+    /// on its own.
+    #[test]
+    fn auto_edits_only_plain_files_in_a_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("project");
+        std::fs::create_dir_all(cwd.join("src")).unwrap();
+        // Not a repository yet: nothing can undo the edit.
+        assert!(!edits_workspace_in(&cwd, &cwd.join("src/main.rs")));
+        std::fs::create_dir(cwd.join(".git")).unwrap();
+        assert!(edits_workspace_in(&cwd, &cwd.join("src/main.rs")));
+        assert!(edits_workspace_in(&cwd, &cwd.join("new/file.txt")));
+        for protected in [
+            ".git/hooks/pre-commit",
+            ".vscode/tasks.json",
+            ".claude/settings.json",
+            ".husky/pre-push",
+            ".cargo/config.toml",
+            ".envrc",
+            ".mcp.json",
+            "src/../.vscode/tasks.json",
+            "web/.npmrc",
+        ] {
+            assert!(
+                !edits_workspace_in(&cwd, &cwd.join(protected)),
+                "{protected}"
+            );
+        }
+        assert!(!edits_workspace_in(&cwd, &dir.path().join("elsewhere.txt")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(cwd.join(".git"), cwd.join("src/g")).unwrap();
+            assert!(!edits_workspace_in(&cwd, &cwd.join("src/g/config")));
+        }
+    }
 
     #[test]
     fn reads_with_line_numbers_and_edits_uniquely() {

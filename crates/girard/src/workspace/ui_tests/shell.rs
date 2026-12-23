@@ -8,6 +8,9 @@ use crate::movable_dialog::FitChildExt as _;
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/workspace-ui-test"]
 fn workspace_ui_preview() {
+    // Settings › Auto mode checks for a decider key: keep it off the real
+    // keychain.
+    secrets::use_memory_store();
     let temp = tempfile::tempdir().unwrap();
     let _data = crate::store::TestDataDir::new(temp.path().join("data"));
     let checkout = temp.path().join("checkout");
@@ -148,6 +151,68 @@ fn workspace_ui_preview() {
                 handle,
                 output.join(format!("appearance-{appearance}-{width}.png")),
             );
+            // Auto mode: the matrix and cards as they start, then with a
+            // decision model chosen.
+            cx.update_window(handle.into(), |_, window, cx| {
+                general.update(cx, |s, cx| {
+                    s.preview_section(crate::settings_dialog::Section::AutoMode, cx)
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.redraw(handle);
+            cx.save_shot(
+                handle,
+                output.join(format!("auto-mode-{appearance}-{width}.png")),
+            );
+            if height <= 600. {
+                // The cards are below the fold.
+                cx.update_window(handle.into(), |_, window, cx| {
+                    general.update(cx, |s, cx| {
+                        s.preview_section(crate::settings_dialog::Section::Appearance, cx)
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+            } else {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.click("decider-decision-model", cx);
+                    window.scroll(
+                        "settings-content",
+                        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                            gpui_kit::px(0.),
+                            gpui_kit::px(-2000.),
+                        )),
+                        cx,
+                    );
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.redraw(handle);
+                cx.save_shot(
+                    handle,
+                    output.join(format!("auto-mode-decision-{appearance}-{width}.png")),
+                );
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.scroll(
+                        "settings-content",
+                        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                            gpui_kit::px(0.),
+                            gpui_kit::px(2000.),
+                        )),
+                        cx,
+                    );
+                    window.render_frame(cx);
+                    window.click("decider-harness-default", cx);
+                    general.update(cx, |s, cx| {
+                        s.preview_section(crate::settings_dialog::Section::Appearance, cx)
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+            }
             cx.update_window(handle.into(), |_, window, cx| {
                 window.click("System", cx);
                 assert_eq!(design::preference(cx), design::Appearance::System);

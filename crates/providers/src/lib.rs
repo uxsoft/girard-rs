@@ -133,13 +133,24 @@ pub trait Provider: Send + Sync {
 /// Whether Girard, rather than `harness`, reviews the auto mode's
 /// permission requests on `kind`'s models, given whether the upstream
 /// answers Claude Code's `safeguards` for the session's model
-/// ([`upstream_reviews`]). Claude Code's own auto mode needs that server-side
-/// check (its local fallback is being retired) and a Claude model; on any
-/// gateway upstream that doesn't answer it, Girard's reviewer stands in.
-pub fn auto_by_girard(harness: HarnessKind, kind: ProviderKind, upstream_reviews: bool) -> bool {
+/// ([`upstream_reviews`]) and whether the user chose a decider of Girard's
+/// for every harness (`girard_decides`). Otherwise Claude Code's own auto
+/// mode needs that server-side check (its local fallback is being retired)
+/// and a Claude model; on any gateway upstream that doesn't answer it,
+/// Girard's reviewer stands in. Codex keeps its own `auto_review`.
+pub fn auto_by_girard(
+    harness: HarnessKind,
+    kind: ProviderKind,
+    upstream_reviews: bool,
+    girard_decides: bool,
+) -> bool {
+    if girard_decides {
+        return true;
+    }
     match harness {
-        // Girard's own harness has no reviewer of its own: Girard's answers.
-        HarnessKind::Girard => true,
+        // Girard's own harness and Copilot CLI have no reviewer of their
+        // own: Girard's answers.
+        HarnessKind::Girard | HarnessKind::CopilotCli => true,
         HarnessKind::ClaudeCode => {
             matches!(agent_core::route(harness, kind), Some(Route::Gateway(_))) && !upstream_reviews
         }
@@ -432,7 +443,8 @@ mod tests {
     /// its vendor's server-side web search off (Claude Code's
     /// `--disallowedTools=WebSearch`, Codex's `web_search="disabled"`) and
     /// searches with Girard's `web_search` tool. Only Claude Code, which
-    /// has no auto mode of its own on them, gets Girard's reviewer.
+    /// and Copilot CLI, which have no auto mode of their own on them, get
+    /// Girard's reviewer.
     #[tokio::test]
     async fn ollama_runs_every_harness_through_the_gateway() {
         let gateway = model_gateway::start().await.unwrap();
@@ -484,9 +496,10 @@ mod tests {
                 auto_by_girard(
                     harness,
                     ProviderKind::Ollama,
-                    upstream_reviews(&conn, Some("qwen3:8b"))
+                    upstream_reviews(&conn, Some("qwen3:8b")),
+                    false,
                 ),
-                harness == HarnessKind::ClaudeCode
+                harness != HarnessKind::Codex
             );
         }
     }
@@ -494,7 +507,8 @@ mod tests {
     /// Girard reviews for Claude Code wherever the gateway's upstream
     /// doesn't answer its `safeguards`: Claude Code's own auto mode needs
     /// that check. A Claude subscription talks to Anthropic, which does, and
-    /// the other harnesses have reviewers of their own.
+    /// Codex has a reviewer of its own; Copilot CLI has none. With a decider
+    /// the user chose, Girard reviews for every harness.
     #[test]
     fn girard_reviews_where_the_upstream_does_not() {
         use HarnessKind::*;
@@ -509,14 +523,18 @@ mod tests {
             (ClaudeCode, AnthropicApi, false, true),
             (ClaudeCode, ClaudeSubscription, false, false),
             (Codex, Copilot, false, false),
-            (CopilotCli, Ollama, false, false),
+            (Codex, ChatGpt, false, false),
+            (CopilotCli, Ollama, false, true),
+            (CopilotCli, Copilot, false, true),
             (Girard, Copilot, true, true),
         ] {
             assert_eq!(
-                auto_by_girard(harness, kind, reviews),
+                auto_by_girard(harness, kind, reviews, false),
                 want,
                 "{harness:?} on {kind:?}, upstream reviews: {reviews}"
             );
+            // A decider the user chose decides for every harness.
+            assert!(auto_by_girard(harness, kind, reviews, true));
         }
     }
 }

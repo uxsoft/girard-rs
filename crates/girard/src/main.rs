@@ -11,6 +11,8 @@ mod app_bundle;
 mod archive;
 mod assets;
 mod attachments;
+mod auto_mode;
+mod auto_mode_settings;
 mod automation_dialog;
 mod automations;
 mod canvas;
