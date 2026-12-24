@@ -141,6 +141,13 @@ impl Fixture {
         }
     }
 
+    /// Clicks the middle of the element with `id`, as drawn now.
+    pub fn click_on(&mut self, id: &str) {
+        let id = gpui_kit::ElementId::Name(id.to_string().into());
+        let at = self.window(|window, _| window.find(id).bounds().center());
+        click(self, at);
+    }
+
     pub fn shows(&mut self, id: &'static str) -> bool {
         self.window(|window, _| window.try_find(id).is_some())
     }
