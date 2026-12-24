@@ -829,6 +829,11 @@ impl Workspace {
         // doesn't notify about them.
         let mut last_status = session.read(cx).status();
         let mut push = Self::remote_push_watch(session, cx);
+        // Every session watched gets the permission rules saved for it.
+        let watched = session.clone();
+        cx.defer_in(window, move |this, _, cx| {
+            this.push_saved_allowed(&watched, cx)
+        });
         [
             cx.observe_in(session, window, move |this, session, window, cx| {
                 // Before the summary check: review findings don't change it.
@@ -931,6 +936,9 @@ impl Workspace {
                     }
                     SessionEvent::TrustMcpServer { server } => {
                         this.trust_mcp_server(server, window, cx)
+                    }
+                    SessionEvent::AllowAlways { key, project } => {
+                        this.save_allowed(session, key, *project, window, cx)
                     }
                     SessionEvent::ReviewDecided { item, send } => {
                         this.review_decided(session, *item, *send, window, cx)
@@ -1450,6 +1458,8 @@ mod completion;
 
 mod pickers;
 
+#[cfg(test)]
+mod allowed_rules_tests;
 mod ask_user;
 #[cfg(test)]
 mod computer_use_tests;

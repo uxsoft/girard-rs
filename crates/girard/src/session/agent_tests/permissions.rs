@@ -65,7 +65,7 @@ fn always_allow_and_trusted_servers_answer_without_a_card(cx: &mut TestAppContex
         s.respond_permission(ix, PermissionChoice::AllowAlways, cx);
         s.handle_event(ask("b2", "Bash", json!({"command": "ls"})), cx);
         s.handle_event(ask("b3", "Bash", json!({"command": "rm -rf x"})), cx);
-        assert_eq!(controls(), ["allow:b1", "allow:b2"]);
+        assert_eq!(controls(), ["allow-always:b1", "allow:b2"]);
         assert_eq!(
             cards(s),
             [
@@ -81,7 +81,7 @@ fn always_allow_and_trusted_servers_answer_without_a_card(cx: &mut TestAppContex
         let ix = s.record.items.len() - 1;
         s.handle_event(ask("j2", "mcp__jira__get_issue", json!({"id": 1})), cx);
         s.respond_permission(ix, PermissionChoice::TrustServer, cx);
-        assert_eq!(controls(), ["allow:j1", "allow:j2"]);
+        assert_eq!(controls(), ["allow-always:j1", "allow:j2"]);
         assert_eq!(s.trust_target(Some("jira")), None);
         s.handle_event(ask("j3", "mcp__jira__comment", json!({})), cx);
         assert_eq!(controls(), ["allow:j3"]);
@@ -667,4 +667,111 @@ fn a_changed_reviewer_restarts_the_process(cx: &mut TestAppContext) {
     let o = observed.lock().unwrap();
     assert_eq!((o.requests.len(), o.kills), (3, 2));
     assert!(!o.requests[2].auto_by_girard);
+}
+
+/// "This project" and "All projects" allow once and ask the workspace to
+/// save the rule; the harness and the session remember nothing, so only the
+/// saved rules, as the workspace hands them back, answer without a card,
+/// and removing one brings the card back.
+#[gpui_kit::test]
+fn saved_always_allow_rules_answer_without_a_card(cx: &mut TestAppContext) {
+    use crate::session::{PermissionChoice, SessionEvent};
+    use crate::store::Decision;
+    use agent_core::PermissionRequest;
+    use serde_json::json;
+    let (temp, _data) = data_dir();
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let heard = saved.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event: &SessionEvent, _| {
+            if let SessionEvent::AllowAlways { key, project } = event {
+                heard.lock().unwrap().push((key.clone(), *project));
+            }
+        })
+    });
+    let ask = |id: &str, tool: &str, input: serde_json::Value| {
+        Event::PermissionRequest(PermissionRequest::new(id, tool, input))
+    };
+    let bash = |id: &str, command: &str| ask(id, "Bash", json!({"command": command}));
+    let controls = || std::mem::take(&mut observed.lock().unwrap().controls);
+    let decision = |s: &Session| s.record.items.last().and_then(|i| i.decision());
+    session.update(cx, |s, cx| {
+        s.send("Go", &spawn, cx);
+        controls();
+        // The workspace has the session's project.
+        s.set_saved_allowed(Default::default(), true, cx);
+
+        // What each request may be saved for: an exact command anywhere, a
+        // whole tool in one project, a command that isn't text nowhere.
+        assert_eq!(
+            s.saved_choices("Bash", &json!({"command": "ls"})),
+            (true, true)
+        );
+        assert_eq!(
+            s.saved_choices("Edit", &json!({"file_path": "/a"})),
+            (true, false)
+        );
+        assert_eq!(
+            s.saved_choices("Bash", &json!({"command": ["ls"]})),
+            (false, false)
+        );
+        assert_eq!(s.saved_choices("Bash", &json!({})), (false, false));
+
+        // A plain allow to the harness; its twin waits for the saved rule.
+        s.handle_event(bash("p1", "cargo test"), cx);
+        let ix = s.record.items.len() - 1;
+        s.handle_event(bash("p2", "cargo test"), cx);
+        s.respond_permission(ix, PermissionChoice::AllowAlwaysProject, cx);
+        assert_eq!(controls(), ["allow:p1"]);
+        assert_eq!(s.record.items[ix].decision(), Some(Decision::AllowedAlways));
+        s.set_saved_allowed(["Bash:cargo test".to_string()].into(), true, cx);
+        assert_eq!(controls(), ["allow:p2"]);
+
+        s.handle_event(bash("g1", "git status"), cx);
+        let ix = s.record.items.len() - 1;
+        s.respond_permission(ix, PermissionChoice::AllowAlwaysGlobal, cx);
+        assert_eq!(controls(), ["allow:g1"]);
+
+        // Removed, the rule no longer answers, not even where it was made.
+        s.set_saved_allowed(Default::default(), true, cx);
+        s.handle_event(bash("r1", "cargo test"), cx);
+        assert!(controls().is_empty());
+        assert_eq!(decision(s), Some(Decision::Pending));
+        let ix = s.record.items.len() - 1;
+        s.respond_permission(ix, PermissionChoice::Deny, cx);
+        controls();
+
+        // A choice the card doesn't offer allows once and saves nothing:
+        // a whole tool for every project, a command that isn't text, any
+        // project rule once the project is gone.
+        s.handle_event(ask("e1", "Edit", json!({"file_path": "/a"})), cx);
+        let ix = s.record.items.len() - 1;
+        s.respond_permission(ix, PermissionChoice::AllowAlwaysGlobal, cx);
+        s.handle_event(ask("n1", "Bash", json!({"command": null})), cx);
+        let ix = s.record.items.len() - 1;
+        s.respond_permission(ix, PermissionChoice::AllowAlwaysProject, cx);
+        s.set_saved_allowed(Default::default(), false, cx);
+        assert_eq!(
+            s.saved_choices("Bash", &json!({"command": "ls"})),
+            (false, true)
+        );
+        s.handle_event(bash("x1", "make"), cx);
+        let ix = s.record.items.len() - 1;
+        s.respond_permission(ix, PermissionChoice::AllowAlwaysProject, cx);
+        assert_eq!(controls(), ["allow:e1", "allow:n1", "allow:x1"]);
+        assert_eq!(decision(s), Some(Decision::Allowed));
+        s.stop(cx);
+    });
+    assert_eq!(
+        *saved.lock().unwrap(),
+        [
+            ("Bash:cargo test".to_string(), true),
+            ("Bash:git status".to_string(), false)
+        ]
+    );
 }

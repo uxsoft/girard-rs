@@ -68,10 +68,13 @@ impl AgentProcess for FakeProcess {
                 observed.denials.push((message, interrupt));
                 "deny"
             }
-            PermissionDecision::Allow { updated_input }
-            | PermissionDecision::AllowAlways { updated_input, .. } => {
+            PermissionDecision::Allow { updated_input } => {
                 observed.allowed_inputs.push(updated_input);
                 "allow"
+            }
+            PermissionDecision::AllowAlways { updated_input, .. } => {
+                observed.allowed_inputs.push(updated_input);
+                "allow-always"
             }
         };
         observed.controls.push(format!("{kind}:{request_id}"));

@@ -350,6 +350,36 @@ impl SettingsDialog {
             .update(cx, |m, cx| m.show_skills(window, cx));
     }
 
+    /// The rules saved by "All projects" on permission cards.
+    fn render_permissions(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(workspace) = self.workspace.as_ref().and_then(|w| w.upgrade()) else {
+            return div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Open a window to see this.")
+                .into_any_element();
+        };
+        let keys = workspace.read(cx).global_allowed().clone();
+        let weak = workspace.downgrade();
+        v_flex()
+            .gap_3()
+            .child(div().text_sm().text_color(theme.muted_foreground).child(
+                "These run without asking in every session of every project. A permission \
+                 card's \u{201c}All projects\u{201d} adds to them; rules for one project are in its settings.",
+            ))
+            .child(crate::allowed_rules::render(
+                "global-allowed-remove",
+                &keys,
+                "Nothing yet.",
+                theme,
+                move |key, window, cx| {
+                    weak.update(cx, |w, cx| w.remove_allowed(None, &key, window, cx))
+                        .ok();
+                },
+            ))
+            .into_any_element()
+    }
+
     /// Lets Analytics and Disk usage read `workspace`.
     pub fn with_workspace(mut self, workspace: WeakEntity<crate::workspace::Workspace>) -> Self {
         self.workspace = Some(workspace);
@@ -489,6 +519,7 @@ impl Render for SettingsDialog {
             Section::Providers => self.render_providers(&theme, cx),
             Section::Harnesses => self.render_harnesses(&theme, cx),
             Section::AutoMode => self.auto_mode.clone().into_any_element(),
+            Section::Permissions => self.render_permissions(&theme, cx),
             Section::McpServers => self.mcp.clone().into_any_element(),
             Section::Marketplace => self.marketplace.clone().into_any_element(),
             Section::Skills => self.skills.clone().into_any_element(),

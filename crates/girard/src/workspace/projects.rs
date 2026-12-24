@@ -30,6 +30,144 @@ impl Workspace {
         }
     }
 
+    // MARK: Saved permission rules
+
+    /// The rules that let a session of project `project_id` run a tool
+    /// without asking: the project's and every project's.
+    pub(super) fn saved_allowed_for(&self, project_id: Option<&str>) -> HashSet<String> {
+        let project = project_id
+            .and_then(|id| self.project(id))
+            .map(|p| &p.allowed_tools);
+        self.settings
+            .allowed_tools
+            .iter()
+            .chain(project.into_iter().flatten())
+            .cloned()
+            .collect()
+    }
+
+    /// The rules saved for every project.
+    pub(crate) fn global_allowed(&self) -> &std::collections::BTreeSet<String> {
+        &self.settings.allowed_tools
+    }
+
+    /// Hands `session` the rules saved for it.
+    pub(super) fn push_saved_allowed(&self, session: &Entity<Session>, cx: &mut App) {
+        let project = session.read(cx).record.project_id.clone();
+        let keys = self.saved_allowed_for(project.as_deref());
+        let known = project.is_some_and(|id| self.project(&id).is_some());
+        session.update(cx, |s, cx| s.set_saved_allowed(keys, known, cx));
+    }
+
+    /// Hands every session the rules saved for it, after they changed.
+    pub(super) fn push_saved_allowed_all(&self, cx: &mut App) {
+        for session in &self.sessions {
+            self.push_saved_allowed(session, cx);
+        }
+    }
+
+    /// Saves `key` as always allowed in `session`'s project, or in every
+    /// project, from a permission card.
+    pub(super) fn save_allowed(
+        &mut self,
+        session: &Entity<Session>,
+        key: &str,
+        project: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = if project {
+            let id = session.read(cx).record.project_id.clone();
+            let Some(record) = id
+                .as_deref()
+                .and_then(|id| self.projects.iter_mut().find(|p| p.id == id))
+            else {
+                window.push_notification(
+                    "Couldn't save the rule: its project was removed.".to_string(),
+                    cx,
+                );
+                return;
+            };
+            if !record.allowed_tools.insert(key.to_string()) {
+                return;
+            }
+            let saved = store::save_projects(&self.projects);
+            if saved.is_err()
+                && let Some(record) = id
+                    .as_deref()
+                    .and_then(|id| self.projects.iter_mut().find(|p| p.id == id))
+            {
+                record.allowed_tools.remove(key);
+            }
+            saved
+        } else {
+            if !self.settings.allowed_tools.insert(key.to_string()) {
+                return;
+            }
+            let saved = store::save_settings(&self.settings);
+            if saved.is_err() {
+                self.settings.allowed_tools.remove(key);
+            }
+            saved
+        };
+        // Unsaved, the rule is kept nowhere: memory and disk agree.
+        if let Err(err) = saved {
+            window.push_notification(format!("Couldn't save that rule: {err:#}"), cx);
+            return;
+        }
+        self.push_saved_allowed_all(cx);
+        cx.notify();
+    }
+
+    /// Removes saved rule `key` from project `project_id`, or from every
+    /// project's rules when `None`.
+    pub(crate) fn remove_allowed(
+        &mut self,
+        project_id: Option<&str>,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = match project_id {
+            Some(id) => {
+                let Some(record) = self.projects.iter_mut().find(|p| p.id == id) else {
+                    return;
+                };
+                if !record.allowed_tools.remove(key) {
+                    return;
+                }
+                let saved = store::save_projects(&self.projects);
+                if saved.is_err()
+                    && let Some(record) = self.projects.iter_mut().find(|p| p.id == id)
+                {
+                    record.allowed_tools.insert(key.to_string());
+                }
+                saved
+            }
+            None => {
+                if !self.settings.allowed_tools.remove(key) {
+                    return;
+                }
+                let saved = store::save_settings(&self.settings);
+                if saved.is_err() {
+                    self.settings.allowed_tools.insert(key.to_string());
+                }
+                saved
+            }
+        };
+        // Still on disk, the rule stays listed and in force: it would be
+        // back at the next start.
+        if let Err(err) = saved {
+            window.push_notification(
+                format!("Couldn't remove that rule, so it still applies: {err:#}"),
+                cx,
+            );
+            return;
+        }
+        self.push_saved_allowed_all(cx);
+        cx.notify();
+    }
+
     pub(super) fn project(&self, id: &str) -> Option<&ProjectRecord> {
         self.projects.iter().find(|p| p.id == id)
     }
@@ -327,6 +465,8 @@ impl Workspace {
         self.forget_canvas_tabs(project_id, cx);
         self.projects.retain(|p| p.id != project_id);
         self.save_projects();
+        // Sessions left of it can no longer save rules for it.
+        self.push_saved_allowed_all(cx);
         self.project_icons.remove(project_id);
         let folder = store::project_dir(project_id);
         if folder.exists()

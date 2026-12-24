@@ -11,11 +11,12 @@ pub(super) struct PermissionRow {
     pub decision: Decision,
 }
 
-/// What a permission card's "Always allow" covers.
-fn always_tooltip(tool_name: &str) -> String {
+/// What a permission card's "Always allow" covers, in `scope`: "for the
+/// rest of the session", "in every session of this project"...
+fn always_tooltip(tool_name: &str, scope: &str) -> String {
     match tool_name {
-        "Bash" => "Allow this exact command for the rest of the session".into(),
-        tool => format!("Allow {tool} for the rest of the session"),
+        "Bash" => format!("Allow this exact command {scope}"),
+        tool => format!("Allow {tool} {scope}"),
     }
 }
 
@@ -51,6 +52,7 @@ pub(super) fn render(
             session.update(cx, |s, cx| s.respond_permission(ix, choice, cx));
         }
     };
+    let (for_project, for_all) = session.read(cx).saved_choices(&tool_name, &input);
     let edited = session.read(cx).edit_paths(ix);
     let keys = session.read(cx).shows_keys(ix);
     card(&theme, pending, cx)
@@ -99,10 +101,35 @@ pub(super) fn render(
                         .label("Always allow")
                         .small()
                         .secondary()
-                        .tooltip(always_tooltip(&tool_name))
+                        .tooltip(always_tooltip(&tool_name, "for the rest of the session"))
                         .when(keys, |b| b.child(design::key_hint("⇧↵", KeyOn::Filled, cx)))
                         .on_click(respond(PermissionChoice::AllowAlways)),
                 )
+                .when(for_project, |d| {
+                    d.child(
+                        crate::design::button(("always-project", ix))
+                            .label("This project")
+                            .small()
+                            .secondary()
+                            .tooltip(always_tooltip(
+                                &tool_name,
+                                "in every session of this project, saved",
+                            ))
+                            .on_click(respond(PermissionChoice::AllowAlwaysProject)),
+                    )
+                })
+                // Only an exact command: a whole tool is never allowed
+                // everywhere in one click.
+                .when(for_all, |d| {
+                    d.child(
+                        crate::design::button(("always-global", ix))
+                            .label("All projects")
+                            .small()
+                            .secondary()
+                            .tooltip(always_tooltip(&tool_name, "in every project, saved"))
+                            .on_click(respond(PermissionChoice::AllowAlwaysGlobal)),
+                    )
+                })
                 .when_some(trust, |d, server| {
                     d.child(
                         crate::design::button(("trust", ix))
