@@ -25,6 +25,10 @@ pub(super) struct ProjectSettingsModel {
     pub repository: RepositoryRows,
     pub sync: SyncPresentation,
     pub worktree: store::WorktreeConfig,
+    /// The rules saved by "This project" on permission cards.
+    pub allowed_tools: std::collections::BTreeSet<String>,
+    /// How many rules apply in every project.
+    pub global_allowed: usize,
 }
 
 /// Where saving a typed remote URL is.
@@ -341,6 +345,46 @@ impl ProjectSettings {
             .into_any_element()
     }
 
+    /// What runs without asking in this project's sessions, each with a
+    /// remove button.
+    fn render_allowed(&self, model: &ProjectSettingsModel, theme: &Theme) -> AnyElement {
+        let (workspace, project) = (self.workspace.clone(), self.project.clone());
+        let list = crate::allowed_rules::render(
+            "project-allowed-remove",
+            &model.allowed_tools,
+            "Nothing yet. \u{201c}This project\u{201d} on a permission card adds a rule here.",
+            theme,
+            move |key, window, cx| {
+                workspace
+                    .update(cx, |w, cx| {
+                        w.remove_allowed(Some(&project), &key, window, cx)
+                    })
+                    .ok();
+            },
+        );
+        let mut body = v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("These run without asking in every session of this project."),
+            )
+            .child(list);
+        if model.global_allowed > 0 {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "{} also in every project, in Settings \u{203a} Permissions.",
+                        crate::text::count(model.global_allowed, "rule applies", "rules apply")
+                    )),
+            );
+        }
+        body.into_any_element()
+    }
+
     fn render_worktree(&self, worktree: &store::WorktreeConfig, theme: &Theme) -> AnyElement {
         let mut parts = Vec::new();
         if !worktree.copy.is_empty() {
@@ -498,6 +542,10 @@ impl Render for ProjectSettings {
                             .child(section(
                                 "Worktree setup",
                                 self.render_worktree(&model.worktree, &theme),
+                            ))
+                            .child(section(
+                                "Allowed tools",
+                                self.render_allowed(&model, &theme),
                             )),
                     ),
             )

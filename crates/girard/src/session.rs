@@ -69,6 +69,10 @@ pub enum PermissionChoice {
     /// Allow, and this tool (a `Bash` command: that command) for the rest of
     /// the session.
     AllowAlways,
+    /// Allow, and the same in every session of this project, saved.
+    AllowAlwaysProject,
+    /// Allow, and the same in every session of every project, saved.
+    AllowAlwaysGlobal,
     /// Allow, and trust the tool's MCP server: its tools run without asking
     /// in every session.
     TrustServer,
@@ -161,6 +165,12 @@ pub enum SessionEvent {
     /// The user trusted MCP server `server` (its id) from a permission card.
     TrustMcpServer {
         server: String,
+    },
+    /// The user always allowed `key` (an [`allow_key`]) in this session's
+    /// project, or in every project, from a permission card.
+    AllowAlways {
+        key: String,
+        project: bool,
     },
     /// The user sent (or dismissed) code review checklist `item`.
     ReviewDecided {
@@ -370,6 +380,12 @@ pub struct Session {
     /// What the user allowed for the rest of the session, kept across
     /// restarts of its process: see [`decisions::allow_key`].
     always_allowed: HashSet<String>,
+    /// The [`allow_key`]s saved for this session's project and for every
+    /// project, kept current by the workspace.
+    saved_allowed: HashSet<String>,
+    /// Whether the workspace has this session's project, so "This project"
+    /// can save a rule for it.
+    project_known: bool,
     /// The `ask_user` calls waiting for the user's answer in a question
     /// card, by its request id.
     tool_questions: HashMap<String, ToolQuestionReply>,
@@ -599,6 +615,8 @@ impl Session {
             mcp_oauth: HashMap::new(),
             mcp_servers: HashMap::new(),
             always_allowed: HashSet::new(),
+            saved_allowed: HashSet::new(),
+            project_known: false,
             tool_questions: HashMap::new(),
             last_error: None,
             recovery: recovery::Recovery::Idle,
@@ -1627,6 +1645,7 @@ pub use container::ContainerAction;
 mod cards;
 mod cli_notices;
 mod decisions;
+pub(crate) use decisions::allow_key_parts;
 mod events;
 mod lifecycle;
 mod loading;

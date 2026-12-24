@@ -591,6 +591,11 @@ pub struct ProjectRecord {
     /// Girard carries To Do tickets to Done itself, one at a time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub autopilot: bool,
+    /// What runs without asking in every session of the project, as
+    /// `Bash:<command>` or tool names: saved by "This project" on a
+    /// permission card.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub allowed_tools: std::collections::BTreeSet<String>,
 }
 
 /// A project's worktree hooks.
@@ -636,6 +641,7 @@ impl ProjectRecord {
             pull_requests: false,
             worktree: WorktreeConfig::default(),
             autopilot: false,
+            allowed_tools: Default::default(),
         }
     }
 }
@@ -722,6 +728,11 @@ pub struct Settings {
     /// Whether Home is open, and the automation that writes its brief.
     #[serde(default)]
     pub home: crate::home::HomeSettings,
+    /// What runs without asking in every session of every project, as
+    /// `Bash:<command>` or tool names: saved by "All projects" on a
+    /// permission card.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub allowed_tools: std::collections::BTreeSet<String>,
     /// Where the window was left, saved in `ui-state.json`.
     #[serde(skip)]
     pub ui: UiState,

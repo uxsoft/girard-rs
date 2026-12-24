@@ -771,3 +771,22 @@ fn window_state_and_commands_come_from_older_settings_files() {
     assert_eq!(again.ui.active_session.as_deref(), Some("s"));
     assert!(again.commands.contains_key(&HarnessKind::ClaudeCode));
 }
+
+#[test]
+fn saved_always_allow_rules_are_optional_and_round_trip() {
+    let old = r#"{"id":"p","name":"P","path":"/p","created_at":"2026-01-01T00:00:00Z"}"#;
+    let mut project: super::ProjectRecord = serde_json::from_str(old).unwrap();
+    assert!(project.allowed_tools.is_empty());
+    assert!(
+        !serde_json::to_string(&project)
+            .unwrap()
+            .contains("allowed_tools")
+    );
+    project.allowed_tools.insert("Bash:cargo test".into());
+    let back: super::ProjectRecord =
+        serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+    assert_eq!(back.allowed_tools, project.allowed_tools);
+
+    let settings: super::Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
+    assert!(settings.allowed_tools.is_empty());
+}
