@@ -775,6 +775,20 @@ pub struct UiState {
     /// Whether All Boards is open, and the lanes folded on it.
     #[serde(default)]
     pub all_boards: AllBoardsSettings,
+    /// Where the side chat's panel was dragged to; `None` is its default
+    /// place, over the composer or near the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_frame: Option<SideChatFrame>,
+}
+
+/// The side chat panel's place and size in the main pane, in zoom units
+/// from the pane's top left.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SideChatFrame {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 /// The most recent slash-command list per harness, shown until the active

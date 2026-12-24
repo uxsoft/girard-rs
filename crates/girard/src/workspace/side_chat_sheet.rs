@@ -8,6 +8,7 @@ use crate::model_picker::ModelPicker;
 use crate::provider_hub::SideChatChoice;
 use crate::side_chat::{Scope, SideChat, Status};
 use gpui_kit::component::kbd::Kbd;
+use std::cell::Cell;
 
 /// Where the sheet sits in the main pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,10 @@ pub(crate) struct SideChatSheet {
     /// The models it can switch to, kept up to date with the providers.
     choices: Rc<Vec<SideChatChoice>>,
     workspace: WeakEntity<Workspace>,
+    /// Where the header was grabbed, for the workspace that moves the panel.
+    grab: Rc<Cell<Point<Pixels>>>,
+    /// The panel has been dragged from its default place.
+    floating: Rc<Cell<bool>>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -34,6 +39,8 @@ impl SideChatSheet {
         chat: Entity<SideChat>,
         hub: Entity<ProviderHub>,
         workspace: WeakEntity<Workspace>,
+        grab: Rc<Cell<Point<Pixels>>>,
+        floating: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -81,6 +88,8 @@ impl SideChatSheet {
             input,
             choices,
             workspace,
+            grab,
+            floating,
             scroll,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -101,43 +110,55 @@ impl SideChatSheet {
         self.scroll.scroll_to_bottom();
     }
 
-    /// Hands the last answer to the session's composer, as a quote.
+    /// Runs `f` on the workspace once nothing is being updated.
     ///
-    /// This and `hide` and `discard` reach the workspace through
-    /// `Window::defer`, not `defer_in`: the workspace reads its sheets, and
-    /// `defer_in` would still hold this one.
+    /// Every call from the sheet into the workspace goes through here, and
+    /// so through `Window::defer`: never `cx.defer_in`, which still holds
+    /// this sheet while it runs, nor a direct `update`. The workspace may
+    /// touch this sheet (gpui panics on an entity leased twice), and the
+    /// ✕ that crashed Girard did just that.
+    fn with_workspace(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |w, cx| f(w, window, cx)).ok();
+        });
+    }
+
+    /// Hands the last answer to the session's composer, as a quote.
     fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.chat.read(cx);
         let (Some(session_id), Some(answer)) = (chat.session_id(), chat.last_answer()) else {
             return;
         };
         let (session_id, answer) = (session_id.to_string(), answer.to_string());
-        let workspace = self.workspace.clone();
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |w, cx| {
-                    w.steer_with_side_answer(&session_id, &answer, window, cx)
-                })
-                .ok();
+        self.with_workspace(window, cx, move |w, window, cx| {
+            w.steer_with_side_answer(&session_id, &answer, window, cx)
         });
     }
 
-    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = self.workspace.clone();
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |w, cx| w.hide_side_chat(window, cx))
-                .ok();
+    /// Shrinks the chat to its chip; it keeps going.
+    fn minimize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.chat.read(cx).id;
+        self.with_workspace(window, cx, move |w, window, cx| {
+            w.minimize_side_chat(id, window, cx)
         });
     }
 
     fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (workspace, id) = (self.workspace.clone(), self.chat.read(cx).id);
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |w, cx| w.discard_side_chat(id, window, cx))
-                .ok();
+        let id = self.chat.read(cx).id;
+        self.with_workspace(window, cx, move |w, window, cx| {
+            w.discard_side_chat(id, window, cx)
         });
+    }
+
+    /// Puts the panel back where it first opens.
+    fn reset_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_workspace(window, cx, |w, _, cx| w.reset_side_chat_frame(cx));
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -194,7 +215,16 @@ impl SideChatSheet {
                 };
                 picked.update(cx, |c, cx| c.set_model(found, cx)).ok();
             });
-        h_flex()
+        let grab = self.grab.clone();
+        let reset = self.floating.get().then(|| {
+            design::compact_button("side-chat-reset")
+                .icon(Lucide::RotateCcw)
+                .ghost()
+                .tooltip("Put the panel back")
+                .on_click(cx.listener(|this, _, window, cx| this.reset_frame(window, cx)))
+        });
+        let header = h_flex()
+            .id("side-chat-header")
             .flex_shrink_0()
             .h(px(44.))
             .gap_2()
@@ -202,6 +232,21 @@ impl SideChatSheet {
             .pr_2()
             .border_b_1()
             .border_color(theme.border)
+            .cursor(CursorStyle::OpenHand)
+            // The workspace moves the panel; the header only says where it
+            // was grabbed.
+            .on_drag(
+                super::side_chats::SideChatMove(grab),
+                |payload, offset, _, cx| {
+                    payload.0.set(offset);
+                    cx.new(|_| payload.clone())
+                },
+            )
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.reset_frame(window, cx);
+                }
+            }))
             .children(token)
             .child(div().flex_shrink_0().text_sm().font_semibold().child(title))
             .child(
@@ -213,14 +258,32 @@ impl SideChatSheet {
                     .text_color(theme.muted_foreground)
                     .child(about),
             )
-            .child(picker)
             .child(
-                design::compact_button("side-chat-close")
-                    .icon(Lucide::X)
-                    .ghost()
-                    .tooltip("Discard this chat")
-                    .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
-            )
+                // Clicks on the controls don't grab the panel.
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(picker)
+                    .children(reset)
+                    .child(
+                        design::compact_button("side-chat-minimize")
+                            .icon(Lucide::Minus)
+                            .ghost()
+                            .tooltip("Minimize · Esc")
+                            .on_click(cx.listener(|this, _, window, cx| this.minimize(window, cx))),
+                    )
+                    .child(
+                        design::compact_button("side-chat-close")
+                            .icon(Lucide::X)
+                            .ghost()
+                            .tooltip("Discard this chat")
+                            .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
+                    ),
+            );
+        #[cfg(test)]
+        let header = header.test_support();
+        header
     }
 
     fn body(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -391,7 +454,7 @@ impl SideChatSheet {
                     .gap_3()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(hint(key("escape"), "Hide", cx))
+                    .child(hint(key("escape"), "Minimize", cx))
                     .when(about_session, |d| {
                         d.child(hint(
                             key("secondary-enter"),
@@ -399,8 +462,15 @@ impl SideChatSheet {
                             cx,
                         ))
                     })
-                    .child(div().flex_1())
-                    .child("Kept until Girard quits"),
+                    .child(
+                        // Gives way first in a narrow panel.
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_end()
+                            .child(div().min_w_0().truncate().child("Kept until Girard quits")),
+                    ),
             )
     }
 }
@@ -435,7 +505,7 @@ impl Render for SideChatSheet {
             .shadow_md()
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 cx.stop_propagation();
-                this.hide(window, cx);
+                this.minimize(window, cx);
             }))
             // Clicks stay in the sheet, off the transcript under it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

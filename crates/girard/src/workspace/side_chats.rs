@@ -1,13 +1,17 @@
-//! This run's side chats: opened by `/btw` and the command palette, shown
-//! one at a time in a sheet over the main pane, and forgotten when Girard
-//! quits. Nothing here is saved.
+//! This run's side chats: opened by `/btw` and the command palette, one at
+//! a time in a floating panel over the main pane, the rest minimised to
+//! chips in its bottom right, and forgotten when Girard quits. Only where
+//! the panel was dragged to is saved.
 
+use super::side_chat_chip::SideChatChip;
 use super::side_chat_sheet::{Anchor, SideChatSheet};
 use super::*;
 use crate::side_chat::{self, Scope, SideChat, digest};
+use crate::store::SideChatFrame;
+use gpui_kit::component::tooltip::Tooltip;
 use std::cell::Cell;
 
-/// The widest the sheet gets.
+/// The widest the sheet gets in its default place.
 const SHEET_WIDTH: f32 = 760.;
 /// Room left for the composer under a sheet that sits over it, until the
 /// composer has been measured.
@@ -16,6 +20,20 @@ const COMPOSER_ROOM: f32 = 124.;
 const COMPOSER_GAP: f32 = 8.;
 /// The least a sheet over the composer keeps of its height.
 const SHEET_MIN_HEIGHT: f32 = 160.;
+/// The smallest a dragged panel gets.
+pub(super) const FRAME_MIN_WIDTH: f32 = 360.;
+pub(super) const FRAME_MIN_HEIGHT: f32 = 220.;
+/// How much of a panel's width stays in the pane however far it is dragged.
+const FRAME_KEEP: f32 = 120.;
+/// The panel's header, which stays in the pane so it can be dragged back.
+const FRAME_HEADER: f32 = 44.;
+/// The grab zones along the panel's edges and at its corners.
+const EDGE_GRAB: f32 = 6.;
+const CORNER_GRAB: f32 = 12.;
+/// The most chips shown before the rest fold into "+N".
+const MAX_CHIPS: usize = 3;
+/// Chips' distance from the pane's edges.
+const CHIP_MARGIN: f32 = 16.;
 
 /// A chat and its sheet, with what the workspace needs of the sheet kept
 /// beside it: the workspace never reads a sheet, which may be the one
@@ -26,16 +44,121 @@ struct Slot {
     chat: Entity<SideChat>,
     input: Entity<TextareaState>,
     sheet: Entity<SideChatSheet>,
+    chip: Entity<SideChatChip>,
+}
+
+/// An edge or corner of the panel being dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Edge {
+    const ALL: [Edge; 8] = [
+        Edge::Top,
+        Edge::Bottom,
+        Edge::Left,
+        Edge::Right,
+        Edge::TopLeft,
+        Edge::TopRight,
+        Edge::BottomLeft,
+        Edge::BottomRight,
+    ];
+
+    fn left(self) -> bool {
+        matches!(self, Edge::Left | Edge::TopLeft | Edge::BottomLeft)
+    }
+    fn right(self) -> bool {
+        matches!(self, Edge::Right | Edge::TopRight | Edge::BottomRight)
+    }
+    fn top(self) -> bool {
+        matches!(self, Edge::Top | Edge::TopLeft | Edge::TopRight)
+    }
+    fn bottom(self) -> bool {
+        matches!(self, Edge::Bottom | Edge::BottomLeft | Edge::BottomRight)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Edge::Top => "top",
+            Edge::Bottom => "bottom",
+            Edge::Left => "left",
+            Edge::Right => "right",
+            Edge::TopLeft => "top-left",
+            Edge::TopRight => "top-right",
+            Edge::BottomLeft => "bottom-left",
+            Edge::BottomRight => "bottom-right",
+        }
+    }
+
+    fn cursor(self) -> CursorStyle {
+        match self {
+            Edge::Top | Edge::Bottom => CursorStyle::ResizeUpDown,
+            Edge::Left | Edge::Right => CursorStyle::ResizeLeftRight,
+            Edge::TopLeft | Edge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+            Edge::TopRight | Edge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        }
+    }
+}
+
+/// Dragging the panel by its header. Where in the header it was grabbed is
+/// written when the drag starts, so the panel keeps that spot under the
+/// pointer.
+#[derive(Clone)]
+pub(crate) struct SideChatMove(pub(super) Rc<Cell<Point<Pixels>>>);
+
+impl Render for SideChatMove {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Dragging one of the panel's edges or corners.
+#[derive(Clone)]
+pub(crate) struct SideChatResize(Edge);
+
+impl Render for SideChatResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// What a drag under way does, and the panel as it began.
+#[derive(Clone, Copy, Debug)]
+enum FrameDragKind {
+    Move,
+    Resize(Edge),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FrameDrag {
+    start: SideChatFrame,
 }
 
 pub(crate) struct SideChats {
-    /// Each chat's slot; its sheet keeps its draft while hidden. Newest
-    /// last.
+    /// Each chat's slot; its sheet keeps its draft while minimised. Newest
+    /// last. Every chat but the shown one is a chip.
     sheets: Vec<Slot>,
     shown: Option<(Slot, Anchor)>,
     next_id: u64,
     /// The session composer's height as last drawn, in pixels.
     composer_room: Rc<Cell<f32>>,
+    /// The main pane and the shown sheet, as last drawn.
+    pane_bounds: Rc<Cell<Bounds<Pixels>>>,
+    sheet_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the header was grabbed, for the drag under way.
+    grab: Rc<Cell<Point<Pixels>>>,
+    /// The panel has been dragged from its default place; the sheets read it
+    /// to offer putting it back.
+    floating: Rc<Cell<bool>>,
+    drag: Option<FrameDrag>,
 }
 
 impl Default for SideChats {
@@ -45,6 +168,11 @@ impl Default for SideChats {
             shown: None,
             next_id: 0,
             composer_room: Rc::new(Cell::new(COMPOSER_ROOM)),
+            pane_bounds: Rc::default(),
+            sheet_bounds: Rc::default(),
+            grab: Rc::default(),
+            floating: Rc::default(),
+            drag: None,
         }
     }
 }
@@ -69,6 +197,66 @@ pub(super) fn composer_height_probe(room: Rc<Cell<f32>>) -> impl IntoElement {
     )
     .absolute()
     .size_full()
+}
+
+/// Keeps the bounds of what it fills in `into`, drawing again when they
+/// change.
+fn bounds_probe(into: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            if into.replace(bounds) != bounds {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// `frame` kept usable in a pane `pane` big (in units): no smaller than the
+/// minimum (or the pane, if that is smaller), its header in the pane and
+/// at least [`FRAME_KEEP`] of its width on screen.
+pub(super) fn clamp_frame(frame: SideChatFrame, pane: (f32, f32)) -> SideChatFrame {
+    let (pw, ph) = (pane.0.max(1.), pane.1.max(1.));
+    let w = frame.w.max(FRAME_MIN_WIDTH.min(pw)).min(pw);
+    let h = frame.h.max(FRAME_MIN_HEIGHT.min(ph)).min(ph);
+    let keep = FRAME_KEEP.min(w);
+    let x = frame.x.clamp(keep - w, pw - keep);
+    let y = frame.y.clamp(0., (ph - FRAME_HEADER).max(0.));
+    SideChatFrame { x, y, w, h }
+}
+
+/// `start` with its `edge` dragged to `pointer` (units, from the pane's
+/// top left), the opposite edges staying put.
+pub(super) fn resize_frame(start: SideChatFrame, edge: Edge, pointer: (f32, f32)) -> SideChatFrame {
+    let mut f = start;
+    let (right, bottom) = (start.x + start.w, start.y + start.h);
+    if edge.left() {
+        f.x = pointer.0.min(right - FRAME_MIN_WIDTH);
+        f.w = right - f.x;
+    }
+    if edge.right() {
+        f.w = (pointer.0 - start.x).max(FRAME_MIN_WIDTH);
+    }
+    if edge.top() {
+        f.y = pointer.1.max(0.).min(bottom - FRAME_MIN_HEIGHT);
+        f.h = bottom - f.y;
+    }
+    if edge.bottom() {
+        f.h = (pointer.1 - start.y).max(FRAME_MIN_HEIGHT);
+    }
+    f
+}
+
+/// `bounds` in units, from `pane`'s top left.
+fn frame_of(bounds: Bounds<Pixels>, pane: Bounds<Pixels>) -> SideChatFrame {
+    SideChatFrame {
+        x: design::units(bounds.left() - pane.left()),
+        y: design::units(bounds.top() - pane.top()),
+        w: design::units(bounds.size.width),
+        h: design::units(bounds.size.height),
+    }
 }
 
 /// A chat as the command palette lists it.
@@ -128,7 +316,22 @@ impl Workspace {
         let id = self.side_chats.next_id;
         let chat = cx.new(|_| SideChat::new(id, scope, digest, model));
         let (hub, workspace) = (self.hub.clone(), cx.weak_entity());
-        let sheet = cx.new(|cx| SideChatSheet::new(chat.clone(), hub, workspace, window, cx));
+        let (grab, floating) = (
+            self.side_chats.grab.clone(),
+            self.side_chats.floating.clone(),
+        );
+        let sheet = cx.new(|cx| {
+            SideChatSheet::new(
+                chat.clone(),
+                hub,
+                workspace.clone(),
+                grab,
+                floating,
+                window,
+                cx,
+            )
+        });
+        let chip = cx.new(|cx| SideChatChip::new(chat.clone(), workspace, cx));
         // Just made, so nothing is updating it.
         let input = sheet.read(cx).input();
         let slot = Slot {
@@ -136,6 +339,7 @@ impl Workspace {
             chat: chat.clone(),
             input,
             sheet,
+            chip,
         };
         self.side_chats.sheets.push(slot.clone());
         self.show_sheet(slot, window, cx);
@@ -144,23 +348,45 @@ impl Workspace {
         }
     }
 
-    /// Shows the chat with `id` again.
+    /// Shows the chat with `id` again, minimising the one shown. Nothing
+    /// happens for a chat that is gone or already shown.
     pub(crate) fn show_side_chat(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .side_chats
+            .shown
+            .as_ref()
+            .is_some_and(|(s, _)| s.id == id)
+        {
+            return;
+        }
         let slot = self.side_chats.sheets.iter().find(|s| s.id == id).cloned();
         if let Some(slot) = slot {
             self.show_sheet(slot, window, cx);
         }
     }
 
-    /// Puts the chat away; it keeps going and stays listed.
-    pub(crate) fn hide_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side_chats.shown.take().is_some() {
+    /// Shrinks the chat with `id` to its chip, if it is the one shown; it
+    /// keeps going.
+    pub(crate) fn minimize_side_chat(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .side_chats
+            .shown
+            .as_ref()
+            .is_some_and(|(s, _)| s.id == id)
+        {
+            self.side_chats.shown = None;
             self.focus_composer(window, cx);
             cx.notify();
         }
     }
 
-    /// Forgets the chat with `id`, stopping whatever it was doing.
+    /// Forgets the chat with `id`, stopping whatever it was doing. Nothing
+    /// happens for one already gone, as a second click on ✕ finds it.
     pub(crate) fn discard_side_chat(
         &mut self,
         id: u64,
@@ -181,8 +407,102 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Puts the panel back in its default place, for every chat.
+    pub(crate) fn reset_side_chat_frame(&mut self, cx: &mut Context<Self>) {
+        self.side_chats.drag = None;
+        if self.settings.ui.side_chat_frame.take().is_some() {
+            self.save_settings();
+        }
+        self.sync_side_chat_floating(cx);
+        cx.notify();
+    }
+
+    /// Tells the sheets whether the panel has been dragged, so the shown one
+    /// offers putting it back. Never called from inside a sheet.
+    fn sync_side_chat_floating(&mut self, cx: &mut Context<Self>) {
+        let floating = self.settings.ui.side_chat_frame.is_some();
+        if self.side_chats.floating.replace(floating) != floating
+            && let Some((slot, _)) = &self.side_chats.shown
+        {
+            slot.sheet.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// Follows a drag of the panel's header or an edge to `pointer`, in the
+    /// pane `pane`.
+    fn drag_side_chat(
+        &mut self,
+        kind: FrameDragKind,
+        pointer: Point<Pixels>,
+        pane: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cursor = match kind {
+            FrameDragKind::Move => CursorStyle::ClosedHand,
+            FrameDragKind::Resize(edge) => edge.cursor(),
+        };
+        if cx.active_drag_cursor_style() != Some(cursor) {
+            cx.set_active_drag_cursor_style(cursor, window);
+        }
+        let start = match self.side_chats.drag {
+            Some(drag) => drag.start,
+            None => {
+                let start = self
+                    .settings
+                    .ui
+                    .side_chat_frame
+                    .unwrap_or_else(|| frame_of(self.side_chats.sheet_bounds.get(), pane));
+                self.side_chats.drag = Some(FrameDrag { start });
+                start
+            }
+        };
+        let at = (
+            design::units(pointer.x - pane.left()),
+            design::units(pointer.y - pane.top()),
+        );
+        let frame = match kind {
+            FrameDragKind::Move => {
+                // The header sits inside the sheet's 1px border.
+                let grab = self.side_chats.grab.get();
+                SideChatFrame {
+                    x: at.0 - design::units(grab.x) - 1.,
+                    y: at.1 - design::units(grab.y) - 1.,
+                    ..start
+                }
+            }
+            FrameDragKind::Resize(edge) => {
+                let slip = self.side_chats.grab.get();
+                let at = (at.0 - design::units(slip.x), at.1 - design::units(slip.y));
+                resize_frame(start, edge, at)
+            }
+        };
+        let pane_units = (
+            design::units(pane.size.width),
+            design::units(pane.size.height),
+        );
+        self.settings.ui.side_chat_frame = Some(clamp_frame(frame, pane_units));
+        self.sync_side_chat_floating(cx);
+        cx.notify();
+    }
+
+    /// Ends a drag of the panel, saving where it landed.
+    fn finish_side_chat_drag(&mut self, cx: &mut Context<Self>) {
+        if self.side_chats.drag.take().is_some() {
+            self.save_settings();
+            cx.notify();
+        }
+    }
+
+    /// Ends a drag of the panel let go outside the pane.
+    pub(super) fn drop_abandoned_side_chat_drag(&mut self, cx: &mut Context<Self>) {
+        if !cx.has_active_drag() {
+            self.finish_side_chat_drag(cx);
+        }
+    }
+
     /// Puts `answer` in the composer of the session it came from, as a quote
-    /// to send on, and hides the chat.
+    /// to send on, and minimises the chat.
     pub(crate) fn steer_with_side_answer(
         &mut self,
         session_id: &str,
@@ -237,7 +557,7 @@ impl Workspace {
     }
 
     /// Shows `slot`'s sheet: over the composer when its session is in view,
-    /// else centred.
+    /// else centred, unless the panel has been dragged somewhere.
     fn show_sheet(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
         let session_id = slot.chat.read(cx).session_id().map(str::to_string);
         let in_view = matches!(
@@ -251,35 +571,111 @@ impl Workspace {
         };
         slot.input.update(cx, |i, cx| i.focus(window, cx));
         self.side_chats.shown = Some((slot, anchor));
+        self.sync_side_chat_floating(cx);
         cx.notify();
     }
 
     /// Notes on `chat` whether its session is still there, as it can be
-    /// archived or deleted while the chat is shown.
-    fn mark_gone_session(&self, chat: &Entity<SideChat>, cx: &mut Context<Self>) {
-        let Some(id) = chat.read(cx).session_id().map(str::to_string) else {
-            return;
-        };
-        let gone = self.session_by_id(&id, cx).is_none();
-        if chat.read(cx).session_gone != gone {
+    /// archived or deleted while the chat is shown, and that the user has
+    /// seen every turn in it.
+    fn mark_shown_chat(&self, chat: &Entity<SideChat>, cx: &mut Context<Self>) {
+        let gone = chat
+            .read(cx)
+            .session_id()
+            .map(str::to_string)
+            .is_some_and(|id| self.session_by_id(&id, cx).is_none());
+        let c = chat.read(cx);
+        if c.session_gone != gone || c.seen_turns != c.turns_so_far() {
             chat.update(cx, |c, cx| {
                 c.session_gone = gone;
+                c.seen_turns = c.turns_so_far();
                 cx.notify();
             });
         }
     }
 
-    /// The main pane, with the shown chat's sheet over it.
+    /// The main pane, with the shown chat's panel and the other chats'
+    /// chips over it.
     pub(super) fn render_main_with_side_chat(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let main = self.render_main(window, cx);
-        let Some((Slot { chat, sheet, .. }, anchor)) = self.side_chats.shown.clone() else {
+        let chips = self.side_chat_chips(cx);
+        let shown = self.side_chats.shown.clone();
+        if shown.is_none() && chips.is_none() {
             return main;
-        };
-        self.mark_gone_session(&chat, cx);
+        }
+        let panel = shown.map(|(slot, anchor)| self.side_chat_panel(slot, anchor, cx));
+        let pane = div()
+            .id("side-chat-pane")
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(main)
+            .child(bounds_probe(self.side_chats.pane_bounds.clone()))
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<SideChatMove>, window, cx| {
+                    this.drag_side_chat(FrameDragKind::Move, e.event.position, e.bounds, window, cx)
+                }),
+            )
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<SideChatResize>, window, cx| {
+                    let kind = FrameDragKind::Resize(e.drag(cx).0);
+                    this.drag_side_chat(kind, e.event.position, e.bounds, window, cx)
+                }),
+            )
+            .on_drop(cx.listener(|this, _: &SideChatMove, _, cx| this.finish_side_chat_drag(cx)))
+            .on_drop(cx.listener(|this, _: &SideChatResize, _, cx| this.finish_side_chat_drag(cx)))
+            .children(panel)
+            .children(chips);
+        #[cfg(test)]
+        let pane = pane.test_support();
+        pane.into_any_element()
+    }
+
+    /// The shown chat's sheet, where it was dragged to or in its default
+    /// place, with its edges to resize it by.
+    fn side_chat_panel(
+        &mut self,
+        slot: Slot,
+        anchor: Anchor,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Slot { chat, sheet, .. } = slot;
+        self.mark_shown_chat(&chat, cx);
+        let sheet = div()
+            .relative()
+            .size_full()
+            .child(sheet)
+            .child(bounds_probe(self.side_chats.sheet_bounds.clone()))
+            .children(Edge::ALL.map(|edge| grab_zone(edge, self.side_chats.grab.clone())));
+        let pane = self.side_chats.pane_bounds.get();
+        let pane_units = (
+            design::units(pane.size.width),
+            design::units(pane.size.height),
+        );
+        if let Some(frame) = self.settings.ui.side_chat_frame {
+            let f = if pane.size.width > Pixels::ZERO {
+                clamp_frame(frame, pane_units)
+            } else {
+                frame
+            };
+            let frame = div()
+                .id("side-chat-frame")
+                .absolute()
+                .left(px(f.x))
+                .top(px(f.y))
+                .w(px(f.w))
+                .h(px(f.h))
+                .child(sheet);
+            #[cfg(test)]
+            let frame = frame.test_support();
+            return frame.into_any_element();
+        }
         // A `/btw` sheet over a session no longer in view moves to the
         // middle.
         let anchor = match anchor {
@@ -295,6 +691,14 @@ impl Workspace {
             a => a,
         };
         let composer_room = self.side_chats.composer_room.get() + COMPOSER_GAP;
+        let frame = div()
+            .id("side-chat-frame")
+            .w_full()
+            .max_w(design::layout_px(SHEET_WIDTH))
+            .h_full()
+            .child(sheet);
+        #[cfg(test)]
+        let frame = frame.test_support();
         let layer = div()
             .absolute()
             .left_0()
@@ -311,23 +715,106 @@ impl Workspace {
                     .min_h(px(SHEET_MIN_HEIGHT)),
                 Anchor::Centered => d.top(px(64.)).bottom(relative(0.16)),
             })
-            .child(
-                div()
-                    .w_full()
-                    .max_w(design::layout_px(SHEET_WIDTH))
-                    .h_full()
-                    .child(sheet),
-            );
-        div()
-            .relative()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(main)
-            .child(crate::motion::enter(layer, "side-chat-enter"))
-            .into_any_element()
+            .child(frame);
+        crate::motion::enter(layer, "side-chat-enter").into_any_element()
     }
+
+    /// The minimised chats' chips, newest on the right, the oldest past
+    /// [`MAX_CHIPS`] folded into one that opens the palette's list.
+    fn side_chat_chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shown = self.side_chats.shown.as_ref().map(|(s, _)| s.id);
+        let chips: Vec<_> = self
+            .side_chats
+            .sheets
+            .iter()
+            .filter(|s| Some(s.id) != shown)
+            .map(|s| s.chip.clone())
+            .collect();
+        if chips.is_empty() {
+            return None;
+        }
+        let folded = chips.len().saturating_sub(MAX_CHIPS);
+        let theme = cx.theme().clone();
+        let more = (folded > 0).then(|| {
+            let more = h_flex()
+                .id("side-chat-chips-more")
+                .flex_shrink_0()
+                .h(px(28.))
+                .px_2p5()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .shadow_sm()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.muted))
+                .tooltip(|window, cx| Tooltip::new("All open chats").build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| this.open_palette(false, window, cx)))
+                .child(format!("+{folded}"));
+            #[cfg(test)]
+            let more = more.test_support();
+            more
+        });
+        let in_session = matches!(self.pane(), MainPane::Session(_));
+        let bottom = if in_session {
+            self.side_chats.composer_room.get() + COMPOSER_GAP
+        } else {
+            CHIP_MARGIN
+        };
+        let row = h_flex()
+            .id("side-chat-chips")
+            .absolute()
+            .right(px(CHIP_MARGIN))
+            .bottom(px(bottom))
+            .gap_1p5()
+            .children(more)
+            .children(chips.into_iter().skip(folded));
+        #[cfg(test)]
+        let row = row.test_support();
+        Some(row.into_any_element())
+    }
+}
+
+/// One of the invisible zones along the panel's edges that resize it. When
+/// a drag starts it writes into `grab` how far from the panel's edge it was
+/// grabbed, so the edge doesn't jump to the pointer.
+fn grab_zone(edge: Edge, grab: Rc<Cell<Point<Pixels>>>) -> impl IntoElement {
+    let id = ElementId::Name(format!("side-chat-resize-{}", edge.name()).into());
+    let (edge_reach, corner) = (px(EDGE_GRAB), px(CORNER_GRAB));
+    let half = px(EDGE_GRAB / 2.);
+    let zone = div().id(id).absolute().cursor(edge.cursor());
+    let zone = match edge {
+        Edge::Top => zone.top(-half).left(corner).right(corner).h(edge_reach),
+        Edge::Bottom => zone.bottom(-half).left(corner).right(corner).h(edge_reach),
+        Edge::Left => zone.left(-half).top(corner).bottom(corner).w(edge_reach),
+        Edge::Right => zone.right(-half).top(corner).bottom(corner).w(edge_reach),
+        Edge::TopLeft => zone.top(-half).left(-half).size(corner),
+        Edge::TopRight => zone.top(-half).right(-half).size(corner),
+        Edge::BottomLeft => zone.bottom(-half).left(-half).size(corner),
+        Edge::BottomRight => zone.bottom(-half).right(-half).size(corner),
+    };
+    let zone = zone
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_drag(SideChatResize(edge), move |payload, offset, _, cx| {
+            cx.stop_propagation();
+            // Where the panel's edge runs in the zone.
+            let line = |far: bool, corner: bool| match (far, corner) {
+                (true, true) => px(CORNER_GRAB - EDGE_GRAB / 2.),
+                _ => px(EDGE_GRAB / 2.),
+            };
+            let corner =
+                edge.left() as u8 + edge.right() as u8 + edge.top() as u8 + edge.bottom() as u8
+                    == 2;
+            let edge_at = gpui_kit::point(line(edge.right(), corner), line(edge.bottom(), corner));
+            grab.set(offset - edge_at);
+            cx.new(|_| payload.clone())
+        });
+    #[cfg(test)]
+    let zone = zone.test_support();
+    zone
 }
 
 #[cfg(test)]
@@ -336,6 +823,7 @@ mod tests {
     use crate::side_chat::Status;
     use crate::store::ChatItem;
     use crate::workspace::qol_tests::Fixture;
+    use gpui_kit::test::TestWindowExt as _;
 
     fn shown(f: &mut Fixture) -> Option<(Entity<SideChat>, Anchor)> {
         f.update(|w, _, _| {
@@ -505,6 +993,329 @@ mod tests {
         assert!(matches!(status, Status::Idle), "{status:?}");
     }
 
+    /// Sends one mouse event to the window, drawn as it is now.
+    fn mouse(f: &mut Fixture, event: gpui_kit::PlatformInput) {
+        f.window(|window, cx| {
+            window.dispatch_event(event, cx);
+        });
+    }
+
+    /// Presses the left button at `from`, moves through `to` in a few steps
+    /// and lets go there, as a hand drags.
+    fn drag(f: &mut Fixture, from: Point<Pixels>, to: Point<Pixels>) {
+        use gpui_kit::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+        let button = MouseButton::Left;
+        let modifiers = gpui_kit::Modifiers::default();
+        mouse(
+            f,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: from,
+                pressed_button: None,
+                modifiers,
+            }),
+        );
+        mouse(
+            f,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: from,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+        );
+        // A first nudge past gpui's drag threshold starts the drag where the
+        // button went down; the steps after it carry the panel.
+        let nudge = gpui_kit::point(gpui_kit::px(3.), gpui_kit::px(0.));
+        let starts = [from + nudge];
+        for position in starts.into_iter().chain((1..=4).map(|step| {
+            let t = step as f32 / 4.;
+            from + (to - from) * t
+        })) {
+            mouse(
+                f,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(button),
+                    modifiers,
+                }),
+            );
+        }
+        mouse(
+            f,
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: to,
+                modifiers,
+                click_count: 1,
+            }),
+        );
+    }
+
+    fn bounds_of(f: &mut Fixture, id: &str) -> Bounds<Pixels> {
+        let id = ElementId::Name(id.to_string().into());
+        f.window(|window, _| window.find(id).bounds())
+    }
+
+    fn frame(f: &mut Fixture) -> Option<SideChatFrame> {
+        f.update(|w, _, _| w.settings.ui.side_chat_frame)
+    }
+
+    fn saved_frame() -> Option<SideChatFrame> {
+        let path = crate::store::data_dir().join("ui-state.json");
+        let ui: crate::store::UiState =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        ui.side_chat_frame
+    }
+
+    fn status(f: &mut Fixture, chat: &Entity<SideChat>) -> Status {
+        f.update(|_, _, cx| chat.read(cx).status.clone())
+    }
+
+    /// – and Esc shrink the panel to a chip that brings it back; a chip's ✕
+    /// forgets its chat and stops it, all while another chat is shown.
+    #[::core::prelude::v1::test]
+    fn the_panel_minimizes_to_chips_and_chips_bring_it_back() {
+        let mut f = Fixture::new();
+        let first = open_btw(&mut f);
+        assert!(!f.shows("side-chat-chips"), "no chip for the shown chat");
+
+        f.click_on("side-chat-minimize");
+        assert!(shown(&mut f).is_none());
+        assert!(composer_focused(&mut f));
+        assert!(f.shows("side-chat-chip-1"));
+
+        // A second chat: the first stays a chip, and clicking it swaps them.
+        f.update(|w, window, cx| w.open_side_chat(None, "zq".into(), window, cx));
+        let (second, _) = shown(&mut f).expect("the second");
+        assert!(f.shows("side-chat-chip-1"));
+        assert!(!f.shows("side-chat-chip-2"));
+        f.click_on("side-chat-chip-1");
+        assert_eq!(shown(&mut f).map(|(c, _)| c), Some(first.clone()));
+        assert!(f.shows("side-chat-chip-2"));
+
+        // Esc minimises too.
+        f.press("escape");
+        assert!(shown(&mut f).is_none());
+        assert!(f.shows("side-chat-chip-1") && f.shows("side-chat-chip-2"));
+
+        // A chip's ✕ forgets a streaming chat while another is shown.
+        f.click_on("side-chat-chip-1");
+        f.update(|_, _, cx| second.update(cx, |c, _| c.status = Status::Streaming));
+        f.click_on("side-chat-chip-close-2");
+        assert_eq!(shown(&mut f).map(|(c, _)| c), Some(first.clone()));
+        assert_eq!(f.update(|w, _, cx| w.side_chat_entries(cx).len()), 1);
+        assert!(matches!(status(&mut f, &second), Status::Idle));
+        assert!(!f.shows("side-chat-chips"));
+
+        // Methods called for chats gone or in that state already do nothing.
+        f.update(|w, window, cx| {
+            w.discard_side_chat(2, window, cx);
+            w.minimize_side_chat(2, window, cx);
+            w.show_side_chat(2, window, cx);
+            w.show_side_chat(1, window, cx);
+        });
+        assert_eq!(shown(&mut f).map(|(c, _)| c), Some(first));
+    }
+
+    /// Two clicks on ✕ before the first is handled: the second finds the
+    /// chat gone and does nothing.
+    #[::core::prelude::v1::test]
+    fn a_double_click_on_close_is_harmless() {
+        use gpui_kit::{MouseDownEvent, MouseUpEvent, PlatformInput};
+        let mut f = Fixture::new();
+        let chat = open_btw(&mut f);
+        f.update(|_, _, cx| chat.update(cx, |c, _| c.status = Status::Streaming));
+        let at = bounds_of(&mut f, "side-chat-close").center();
+        f.window(|window, cx| {
+            for click_count in [1, 2] {
+                let (button, modifiers) = (MouseButton::Left, Default::default());
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count,
+                    }),
+                    cx,
+                );
+            }
+        });
+        assert!(shown(&mut f).is_none());
+        assert_eq!(f.update(|w, _, cx| w.side_chat_entries(cx).len()), 0);
+        assert!(matches!(status(&mut f, &chat), Status::Idle));
+    }
+
+    /// Dragging the header moves the panel and an edge resizes it, kept in
+    /// the pane and saved; new chats open there, and putting it back clears
+    /// it.
+    #[::core::prelude::v1::test]
+    fn the_panel_moves_resizes_and_remembers() {
+        let mut f = Fixture::new();
+        open_btw(&mut f);
+        assert_eq!(frame(&mut f), None);
+        let pane = bounds_of(&mut f, "side-chat-pane");
+        let before = bounds_of(&mut f, "side-chat-frame");
+        assert!(!f.shows("side-chat-reset"));
+
+        // Grab the header by its title and move it up and left.
+        let header = bounds_of(&mut f, "side-chat-header");
+        let from = gpui_kit::point(header.left() + gpui_kit::px(90.), header.center().y);
+        let delta = gpui_kit::point(gpui_kit::px(-60.), gpui_kit::px(-40.));
+        drag(&mut f, from, from + delta);
+        let moved = frame(&mut f).expect("a frame");
+        // The 3px nudge that starts the drag doesn't move the panel.
+        let x = f32::from(before.left() - pane.left()) - 63.;
+        let y = f32::from(before.top() - pane.top()) - 40.;
+        assert!(
+            (moved.x - x).abs() < 2. && (moved.y - y).abs() < 2.,
+            "{moved:?} want {x},{y}; pane {pane:?} before {before:?} header {header:?}"
+        );
+        assert!(
+            (moved.w - f32::from(before.size.width)).abs() < 1.,
+            "{moved:?}"
+        );
+        assert_eq!(saved_frame(), Some(moved));
+        let drawn = bounds_of(&mut f, "side-chat-frame");
+        assert!((f32::from(drawn.left() - pane.left()) - moved.x).abs() < 1.);
+        assert!(f.shows("side-chat-reset"));
+
+        // Dragged far off, it keeps its header and some width in the pane.
+        let header = bounds_of(&mut f, "side-chat-header");
+        let from = gpui_kit::point(header.left() + gpui_kit::px(90.), header.center().y);
+        drag(
+            &mut f,
+            from,
+            gpui_kit::point(gpui_kit::px(-2000.), gpui_kit::px(-2000.)),
+        );
+        let off = frame(&mut f).unwrap();
+        assert_eq!(off.y, 0.);
+        assert!((off.x - (FRAME_KEEP - off.w)).abs() < 0.5, "{off:?}");
+
+        // The bottom-right corner resizes; never below the minimum.
+        f.update(|w, _, cx| {
+            w.settings.ui.side_chat_frame = Some(SideChatFrame {
+                x: 100.,
+                y: 100.,
+                w: 500.,
+                h: 400.,
+            });
+            cx.notify();
+        });
+        let corner = bounds_of(&mut f, "side-chat-resize-bottom-right").center();
+        let grow = gpui_kit::point(gpui_kit::px(80.), gpui_kit::px(60.));
+        drag(&mut f, corner, corner + grow);
+        let grown = frame(&mut f).unwrap();
+        // Less the nudge that starts the drag.
+        assert!(
+            (grown.w - 577.).abs() < 1. && (grown.h - 460.).abs() < 1.,
+            "{grown:?}"
+        );
+        assert_eq!((grown.x, grown.y), (100., 100.));
+        let corner = bounds_of(&mut f, "side-chat-resize-bottom-right").center();
+        drag(
+            &mut f,
+            corner,
+            corner - gpui_kit::point(gpui_kit::px(900.), gpui_kit::px(900.)),
+        );
+        let small = frame(&mut f).unwrap();
+        assert_eq!((small.w, small.h), (FRAME_MIN_WIDTH, FRAME_MIN_HEIGHT));
+        assert_eq!(saved_frame(), Some(small));
+
+        // A new chat opens where the panel was left.
+        f.update(|w, window, cx| w.open_side_chat(None, "zq".into(), window, cx));
+        let drawn = bounds_of(&mut f, "side-chat-frame");
+        assert!((f32::from(drawn.size.width) - FRAME_MIN_WIDTH).abs() < 1.);
+
+        // Putting it back forgets the frame.
+        f.click_on("side-chat-reset");
+        assert_eq!(frame(&mut f), None);
+        assert_eq!(saved_frame(), None);
+        assert!(!f.shows("side-chat-reset"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn frames_stay_usable() {
+        let f = |x, y, w, h| SideChatFrame { x, y, w, h };
+        // Too small grows to the minimum; too big shrinks to the pane.
+        assert_eq!(
+            clamp_frame(f(0., 0., 10., 10.), (1000., 800.)),
+            f(0., 0., 360., 220.)
+        );
+        assert_eq!(
+            clamp_frame(f(0., 0., 3000., 3000.), (1000., 800.)),
+            f(0., 0., 1000., 800.)
+        );
+        // A pane smaller than the minimum gets all of it.
+        assert_eq!(
+            clamp_frame(f(50., 50., 500., 500.), (300., 200.)),
+            f(50., 50., 300., 200.)
+        );
+        // Off the right and bottom, some width and the header stay in.
+        let off = clamp_frame(f(5000., 5000., 400., 300.), (1000., 800.));
+        assert_eq!(off, f(1000. - FRAME_KEEP, 800. - FRAME_HEADER, 400., 300.));
+        // Resizing from the top-left keeps the bottom-right corner.
+        let start = f(100., 100., 500., 400.);
+        assert_eq!(
+            resize_frame(start, Edge::TopLeft, (50., 80.)),
+            f(50., 80., 550., 420.)
+        );
+        assert_eq!(
+            resize_frame(start, Edge::TopLeft, (590., 490.)),
+            f(
+                600. - FRAME_MIN_WIDTH,
+                500. - FRAME_MIN_HEIGHT,
+                FRAME_MIN_WIDTH,
+                FRAME_MIN_HEIGHT
+            )
+        );
+        assert_eq!(
+            resize_frame(start, Edge::Right, (700., 0.)),
+            f(100., 100., 600., 400.)
+        );
+        assert_eq!(
+            resize_frame(start, Edge::Bottom, (0., 120.)).h,
+            FRAME_MIN_HEIGHT
+        );
+    }
+
+    /// A minimised chat's chip shows it working, then that an answer came;
+    /// opening it clears that. The panel never takes the composer away.
+    #[::core::prelude::v1::test]
+    fn chips_show_progress_and_the_composer_stays_usable() {
+        let mut f = Fixture::new();
+        let chat = open_btw(&mut f);
+        f.press("escape");
+        f.update(|_, _, cx| {
+            chat.update(cx, |c, cx| {
+                c.status = Status::Streaming;
+                cx.notify();
+            })
+        });
+        assert!(f.update(|_, _, cx| !chat.read(cx).unseen()));
+        converse(&chat, &mut f);
+        assert!(f.update(|_, _, cx| chat.read(cx).unseen()));
+        f.click_on("side-chat-chip-1");
+        assert!(f.update(|_, _, cx| !chat.read(cx).unseen()));
+
+        // With the panel open, the session's composer still takes typing.
+        f.update(|w, window, cx| w.focus_composer(window, cx));
+        f.press("h i");
+        assert!(shown(&mut f).is_some());
+        let draft = f.update(|w, _, cx| w.composer.read(cx).value().to_string());
+        assert_eq!(draft, "hi");
+    }
+
     /// A chat with a conversation in it, as a screenshot shows it.
     fn converse(chat: &Entity<SideChat>, f: &mut Fixture) {
         use crate::side_chat::Turn;
@@ -552,7 +1363,23 @@ mod tests {
             let (chat, _) = shown(&mut f).unwrap();
             converse(&chat, &mut f);
             f.screenshot(&format!("side-chat-btw-{name}"));
+            // Dragged aside, over the transcript's right.
+            f.update(|w, _, cx| {
+                w.settings.ui.side_chat_frame = Some(SideChatFrame {
+                    x: 480.,
+                    y: 40.,
+                    w: 420.,
+                    h: 460.,
+                });
+                w.sync_side_chat_floating(cx);
+                cx.notify();
+            });
+            f.screenshot(&format!("side-chat-floating-{name}"));
+            f.update(|w, _, cx| w.reset_side_chat_frame(cx));
             f.press("escape");
+            f.update(|_, _, cx| chat.update(cx, |c, _| c.status = Status::Streaming));
+            f.screenshot(&format!("side-chat-chip-{name}"));
+            f.update(|_, _, cx| chat.update(cx, |c, _| c.status = Status::Idle));
             f.press(crate::COMMAND_PALETTE_KEY);
             f.press("e x p l a i n space b a c k p r e s s u r e");
             f.screenshot(&format!("side-chat-palette-{name}"));

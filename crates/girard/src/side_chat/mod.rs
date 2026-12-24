@@ -58,6 +58,9 @@ pub struct SideChat {
     pub opened_at: Instant,
     /// The session it was about is gone (archived or deleted).
     pub session_gone: bool,
+    /// How many turns the user has seen, for the minimised chip's "new
+    /// answer" dot.
+    pub seen_turns: usize,
     claude: Option<ClaudeChat>,
     /// Claude Code answers still to come for turns the user stopped: their
     /// text and their end are dropped, so they don't land on the next turn.
@@ -85,6 +88,7 @@ impl SideChat {
             status: Status::Idle,
             opened_at: Instant::now(),
             session_gone: false,
+            seen_turns: 0,
             claude: None,
             stopped: 0,
             _turn: None,
@@ -94,6 +98,21 @@ impl SideChat {
 
     pub fn busy(&self) -> bool {
         matches!(self.status, Status::Streaming | Status::Summarising)
+    }
+
+    /// Every turn so far, the summarised ones included; it only grows.
+    pub fn turns_so_far(&self) -> usize {
+        self.folded + self.turns.len()
+    }
+
+    /// An answer arrived that the user hasn't seen.
+    pub fn unseen(&self) -> bool {
+        !self.busy()
+            && self.turns_so_far() > self.seen_turns
+            && self
+                .turns
+                .last()
+                .is_some_and(|t| !t.user && !t.text.is_empty())
     }
 
     pub fn session_id(&self) -> Option<&str> {

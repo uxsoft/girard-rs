@@ -1199,6 +1199,7 @@ impl Render for Workspace {
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         self.drop_abandoned_panel_drag(cx);
+        self.drop_abandoned_side_chat_drag(cx);
         // Only what the workspace notifies for changes these; redraws for
         // streaming and spinners reuse them.
         if self.delete_reasons_revision != Some(self.revision) {
@@ -1476,6 +1477,7 @@ mod remote_push;
 mod remote_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod responsive_tests;
+mod side_chat_chip;
 mod side_chat_sheet;
 pub(crate) mod side_chats;
 mod unseen;
