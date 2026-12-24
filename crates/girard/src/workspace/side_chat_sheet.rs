@@ -492,6 +492,15 @@ impl Focusable for SideChatSheet {
 
 impl Render for SideChatSheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn means shown, and it draws again for every change to the
+        // chat: what has arrived once it is idle has been seen. Not while it
+        // answers, so an answer minimised half-way still marks its chip.
+        let chat = self.chat.read(cx);
+        if !chat.busy() && chat.seen_turns != chat.turns_so_far() {
+            // Quietly: nothing drawn shows it, and the chip reads it when
+            // it next draws.
+            self.chat.update(cx, |c, _| c.seen_turns = c.turns_so_far());
+        }
         let theme = cx.theme().clone();
         v_flex()
             .id("side-chat-sheet")

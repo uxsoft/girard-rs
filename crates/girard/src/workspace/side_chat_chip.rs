@@ -90,7 +90,7 @@ impl Render for SideChatChip {
         let chip = h_flex()
             .id(ElementId::Name(format!("side-chat-chip-{id}").into()))
             .flex_shrink_0()
-            .h(px(28.))
+            .h(px(super::side_chats::CHIP_HEIGHT))
             .gap_1p5()
             .pl_2p5()
             .pr_1()
