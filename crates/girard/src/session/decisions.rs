@@ -34,6 +34,15 @@ impl Session {
                 },
                 Decision::Allowed,
             ),
+            // Girard's saved rule answers the next requests: the harness
+            // remembers nothing (none of its suggested, often broader or
+            // `localSettings`, rules), so removing the rule revokes it.
+            PermissionChoice::AllowAlwaysProject | PermissionChoice::AllowAlwaysGlobal => (
+                PermissionDecision::Allow {
+                    updated_input: input.clone(),
+                },
+                Decision::AllowedAlways,
+            ),
             PermissionChoice::AllowAlways | PermissionChoice::TrustServer => (
                 PermissionDecision::AllowAlways {
                     updated_input: input.clone(),
@@ -49,6 +58,22 @@ impl Session {
                 Decision::Denied,
             ),
         };
+        let saved = match choice {
+            PermissionChoice::AllowAlwaysProject => saved_key(tool_name, input, false),
+            PermissionChoice::AllowAlwaysGlobal => saved_key(tool_name, input, true),
+            _ => None,
+        };
+        // A choice the card doesn't offer for this request (see
+        // `saved_choices`) allows just this once.
+        let choice = match choice {
+            PermissionChoice::AllowAlwaysProject | PermissionChoice::AllowAlwaysGlobal
+                if saved.is_none()
+                    || (choice == PermissionChoice::AllowAlwaysProject && !self.project_known) =>
+            {
+                return self.respond_permission(ix, PermissionChoice::Allow, cx);
+            }
+            choice => choice,
+        };
         *decision = new_decision;
         let key = allow_key(tool_name, input);
         let mcp_server = mcp_server.clone();
@@ -60,6 +85,16 @@ impl Session {
             PermissionChoice::AllowAlways => {
                 self.always_allowed.insert(key);
                 self.allow_pending(cx);
+            }
+            // Not kept in `always_allowed`: the requests it covers wait for
+            // the workspace to save it and hand it back.
+            PermissionChoice::AllowAlwaysProject | PermissionChoice::AllowAlwaysGlobal => {
+                if let Some(key) = saved {
+                    cx.emit(SessionEvent::AllowAlways {
+                        key,
+                        project: choice == PermissionChoice::AllowAlwaysProject,
+                    });
+                }
             }
             PermissionChoice::TrustServer => {
                 if let Some(id) = self.trust_target(mcp_server.as_deref()).map(str::to_string) {
@@ -88,7 +123,46 @@ impl Session {
         mcp_server
             .and_then(|key| self.mcp_servers.get(key))
             .is_some_and(|server| server.trusted)
-            || self.always_allowed.contains(&allow_key(tool_name, input))
+            || {
+                let key = allow_key(tool_name, input);
+                self.always_allowed.contains(&key) || self.saved_allowed.contains(&key)
+            }
+    }
+
+    /// The rules saved for this session's project and for every project.
+    #[cfg(test)]
+    pub(crate) fn saved_allowed(&self) -> &HashSet<String> {
+        &self.saved_allowed
+    }
+
+    /// The rules saved for this session's project and for every project
+    /// are now `keys`: requests they cover, pending ones included, run
+    /// without asking.
+    /// `project_known`: whether its project is one the workspace has, so
+    /// rules can be saved for it.
+    pub fn set_saved_allowed(
+        &mut self,
+        keys: HashSet<String>,
+        project_known: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_known != project_known {
+            self.project_known = project_known;
+            cx.notify();
+        }
+        if self.saved_allowed != keys {
+            self.saved_allowed = keys;
+            self.allow_pending(cx);
+        }
+    }
+
+    /// Which saved "Always allow" a card asking to use `tool_name` with
+    /// `input` offers: (this project, all projects).
+    pub fn saved_choices(&self, tool_name: &str, input: &Value) -> (bool, bool) {
+        (
+            self.project_known && saved_key(tool_name, input, false).is_some(),
+            saved_key(tool_name, input, true).is_some(),
+        )
     }
 
     /// MCP server `id` is now trusted: its tools run without asking, pending
@@ -644,10 +718,33 @@ judgment."
 /// What "Always allow" on a request to use `tool_name` covers: the exact
 /// command for `Bash`, the whole tool otherwise (an MCP tool is one tool of
 /// its server).
-pub(super) fn allow_key(tool_name: &str, input: &Value) -> String {
+pub(crate) fn allow_key(tool_name: &str, input: &Value) -> String {
     match (tool_name, &input["command"]) {
         ("Bash", Value::String(command)) => format!("Bash:{command}"),
         ("Bash", command) => format!("Bash:{command}"),
         _ => tool_name.to_string(),
+    }
+}
+
+/// The [`allow_key`] a saved "Always allow" of a request to use
+/// `tool_name` with `input` keeps, in every project when `global`: only an
+/// exact `Bash` command is saved for every project; a whole tool is saved
+/// for one project at most; a `Bash` request without a command string is
+/// never saved.
+pub(crate) fn saved_key(tool_name: &str, input: &Value, global: bool) -> Option<String> {
+    match (tool_name, &input["command"]) {
+        ("Bash", Value::String(command)) => Some(format!("Bash:{command}")),
+        ("Bash", _) => None,
+        _ if global => None,
+        _ => Some(tool_name.to_string()),
+    }
+}
+
+/// Key `key` of [`allow_key`] as the tool and what of it is allowed, for
+/// showing: `("Bash", Some(command))`, or `(tool, None)` for the whole tool.
+pub(crate) fn allow_key_parts(key: &str) -> (&str, Option<&str>) {
+    match key.split_once(':') {
+        Some(("Bash", command)) => ("Bash", Some(command)),
+        _ => (key, None),
     }
 }

@@ -445,6 +445,8 @@ impl Workspace {
             name: project.name,
             path: project.path,
             worktree: project.worktree,
+            allowed_tools: project.allowed_tools,
+            global_allowed: self.global_allowed().len(),
         })
     }
 

@@ -5,6 +5,7 @@ mod agent_picker;
 mod agent_settings;
 mod agents;
 mod allow_list;
+mod allowed_rules;
 mod app_analytics;
 mod app_badge;
 mod app_bundle;

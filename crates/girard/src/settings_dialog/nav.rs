@@ -12,6 +12,7 @@ pub enum Section {
     Providers,
     Harnesses,
     AutoMode,
+    Permissions,
     McpServers,
     Marketplace,
     Skills,
@@ -28,10 +29,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 17] = [
         Section::Providers,
         Section::Harnesses,
         Section::AutoMode,
+        Section::Permissions,
         Section::McpServers,
         Section::Marketplace,
         Section::Skills,
@@ -61,6 +63,7 @@ impl Section {
             Section::Providers => "providers",
             Section::Harnesses => "harnesses",
             Section::AutoMode => "auto-mode",
+            Section::Permissions => "permissions",
             Section::McpServers => "mcp-servers",
             Section::Marketplace => "marketplace",
             Section::Skills => "skills",
@@ -89,7 +92,7 @@ struct SectionInfo {
     keywords: &'static str,
 }
 
-const SECTIONS: [SectionInfo; 16] = [
+const SECTIONS: [SectionInfo; 17] = [
     SectionInfo {
         label: "Providers",
         icon: Lucide::Cloud,
@@ -104,6 +107,11 @@ const SECTIONS: [SectionInfo; 16] = [
         label: "Auto mode",
         icon: Lucide::ShieldCheck,
         keywords: "auto mode permissions approve reviewer decider decision model jev laya ollaya haiku luna classifier safeguards",
+    },
+    SectionInfo {
+        label: "Permissions",
+        icon: Lucide::ListChecks,
+        keywords: "permissions always allow allowed tools rules commands every project global",
     },
     SectionInfo {
         label: "MCP servers",
@@ -176,7 +184,7 @@ const SECTIONS: [SectionInfo; 16] = [
 const GROUPS: [&[Section]; 5] = {
     use Section::*;
     [
-        &[Providers, Harnesses, AutoMode],
+        &[Providers, Harnesses, AutoMode, Permissions],
         &[
             McpServers,
             Marketplace,
@@ -544,7 +552,7 @@ mod tests {
     #[test]
     fn search_finds_sections_by_label_and_contents() {
         use Section::*;
-        assert_eq!(matching("").len(), 16);
+        assert_eq!(matching("").len(), 17);
         assert_eq!(matching("jev"), vec![AutoMode]);
         assert_eq!(matching("iphone"), vec![RemoteAccess]);
         assert_eq!(matching("ollama"), vec![Providers]);
