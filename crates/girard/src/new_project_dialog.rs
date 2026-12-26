@@ -692,6 +692,62 @@ mod tests {
     }
 
     #[test]
+    fn creates_a_local_project() {
+        use super::NewProjectEvent;
+        use crate::test_support::plain_cx;
+        use gpui_kit::{px, size};
+        use std::time::{Duration, Instant};
+
+        let temp = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+        let config = temp.path().join("gitconfig");
+        std::fs::write(&config, "[user]\n\tname = Test\n\temail = t@example.com\n").unwrap();
+        // SAFETY: nextest gives each test a process of its own.
+        unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", config) };
+        let parent = temp.path().join("Repos");
+        let created = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut cx = plain_cx();
+        let mut dialog = None;
+        let handle = cx
+            .open_window(size(px(900.), px(720.)), |window, cx| {
+                let view = cx.new(|cx| {
+                    let mut d = NewProjectDialog::new(parent.clone(), window, cx);
+                    d._tasks.clear();
+                    d.prefs.github = false;
+                    d
+                });
+                let done = created.clone();
+                cx.subscribe(&view, move |_, event, _| {
+                    let NewProjectEvent::Done(project) = event;
+                    *done.borrow_mut() = Some((project.path.clone(), project.warning.clone()));
+                })
+                .detach();
+                dialog = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let dialog = dialog.unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            dialog.update(cx, |d, cx| {
+                d.name.update(cx, |i, cx| i.set_value("notes", window, cx));
+                d.create(window, cx);
+                assert_eq!(d.error, None);
+            })
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while created.borrow().is_none() {
+            assert!(Instant::now() < deadline, "still creating");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        let dir = parent.join("notes");
+        assert_eq!(created.take(), Some((dir.clone(), None)));
+        let log = crate::git::git(&dir, &["log", "--format=%s"]).unwrap();
+        assert_eq!(log, b"Initial commit\n");
+    }
+
+    #[test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/new-project-ui-test"]
     fn new_project_ui_preview() {
         use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
