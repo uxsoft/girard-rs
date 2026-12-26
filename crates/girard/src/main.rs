@@ -79,6 +79,7 @@ mod plugins;
 mod power;
 mod processes;
 mod project_analytics;
+mod project_create;
 mod provider_hub;
 mod question_card;
 mod relocation;

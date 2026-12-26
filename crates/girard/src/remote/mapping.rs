@@ -4,24 +4,303 @@
 //! however Girard's own records change. Long tool output is cut, and a
 //! project's folder is only ever its name, never its path.
 
+use std::collections::BTreeMap;
+
 use remote_protocol::rpc::{
-    self, AttentionKind, Decision as RemoteDecision, NoticeLevel, RemoteItem, SessionKind,
-    SessionStatus,
+    self, AttentionKind, Decision as RemoteDecision, ItemAction, NoticeLevel, RemoteItem,
+    SessionKind, SessionStatus,
 };
 use serde_json::Value;
 
+use crate::computer_use::{card::AccessView, policy::Warning};
+use crate::graph_card::GraphRequestView;
 use crate::kanban::{self, Ticket};
+use crate::mcp::McpKind;
+use crate::mcp_card::{McpAction, McpRequestView};
 use crate::session::{Session, Status, tool_summary};
-use crate::store::{ChatItem, ChatPresentation, Decision, NoticeKind, ProjectRecord, SetupStatus};
+use crate::store::{
+    ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, ProjectRecord, SetupStatus,
+};
 
 /// Tool output beyond this many bytes is cut, and marked `truncated`.
 pub const TOOL_OUTPUT_LIMIT: usize = 4096;
 /// A one-line summary is at most this many characters.
 const SUMMARY_LIMIT: usize = 200;
 
+/// A command or changed field longer than this isn't sent, nor allowed from
+/// a device: nobody should allow a command they saw half of.
+const MCP_TEXT_LIMIT: usize = 8000;
+
+/// A button on a row that a device can press (`item.act`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    SetupRetry,
+    SetupContinue,
+    ContainerRetry,
+    ContainerCancel,
+    /// Send the message whose turn failed again.
+    Retry,
+    Compact,
+    NewConversation,
+}
+
+impl RowAction {
+    const ALL: [RowAction; 7] = [
+        RowAction::SetupRetry,
+        RowAction::SetupContinue,
+        RowAction::ContainerRetry,
+        RowAction::ContainerCancel,
+        RowAction::Retry,
+        RowAction::Compact,
+        RowAction::NewConversation,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            RowAction::SetupRetry => "setup-retry",
+            RowAction::SetupContinue => "setup-continue",
+            RowAction::ContainerRetry => "container-retry",
+            RowAction::ContainerCancel => "container-cancel",
+            RowAction::Retry => "retry",
+            RowAction::Compact => "compact",
+            RowAction::NewConversation => "new-conversation",
+        }
+    }
+
+    /// As on the desktop's button.
+    pub fn label(self) -> &'static str {
+        match self {
+            RowAction::SetupRetry => "Retry setup",
+            RowAction::SetupContinue => "Continue anyway",
+            RowAction::ContainerRetry | RowAction::Retry => "Retry",
+            RowAction::ContainerCancel => "Cancel",
+            RowAction::Compact => "Compact & continue",
+            RowAction::NewConversation => "Start new conversation",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+
+    fn button(self) -> ItemAction {
+        ItemAction {
+            id: self.id().into(),
+            label: self.label().into(),
+            destructive: self == RowAction::NewConversation,
+        }
+    }
+}
+
+/// The buttons `session`'s rows offer now, by row: those of the desktop's
+/// setup, container and notice cards, but for stopping what runs and for
+/// signing in, which happens on the desktop.
+pub fn row_actions(session: &Session) -> BTreeMap<usize, Vec<RowAction>> {
+    let mut actions = BTreeMap::new();
+    let items = &session.record.items;
+    if !items.is_loaded() {
+        return actions;
+    }
+    let read_only = session.read_only();
+    let (mut setup, mut container) = (None, None);
+    for (ix, item) in items.iter().enumerate() {
+        match item {
+            ChatItem::WorktreeSetup { status, .. } => setup = Some((ix, *status)),
+            ChatItem::ContainerPrep { status, .. } => container = Some((ix, *status)),
+            ChatItem::Notice {
+                action: Some(NoticeAction::Oversized { compact, clear }),
+                ..
+            } if session.can_recover() => {
+                let mut row = Vec::new();
+                if *compact {
+                    row.push(RowAction::Compact);
+                }
+                if *clear {
+                    row.push(RowAction::NewConversation);
+                }
+                if !row.is_empty() {
+                    actions.insert(ix, row);
+                }
+            }
+            ChatItem::Notice { action: None, .. } if session.retries_at(ix) => {
+                actions.insert(ix, vec![RowAction::Retry]);
+            }
+            _ => {}
+        }
+    }
+    if let Some((ix, SetupStatus::Failed)) = setup
+        && session.setup_answerable(ix)
+    {
+        actions.insert(ix, vec![RowAction::SetupRetry, RowAction::SetupContinue]);
+    }
+    if let Some((ix, SetupStatus::Failed | SetupStatus::Running)) = container
+        && !read_only
+        && session.preparing_container()
+        && !session.container_preparing_now()
+    {
+        actions.insert(
+            ix,
+            vec![RowAction::ContainerRetry, RowAction::ContainerCancel],
+        );
+    }
+    actions
+}
+
+/// Transcript row `ix` of `session` as a device shows it, with the buttons
+/// `actions` ([`row_actions`]) has for it. `streaming` as for [`item`].
+pub fn row(
+    session: &Session,
+    ix: usize,
+    streaming: bool,
+    actions: &BTreeMap<usize, Vec<RowAction>>,
+) -> Option<RemoteItem> {
+    let item = session.record.items.get(ix)?;
+    let mut row = match item {
+        // A card left running when Girard closed.
+        ChatItem::ContainerPrep {
+            status: SetupStatus::Running,
+            sandbox,
+            error,
+            ..
+        } if !session.container_preparing_now() => {
+            setup_item("Container", SetupStatus::Failed, sandbox, error.as_deref())
+        }
+        item => item_at(ix, item, streaming),
+    };
+    if let RemoteItem::Notice { actions: row, .. } = &mut row
+        && let Some(actions) = actions.get(&ix)
+    {
+        *row = actions.iter().map(|a| a.button()).collect();
+    }
+    Some(row)
+}
+
+/// Why only the desktop can allow the MCP request card `request`, if so:
+/// it takes a secret or a sign-in, or a device can't show it in full. It
+/// can be denied from anywhere.
+pub fn mcp_desktop_only(request: &Value) -> Option<&'static str> {
+    if GraphRequestView::is(request) {
+        return Some("Microsoft 365 changes are approved on the computer.");
+    }
+    let Ok(view) = serde_json::from_value::<McpRequestView>(request.clone()) else {
+        return Some("This request can only be read on the computer.");
+    };
+    match view.action {
+        McpAction::Secrets => Some("Secrets are entered on the computer."),
+        McpAction::SignIn => Some("Signing in happens in the computer's browser."),
+        _ if view.target.len() > MCP_TEXT_LIMIT
+            || view
+                .changes
+                .iter()
+                .any(|c| c.before.len().max(c.after.len()) > MCP_TEXT_LIMIT) =>
+        {
+            Some("This request is too long to show here in full.")
+        }
+        _ => None,
+    }
+}
+
+fn mcp_request(request_id: &str, request: &Value, decision: Decision) -> RemoteItem {
+    let desktop_only = mcp_desktop_only(request).map(str::to_string);
+    let decision = self::decision(decision);
+    let shown = |text: &str| match cut(text, MCP_TEXT_LIMIT) {
+        (text, false) => text.to_string(),
+        (text, true) => format!("{text}…"),
+    };
+    let request_id = request_id.to_string();
+    if let Ok(view) = serde_json::from_value::<McpRequestView>(request.clone()) {
+        return RemoteItem::McpRequest {
+            request_id,
+            action: match view.action {
+                McpAction::Create => rpc::McpAction::Create,
+                McpAction::Update => rpc::McpAction::Update,
+                McpAction::Delete => rpc::McpAction::Delete,
+                McpAction::Secrets => rpc::McpAction::Secrets,
+                McpAction::SignIn => rpc::McpAction::SignIn,
+            },
+            server_id: view.id,
+            name: view.name,
+            transport: match view.kind {
+                McpKind::Stdio => "stdio".into(),
+                McpKind::Http => "http".into(),
+            },
+            target: shown(&view.target),
+            changes: view
+                .changes
+                .iter()
+                .map(|c| rpc::FieldChange {
+                    field: c.field.clone(),
+                    before: shown(&c.before),
+                    after: shown(&c.after),
+                })
+                .collect(),
+            secrets: view.secrets,
+            oauth: view.oauth,
+            reason: view.reason,
+            desktop_only,
+            decision,
+        };
+    }
+    // A Microsoft 365 write, or a request this version can't read: what it
+    // would do, to deny or to answer on the desktop.
+    let (name, target) = match serde_json::from_value::<GraphRequestView>(request.clone()) {
+        Ok(view) => {
+            let mut lines: Vec<String> = view
+                .fields
+                .iter()
+                .map(|(field, value)| format!("{field}: {value}"))
+                .collect();
+            lines.extend(view.body);
+            (view.title, shown(&lines.join("\n")))
+        }
+        Err(_) => ("A request".into(), String::new()),
+    };
+    RemoteItem::McpRequest {
+        request_id,
+        action: rpc::McpAction::Unknown,
+        server_id: String::new(),
+        name,
+        transport: "other".into(),
+        target,
+        changes: Vec::new(),
+        secrets: Vec::new(),
+        oauth: false,
+        reason: None,
+        desktop_only,
+        decision,
+    }
+}
+
+fn computer_access(request_id: &str, request: &Value, decision: Decision) -> RemoteItem {
+    let Ok(view) = serde_json::from_value::<AccessView>(request.clone()) else {
+        return RemoteItem::Other {
+            label: "Answer on the desktop: a request to use the computer".into(),
+        };
+    };
+    RemoteItem::ComputerAccess {
+        request_id: request_id.to_string(),
+        apps: view
+            .apps
+            .into_iter()
+            .map(|app| rpc::AccessApp {
+                warning: app
+                    .warning
+                    .as_deref()
+                    .and_then(Warning::from_id)
+                    .map(|w| w.label().to_string()),
+                name: app.name,
+            })
+            .collect(),
+        reason: view.reason,
+        whole_desktop: view.whole_desktop,
+        kept: view.kept,
+        decision: self::decision(decision),
+    }
+}
+
 /// Transcript row `ix` as a device shows it: [`item`], with a review
 /// checklist answerable by its index.
-pub fn item_at(ix: usize, item: &ChatItem, streaming: bool) -> RemoteItem {
+fn item_at(ix: usize, item: &ChatItem, streaming: bool) -> RemoteItem {
     match item {
         ChatItem::ReviewFindings {
             reviewer,
@@ -144,12 +423,16 @@ pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
                 .collect(),
             decision: self::decision(*decision),
         },
-        ChatItem::McpRequest { .. } => RemoteItem::Other {
-            label: "Answer on the desktop: a request to change MCP servers".into(),
-        },
-        ChatItem::ComputerAccess { .. } => RemoteItem::Other {
-            label: "Answer on the desktop: a request to use the computer".into(),
-        },
+        ChatItem::McpRequest {
+            request_id,
+            request,
+            decision,
+        } => mcp_request(request_id, request, *decision),
+        ChatItem::ComputerAccess {
+            request_id,
+            request,
+            decision,
+        } => computer_access(request_id, request, *decision),
         ChatItem::Elicitation {
             request, decision, ..
         } => RemoteItem::Elicitation {
@@ -158,6 +441,8 @@ pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
             message: request.message.clone(),
             url: request.url.clone(),
             schema: (!request.schema.is_null()).then(|| request.schema.clone()),
+            property_order: request.property_order.clone(),
+            title: request.title.clone(),
             decision: self::decision(*decision),
         },
         ChatItem::Result {
@@ -170,13 +455,19 @@ pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
             duration_ms: Some(*duration_ms),
             cost_usd: None,
         },
-        ChatItem::Notice { kind, text, .. } => RemoteItem::Notice {
+        ChatItem::Notice { kind, text, action } => RemoteItem::Notice {
             level: match kind {
                 NoticeKind::Info => NoticeLevel::Info,
                 NoticeKind::Warning => NoticeLevel::Warning,
                 NoticeKind::Error => NoticeLevel::Error,
             },
-            text: text.clone(),
+            text: match action {
+                Some(NoticeAction::McpSignIn { .. } | NoticeAction::ProviderSignIn { .. }) => {
+                    format!("{} Sign in on the computer.", text.trim_end())
+                }
+                _ => text.clone(),
+            },
+            actions: Vec::new(),
         },
         ChatItem::ReviewFindings { findings, .. } => RemoteItem::Other {
             label: format!(
@@ -189,18 +480,27 @@ pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
         },
         ChatItem::WorktreeSetup {
             status, command, ..
-        } => setup_item("Worktree setup", *status, command),
+        } => setup_item("Worktree setup", *status, command, None),
         ChatItem::ContainerPrep {
-            status, sandbox, ..
-        } => setup_item("Container", *status, sandbox),
+            status,
+            sandbox,
+            error,
+            ..
+        } => setup_item("Container", *status, sandbox, error.as_deref()),
     }
 }
 
-fn setup_item(what: &str, status: SetupStatus, detail: &str) -> RemoteItem {
+fn setup_item(what: &str, status: SetupStatus, detail: &str, error: Option<&str>) -> RemoteItem {
     match status {
         SetupStatus::Failed => RemoteItem::Notice {
             level: NoticeLevel::Error,
-            text: format!("{what} failed: {}", one_line(detail)),
+            text: match error {
+                Some(error) => {
+                    format!("{what} failed: {} · {}", one_line(detail), one_line(error))
+                }
+                None => format!("{what} failed: {}", one_line(detail)),
+            },
+            actions: Vec::new(),
         },
         _ => RemoteItem::Other {
             label: format!("{what}: {}", one_line(detail)),
@@ -735,24 +1035,107 @@ mod tests {
     }
 
     #[test]
-    fn desktop_only_cards_say_so() {
-        for card in [
-            ChatItem::McpRequest {
-                request_id: "m".into(),
-                request: json!({}),
-                decision: Decision::Pending,
-            },
-            ChatItem::ComputerAccess {
-                request_id: "c".into(),
-                request: json!({}),
-                decision: Decision::Pending,
-            },
-        ] {
+    fn an_agents_requests_show_everything_the_desktop_card_does() {
+        let access = AccessView::new(
+            &["Kate".into(), "Konsole".into()],
+            "Type a note.".into(),
+            true,
+            vec!["Firefox".into()],
+        );
+        let card = ChatItem::ComputerAccess {
+            request_id: "c".into(),
+            request: access.to_value(),
+            decision: Decision::Pending,
+        };
+        let RemoteItem::ComputerAccess {
+            apps,
+            reason,
+            whole_desktop: true,
+            kept,
+            decision: RemoteDecision::Pending,
+            ..
+        } = item(&card, false)
+        else {
+            panic!("a computer access card");
+        };
+        assert_eq!((apps[0].name.as_str(), &apps[0].warning), ("Kate", &None));
+        assert_eq!(
+            apps[1].warning.as_deref(),
+            Some("Equivalent to shell access")
+        );
+        assert_eq!(
+            (reason.as_str(), kept),
+            ("Type a note.", vec!["Firefox".to_string()])
+        );
+
+        let mut view = McpRequestView {
+            action: McpAction::Create,
+            id: "linear".into(),
+            name: "Linear".into(),
+            kind: McpKind::Stdio,
+            target: "npx -y linear".into(),
+            changes: Vec::new(),
+            secrets: vec!["LINEAR_API_KEY".into()],
+            stored: Vec::new(),
+            oauth: false,
+            reason: Some("To file issues.".into()),
+        };
+        let shown = |view: &McpRequestView| {
+            let request = view.to_value();
+            item(
+                &ChatItem::McpRequest {
+                    request_id: "m".into(),
+                    request,
+                    decision: Decision::Pending,
+                },
+                false,
+            )
+        };
+        assert!(matches!(
+            shown(&view),
+            RemoteItem::McpRequest { action: rpc::McpAction::Create, transport, target,
+                secrets, desktop_only: None, .. }
+                if transport == "stdio" && target == "npx -y linear"
+                    && secrets == ["LINEAR_API_KEY"]
+        ));
+        // What takes a secret, a sign-in or more room stays on the desktop.
+        view.target = "x".repeat(MCP_TEXT_LIMIT + 1);
+        assert!(mcp_desktop_only(&view.to_value()).is_some());
+        view.target = "npx".into();
+        for action in [McpAction::Secrets, McpAction::SignIn] {
+            view.action = action;
             assert!(matches!(
-                item(&card, false),
-                RemoteItem::Other { label } if label.starts_with("Answer on the desktop")
+                shown(&view),
+                RemoteItem::McpRequest {
+                    desktop_only: Some(_),
+                    ..
+                }
             ));
         }
+        let mail = json!({"graph": true, "tool": "send_mail", "area": "mail",
+            "title": "Send an email", "fields": [["To", "a@example.com"]], "body": "Hi"});
+        assert!(mcp_desktop_only(&mail).is_some());
+        assert!(mcp_desktop_only(&json!({})).is_some());
+        // One that can't be read says where to answer it.
+        assert!(matches!(
+            item(
+                &ChatItem::ComputerAccess {
+                    request_id: "c".into(),
+                    request: json!({}),
+                    decision: Decision::Pending,
+                },
+                false
+            ),
+            RemoteItem::Other { label } if label.starts_with("Answer on the desktop")
+        ));
+    }
+
+    #[test]
+    fn row_actions_are_found_by_their_ids() {
+        for action in RowAction::ALL {
+            assert_eq!(RowAction::from_id(action.id()), Some(action));
+        }
+        assert_eq!(RowAction::from_id("nope"), None);
     }
 
     #[test]
@@ -787,7 +1170,8 @@ mod tests {
             item(&notice, false),
             RemoteItem::Notice {
                 level: NoticeLevel::Warning,
-                text: "Retrying".into()
+                text: "Retrying".into(),
+                actions: Vec::new(),
             }
         );
         let findings = ChatItem::ReviewFindings {

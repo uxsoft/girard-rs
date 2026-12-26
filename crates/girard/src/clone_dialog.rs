@@ -69,6 +69,11 @@ impl Prefs {
     }
 }
 
+/// Whether clones as `account` go over ssh, as last chosen in the dialog.
+pub fn clones_over_ssh(account: &Account) -> bool {
+    Prefs::load().ssh.contains(&account.label())
+}
+
 /// `None` while loading.
 type Loaded<T> = Option<Result<T, String>>;
 

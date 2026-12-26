@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use remote_protocol::rpc::{
-    Call, ErrorCode, NoticeLevel, RemoteItem, SessionStatus, SessionSummary,
+    Call, Decision, ErrorCode, NoticeLevel, RemoteItem, SessionStatus, SessionSummary,
 };
 
 use super::conn::ConnStatus;
@@ -501,6 +501,7 @@ impl RemoteSessionView {
                 url,
                 schema,
                 decision,
+                ..
             } => self.render_elicitation(
                 ix, request_id, server, message, url, schema, decision, window, cx,
             ),
@@ -551,7 +552,7 @@ impl RemoteSessionView {
                     })
                     .into_any_element()
             }
-            RemoteItem::Notice { level, text } => {
+            RemoteItem::Notice { level, text, .. } => {
                 let (icon, color) = match level {
                     NoticeLevel::Error => (Lucide::CircleX, theme.danger),
                     NoticeLevel::Warning => (Lucide::TriangleAlert, theme.warning),
@@ -582,6 +583,34 @@ impl RemoteSessionView {
                     crate::text::count(findings.len(), "finding", "findings")
                 ))
                 .into_any_element(),
+            // Read only here: answered on that computer, or its phone app.
+            RemoteItem::ComputerAccess {
+                apps,
+                reason,
+                decision,
+                ..
+            } => {
+                let apps: Vec<String> = apps.into_iter().map(|a| a.name).collect();
+                request_row(
+                    Lucide::Monitor,
+                    format!("Use the computer: {}", apps.join(", ")),
+                    reason,
+                    decision,
+                    &theme,
+                )
+            }
+            RemoteItem::McpRequest {
+                name,
+                target,
+                decision,
+                ..
+            } => request_row(
+                Lucide::Network,
+                format!("Change MCP server {name}"),
+                target,
+                decision,
+                &theme,
+            ),
             RemoteItem::Unknown => div().into_any_element(),
         }
     }
@@ -859,6 +888,37 @@ fn note(icon: Lucide, text: String, theme: &Theme) -> Div {
         .text_color(theme.muted_foreground)
         .child(Icon::new(icon).xsmall())
         .child(text)
+}
+
+/// An agent's request for something only its own computer, or the phone app,
+/// answers.
+fn request_row(
+    icon: Lucide,
+    title: String,
+    detail: String,
+    decision: Decision,
+    theme: &Theme,
+) -> AnyElement {
+    v_flex()
+        .w_full()
+        .gap_1()
+        .child(note(icon, title, theme))
+        .when(!detail.is_empty(), |d| {
+            d.child(div().pl_5().text_xs().child(detail))
+        })
+        .child(
+            div()
+                .pl_5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(match decision {
+                    Decision::Pending => "Waiting for someone on that computer",
+                    Decision::Allowed | Decision::AllowedAlways => "Allowed",
+                    Decision::Denied => "Denied",
+                    _ => "Cancelled",
+                }),
+        )
+        .into_any_element()
 }
 
 impl Render for RemoteSessionView {

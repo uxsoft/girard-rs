@@ -787,16 +787,23 @@ pub(crate) fn decided(
         .text_xs()
         .text_color(theme.muted_foreground)
         .children(icon.map(|icon| icon.xsmall()))
-        .child(match mark {
-            Some(mark) if decision != Decision::Pending => format!(
-                "{} from {} · {}",
-                decision_label(decision),
-                mark.device,
-                mark.at.with_timezone(&chrono::Local).format("%H:%M")
-            ),
-            _ => decision_label(decision).to_string(),
-        })
+        .child(marked(
+            decision_label(decision),
+            mark.filter(|_| decision != Decision::Pending),
+        ))
         .into_any_element()
+}
+
+/// An outcome, with the device it came from if one answered.
+pub(crate) fn marked(outcome: &str, mark: Option<crate::store::RemoteMark>) -> String {
+    match mark {
+        Some(mark) => format!(
+            "{outcome} from {} · {}",
+            mark.device,
+            mark.at.with_timezone(&chrono::Local).format("%H:%M")
+        ),
+        None => outcome.to_string(),
+    }
 }
 
 /// The transcript's last row while the agent works: what it's doing, for how

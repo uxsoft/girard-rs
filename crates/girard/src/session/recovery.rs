@@ -124,6 +124,25 @@ impl Session {
         });
     }
 
+    /// A turn for `text` that failed; the row of its notice.
+    #[cfg(test)]
+    pub(crate) fn preview_failed_turn(&mut self, text: &str, cx: &mut Context<Self>) -> usize {
+        let message = self.push(ChatItem::User {
+            text: text.into(),
+            presentation: None,
+            attachments: Vec::new(),
+            at: None,
+        });
+        let notice = self.push(ChatItem::Notice {
+            kind: NoticeKind::Error,
+            text: "API Error: 529 Overloaded".into(),
+            action: None,
+        });
+        self.note_failure(Some(message), Some(notice));
+        self.changed(cx);
+        notice
+    }
+
     pub(super) fn note_stop(&mut self) {
         self.turn_end = Some(TurnEnd {
             why: Why::Stopped,

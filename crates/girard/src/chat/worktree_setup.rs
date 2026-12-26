@@ -44,7 +44,7 @@ pub(super) fn render(
     cx: &App,
 ) -> AnyElement {
     let s = session.read(cx);
-    let latest = s.last_setup_item() == Some(ix) && !s.read_only();
+    let latest = s.setup_answerable(ix);
     let theme = cx.theme();
     let (icon, title) = match row.status {
         SetupStatus::Running => (None, "Setting up the worktree"),

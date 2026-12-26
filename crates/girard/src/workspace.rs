@@ -1482,6 +1482,7 @@ mod remote_actions;
 #[cfg(test)]
 mod remote_client_tests;
 mod remote_peer;
+mod remote_projects;
 mod remote_push;
 #[cfg(test)]
 mod remote_tests;

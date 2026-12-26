@@ -281,7 +281,10 @@ keychain. The agent never sees them."
             });
         if !pending {
             return body
-                .child(muted(self.decided_label(decision).into()))
+                .child(muted(crate::chat::marked(
+                    self.decided_label(decision),
+                    crate::chat::remote_mark(self.session.read(cx), self.ix),
+                )))
                 .into_any_element();
         }
         if !self.inputs.is_empty() {

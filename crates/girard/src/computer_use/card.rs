@@ -154,7 +154,11 @@ your whole screen, mouse and keyboard.",
     }
     if !pending {
         return body
-            .child(decided(&theme, decision, None))
+            .child(decided(
+                &theme,
+                decision,
+                crate::chat::remote_mark(session.read(cx), ix),
+            ))
             .into_any_element();
     }
     body = body.child(muted(
