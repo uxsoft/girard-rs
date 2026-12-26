@@ -121,6 +121,19 @@ pub fn binary(kind: HarnessKind) -> Option<PathBuf> {
         .flatten()
 }
 
+/// Has [`binary`] say `kind` is installed, for tests that need a session to
+/// be able to start without the CLI, which CI doesn't have. An installed one
+/// stays.
+#[cfg(test)]
+pub fn pretend_installed(kind: HarnessKind) {
+    binaries()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(kind)
+        .or_default()
+        .get_or_insert_with(|| PathBuf::from("/nonexistent/girard-test-cli"));
+}
+
 /// Looks for the CLIs again, e.g. after the user installed one.
 pub fn rescan() {
     let found = scan();

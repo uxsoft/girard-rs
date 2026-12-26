@@ -1421,8 +1421,10 @@ fn upload() -> rpc::ImageUpload {
 }
 
 impl Rig {
-    /// Connects the provider the seeded setup uses, so tickets can queue.
+    /// Connects the provider the seeded setup uses, so tickets can queue
+    /// and their agents start, whether or not the CLI is installed here.
     fn connect_provider(&mut self) {
+        crate::harnesses::pretend_installed(agent_core::HarnessKind::Codex);
         let workspace = self.workspace.clone();
         self.cx.update(|cx| {
             workspace.update(cx, |w, cx| {
