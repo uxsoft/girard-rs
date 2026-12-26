@@ -211,10 +211,19 @@ impl ProjectSettings {
         } else {
             remote
         };
+        let (workspace, project) = (self.workspace.clone(), self.project.clone());
+        // Merges wait until the remote and what follows from it agree.
+        let held = workspace.update(cx, |w, cx| {
+            w.workflow.remote_changes.insert(project.clone());
+            cx.notify();
+        });
+        if held.is_err() {
+            return;
+        }
         self.url_status = Some(UrlStatus::Checking);
         cx.notify();
-        let (workspace, project) = (self.workspace.clone(), self.project.clone());
-        let task = cx.spawn_in(window, async move |this, cx| {
+        // Detached: closing the dialog must not leave the change half done.
+        cx.spawn_in(window, async move |this, cx| {
             let checking = url.clone();
             let check = async move {
                 let accounts = crate::github::list_accounts().await.unwrap_or_default();
@@ -226,47 +235,68 @@ impl ProjectSettings {
             let reached = crate::runtime::on_tokio_cancellable(check)
                 .await
                 .unwrap_or_else(|e| Reachability::Error(format!("{e:#}")));
-            let saved = match reached {
+            // Whether git's remote has the URL now, though fetching may have failed.
+            let (saved, changed) = match reached {
+                // Closed before anything changed.
+                _ if this.upgrade().is_none() => (Ok(()), false),
                 Reachability::Reachable { via } => {
                     let (url, name) = (url.clone(), name.clone());
                     cx.background_executor()
                         .spawn(async move {
-                            if let Some(account) = &via {
-                                crate::github::pin_account(&path, account)?;
+                            if let Some(account) = &via
+                                && let Err(error) = crate::github::pin_account(&path, account)
+                            {
+                                return (Err(error), false);
                             }
-                            crate::git::set_remote_url(&path, &name, &url)
+                            let saved = crate::git::set_remote_url(&path, &name, &url);
+                            let changed = saved.is_ok()
+                                || crate::git::remote_url(&path, &name).is_ok_and(|now| now == url);
+                            (saved, changed)
                         })
                         .await
                 }
-                Reachability::NotFound => Err(anyhow::anyhow!(
-                    "Can't find this repository, or no signed-in account can see it."
-                )),
-                Reachability::Error(error) => Err(anyhow::anyhow!(error)),
+                Reachability::NotFound => (
+                    Err(anyhow::anyhow!(
+                        "Can't find this repository, or no signed-in account can see it."
+                    )),
+                    false,
+                ),
+                Reachability::Error(error) => (Err(anyhow::anyhow!(error)), false),
             };
+            workspace
+                .update_in(cx, |w, window, cx| {
+                    w.workflow.remote_changes.remove(&project);
+                    if changed {
+                        w.remote_url_changed(&project, &name, repo_changed, window, cx);
+                    }
+                    // A merge may have waited for this.
+                    w.schedule_autopilot(&project, window, cx);
+                    cx.notify();
+                })
+                .ok();
             this.update_in(cx, |this, window, cx| {
-                this._url_task = None;
                 match saved {
                     Ok(()) => {
                         this.url_status = None;
-                        this.loaded = (name.clone(), url.clone());
+                        this.loaded = (name, url.clone());
                         this.url.update(cx, |i, cx| i.set_value(url, window, cx));
-                        workspace
-                            .update(cx, |w, cx| {
-                                w.remote_url_changed(&project, &name, repo_changed, window, cx)
-                            })
-                            .ok();
                         if let Some((path, ..)) = this.repository(cx) {
                             let branches = Rc::clone(&this.branches);
                             load_repository_branches(path, branches, cx.weak_entity(), cx);
                         }
                     }
-                    Err(error) => this.url_status = Some(UrlStatus::Failed(format!("{error:#}"))),
+                    Err(error) => {
+                        if changed {
+                            this.loaded.0 = name;
+                        }
+                        this.url_status = Some(UrlStatus::Failed(format!("{error:#}")));
+                    }
                 }
                 cx.notify();
             })
             .ok();
-        });
-        self._url_task = Some(task);
+        })
+        .detach();
     }
 
     /// Calls `f` on the workspace with the project's id.

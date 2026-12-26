@@ -466,6 +466,9 @@ pub(super) struct SyncPresentation {
 /// Why a project's repository settings can't change now.
 const SETTINGS_BLOCKED: &str = "Finish the active merge before changing repository settings.";
 
+/// Why merges and repository settings wait while a remote's URL changes.
+const REMOTE_CHANGING: &str = "Wait for the remote's new URL to be checked.";
+
 /// Why a ticket can't be deleted while its worktree is set up.
 const SETUP_RUNNING: &str = "Stop the worktree setup before deleting the ticket";
 
@@ -693,9 +696,7 @@ impl Workspace {
             pull_requests: project.pull_requests,
             branch: self.branch_label(&project, cx),
             local,
-            settings_blocked: self
-                .settings_blocked(project_id)
-                .then(|| SETTINGS_BLOCKED.into()),
+            settings_blocked: self.settings_block_reason(project_id).map(Into::into),
             error: self.workflow.workflow_error.clone(),
             sync: SyncPresentation {
                 local,
@@ -741,7 +742,9 @@ impl Workspace {
 
     /// What holds up `project_id`'s merges and moves, read once per board.
     fn project_busy(&self, project_id: &str, cx: &App) -> ProjectBusy {
-        let orchestrator = self.project_orchestrator_busy(project_id, cx);
+        // A remote being pointed elsewhere holds up merges alike.
+        let orchestrator = self.project_orchestrator_busy(project_id, cx)
+            || self.workflow.remote_changes.contains(project_id);
         ProjectBusy {
             orchestrator,
             merge: orchestrator || self.other_merge_running(project_id, None),
@@ -1126,6 +1129,8 @@ pub(super) struct WorkflowState {
     pub(super) background_tickets: std::collections::HashSet<String>,
     pub(super) ticket_operations: std::collections::HashSet<String>,
     pub(super) merge_assisting: std::collections::HashSet<String>,
+    /// Projects whose remote is being pointed at another URL.
+    pub(super) remote_changes: std::collections::HashSet<String>,
     /// Merging tickets waiting for their pull request's required checks.
     pub(super) checks: pull_requests::ChecksWait,
     pub(super) issue_sync: issue_sync::IssueSync,

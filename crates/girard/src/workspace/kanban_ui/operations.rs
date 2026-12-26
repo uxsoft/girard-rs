@@ -130,6 +130,8 @@ impl Workspace {
         self.schedule_autopilot(&ticket.project_id, window, cx);
         // A merge moves the target the project's other tickets compare with.
         self.refresh_git_status(&ticket.project_id, cx);
+        // It may have recorded the remote's default branch.
+        self.refresh_repository(&ticket.project_id, cx);
         self.finish_board_move(&ticket.id, window, cx);
         if merging {
             self.wait_for_checks(&ticket, window, cx);

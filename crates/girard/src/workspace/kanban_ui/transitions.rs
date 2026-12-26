@@ -323,7 +323,7 @@ impl Workspace {
                     }
                 }
                 MoveStep::StartMergeChat => {
-                    self.start_merge_chat_as(&id, origin == MoveOrigin::Board, window, cx);
+                    self.start_merge_chat_as(&id, origin == MoveOrigin::Board, false, window, cx);
                 }
                 MoveStep::Notify(message) => window.push_notification(message, cx),
             }
@@ -422,21 +422,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_merge_chat_as(id, true, window, cx);
+        self.start_merge_chat_as(id, true, false, window, cx);
     }
 
-    /// Starts the merge; `activate` shows its conversation.
+    /// Starts the merge; `activate` shows its conversation, and `resolved`
+    /// says the remote was already asked for its default branch.
     fn start_merge_chat_as(
         &mut self,
         id: &str,
         activate: bool,
+        resolved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.workflow.workflow_error.is_some() || self.workflow.ticket_operations.contains(id) {
             return;
         }
-        let Some(ticket) = self.workflow.ticket(id).cloned() else {
+        let Some(mut ticket) = self.workflow.ticket(id).cloned() else {
             return;
         };
         if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
@@ -448,6 +450,10 @@ impl Workspace {
         let Some(session) = self.ticket_session(&ticket, cx) else {
             return;
         };
+        if self.workflow.remote_changes.contains(&project.id) {
+            window.push_notification(REMOTE_CHANGING, cx);
+            return;
+        }
         if session.read(cx).is_busy()
             || session.read(cx).status() == Status::NeedsInput
             || !session.read(cx).queue.is_empty()
@@ -465,6 +471,30 @@ impl Workspace {
             self.run_ticket_operation(id, true, window, cx);
             return;
         }
+        let target = match kanban::merge_target(&project, &ticket) {
+            Ok(target) => target,
+            // Asking the remote takes a while.
+            Err(_) if !resolved => {
+                self.resolve_merge_target(id, project, activate, window, cx);
+                return;
+            }
+            Err(error) => {
+                self.merge_target_failed(id, &error, window, cx);
+                return;
+            }
+        };
+        if ticket.target.as_ref() != Some(&target) {
+            // An error from looking for a target, or about another one, is
+            // nothing for the agent to fix.
+            if ticket.error.take().is_some()
+                && self
+                    .change_ticket(id, "start merge", window, cx, |t| t.error = None)
+                    .is_none()
+            {
+                return;
+            }
+            ticket.target = Some(target.clone());
+        }
         let prompt = match kanban::merge_prompt(&project, &ticket) {
             Ok(prompt) => prompt,
             Err(error) => {
@@ -480,6 +510,13 @@ impl Workspace {
         });
         match self.spawn_context(&session, cx) {
             Ok(ctx) => {
+                // The agent merges this target in: it stays, across restarts too.
+                if self
+                    .change_ticket(id, "start merge", window, cx, |t| t.target = Some(target))
+                    .is_none()
+                {
+                    return;
+                }
                 self.workflow.merge_assisting.insert(ticket.id);
                 session.update(cx, |s, cx| s.send_merge_instructions(prompt, &ctx, cx));
                 if activate {
@@ -490,13 +527,70 @@ impl Workspace {
         }
     }
 
+    /// Asks `project`'s remote for its default branch in the background, then
+    /// starts ticket `id`'s merge.
+    fn resolve_merge_target(
+        &mut self,
+        id: &str,
+        project: ProjectRecord,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflow.ticket_operations.insert(id.to_owned());
+        let (id, project_id) = (id.to_owned(), project.id.clone());
+        let task = cx
+            .background_executor()
+            .spawn(async move { kanban::resolve_target(&project) });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.workflow.ticket_operations.remove(&id);
+                match found {
+                    Ok(_) => {
+                        this.refresh_repository(&project_id, cx);
+                        this.refresh_git_status(&project_id, cx);
+                        this.start_merge_chat_as(&id, activate, true, window, cx);
+                    }
+                    Err(error) => this.merge_target_failed(&id, &error, window, cx),
+                }
+                if !this.workflow.ticket_operations.contains(&id) {
+                    this.finish_board_move(&id, window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Tells why ticket `id`'s merge found no target, and keeps it on its
+    /// card.
+    fn merge_target_failed(
+        &mut self,
+        id: &str,
+        error: &anyhow::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::notices::report_failure(window, "start merge", error, cx);
+        let error = format!("{error:#}");
+        self.change_ticket(id, "save ticket", window, cx, |t| t.error = Some(error));
+        cx.notify();
+    }
+
+    /// Whether `project`'s merges wait: for its Orchestrator, a ticket other
+    /// than `own`, or its remote being pointed elsewhere.
     pub(in crate::workspace) fn project_merge_busy(
         &self,
         project: &str,
         own: Option<&str>,
         cx: &App,
     ) -> bool {
-        self.project_orchestrator_busy(project, cx) || self.other_merge_running(project, own)
+        self.project_orchestrator_busy(project, cx)
+            || self.other_merge_running(project, own)
+            || self.workflow.remote_changes.contains(project)
     }
 
     /// Whether the project's Orchestrator is working, waiting for input or has queued messages.
