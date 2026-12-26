@@ -142,6 +142,7 @@ impl Workspace {
             return;
         }
         record.autopilot = on;
+        self.workflow.autopilot_paused.remove(project);
         self.save_projects();
         if on {
             self.note_idle_turns(project, cx);
@@ -300,7 +301,11 @@ impl Workspace {
             .map(|t| t.title.clone())
             .unwrap_or_default();
         self.set_autopilot(project, false, window, cx);
-        window.push_notification(format!("Autopilot paused: “{title}” {why}."), cx);
+        let why = format!("“{title}” {why}.");
+        window.push_notification(format!("Autopilot paused: {why}"), cx);
+        self.workflow
+            .autopilot_paused
+            .insert(project.to_owned(), why);
     }
 
     /// `project`'s tickets as autopilot looks at them, most finished first:
@@ -343,6 +348,24 @@ impl Workspace {
         self.autopilot_tickets(project)
             .into_iter()
             .find(|t| started(t.stage, self.ticket_operating(&t.id)))
+    }
+
+    /// That ticket, the step it is on, and whether it needs the user.
+    pub(in crate::workspace) fn autopilot_current(
+        &self,
+        project: &str,
+        cx: &App,
+    ) -> Option<(&Ticket, usize, bool)> {
+        let ticket = self.autopilot_focus(project)?;
+        let session = self.ticket_session(ticket, cx);
+        let waiting = ticket.error.is_some()
+            || session.is_some_and(|s| {
+                let s = s.read(cx);
+                matches!(s.status(), Status::NeedsInput | Status::Error)
+                    || (ticket.stage == Stage::Planning && s.plan_ready())
+                    || resumable(ticket, s)
+            });
+        Some((ticket, step(ticket), waiting))
     }
 
     pub(super) fn autopilot_snapshot(&self, project: &str, cx: &App) -> Snapshot {

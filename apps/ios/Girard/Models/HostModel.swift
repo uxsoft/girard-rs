@@ -90,6 +90,10 @@ enum HostSignal: Sendable {
         status.isConnected && canWrite && hostProtocol?.has(1, 6) == true
     }
 
+    /// Whether it can show code changes, task lists and Autopilot, and take
+    /// who works on a ticket.
+    var hasWork: Bool { hostProtocol?.has(1, 7) == true }
+
     /// The kinds the phone answers with a sheet; the rest open the session.
     /// A computer older than 1.6 doesn't describe the last two.
     func answersWithSheet(_ kind: AttentionKind) -> Bool {
@@ -234,7 +238,7 @@ enum HostSignal: Sendable {
             workingSince[sessionId] = nil
         case .attentionChanged(let items):
             attention = items
-        case .items, .ticketChanged, .projectJob, .unknown:
+        case .items, .ticketChanged, .projectJob, .boardChanged, .unknown:
             // Only open transcripts, boards and sheets care; they hear it below.
             break
         }

@@ -45,6 +45,15 @@ impl Edits {
     }
 }
 
+/// An edit's call, taken out of its transcript.
+pub struct DeviceEdit {
+    pub name: String,
+    pub input: serde_json::Value,
+    pub base: Option<EditBase>,
+    /// Neither made nor refused yet.
+    pub undecided: bool,
+}
+
 /// How an edit's lines show a running search: the query, whether it minds
 /// case, and which of the row's matches is the current one.
 pub struct EditSearch {
@@ -81,6 +90,21 @@ impl Session {
             .into_iter()
             .map(str::to_string)
             .collect()
+    }
+
+    /// Row `ix`'s edit, for a paired device to read; `None` when it isn't one.
+    pub fn edit_for_device(&self, ix: usize) -> Option<DeviceEdit> {
+        let undecided = match self.record.items.get(ix)? {
+            ChatItem::Tool { result, .. } => result.is_none(),
+            item => item.is_pending(),
+        };
+        let (name, input, base) = self.edit_call(ix)?;
+        (!edit_diff::paths(name, input).is_empty()).then(|| DeviceEdit {
+            name: name.to_string(),
+            input: input.clone(),
+            base: base.cloned(),
+            undecided,
+        })
     }
 
     /// Reads what row `ix`'s files are like before its tool changes them.

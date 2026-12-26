@@ -57,6 +57,9 @@ enum Theme {
     /// Work in progress: blue, so the orange of what needs you stands out.
     static let progressText = Color(light: 0x1F5FAD, dark: 0x7DB3FF)
     static let progressSoft = Color(light: 0xE6EFFB, dark: 0x142A45)
+    /// Behind a diff's added and removed lines.
+    static let diffAdded = Color(light: 0xE3F5E9, dark: 0x11301D)
+    static let diffRemoved = Color(light: 0xFCE8E6, dark: 0x3D1A17)
     static let heading = Color(light: 0xFE640B, dark: 0xFAB387)
 
     /// The pairing screen is dark in both appearances.

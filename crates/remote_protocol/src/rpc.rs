@@ -238,6 +238,9 @@ pub enum Call {
         stage: Stage,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ImageUpload>,
+        /// Who works on it; the host's own default without it. Since 1.7.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        setup: Option<Box<TicketSetup>>,
     },
     /// A ticket's description and attachments. Since 1.4.
     #[serde(rename = "ticket.get")]
@@ -258,6 +261,9 @@ pub enum Call {
         /// Names of attachments to take off.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         remove: Vec<String>,
+        /// Who works on it. Since 1.7.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        setup: Option<Box<TicketSetup>>,
     },
     /// Deletes a ticket with its session, worktree and branch, as the
     /// desktop's Delete does. Answered once it is gone. Since 1.4.
@@ -319,6 +325,48 @@ pub enum Call {
     /// Stops a running [`ProjectJob`] and removes what it made. Since 1.6.
     #[serde(rename = "project.cancel")]
     ProjectCancel { job_id: String },
+    /// The files changed in a session's checkout: a ticket's since its
+    /// branch left the merge target, otherwise the uncommitted ones.
+    /// Since 1.7.
+    #[serde(rename = "session.changes")]
+    SessionChanges { session_id: String },
+    /// The lines changed in one of [`Reply::Changes`]' files. Since 1.7.
+    #[serde(rename = "session.diff")]
+    SessionDiff {
+        session_id: String,
+        path: String,
+        /// Up to 2,000 lines rather than the first ones.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// The lines an edit's row changes: a tool call, or the permission it
+    /// asks for. Since 1.7.
+    #[serde(rename = "item.diff")]
+    ItemDiff {
+        session_id: String,
+        /// The row, as in [`ItemUpsert`].
+        ix: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// The agent's task list. Since 1.7.
+    #[serde(rename = "session.tasks")]
+    SessionTasks { session_id: String },
+    /// Whether autopilot moves a board's tickets, and what it is doing.
+    /// Since 1.7.
+    #[serde(rename = "board.get")]
+    BoardGet { project_id: String },
+    /// Switches a board between Manual and Autopilot. Since 1.7.
+    #[serde(rename = "board.set_autopilot")]
+    BoardSetAutopilot { project_id: String, on: bool },
+    /// Who can work on a project's tickets. Since 1.7.
+    #[serde(rename = "ticket.options")]
+    TicketOptions {
+        project_id: String,
+        /// The ticket whose setup to start from, rather than a new one's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket_id: Option<String>,
+    },
 }
 
 impl Call {
@@ -350,6 +398,13 @@ impl Call {
         "project.create",
         "project.clone",
         "project.cancel",
+        "session.changes",
+        "session.diff",
+        "item.diff",
+        "session.tasks",
+        "board.get",
+        "board.set_autopilot",
+        "ticket.options",
     ];
 
     /// Whether a [`Role::View`] device may make this call: reads, and
@@ -369,6 +424,11 @@ impl Call {
                 | Self::TicketGet { .. }
                 | Self::TicketAttachment { .. }
                 | Self::SessionOptions { .. }
+                | Self::SessionChanges { .. }
+                | Self::SessionDiff { .. }
+                | Self::ItemDiff { .. }
+                | Self::SessionTasks { .. }
+                | Self::BoardGet { .. }
                 | Self::DeviceSetPush { .. }
                 | Self::DeviceRename { .. }
         )
@@ -454,6 +514,22 @@ pub enum Reply {
     ProjectJob {
         job: ProjectJob,
     },
+    /// The answer to `session.changes`. Since 1.7.
+    Changes(Changes),
+    /// The answer to `session.diff` and `item.diff`. Since 1.7.
+    Diffs {
+        files: Vec<FileDiff>,
+    },
+    /// The answer to `session.tasks`. Since 1.7.
+    Tasks {
+        tasks: Vec<AgentTask>,
+    },
+    /// The answer to `board.get` and `board.set_autopilot`. Since 1.7.
+    Board {
+        board: Box<Board>,
+    },
+    /// The answer to `ticket.options`. Since 1.7.
+    TicketOptions(TicketOptions),
     /// A reply from a newer version; the request succeeded.
     #[serde(other)]
     Unknown,
@@ -517,6 +593,11 @@ pub enum Event {
     ProjectJob {
         job: ProjectJob,
     },
+    /// A board's autopilot was switched, or got further. Since 1.7.
+    BoardChanged {
+        project_id: String,
+        board: Box<Board>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -554,6 +635,10 @@ pub struct SessionSummary {
     /// What it waits for, when it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<AttentionKind>,
+    /// How far the agent is through its task list, while it has one to
+    /// show. Since 1.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<TaskProgress>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -650,6 +735,211 @@ pub struct TicketSummary {
     pub error: Option<String>,
     /// The columns `ticket.move` accepts right now.
     pub can_move_to: Vec<Stage>,
+    /// Who works on it, or will: an agent's name, or a model's. Since 1.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+/// How far an agent is through its task list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskProgress {
+    pub done: u32,
+    pub total: u32,
+    /// The task it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+}
+
+/// One item of an agent's task list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentTask {
+    pub text: String,
+    /// Its label while in progress, such as "Running the tests".
+    pub active: String,
+    pub status: TaskStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    InProgress,
+    Completed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The files changed in a session's checkout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Changes {
+    /// The branch a ticket's changes are compared with; without it they are
+    /// the uncommitted ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub files: Vec<ChangedFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangedFile {
+    /// Relative to the checkout.
+    pub path: String,
+    /// Its path before a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub status: FileStatus,
+    pub added: u32,
+    pub removed: u32,
+    #[serde(default)]
+    pub binary: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The lines changed in a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileDiff {
+    pub file: ChangedFile,
+    pub hunks: Vec<DiffHunk>,
+    /// Lines left out of `hunks`.
+    #[serde(default)]
+    pub hidden: u32,
+    /// Why there are no lines, such as a file too large to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiffHunk {
+    /// `@@ -1,2 +1,3 @@ fn main()`; empty when the place isn't known.
+    pub header: String,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiffLine {
+    pub kind: LineKind,
+    /// Its number before the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<u32>,
+    /// Its number after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<u32>,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LineKind {
+    Context,
+    Added,
+    Removed,
+    /// A remark about the lines, such as a missing newline at the end.
+    Note,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A board's autopilot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Board {
+    pub autopilot: bool,
+    /// The ticket it works on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<AutopilotTicket>,
+    /// The To Do tickets it starts next, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<String>,
+    /// Why it switched itself off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AutopilotTicket {
+    pub ticket_id: String,
+    pub title: String,
+    pub step: AutopilotStep,
+    /// It needs the user before it goes on.
+    #[serde(default)]
+    pub waiting: bool,
+    /// When it reached each step so far, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reached: Vec<StepReached>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StepReached {
+    pub step: AutopilotStep,
+    /// Unix milliseconds.
+    pub at: i64,
+}
+
+/// The steps autopilot takes a ticket through, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutopilotStep {
+    Plan,
+    Implement,
+    Review,
+    Fix,
+    Merge,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Who works on a ticket: an agent, or a harness and model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TicketSetup {
+    /// An [`AgentOption::id`]. It sets the harness and model, so those are
+    /// ignored with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// A [`HarnessOption::id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    /// The mode it works in once its plan is approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// The answer to `ticket.options`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TicketOptions {
+    pub agents: Vec<AgentOption>,
+    pub harnesses: Vec<HarnessOption>,
+    /// The ticket's setup, or what a new ticket gets.
+    pub setup: TicketSetup,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentOption {
+    pub id: String,
+    pub name: String,
+    /// The [`HarnessOption::id`] it runs on, whose modes it takes.
+    pub harness: String,
+    /// Its model's name.
+    pub model: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessOption {
+    pub id: String,
+    pub name: String,
+    pub models: Vec<ModelOption>,
+    /// The modes a ticket can work in. The host picks another when the
+    /// model can't take the one chosen.
+    pub modes: Vec<ModeOption>,
 }
 
 /// The answer to `session.subscribe`.
@@ -702,6 +992,9 @@ pub enum RemoteItem {
         running: bool,
         #[serde(default)]
         truncated: bool,
+        /// The files it edits, for `item.diff`. Since 1.7.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
     },
     Permission {
         request_id: String,
@@ -713,6 +1006,9 @@ pub enum RemoteItem {
         /// Whether "Always allow" is offered.
         #[serde(default)]
         can_always: bool,
+        /// The files it would edit, for `item.diff`. Since 1.7.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
         decision: Decision,
     },
     Question {
@@ -1307,6 +1603,11 @@ mod tests {
                 description: None,
                 stage: Stage::Backlog,
                 images: Vec::new(),
+                setup: None,
+            },
+            Call::BoardSetAutopilot {
+                project_id: "p".into(),
+                on: true,
             },
         ] {
             assert!(!write.is_read_only(), "{write:?}");

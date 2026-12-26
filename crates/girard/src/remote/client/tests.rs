@@ -441,6 +441,7 @@ fn summary() -> SessionSummary {
         ticket_id: None,
         updated_at: 0,
         attention: None,
+        tasks: None,
     }
 }
 

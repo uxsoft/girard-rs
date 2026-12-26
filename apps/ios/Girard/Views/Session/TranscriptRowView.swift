@@ -5,6 +5,8 @@ import SwiftUI
 struct TranscriptRowView: View {
     let row: TranscriptRow
     let transcript: TranscriptModel
+    /// Shows the lines the edit at an index changed in these files.
+    var showEdit: (UInt32, [String]) -> Void = { _, _ in }
 
     var body: some View {
         switch row.item {
@@ -15,9 +17,9 @@ struct TranscriptRowView: View {
         case .thinking(let text):
             ThinkingRow(text: text)
         case .tool(let tool):
-            ToolRow(tool: tool)
+            ToolRow(tool: tool, showEdit: edited(tool.files))
         case .permission, .question, .plan, .elicitation, .computerAccess, .mcpRequest:
-            InlineCard(item: row.item, transcript: transcript)
+            InlineCard(item: row.item, transcript: transcript, showEdit: edited(editedFiles))
         case .review(let review):
             ReviewInlineCard(review: review, transcript: transcript)
         case .result(let result):
@@ -29,6 +31,17 @@ struct TranscriptRowView: View {
         case .unknown:
             EmptyView()
         }
+    }
+
+    private var editedFiles: [String] {
+        if case .permission(let card) = row.item { return card.files }
+        return []
+    }
+
+    /// Opens this row's lines; nil when it isn't an edit.
+    private func edited(_ files: [String]) -> (() -> Void)? {
+        guard !files.isEmpty, transcript.host.hasWork else { return nil }
+        return { showEdit(row.ix, files) }
     }
 }
 
@@ -136,15 +149,18 @@ struct ThinkingRow: View {
     }
 }
 
-/// A tool call in one line; tap to see its output.
+/// A tool call in one line; tap to see its output, or an edit's lines.
 struct ToolRow: View {
     let tool: RemoteItem.Tool
+    var showEdit: (() -> Void)?
     @State private var open = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                if tool.output != nil {
+                if let showEdit, !tool.isError {
+                    showEdit()
+                } else if tool.output != nil {
                     open.toggle()
                 }
             } label: {
@@ -159,13 +175,19 @@ struct ToolRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 0)
+                    if showEdit != nil, !tool.isError {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.faint)
+                            .accessibilityHidden(true)
+                    }
                 }
                 .frame(minHeight: 32)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(tool.name), \(tool.summary), \(status)")
-            .accessibilityHint(tool.output == nil ? "" : open ? "Hides the output" : "Shows the output")
+            .accessibilityHint(hint)
             if open, let output = tool.output {
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(output + (tool.truncated ? "\n…" : ""))
@@ -177,6 +199,11 @@ struct ToolRow: View {
                 .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
             }
         }
+    }
+
+    private var hint: String {
+        if showEdit != nil, !tool.isError { return "Shows the changes" }
+        return tool.output == nil ? "" : open ? "Hides the output" : "Shows the output"
     }
 
     private var status: String {
@@ -225,6 +252,8 @@ struct ResultRow: View {
 struct InlineCard: View {
     let item: RemoteItem
     let transcript: TranscriptModel
+    /// Shows the lines an edit changes.
+    var showEdit: (() -> Void)?
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -256,7 +285,7 @@ struct InlineCard: View {
 
     private var icon: String {
         switch item {
-        case .permission: "terminal"
+        case .permission(let card): card.files.isEmpty ? "terminal" : "pencil"
         case .question: "questionmark.bubble"
         case .plan: "list.bullet.clipboard"
         case .computerAccess: "cursorarrow.rays"
@@ -267,7 +296,7 @@ struct InlineCard: View {
 
     private var title: String {
         switch item {
-        case .permission(let card): PermissionText.title(card.toolName)
+        case .permission(let card): PermissionText.title(card)
         case .question(let card): card.questions.count == 1 ? "A question" : "\(card.questions.count) questions"
         case .plan: "Plan ready"
         case .elicitation(let card): card.title ?? "\(card.server) asks for details"
@@ -279,6 +308,33 @@ struct InlineCard: View {
 
     @ViewBuilder private var detail: some View {
         switch item {
+        case .permission(let card) where showEdit != nil:
+            Button {
+                if pending {
+                    open(card.requestId)
+                } else {
+                    showEdit?()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(card.files.joined(separator: "\n"))
+                        .font(.monoBody)
+                        .foregroundStyle(Theme.foreground)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows the changes")
         case .permission(let card):
             Text(card.summary)
                 .font(.monoBody)
@@ -489,6 +545,15 @@ struct ViewOnlyNote: View {
 }
 
 enum PermissionText {
+    /// "Edit 2 files?" for an edit that says which.
+    static func title(_ card: RemoteItem.Permission) -> String {
+        switch card.files.count {
+        case 0: title(card.toolName)
+        case 1: "Edit a file?"
+        default: "Edit \(card.files.count) files?"
+        }
+    }
+
     static func title(_ tool: String) -> String {
         switch tool {
         case "Bash": "Run a command?"

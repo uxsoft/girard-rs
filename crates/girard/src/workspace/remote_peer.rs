@@ -84,6 +84,7 @@ struct Sent {
     sessions: HashMap<String, SessionMark>,
     tickets: HashMap<String, TicketMark>,
     projects: Vec<rpc::ProjectSummary>,
+    boards: HashMap<String, rpc::Board>,
     attention: Vec<rpc::Attention>,
 }
 
@@ -98,6 +99,7 @@ struct SessionMark {
     harness: agent_core::HarnessKind,
     ticket: Option<String>,
     error: Option<String>,
+    tasks: Option<rpc::TaskProgress>,
 }
 
 /// What a ticket's summary depends on, but for the columns it can move to,
@@ -113,6 +115,7 @@ struct TicketMark {
     pull_request: Option<u64>,
     operating: bool,
     waiting: bool,
+    agent: Option<String>,
 }
 
 /// Whether a row may still change once sent.
@@ -261,6 +264,7 @@ impl Workspace {
                 description,
                 stage,
                 images,
+                setup,
             } => {
                 return self.remote_ticket_create(
                     device,
@@ -269,6 +273,7 @@ impl Workspace {
                     description,
                     stage,
                     images,
+                    setup.map(|setup| *setup),
                     cx,
                 );
             }
@@ -282,6 +287,7 @@ impl Workspace {
                 description,
                 add_images,
                 remove,
+                setup,
             } => {
                 return self.remote_ticket_edit(
                     device,
@@ -290,6 +296,7 @@ impl Workspace {
                     description,
                     add_images,
                     remove,
+                    setup.map(|setup| *setup),
                     cx,
                 );
             }
@@ -313,6 +320,28 @@ impl Workspace {
                 return self.remote_project_clone(device, account, repo, cx);
             }
             Call::ProjectCancel { job_id } => self.remote_project_cancel(&device, &job_id, cx),
+            Call::SessionChanges { session_id } => {
+                return self.remote_session_changes(&session_id, cx);
+            }
+            Call::SessionDiff {
+                session_id,
+                path,
+                all,
+            } => return self.remote_session_diff(&session_id, path, all, cx),
+            Call::ItemDiff {
+                session_id,
+                ix,
+                all,
+            } => return self.remote_item_diff(&session_id, ix as usize, all, cx),
+            Call::SessionTasks { session_id } => self.remote_session_tasks(&session_id, cx),
+            Call::BoardGet { project_id } => self.remote_board_get(&project_id, cx),
+            Call::BoardSetAutopilot { project_id, on } => {
+                return self.remote_set_autopilot(device, project_id, on, cx);
+            }
+            Call::TicketOptions {
+                project_id,
+                ticket_id,
+            } => self.remote_ticket_options(&project_id, ticket_id.as_deref(), cx),
             // The hub keeps push tokens and names with the devices.
             Call::DeviceSetPush { .. } | Call::DeviceRename { .. } => {
                 refuse(ErrorCode::Internal, "Handled by the host.")
@@ -375,7 +404,12 @@ impl Workspace {
         let waiting = self
             .ticket_session(ticket, cx)
             .is_some_and(|s| s.read(cx).status() == Status::NeedsInput);
-        mapping::ticket(ticket, waiting, can_move_to)
+        mapping::ticket(
+            ticket,
+            waiting,
+            can_move_to,
+            self.remote_ticket_agent(ticket, cx),
+        )
     }
 
     /// The project's tickets in `stages` (all when empty), in board order.
@@ -1132,6 +1166,7 @@ impl Workspace {
             harness: s.record.setup.harness,
             ticket: self.remote_ticket_of(s.id()).map(str::to_string),
             error: s.error().map(str::to_string),
+            tasks: mapping::task_progress(s),
         }
     }
 
@@ -1148,6 +1183,7 @@ impl Workspace {
             waiting: self
                 .ticket_session(ticket, cx)
                 .is_some_and(|s| s.read(cx).status() == Status::NeedsInput),
+            agent: self.remote_ticket_agent(ticket, cx),
         }
     }
 
@@ -1209,6 +1245,20 @@ impl Workspace {
             self.remote.sent.projects = projects.clone();
             events.push(rpc::Event::ProjectsChanged { projects });
         }
+        let boards: HashMap<String, rpc::Board> = self
+            .projects
+            .iter()
+            .map(|p| (p.id.clone(), self.remote_board(&p.id, cx)))
+            .collect();
+        for (project_id, board) in &boards {
+            if self.remote.sent.boards.get(project_id) != Some(board) {
+                events.push(rpc::Event::BoardChanged {
+                    project_id: project_id.clone(),
+                    board: Box::new(board.clone()),
+                });
+            }
+        }
+        self.remote.sent.boards = boards;
         if sessions_changed {
             let attention = self.remote_attention(cx);
             if attention != self.remote.sent.attention {

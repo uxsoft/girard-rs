@@ -19,6 +19,52 @@
       ],
       "type": "object"
     },
+    "AgentOption": {
+      "properties": {
+        "harness": {
+          "description": "The [`HarnessOption::id`] it runs on, whose modes it takes.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "model": {
+          "description": "Its model's name.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "harness",
+        "model"
+      ],
+      "type": "object"
+    },
+    "AgentTask": {
+      "description": "One item of an agent's task list.",
+      "properties": {
+        "active": {
+          "description": "Its label while in progress, such as \"Running the tests\".",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "active",
+        "status"
+      ],
+      "type": "object"
+    },
     "Answer": {
       "description": "An answer to a card.",
       "oneOf": [
@@ -225,6 +271,147 @@
           "type": "string"
         }
       ]
+    },
+    "AutopilotStep": {
+      "description": "The steps autopilot takes a ticket through, in order.",
+      "enum": [
+        "plan",
+        "implement",
+        "review",
+        "fix",
+        "merge",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "AutopilotTicket": {
+      "properties": {
+        "reached": {
+          "description": "When it reached each step so far, in order.",
+          "items": {
+            "$ref": "#/$defs/StepReached"
+          },
+          "type": "array"
+        },
+        "step": {
+          "$ref": "#/$defs/AutopilotStep"
+        },
+        "ticket_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "waiting": {
+          "default": false,
+          "description": "It needs the user before it goes on.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ticket_id",
+        "title",
+        "step"
+      ],
+      "type": "object"
+    },
+    "Board": {
+      "description": "A board's autopilot.",
+      "properties": {
+        "autopilot": {
+          "type": "boolean"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutopilotTicket"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The ticket it works on."
+        },
+        "paused": {
+          "description": "Why it switched itself off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "queue": {
+          "description": "The To Do tickets it starts next, in order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "autopilot"
+      ],
+      "type": "object"
+    },
+    "ChangedFile": {
+      "properties": {
+        "added": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "binary": {
+          "default": false,
+          "type": "boolean"
+        },
+        "old_path": {
+          "description": "Its path before a rename.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Relative to the checkout.",
+          "type": "string"
+        },
+        "removed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/FileStatus"
+        }
+      },
+      "required": [
+        "path",
+        "status",
+        "added",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "Changes": {
+      "description": "The files changed in a session's checkout.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ChangedFile"
+          },
+          "type": "array"
+        },
+        "target": {
+          "description": "The branch a ticket's changes are compared with; without it they are\nthe uncommitted ones.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
     },
     "ClientMessage": {
       "description": "From a host or controller to the relay.",
@@ -460,6 +647,58 @@
       "description": "A paired controller device.",
       "type": "string"
     },
+    "DiffHunk": {
+      "properties": {
+        "header": {
+          "description": "`@@ -1,2 +1,3 @@ fn main()`; empty when the place isn't known.",
+          "type": "string"
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/DiffLine"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "header",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "DiffLine": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/LineKind"
+        },
+        "new": {
+          "description": "Its number after it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "old": {
+          "description": "Its number before the change.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
     "ElicitationAction": {
       "enum": [
         "accept",
@@ -641,6 +880,27 @@
           "type": "object"
         },
         {
+          "description": "A board's autopilot was switched, or got further. Since 1.7.",
+          "properties": {
+            "board": {
+              "$ref": "#/$defs/Board"
+            },
+            "event": {
+              "const": "board_changed",
+              "type": "string"
+            },
+            "project_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "project_id",
+            "board"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "event": {
               "const": "unknown",
@@ -673,6 +933,49 @@
         "after"
       ],
       "type": "object"
+    },
+    "FileDiff": {
+      "description": "The lines changed in a file.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ChangedFile"
+        },
+        "hidden": {
+          "default": 0,
+          "description": "Lines left out of `hunks`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hunks": {
+          "items": {
+            "$ref": "#/$defs/DiffHunk"
+          },
+          "type": "array"
+        },
+        "note": {
+          "description": "Why there are no lines, such as a file too large to read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "file",
+        "hunks"
+      ],
+      "type": "object"
+    },
+    "FileStatus": {
+      "enum": [
+        "added",
+        "modified",
+        "deleted",
+        "renamed",
+        "unknown"
+      ],
+      "type": "string"
     },
     "ForwardPush": {
       "description": "`POST /v1/push`: a sealed push handed to a service that holds the APNs\nkey, so a self-hosted relay doesn't need it.",
@@ -713,6 +1016,36 @@
       },
       "required": [
         "ok"
+      ],
+      "type": "object"
+    },
+    "HarnessOption": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelOption"
+          },
+          "type": "array"
+        },
+        "modes": {
+          "description": "The modes a ticket can work in. The host picks another when the\nmodel can't take the one chosen.",
+          "items": {
+            "$ref": "#/$defs/ModeOption"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "models",
+        "modes"
       ],
       "type": "object"
     },
@@ -953,6 +1286,24 @@
             "state"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "LineKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "context",
+            "added",
+            "removed",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "A remark about the lines, such as a missing newline at the end.",
+          "type": "string"
         }
       ]
     },
@@ -1568,6 +1919,13 @@
         },
         {
           "properties": {
+            "files": {
+              "description": "The files it edits, for `item.diff`. Since 1.7.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "id": {
               "type": "string"
             },
@@ -1618,6 +1976,13 @@
             },
             "decision": {
               "$ref": "#/$defs/Decision"
+            },
+            "files": {
+              "description": "The files it would edit, for `item.diff`. Since 1.7.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "input": true,
             "kind": {
@@ -2252,6 +2617,91 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/Changes",
+          "description": "The answer to `session.changes`. Since 1.7.",
+          "properties": {
+            "kind": {
+              "const": "changes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to `session.diff` and `item.diff`. Since 1.7.",
+          "properties": {
+            "files": {
+              "items": {
+                "$ref": "#/$defs/FileDiff"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "diffs",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to `session.tasks`. Since 1.7.",
+          "properties": {
+            "kind": {
+              "const": "tasks",
+              "type": "string"
+            },
+            "tasks": {
+              "items": {
+                "$ref": "#/$defs/AgentTask"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "tasks"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to `board.get` and `board.set_autopilot`. Since 1.7.",
+          "properties": {
+            "board": {
+              "$ref": "#/$defs/Board"
+            },
+            "kind": {
+              "const": "board",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "board"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TicketOptions",
+          "description": "The answer to `ticket.options`. Since 1.7.",
+          "properties": {
+            "kind": {
+              "const": "ticket_options",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A reply from a newer version; the request succeeded.",
           "properties": {
             "kind": {
@@ -2675,6 +3125,17 @@
                 "project_id": {
                   "type": "string"
                 },
+                "setup": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/TicketSetup"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Who works on it; the host's own default without it. Since 1.7."
+                },
                 "stage": {
                   "$ref": "#/$defs/Stage",
                   "description": "[`Stage::Backlog`] or [`Stage::Todo`]."
@@ -2778,6 +3239,17 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "setup": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/TicketSetup"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Who works on it. Since 1.7."
                 },
                 "ticket_id": {
                   "type": "string"
@@ -3066,6 +3538,210 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "The files changed in a session's checkout: a ticket's since its\nbranch left the merge target, otherwise the uncommitted ones.\nSince 1.7.",
+          "properties": {
+            "method": {
+              "const": "session.changes",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The lines changed in one of [`Reply::Changes`]' files. Since 1.7.",
+          "properties": {
+            "method": {
+              "const": "session.diff",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "all": {
+                  "description": "Up to 2,000 lines rather than the first ones.",
+                  "type": "boolean"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The lines an edit's row changes: a tool call, or the permission it\nasks for. Since 1.7.",
+          "properties": {
+            "method": {
+              "const": "item.diff",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "all": {
+                  "type": "boolean"
+                },
+                "ix": {
+                  "description": "The row, as in [`ItemUpsert`].",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "ix"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The agent's task list. Since 1.7.",
+          "properties": {
+            "method": {
+              "const": "session.tasks",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether autopilot moves a board's tickets, and what it is doing.\nSince 1.7.",
+          "properties": {
+            "method": {
+              "const": "board.get",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Switches a board between Manual and Autopilot. Since 1.7.",
+          "properties": {
+            "method": {
+              "const": "board.set_autopilot",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "on": {
+                  "type": "boolean"
+                },
+                "project_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "on"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Who can work on a project's tickets. Since 1.7.",
+          "properties": {
+            "method": {
+              "const": "ticket.options",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project_id": {
+                  "type": "string"
+                },
+                "ticket_id": {
+                  "description": "The ticket whose setup to start from, rather than a new one's.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "project_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -3302,6 +3978,17 @@
         "status": {
           "$ref": "#/$defs/SessionStatus"
         },
+        "tasks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How far the agent is through its task list, while it has one to\nshow. Since 1.7."
+        },
         "ticket_id": {
           "type": [
             "string",
@@ -3382,6 +4069,59 @@
         }
       ]
     },
+    "StepReached": {
+      "properties": {
+        "at": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "step": {
+          "$ref": "#/$defs/AutopilotStep"
+        }
+      },
+      "required": [
+        "step",
+        "at"
+      ],
+      "type": "object"
+    },
+    "TaskProgress": {
+      "description": "How far an agent is through its task list.",
+      "properties": {
+        "done": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "description": "The task it is on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
+    "TaskStatus": {
+      "enum": [
+        "pending",
+        "in_progress",
+        "completed",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "TicketDetail": {
       "description": "The answer to `ticket.get`.",
       "properties": {
@@ -3418,8 +4158,79 @@
       ],
       "type": "object"
     },
+    "TicketOptions": {
+      "description": "The answer to `ticket.options`.",
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/AgentOption"
+          },
+          "type": "array"
+        },
+        "harnesses": {
+          "items": {
+            "$ref": "#/$defs/HarnessOption"
+          },
+          "type": "array"
+        },
+        "setup": {
+          "$ref": "#/$defs/TicketSetup",
+          "description": "The ticket's setup, or what a new ticket gets."
+        }
+      },
+      "required": [
+        "agents",
+        "harnesses",
+        "setup"
+      ],
+      "type": "object"
+    },
+    "TicketSetup": {
+      "description": "Who works on a ticket: an agent, or a harness and model.",
+      "properties": {
+        "agent": {
+          "description": "An [`AgentOption::id`]. It sets the harness and model, so those are\nignored with it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "description": "A [`HarnessOption::id`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "description": "The mode it works in once its plan is approved.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "TicketSummary": {
       "properties": {
+        "agent": {
+          "description": "Who works on it, or will: an agent's name, or a model's. Since 1.7.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "branch": {
           "type": [
             "string",

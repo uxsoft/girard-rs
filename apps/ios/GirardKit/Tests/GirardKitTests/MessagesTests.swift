@@ -107,6 +107,13 @@ import Testing
                     continue
                 }
                 #expect(job.state == .unknown)
+            case ("host", "autopilot step unknown"):
+                guard case .event(.boardChanged(_, let board)) = try ProtocolJSON.decode(HostMessage.self, from: json)
+                else {
+                    Issue.record("not a board event")
+                    continue
+                }
+                #expect(board.current?.step == .unknown)
             case ("host", "error code unknown"):
                 guard case .response(let response) = try ProtocolJSON.decode(HostMessage.self, from: json) else {
                     Issue.record("not a response")

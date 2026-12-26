@@ -21,6 +21,19 @@ public struct Fixtures: Sendable {
     public var projectOptions: ProjectOptions
     /// What `github.repos` finds, for every account.
     public var repos: [RepoSummary]
+    /// What changed in each session's checkout, by session id. Sessions
+    /// missing here changed nothing.
+    public var changes: [String: Changes]
+    /// The lines behind ``changes`` and behind the edits in ``transcripts``,
+    /// by session id.
+    public var diffs: [String: [FileDiff]]
+    /// Each session's task list, by session id.
+    public var tasks: [String: [AgentTask]]
+    /// Each project's autopilot, by project id; projects missing here are
+    /// on Manual.
+    public var boards: [String: Board]
+    /// What `ticket.options` answers for every project.
+    public var ticketOptions: TicketOptions
 
     public static let permissionRequest = "perm-1"
     public static let questionRequest = "question-1"
@@ -52,6 +65,9 @@ public struct Fixtures: Sendable {
     public static let reviewRequest = "review:1"
     public static let defaultDescription = "Do what the title says."
 
+    /// The lines a diff shows before "Show more" here; the desktop shows more.
+    public static let shownLines = 14
+
     /// Everything as of `now`.
     public init(now: Date = Date()) {
         let ms = { (minutesAgo: Double) in Int64((now.timeIntervalSince1970 - minutesAgo * 60) * 1000) }
@@ -64,13 +80,14 @@ public struct Fixtures: Sendable {
             SessionSummary(
                 id: Self.loginSession, projectId: "p-girard", title: "Fix the login redirect", kind: .ticket,
                 status: .needsInput, harness: "claude", model: "opus", ticketId: "t-login", updatedAt: ms(2),
-                attention: .permission),
+                attention: .permission, tasks: TaskProgress(done: 2, total: 5, step: "Running the auth tests")),
             SessionSummary(
                 id: Self.searchSession, projectId: "p-girard", title: "Search across sessions", kind: .ticket,
                 status: .needsInput, harness: "claude", ticketId: "t-search", updatedAt: ms(21), attention: .plan),
             SessionSummary(
                 id: Self.exportSession, projectId: "p-girard", title: "Export a transcript as Markdown",
-                kind: .ticket, status: .working, harness: "codex", ticketId: "t-export", updatedAt: ms(4)),
+                kind: .ticket, status: .working, harness: "codex", ticketId: "t-export", updatedAt: ms(4),
+                tasks: TaskProgress(done: 3, total: 7, step: "Writing the Markdown exporter")),
             SessionSummary(
                 id: Self.windowsSession, projectId: "p-girard", title: "Windows build and release", kind: .ticket,
                 status: .error, harness: "claude", ticketId: "t-windows", updatedAt: ms(60)),
@@ -104,10 +121,11 @@ public struct Fixtures: Sendable {
         tickets = [
             TicketSummary(
                 id: "t-themes", projectId: "p-girard", title: "Custom colour themes", stage: .backlog, flagged: false,
-                issue: 12, canMoveTo: [.todo, .planning]),
+                issue: 12, canMoveTo: [.todo, .planning], agent: "Frontend"),
             TicketSummary(
                 id: Self.commentsTicket, projectId: "p-girard", title: "Comment on diff lines", stage: .todo,
-                sessionId: Self.commentsSession, flagged: false, issue: 64, canMoveTo: [.backlog, .planning]),
+                sessionId: Self.commentsSession, flagged: false, issue: 64, canMoveTo: [.backlog, .planning],
+                agent: "Opus 5.5"),
             TicketSummary(
                 id: "t-search", projectId: "p-girard", title: "Search across sessions", stage: .planning,
                 sessionId: Self.searchSession, flagged: true, issue: 88, canMoveTo: [.inProgress]),
@@ -141,7 +159,7 @@ public struct Fixtures: Sendable {
                         "The callback drops the `next` parameter when the session cookie is refreshed. I’ll fix it and run the auth tests."
                 ),
                 .tool(.init(id: "t1", name: "Grep", summary: "next= in src/auth", output: "src/auth/callback.rs:42")),
-                .tool(.init(id: "t2", name: "Edit", summary: "src/auth/callback.rs +6 −2")),
+                .tool(.init(id: "t2", name: "Edit", summary: "src/auth/callback.rs +6 −2", files: ["src/auth/callback.rs"])),
                 .permission(
                     .init(
                         requestId: Self.permissionRequest, toolName: "Bash", summary: "cargo nextest run -p auth",
@@ -275,6 +293,57 @@ public struct Fixtures: Sendable {
                 ModeOption(id: "auto", label: "Auto", description: "Asks only about what looks risky"),
                 ModeOption(id: "acceptEdits", label: "Accept edits", description: "Edits files without asking"),
             ], approveMode: "acceptEdits")
+        changes = [
+            Self.loginSession: Changes(target: "master", files: Self.loginDiffs.map(\.file))
+        ]
+        diffs = [Self.loginSession: Self.loginDiffs]
+        tasks = [
+            Self.loginSession: [
+                AgentTask(text: "Reproduce the redirect", active: "Reproducing the redirect", status: .completed),
+                AgentTask(text: "Keep next across the refresh", active: "Keeping next across the refresh", status: .completed),
+                AgentTask(text: "Run the auth tests", active: "Running the auth tests", status: .inProgress),
+                AgentTask(text: "Cover SSO in the tests", active: "Covering SSO in the tests", status: .pending),
+                AgentTask(text: "Update the changelog", active: "Updating the changelog", status: .pending),
+            ],
+            Self.exportSession: [
+                AgentTask(text: "Read how transcripts are saved", active: "Reading how transcripts are saved", status: .completed),
+                AgentTask(text: "Pick the file’s name", active: "Picking the file’s name", status: .completed),
+                AgentTask(text: "Add the menu item", active: "Adding the menu item", status: .completed),
+                AgentTask(text: "Write the Markdown exporter", active: "Writing the Markdown exporter", status: .inProgress),
+                AgentTask(text: "Export tool output in code blocks", active: "Exporting tool output", status: .pending),
+                AgentTask(text: "Test long transcripts", active: "Testing long transcripts", status: .pending),
+                AgentTask(text: "Describe it in the user guide", active: "Describing it in the user guide", status: .pending),
+            ],
+        ]
+        boards = [
+            "p-girard": Board(
+                autopilot: true,
+                current: AutopilotTicket(
+                    ticketId: Self.loginTicket, title: "Fix the login redirect", step: .implement, waiting: true,
+                    reached: [StepReached(step: .plan, at: ms(26)), StepReached(step: .implement, at: ms(12))]),
+                queue: [Self.commentsTicket])
+        ]
+        ticketOptions = TicketOptions(
+            agents: [
+                AgentOption(id: "frontend", name: "Frontend", harness: "claude-code", model: "Sonnet 5.5"),
+                AgentOption(id: "reviewer", name: "Reviewer", harness: "codex", model: "GPT-6"),
+                AgentOption(id: "docs", name: "Docs writer", harness: "claude-code", model: "Haiku 5.5"),
+            ],
+            harnesses: [
+                HarnessOption(
+                    id: "claude-code", name: "Claude Code", models: options.models,
+                    modes: [
+                        ModeOption(id: "auto", label: "Auto", description: "Asks only about what looks risky"),
+                        ModeOption(id: "acceptEdits", label: "Accept edits", description: "Edits files without asking"),
+                        ModeOption(id: "bypassPermissions", label: "Bypass"),
+                    ]),
+                HarnessOption(
+                    id: "codex", name: "Codex",
+                    models: [ModelOption(provider: "openai", providerName: "OpenAI", id: "gpt-6", name: "GPT-6")],
+                    modes: [
+                        ModeOption(id: "auto", label: "Auto"), ModeOption(id: "full-access", label: "Full access"),
+                    ]),
+            ], setup: TicketSetup(agent: "frontend", harness: "claude-code", mode: "auto"))
         projectOptions = ProjectOptions(
             folder: "Repos", accounts: ["octocat"],
             owners: [RepoOwner(id: "octocat", label: "octocat"), RepoOwner(id: "octocat/acme", label: "acme")],
@@ -285,6 +354,105 @@ public struct Fixtures: Sendable {
             RepoSummary(name: "octocat/dotfiles", private: true, pushedAt: ms(60 * 24 * 4)),
             RepoSummary(name: "acme/billing", description: "Invoices and payments", private: true, pushedAt: ms(60 * 24 * 12)),
         ]
+    }
+
+    /// The same, with the login session asking to edit two files instead of
+    /// running a command.
+    public static func editing(now: Date = Date()) -> Fixtures {
+        var fixtures = Fixtures(now: now)
+        let files = ["src/auth/callback.rs", "src/auth/session.rs"]
+        fixtures.transcripts[loginSession]?.removeLast()
+        fixtures.transcripts[loginSession]?.append(
+            .permission(
+                .init(
+                    requestId: permissionRequest, toolName: "Edit", summary: files.joined(separator: ", "),
+                    input: .object(["file_path": .string(files[0])]), canAlways: true, files: files,
+                    decision: .pending)))
+        fixtures.attention[0].text = "Edit · \(files[0])"
+        return fixtures
+    }
+
+    /// The login session's branch: a long edit, a short one, a new file, a
+    /// renamed one and a picture.
+    static let loginDiffs: [FileDiff] = [
+        FileDiff(
+            file: ChangedFile(path: "src/auth/callback.rs", status: .modified, added: 6, removed: 2),
+            hunks: [
+                DiffHunk(
+                    header: "@@ -38,9 +38,12 @@ async fn callback",
+                    lines: [
+                        DiffLine(.context, old: 38, new: 38, "    let session = store.refresh(&cookie).await?;"),
+                        DiffLine(.removed, old: 39, "    let next = query.next.unwrap_or_default();"),
+                        DiffLine(.added, new: 39, "    // The refresh starts a new session: take `next` from the old one."),
+                        DiffLine(.added, new: 40, "    let next = query"),
+                        DiffLine(.added, new: 41, "        .next"),
+                        DiffLine(.added, new: 42, "        .or_else(|| cookie.next());"),
+                        DiffLine(.context, old: 40, new: 43, ""),
+                        DiffLine(.context, old: 41, new: 44, "    if !session.is_valid() {"),
+                        DiffLine(.context, old: 42, new: 45, "        return Ok(Redirect::to(\"/login\"));"),
+                        DiffLine(.context, old: 43, new: 46, "    }"),
+                    ]),
+                DiffHunk(
+                    header: "@@ -61,4 +64,5 @@ async fn callback",
+                    lines: [
+                        DiffLine(.context, old: 61, new: 64, "    audit.signed_in(&session);"),
+                        DiffLine(.removed, old: 62, "    Ok(Redirect::to(&next))"),
+                        DiffLine(.added, new: 65, "    let next = next.unwrap_or_else(|| \"/\".into());"),
+                        DiffLine(.added, new: 66, "    Ok(Redirect::to(&next))"),
+                        DiffLine(.context, old: 63, new: 67, "}"),
+                    ]),
+            ]),
+        FileDiff(
+            file: ChangedFile(path: "src/auth/session.rs", status: .modified, added: 3, removed: 0),
+            hunks: [
+                DiffHunk(
+                    header: "@@ -12,3 +12,6 @@ impl Cookie",
+                    lines: [
+                        DiffLine(.context, old: 12, new: 12, "impl Cookie {"),
+                        DiffLine(.added, new: 13, "    pub fn next(&self) -> Option<String> {"),
+                        DiffLine(.added, new: 14, "        self.fields.get(\"next\").cloned()"),
+                        DiffLine(.added, new: 15, "    }"),
+                        DiffLine(.context, old: 13, new: 16, "    pub fn id(&self) -> &str {"),
+                        DiffLine(.context, old: 14, new: 17, "        &self.id"),
+                    ])
+            ]),
+        FileDiff(
+            file: ChangedFile(path: "tests/sso.rs", status: .added, added: 2, removed: 0),
+            hunks: [
+                DiffHunk(
+                    header: "@@ -0,0 +1,2 @@",
+                    lines: [
+                        DiffLine(.added, new: 1, "#[test]"),
+                        DiffLine(.added, new: 2, "fn sso_returns_to_the_page() {}"),
+                    ])
+            ]),
+        FileDiff(
+            file: ChangedFile(
+                path: "docs/sign-in.png", status: .modified, added: 0, removed: 0, binary: true),
+            hunks: [], note: "Binary file"),
+    ]
+
+    /// `diff` with only its first `limit` lines, as the desktop cuts it.
+    static func cut(_ diff: FileDiff, to limit: Int) -> FileDiff {
+        var out = diff
+        var left = limit
+        out.hunks = diff.hunks.compactMap { hunk in
+            guard left > 0 else { return nil }
+            let lines = Array(hunk.lines.prefix(left))
+            left -= lines.count
+            return DiffHunk(header: hunk.header, lines: lines)
+        }
+        let all = diff.hunks.reduce(0) { $0 + $1.lines.count }
+        out.hidden = UInt32(all - min(all, limit))
+        return out
+    }
+
+    /// The name on the card of a ticket with `setup`.
+    public func agent(_ setup: TicketSetup) -> String? {
+        if let id = setup.agent {
+            return ticketOptions.agents.first { $0.id == id }?.name
+        }
+        return ticketOptions.harnesses.first { $0.id == setup.harness }?.models.first { $0.ref == setup.model }?.name
     }
 
     /// A form with a field of each kind.

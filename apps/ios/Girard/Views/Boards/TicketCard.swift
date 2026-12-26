@@ -9,6 +9,8 @@ struct TicketCard: View {
     let session: SessionSummary?
     let canMove: Bool
     let isMoving: Bool
+    /// Its place in Autopilot's queue: "Next in queue".
+    var queue: String?
     /// Opens the ticket's session; nil without one.
     let open: (() -> Void)?
     let move: () -> Void
@@ -18,6 +20,11 @@ struct TicketCard: View {
             HStack(spacing: 8) {
                 if let badge {
                     TicketBadgeView(badge: badge)
+                }
+                if let queue {
+                    Text(queue)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.muted)
                 }
                 Spacer(minLength: 4)
                 if let issue = ticket.issue {
@@ -45,7 +52,24 @@ struct TicketCard: View {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(Theme.foreground)
                 .multilineTextAlignment(.leading)
-            if let session {
+            if let tasks = session?.tasks, session?.status == .working {
+                HStack(spacing: 8) {
+                    ProgressRing(progress: tasks, size: 16)
+                    if let step = tasks.step {
+                        Text(step)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.foreground)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            if ticket.stage == .backlog || ticket.stage == .todo, let agent = ticket.agent {
+                Label(agent, systemImage: "bolt")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .accessibilityLabel("\(agent) works on it")
+            } else if let session {
                 // Only the age moves with the clock.
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     Text(Self.meta(session, now: context.date))

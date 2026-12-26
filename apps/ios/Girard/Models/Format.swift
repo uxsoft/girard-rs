@@ -56,11 +56,24 @@ enum Format {
 
     static func harness(_ harness: String) -> String {
         switch harness {
-        case "claude": "Claude Code"
+        case "claude", "claude-code": "Claude Code"
         case "codex": "Codex"
-        case "copilot": "Copilot CLI"
+        case "copilot", "copilot-cli": "Copilot CLI"
         default: harness.capitalized
         }
+    }
+
+    /// "1st", "2nd", "3rd", "11th".
+    static func ordinal(_ number: Int) -> String {
+        let suffix =
+            switch (number % 100, number % 10) {
+            case (11...13, _): "th"
+            case (_, 1): "st"
+            case (_, 2): "nd"
+            case (_, 3): "rd"
+            default: "th"
+            }
+        return "\(number)\(suffix)"
     }
 
     static func kind(_ kind: SessionKind) -> String {

@@ -146,4 +146,70 @@ import Testing
             try LoopbackHost.answer(.ticketMove(ticketId: Fixtures.blockedTicket, stage: .codeReview), from: fixtures)
         }
     }
+
+    @Test func showsWhatASessionChangedAndWhatAnEditWould() throws {
+        let fixtures = Fixtures.editing()
+        guard
+            case .changes(let changes) = try LoopbackHost.answer(
+                .sessionChanges(sessionId: Fixtures.loginSession), from: fixtures),
+            case .changes(let none) = try LoopbackHost.answer(
+                .sessionChanges(sessionId: Fixtures.searchSession), from: fixtures)
+        else {
+            Issue.record("expected changes")
+            return
+        }
+        #expect(changes.target == "master" && changes.files.count == 4)
+        #expect(none.files.isEmpty)
+        let path = changes.files[0].path
+        let read = { (all: Bool) in
+            try LoopbackHost.answer(.sessionDiff(sessionId: Fixtures.loginSession, path: path, all: all), from: fixtures)
+        }
+        guard case .diffs(let short) = try read(false), case .diffs(let long) = try read(true) else {
+            Issue.record("expected diffs")
+            return
+        }
+        #expect(short[0].hidden == 1 && long[0].hidden == 0)
+        let ix = UInt32(fixtures.transcripts[Fixtures.loginSession]!.count - 1)
+        guard case .diffs(let edit) = try LoopbackHost.answer(.itemDiff(sessionId: Fixtures.loginSession, ix: ix), from: fixtures)
+        else {
+            Issue.record("expected diffs")
+            return
+        }
+        #expect(edit.map(\.file.path) == ["src/auth/callback.rs", "src/auth/session.rs"])
+        #expect(throws: HostConnectionError.self) {
+            try LoopbackHost.answer(.itemDiff(sessionId: Fixtures.loginSession, ix: 0), from: fixtures)
+        }
+    }
+
+    @Test func switchesAutopilotAndTakesATicketsAgent() async throws {
+        let loopback = LoopbackHost(pairing: .accept(.full, after: .zero))
+        let result = try await pair(loopback)
+        let connection = connect(loopback, result.host)
+        let events = await connection.events()
+        try await connection.start()
+        guard case .board(let off) = try await connection.request(.boardSetAutopilot(projectId: "p-girard", on: false))
+        else {
+            Issue.record("expected a board")
+            return
+        }
+        #expect(!off.autopilot && off.current == nil)
+        for await event in events {
+            if case .boardChanged(let projectId, let board) = event {
+                #expect(projectId == "p-girard" && board == off)
+                break
+            }
+        }
+        let setup = TicketSetup(harness: "codex", model: ModelRef(provider: "openai", id: "gpt-6"), mode: "auto")
+        guard
+            case .ticket(let ticket, _) = try await connection.request(
+                .ticketCreate(projectId: "p-girard", title: "Pin", description: nil, stage: .todo, setup: setup)),
+            case .board(let board) = try await connection.request(.boardGet(projectId: "p-girard"))
+        else {
+            Issue.record("expected a ticket and a board")
+            return
+        }
+        #expect(ticket.agent == "GPT-6")
+        #expect(board.queue == [Fixtures.commentsTicket, ticket.id])
+        await connection.close()
+    }
 }

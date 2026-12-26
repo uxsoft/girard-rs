@@ -70,6 +70,28 @@ struct Spinner: View {
     }
 }
 
+/// How much of a task list is done, as an arc.
+struct ProgressRing: View {
+    let progress: TaskProgress
+    var size: CGFloat = 18
+
+    var body: some View {
+        let width = max(2.5, size * 0.13)
+        ZStack {
+            Circle().stroke(Theme.switchOff, lineWidth: width)
+            Circle()
+                .trim(from: 0, to: progress.fraction)
+                .stroke(Theme.accent, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .padding(width / 2)
+        .frame(width: size, height: size)
+        .animation(.easeOut(duration: 0.3), value: progress.fraction)
+        .accessibilityElement()
+        .accessibilityLabel(progress.label)
+    }
+}
+
 /// A small tinted label: "Permission", "Plan ready".
 struct KindBadge: View {
     let text: String

@@ -56,6 +56,22 @@ pub struct TicketDialog {
 }
 pub struct Saved(pub Ticket);
 impl EventEmitter<Saved> for TicketDialog {}
+/// Drops an effort or mode `setup`'s model doesn't support; whether it was
+/// the effort.
+pub fn fit_to_model(setup: &mut AgentSetup, hub: &ProviderHub) -> bool {
+    let unsupported = hub.unsupported_modes(&setup.provider, setup.model.as_deref());
+    setup.mode = harnesses::fit_mode(setup.harness, &setup.mode, &unsupported);
+    let caps = hub.effort_capabilities(setup.harness, &setup.provider, setup.model.as_deref());
+    let dropped = setup
+        .effort
+        .as_deref()
+        .is_some_and(|e| !caps.as_ref().is_some_and(|c| c.supports(e)));
+    if dropped {
+        setup.effort = None;
+    }
+    dropped
+}
+
 impl TicketDialog {
     pub fn new(
         mut ticket: Ticket,
@@ -151,25 +167,7 @@ impl TicketDialog {
     }
     /// Drops an effort or mode the ticket's model doesn't support.
     fn normalize_for_model(&mut self, cx: &mut Context<Self>) {
-        let setup = &self.ticket.setup;
-        let unsupported = self
-            .hub
-            .read(cx)
-            .unsupported_modes(&setup.provider, setup.model.as_deref());
-        self.ticket.setup.mode = harnesses::fit_mode(setup.harness, &setup.mode, &unsupported);
-        let caps = self.hub.read(cx).effort_capabilities(
-            self.ticket.setup.harness,
-            &self.ticket.setup.provider,
-            self.ticket.setup.model.as_deref(),
-        );
-        if self
-            .ticket
-            .setup
-            .effort
-            .as_deref()
-            .is_some_and(|e| !caps.as_ref().is_some_and(|c| c.supports(e)))
-        {
-            self.ticket.setup.effort = None;
+        if fit_to_model(&mut self.ticket.setup, self.hub.read(cx)) {
             self.effort_notice = true;
         }
         cx.notify();

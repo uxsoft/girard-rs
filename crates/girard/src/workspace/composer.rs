@@ -693,31 +693,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        use crate::todos::TodoStatus;
-
         let s = session.read(cx);
         let todos = s.todos.clone().filter(|t| !t.is_empty())?;
-        let done = todos
-            .iter()
-            .filter(|t| t.status == TodoStatus::Completed)
-            .count();
-        if done == todos.len() && !s.is_busy() {
-            return None;
-        }
+        let (done, step) = crate::todos::progress(&todos, s.is_busy())?;
         let id = s.id().to_string();
         let key = SharedString::from(format!("todos-{id}"));
         let expanded = self.todos_expanded.contains(&id);
-        let current = todos
-            .iter()
-            .find(|t| t.status == TodoStatus::InProgress)
-            .map(|t| t.active_form.clone())
-            .or_else(|| {
-                todos
-                    .iter()
-                    .find(|t| t.status == TodoStatus::Pending)
-                    .map(|t| format!("Next: {}", t.content))
-            })
-            .unwrap_or_else(|| "All done".into());
+        let current = step.unwrap_or_else(|| "All done".into());
         let accent = design::brand(cx).accent;
 
         let header = h_flex()

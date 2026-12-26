@@ -29,7 +29,7 @@ extension AppModel {
     }
 
     /// The app as launched: through the relay, or, in a debug build started
-    /// with `-girard-test-host <accept|view|decline|silent>`, against an
+    /// with `-girard-test-host <accept|edit|view|decline|silent>`, against an
     /// in-memory desktop.
     static func launch() -> AppModel {
         #if DEBUG
@@ -46,11 +46,11 @@ extension AppModel {
     }
 
     #if DEBUG
-        /// The loopback desktop the UI tests pair with.
-        @MainActor static let loopback = LoopbackHost(pairing: .accept(.full, after: .seconds(20)))
-
+        /// Runs against the loopback desktop the UI tests pair with; `edit`
+        /// has it ask to edit files rather than to run a command.
         static func testHost(_ mode: String) -> AppModel {
-            let loopback = loopback
+            let loopback = LoopbackHost(
+                pairing: .accept(.full, after: .seconds(20)), fixtures: mode == "edit" ? .editing() : Fixtures())
             let answer: LoopbackHost.PairingAnswer =
                 switch mode {
                 case "view": .accept(.view, after: .seconds(20))

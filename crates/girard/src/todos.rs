@@ -35,6 +35,24 @@ pub struct Todo {
     pub status: TodoStatus,
 }
 
+/// How far `todos` are: how many are done, and the task under way or next.
+/// `None` when there's nothing to show: no list, or all of it done while the
+/// agent isn't `busy`.
+pub fn progress(todos: &[Todo], busy: bool) -> Option<(usize, Option<String>)> {
+    let done = todos
+        .iter()
+        .filter(|t| t.status == TodoStatus::Completed)
+        .count();
+    if todos.is_empty() || (done == todos.len() && !busy) {
+        return None;
+    }
+    let find = |status| todos.iter().find(|t| t.status == status);
+    let step = find(TodoStatus::InProgress)
+        .map(|t| t.active_form.clone())
+        .or_else(|| find(TodoStatus::Pending).map(|t| format!("Next: {}", t.content)));
+    Some((done, step))
+}
+
 /// The latest task list of the main agent (subagents' are left out), or
 /// `None` when it never made one.
 pub fn todos<'a>(items: impl IntoIterator<Item = &'a ChatItem>) -> Option<Vec<Todo>> {

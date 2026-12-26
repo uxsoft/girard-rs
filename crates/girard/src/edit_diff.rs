@@ -302,7 +302,7 @@ pub fn paths<'a>(name: &str, input: &'a Value) -> Vec<&'a str> {
 }
 
 /// `file` with at most `limit` lines, and how many that leaves out.
-fn cut(mut file: FileDiff, limit: usize) -> (FileDiff, usize) {
+pub fn cut(mut file: FileDiff, limit: usize) -> (FileDiff, usize) {
     let total = file.line_count();
     let mut left = limit;
     for hunk in &mut file.hunks {

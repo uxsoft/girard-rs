@@ -283,6 +283,11 @@ fn session() -> SessionSummary {
         ticket_id: Some("t1".into()),
         updated_at: 1_800_000_000_000,
         attention: Some(AttentionKind::Permission),
+        tasks: Some(TaskProgress {
+            done: 3,
+            total: 7,
+            step: Some("Running the tests".into()),
+        }),
     }
 }
 
@@ -299,6 +304,42 @@ fn ticket() -> TicketSummary {
         pull_request: None,
         error: None,
         can_move_to: vec![Stage::Todo, Stage::CodeReview],
+        agent: Some("Frontend".into()),
+    }
+}
+
+fn changed_file() -> ChangedFile {
+    ChangedFile {
+        path: "src/router.rs".into(),
+        old_path: Some("src/routes.rs".into()),
+        status: FileStatus::Renamed,
+        added: 1,
+        removed: 1,
+        binary: false,
+    }
+}
+
+fn board() -> Board {
+    Board {
+        autopilot: true,
+        current: Some(AutopilotTicket {
+            ticket_id: "t1".into(),
+            title: ticket().title,
+            step: AutopilotStep::Implement,
+            waiting: true,
+            reached: vec![
+                StepReached {
+                    step: AutopilotStep::Plan,
+                    at: 1_800_000_000_000,
+                },
+                StepReached {
+                    step: AutopilotStep::Implement,
+                    at: 1_800_000_600_000,
+                },
+            ],
+        }),
+        queue: vec!["t2".into(), "t3".into()],
+        paused: None,
     }
 }
 
@@ -323,6 +364,7 @@ fn items() -> Vec<RemoteItem> {
             is_error: false,
             running: false,
             truncated: true,
+            files: vec!["src/router.rs".into()],
         },
         RemoteItem::Permission {
             request_id: "req_1".into(),
@@ -331,6 +373,7 @@ fn items() -> Vec<RemoteItem> {
             input: json!({ "command": "cargo nextest run" }),
             reason: None,
             can_always: true,
+            files: vec!["src/router.rs".into()],
             decision: Decision::Pending,
         },
         RemoteItem::Question {
@@ -596,6 +639,12 @@ fn messages(f: &Fixture) -> Value {
             description: Some("The findings checklist, on iOS.".into()),
             stage: Stage::Todo,
             images: vec![image()],
+            setup: Some(Box::new(TicketSetup {
+                agent: Some("frontend".into()),
+                harness: None,
+                model: None,
+                mode: Some("auto".into()),
+            })),
         },
         Call::TicketGet {
             ticket_id: "t1".into(),
@@ -610,6 +659,15 @@ fn messages(f: &Fixture) -> Value {
             description: Some("Also on iPad.".into()),
             add_images: vec![],
             remove: vec!["screenshot.jpg".into()],
+            setup: Some(Box::new(TicketSetup {
+                agent: None,
+                harness: Some("claude".into()),
+                model: Some(ModelRef {
+                    provider: "anthropic".into(),
+                    id: "claude-opus-5-5".into(),
+                }),
+                mode: None,
+            })),
         },
         Call::TicketDelete {
             ticket_id: "t1".into(),
@@ -648,6 +706,33 @@ fn messages(f: &Fixture) -> Value {
         },
         Call::ProjectCancel {
             job_id: "job-1".into(),
+        },
+        Call::SessionChanges {
+            session_id: session().id,
+        },
+        Call::SessionDiff {
+            session_id: session().id,
+            path: "src/router.rs".into(),
+            all: true,
+        },
+        Call::ItemDiff {
+            session_id: session().id,
+            ix: 4,
+            all: false,
+        },
+        Call::SessionTasks {
+            session_id: session().id,
+        },
+        Call::BoardGet {
+            project_id: "p1".into(),
+        },
+        Call::BoardSetAutopilot {
+            project_id: "p1".into(),
+            on: true,
+        },
+        Call::TicketOptions {
+            project_id: "p1".into(),
+            ticket_id: Some("t1".into()),
         },
     ];
     let mut controller = vec![
@@ -846,6 +931,139 @@ fn messages(f: &Fixture) -> Value {
                 }),
             },
         )),
+        response(Response::ok(
+            31,
+            Reply::Changes(Changes {
+                target: Some("origin/main".into()),
+                files: vec![changed_file()],
+            }),
+        )),
+        response(Response::ok(
+            32,
+            Reply::Diffs {
+                files: vec![
+                    FileDiff {
+                        file: changed_file(),
+                        hunks: vec![DiffHunk {
+                            header: "@@ -1,2 +1,2 @@ fn route()".into(),
+                            lines: vec![
+                                DiffLine {
+                                    kind: LineKind::Context,
+                                    old: Some(1),
+                                    new: Some(1),
+                                    text: "fn route() {".into(),
+                                },
+                                DiffLine {
+                                    kind: LineKind::Removed,
+                                    old: Some(2),
+                                    new: None,
+                                    text: "    go(\"/\")".into(),
+                                },
+                                DiffLine {
+                                    kind: LineKind::Added,
+                                    old: None,
+                                    new: Some(2),
+                                    text: "    go(next)".into(),
+                                },
+                                DiffLine {
+                                    kind: LineKind::Note,
+                                    old: None,
+                                    new: None,
+                                    text: "No newline at end of file".into(),
+                                },
+                            ],
+                        }],
+                        hidden: 12,
+                        note: None,
+                    },
+                    FileDiff {
+                        file: ChangedFile {
+                            path: "logo.png".into(),
+                            old_path: None,
+                            status: FileStatus::Added,
+                            added: 0,
+                            removed: 0,
+                            binary: true,
+                        },
+                        hunks: vec![],
+                        hidden: 0,
+                        note: Some("Binary file".into()),
+                    },
+                ],
+            },
+        )),
+        response(Response::ok(
+            34,
+            Reply::Tasks {
+                tasks: vec![
+                    AgentTask {
+                        text: "Read the router".into(),
+                        active: "Reading the router".into(),
+                        status: TaskStatus::Completed,
+                    },
+                    AgentTask {
+                        text: "Run the tests".into(),
+                        active: "Running the tests".into(),
+                        status: TaskStatus::InProgress,
+                    },
+                    AgentTask {
+                        text: "Update the docs".into(),
+                        active: "Update the docs".into(),
+                        status: TaskStatus::Pending,
+                    },
+                ],
+            },
+        )),
+        response(Response::ok(
+            35,
+            Reply::Board {
+                board: Box::new(board()),
+            },
+        )),
+        response(Response::ok(
+            37,
+            Reply::TicketOptions(TicketOptions {
+                agents: vec![AgentOption {
+                    id: "frontend".into(),
+                    name: "Frontend".into(),
+                    harness: "claude".into(),
+                    model: "Sonnet 5.5".into(),
+                }],
+                harnesses: vec![HarnessOption {
+                    id: "claude".into(),
+                    name: "Claude Code".into(),
+                    models: vec![ModelOption {
+                        provider: "anthropic".into(),
+                        provider_name: "Anthropic".into(),
+                        id: "claude-opus-5-5".into(),
+                        name: "Opus 5.5".into(),
+                    }],
+                    modes: vec![ModeOption {
+                        id: "auto".into(),
+                        label: "Auto".into(),
+                        description: String::new(),
+                    }],
+                }],
+                setup: TicketSetup {
+                    agent: Some("frontend".into()),
+                    harness: Some("claude".into()),
+                    model: Some(ModelRef {
+                        provider: "anthropic".into(),
+                        id: "claude-sonnet-5-5".into(),
+                    }),
+                    mode: Some("auto".into()),
+                },
+            }),
+        )),
+        event(Event::BoardChanged {
+            project_id: "p1".into(),
+            board: Box::new(Board {
+                autopilot: false,
+                current: None,
+                queue: vec![],
+                paused: Some("“Fix the login redirect” couldn't start".into()),
+            }),
+        }),
         event(Event::ProjectJob {
             job: job(JobState::Done {
                 project_id: "p2".into(),
@@ -936,6 +1154,8 @@ fn messages(f: &Fixture) -> Value {
         { "decode_as": "host", "expect": "item unknown", "json": { "type": "event", "event": "items", "session_id": "s", "upserts": [{ "ix": 0, "item": { "kind": "hologram" } }] } },
         { "decode_as": "host", "expect": "job state unknown", "json": { "type": "event", "event": "project_job", "job": {
             "id": "j", "name": "n", "state": { "state": "queued" } } } },
+        { "decode_as": "host", "expect": "autopilot step unknown", "json": { "type": "event", "event": "board_changed", "project_id": "p1", "board": {
+            "autopilot": true, "current": { "ticket_id": "t1", "title": "T", "step": "deploy" } } } },
         { "decode_as": "host", "expect": "error code unknown", "json": { "type": "response", "id": 4, "error": { "code": "teapot", "message": "m" } } },
         { "decode_as": "controller", "expect": "unknown", "json": { "type": "bye" } },
         { "decode_as": "relay", "expect": "unknown", "json": { "type": "ping" } },

@@ -13,6 +13,7 @@ use remote_protocol::rpc::{
 use serde_json::Value;
 
 use crate::computer_use::{card::AccessView, policy::Warning};
+use crate::edit_diff;
 use crate::graph_card::GraphRequestView;
 use crate::kanban::{self, Ticket};
 use crate::mcp::McpKind;
@@ -171,6 +172,13 @@ pub fn row(
         && let Some(actions) = actions.get(&ix)
     {
         *row = actions.iter().map(|a| a.button()).collect();
+    }
+    if let RemoteItem::Tool { files, .. } | RemoteItem::Permission { files, .. } = &mut row {
+        *files = session
+            .edit_paths(ix)
+            .iter()
+            .map(|path| edit_diff::display_path(path, &session.record.cwd).to_string())
+            .collect();
     }
     Some(row)
 }
@@ -381,6 +389,7 @@ pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
                 is_error: *is_error,
                 running: result.is_none() && streaming,
                 truncated,
+                files: Vec::new(),
             }
         }
         ChatItem::Permission {
@@ -398,6 +407,7 @@ pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
             reason: reason.clone(),
             // The desktop card always offers it.
             can_always: true,
+            files: Vec::new(),
             decision: self::decision(*decision),
         },
         ChatItem::Plan {
@@ -698,7 +708,19 @@ pub fn session_summary(session: &Session, ticket_id: Option<&str>) -> rpc::Sessi
         ticket_id: ticket_id.map(str::to_string),
         updated_at: record.updated_at.timestamp_millis(),
         attention: waiting_for(session).map(|(kind, _)| kind),
+        tasks: task_progress(session),
     }
+}
+
+/// How far the agent is through its task list, while the composer shows it.
+pub fn task_progress(session: &Session) -> Option<rpc::TaskProgress> {
+    let todos = session.todos.as_deref()?;
+    let (done, step) = crate::todos::progress(todos, session.is_busy())?;
+    Some(rpc::TaskProgress {
+        done: done as u32,
+        total: todos.len() as u32,
+        step,
+    })
 }
 
 pub fn status(status: Status) -> SessionStatus {
@@ -795,11 +817,13 @@ pub const STAGES: [kanban::Stage; 7] = [
 ];
 
 /// A ticket on the board. `waiting` says its session waits for the user;
-/// `can_move_to` the columns a move to would be accepted now.
+/// `can_move_to` the columns a move to would be accepted now; `agent` who
+/// works on it.
 pub fn ticket(
     ticket: &Ticket,
     waiting: bool,
     can_move_to: Vec<kanban::Stage>,
+    agent: Option<String>,
 ) -> rpc::TicketSummary {
     rpc::TicketSummary {
         id: ticket.id.clone(),
@@ -813,6 +837,7 @@ pub fn ticket(
         pull_request: ticket.pull_request.as_ref().map(|p| p.number),
         error: ticket.error.clone(),
         can_move_to: can_move_to.into_iter().map(stage).collect(),
+        agent,
     }
 }
 

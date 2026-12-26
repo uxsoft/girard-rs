@@ -207,15 +207,60 @@ public final class LoopbackHost: Sendable {
                 ProjectJob(id: "job-1", name: Self.repoName(repo), state: .running(step: "Cloning \(repo)")))
         case .unknown(let method):
             throw HostConnectionError.unsupported("Unknown method \(method)")
-        case .ticketCreate(let projectId, let title, _, let stage, _):
+        case .ticketCreate(let projectId, let title, _, let stage, _, let setup):
             return .ticket(
                 TicketSummary(
                     id: "t-new", projectId: projectId, title: title, stage: stage, flagged: false,
-                    canMoveTo: [.todo, .planning]), notice: nil)
+                    canMoveTo: [.todo, .planning], agent: fixtures.agent(setup ?? fixtures.ticketOptions.setup)),
+                notice: nil)
+        case .sessionChanges(let sessionId):
+            guard fixtures.session(sessionId) != nil else {
+                throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such session."))
+            }
+            return .changes(fixtures.changes[sessionId] ?? Changes(files: []))
+        case .sessionDiff(let sessionId, let path, let all):
+            guard let diff = fixtures.diffs[sessionId]?.first(where: { $0.file.path == path }) else {
+                throw HostConnectionError.rpc(RPCError(code: .notFound, message: "That file didn't change."))
+            }
+            return .diffs([all ? diff : Fixtures.cut(diff, to: Fixtures.shownLines)])
+        case .itemDiff(let sessionId, let ix, let all):
+            let items = fixtures.transcripts[sessionId] ?? []
+            let files: [String] =
+                switch items.indices.contains(Int(ix)) ? items[Int(ix)] : .unknown {
+                case .tool(let tool): tool.files
+                case .permission(let card): card.files
+                default: []
+                }
+            guard !files.isEmpty else {
+                throw HostConnectionError.rpc(RPCError(code: .notFound, message: "That isn't an edit."))
+            }
+            return .diffs(
+                files.compactMap { path in fixtures.diffs[sessionId]?.first { $0.file.path == path } }
+                    .map { all ? $0 : Fixtures.cut($0, to: Fixtures.shownLines) })
+        case .sessionTasks(let sessionId):
+            return .tasks(fixtures.tasks[sessionId] ?? [])
+        case .boardGet(let projectId):
+            return .board(fixtures.boards[projectId] ?? Board())
+        case .boardSetAutopilot(let projectId, let on):
+            return .board(Self.switched(fixtures.boards[projectId] ?? Board(), on: on))
+        case .ticketOptions:
+            return .ticketOptions(fixtures.ticketOptions)
         case .sessionUnsubscribe, .sessionSend, .sessionStop, .cardRespond, .ticketMove, .deviceSetPush,
             .deviceRename, .ticketEdit, .ticketDelete, .sessionConfigure, .itemAct, .projectCancel:
             return .done
         }
+    }
+
+    /// `board` after the switch: Manual lets go of the ticket.
+    static func switched(_ board: Board, on: Bool) -> Board {
+        var board = board
+        board.autopilot = on
+        if on {
+            board.paused = nil
+        } else {
+            board.current = nil
+        }
+        return board
     }
 
     /// `name` of `owner/name`.
@@ -361,7 +406,7 @@ extension LoopbackHost {
                 return .done
             case .cardRespond(let sessionId, let requestId, let answer):
                 return try respond(sessionId: sessionId, requestId: requestId, answer: answer)
-            case .ticketCreate(let projectId, let title, let description, let stage, _):
+            case .ticketCreate(let projectId, let title, let description, let stage, _, let setup):
                 guard fixtures.projects.contains(where: { $0.id == projectId }) else {
                     throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such project."))
                 }
@@ -371,14 +416,23 @@ extension LoopbackHost {
                 }
                 let ticket = TicketSummary(
                     id: "t-\(fixtures.tickets.count + 1)", projectId: projectId, title: title, stage: stage,
-                    flagged: false, canMoveTo: stage == .backlog ? [.todo, .planning] : [.backlog, .planning])
+                    flagged: false, canMoveTo: stage == .backlog ? [.todo, .planning] : [.backlog, .planning],
+                    agent: fixtures.agent(setup ?? fixtures.ticketOptions.setup))
                 // New tickets go first in their column.
                 let at = fixtures.tickets.firstIndex { $0.projectId == projectId && $0.stage == stage }
                 fixtures.tickets.insert(ticket, at: at ?? fixtures.tickets.endIndex)
                 fixtures.descriptions[ticket.id] = description ?? ""
                 broadcast(.ticketChanged(ticket: ticket))
+                if stage == .todo, var board = fixtures.boards[projectId] {
+                    board.queue.append(ticket.id)
+                    setBoard(projectId, board)
+                }
                 return .ticket(ticket, notice: nil)
-            case .ticketEdit(let ticketId, let title, let description, _, _):
+            case .boardSetAutopilot(let projectId, let on):
+                let board = LoopbackHost.switched(fixtures.boards[projectId] ?? Board(), on: on)
+                setBoard(projectId, board)
+                return .board(board)
+            case .ticketEdit(let ticketId, let title, let description, _, _, let setup):
                 guard let ix = fixtures.tickets.firstIndex(where: { $0.id == ticketId }) else {
                     throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such ticket."))
                 }
@@ -387,6 +441,7 @@ extension LoopbackHost {
                 }
                 if let title { fixtures.tickets[ix].title = title }
                 if let description { fixtures.descriptions[ticketId] = description }
+                if let setup { fixtures.tickets[ix].agent = fixtures.agent(setup) }
                 broadcast(.ticketChanged(ticket: fixtures.tickets[ix]))
                 return .ticket(fixtures.tickets[ix], notice: nil)
             case .ticketDelete(let ticketId):
@@ -466,6 +521,11 @@ extension LoopbackHost {
             fixtures.projects.append(project)
             broadcast(.projectsChanged(projects: fixtures.projects))
             setJob(ProjectJob(id: job.id, name: job.name, state: .done(projectId: project.id, warning: nil)))
+        }
+
+        private func setBoard(_ projectId: String, _ board: Board) {
+            fixtures.boards[projectId] = board
+            broadcast(.boardChanged(projectId: projectId, board: board))
         }
 
         private func setJob(_ job: ProjectJob) {

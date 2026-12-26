@@ -26,6 +26,13 @@ type Finish = Box<
     ) -> Result<Value, String>,
 >;
 
+/// What an edit changes of a ticket besides its attachments.
+pub(super) struct TicketEdits {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub setup: Option<store::AgentSetup>,
+}
+
 impl Workspace {
     /// Answers a ticket tool for a session of project `project_id` working
     /// in `cwd`, where the files it attaches must be. Writes that attach
@@ -87,7 +94,11 @@ impl Workspace {
                         this.finish_edit(
                             &project_id,
                             &id,
-                            (title, description),
+                            TicketEdits {
+                                title,
+                                description,
+                                setup: None,
+                            },
                             &remove_attachments,
                             added,
                             cx,
@@ -215,7 +226,7 @@ impl Workspace {
         &mut self,
         project_id: &str,
         id: &str,
-        (title, description): (Option<String>, Option<String>),
+        edits: TicketEdits,
         remove: &[String],
         added: Vec<TicketAttachment>,
         cx: &mut Context<Self>,
@@ -224,11 +235,14 @@ impl Workspace {
         self.check_ticket_writes(project_id)?;
         let mut ticket = self.editable_ticket(project_id, id)?;
         let before = ticket.attachments.clone();
-        if let Some(title) = title {
+        if let Some(title) = edits.title {
             ticket.title = title;
         }
-        if let Some(description) = description {
+        if let Some(description) = edits.description {
             ticket.prompt = description;
+        }
+        if let Some(setup) = edits.setup {
+            ticket.setup = setup;
         }
         for key in remove {
             let ix = attachment_index(&ticket.attachments, key)?;

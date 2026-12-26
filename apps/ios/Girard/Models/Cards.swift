@@ -177,6 +177,8 @@ struct ReviewDraft: Equatable, Sendable {
 
     var host: HostModel { transcript.host }
     var card: RemoteItem? { transcript.items.last { $0.cardRequestId == requestId } }
+    /// Where the card is in the transcript.
+    var cardIx: UInt32? { transcript.rows.last { $0.item.cardRequestId == requestId }?.ix }
     var isPending: Bool { card?.cardDecision == .pending }
     var canAnswer: Bool {
         host.canWrite && isPending && !sending && !transcript.answering.contains(requestId)

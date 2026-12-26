@@ -9,6 +9,9 @@ struct CardSheet: View {
     var body: some View {
         Group {
             switch model.card {
+            case .permission(let card) where model.isPending && model.host.hasWork && !card.files.isEmpty:
+                EditPermissionSheet(model: model, card: card)
+                    .presentationDetents([.large])
             case .permission(let card) where model.isPending:
                 PermissionSheet(model: model, card: card)
                     .presentationDetents([.fraction(0.72), .large])

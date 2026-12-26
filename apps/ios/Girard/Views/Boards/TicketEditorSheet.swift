@@ -12,18 +12,28 @@ struct TicketEditorSheet: View {
 
     let kind: Kind
     let projectName: String?
+    /// What becomes of a new ticket in the column.
+    let note: @MainActor (Stage) -> String
     /// Sends the draft; returns why it didn't go through.
     let submit: @MainActor (TicketDraft) async -> String?
     @State private var draft: TicketDraft
+    @State private var setup: TicketSetupModel
+    @State private var pickingAgent = false
     @State private var sending = false
     @State private var failure: String?
     @FocusState private var titleFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(kind: Kind, draft: TicketDraft, projectName: String?, submit: @escaping @MainActor (TicketDraft) async -> String?) {
+    init(
+        kind: Kind, draft: TicketDraft, projectName: String?, setup: TicketSetupModel,
+        note: @escaping @MainActor (Stage) -> String = { _ in "" },
+        submit: @escaping @MainActor (TicketDraft) async -> String?
+    ) {
         self.kind = kind
         self.projectName = projectName
+        self.note = note
         self.submit = submit
+        _setup = State(initialValue: setup)
         _draft = State(initialValue: draft)
     }
 
@@ -58,10 +68,6 @@ struct TicketEditorSheet: View {
                     TextField("Description — what should the agent do?", text: $draft.description, axis: .vertical)
                         .lineLimit(4...12)
                         .accessibilityLabel("Description")
-                } footer: {
-                    Text("Markdown works in the description.")
-                }
-                Section("Pictures") {
                     if !kept.isEmpty || !draft.photos.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -82,14 +88,31 @@ struct TicketEditorSheet: View {
                             }
                         }
                     }
-                    AddPhotoButton(remaining: remaining) { photo in
-                        if remaining > 0 {
-                            draft.photos.append(photo)
+                    HStack(spacing: 8) {
+                        if setup.options != nil {
+                            AgentPill(setup: setup) {
+                                titleFocused = false
+                                pickingAgent = true
+                            }
                         }
-                    } label: {
-                        Label(photoLabel, systemImage: "photo.badge.plus")
+                        Spacer(minLength: 0)
+                        AddPhotoButton(remaining: remaining) { photo in
+                            if remaining > 0 {
+                                draft.photos.append(photo)
+                            }
+                        } label: {
+                            Image(systemName: "photo")
+                                .font(.system(size: 18))
+                                .foregroundStyle(remaining > 0 ? Theme.foreground : Theme.faint)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(photoLabel)
                     }
+                    .buttonStyle(.borderless)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 8))
                 }
+                .listRowBackground(Theme.card)
                 if isCreate {
                     Section {
                         Picker("Column", selection: $draft.stage) {
@@ -103,10 +126,7 @@ struct TicketEditorSheet: View {
                     } header: {
                         Text("Add to")
                     } footer: {
-                        Text(
-                            draft.stage == .todo
-                                ? "In To Do it starts as soon as there's room."
-                                : "It waits in Backlog until you move it.")
+                        Text(note(draft.stage))
                     }
                 }
                 if let failure {
@@ -118,7 +138,9 @@ struct TicketEditorSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Theme.surface)
+            .background(Theme.background)
+            .task { await setup.load() }
+            .sheet(isPresented: $pickingAgent) { AgentPickerSheet(setup: setup) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -150,7 +172,7 @@ struct TicketEditorSheet: View {
                 }
             }
         }
-        .presentationBackground(Theme.surface)
+        .presentationBackground(Theme.background)
     }
 
     private func existingData(_ name: String) -> Data? {
@@ -161,6 +183,7 @@ struct TicketEditorSheet: View {
     private func send() {
         sending = true
         failure = nil
+        draft.setup = setup.picked
         Task {
             let error = await submit(draft)
             sending = false

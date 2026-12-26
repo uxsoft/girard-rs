@@ -76,6 +76,32 @@ import XCTest
         XCTAssertTrue(working.firstMatch.waitForExistence(timeout: 10))
     }
 
+    func testReadsAnEditAndAllowsIt() {
+        let app = launch("edit")
+        paste(into: app)
+        XCTAssertTrue(app.staticTexts["Paired with Jan’s workstation"].waitForExistence(timeout: 40))
+        app.buttons["Done"].tap()
+        let card = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Permission' AND label CONTAINS 'Fix the login redirect'")
+        ).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.tap()
+        XCTAssertTrue(app.staticTexts["Edit 2 files?"].waitForExistence(timeout: 10))
+        // The first file's lines, then the second's.
+        let added = { (number: Int) in
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Added lines \(number) '"))
+                .firstMatch
+        }
+        XCTAssertTrue(added(39).waitForExistence(timeout: 10))
+        capture(app, "7-edit")
+        app.buttons["src/auth/session.rs"].tap()
+        XCTAssertTrue(added(13).waitForExistence(timeout: 10))
+        let allow = app.buttons["Allow"].firstMatch
+        allow.tap()
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(card.waitForNonExistence(timeout: 10))
+    }
+
     func testCreatesAProject() {
         let app = launch("accept")
         paste(into: app)

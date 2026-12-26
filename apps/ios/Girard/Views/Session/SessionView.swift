@@ -23,6 +23,10 @@ struct SessionView: View {
     @State private var controls: SessionControls
     @State private var anchor: UInt32?
     @State private var showingTicket: String?
+    @State private var changes: ChangesModel
+    /// The changes, or one edit, shown over the chat.
+    @State private var showingDiff: DiffModel?
+    @State private var showingTasks = false
 
     init(host: HostModel, sessionId: String) {
         self.init(model: TranscriptModel(host: host, sessionId: sessionId))
@@ -31,6 +35,7 @@ struct SessionView: View {
     init(model: TranscriptModel) {
         _model = State(initialValue: model)
         _controls = State(initialValue: SessionControls(host: model.host, sessionId: model.sessionId))
+        _changes = State(initialValue: ChangesModel(host: model.host, sessionId: model.sessionId))
     }
 
     var body: some View {
@@ -43,7 +48,9 @@ struct SessionView: View {
                         .accessibilityLabel("Loading earlier messages")
                 }
                 ForEach(model.rows) { row in
-                    TranscriptRowView(row: row, transcript: model)
+                    TranscriptRowView(row: row, transcript: model) { ix, files in
+                        showingDiff = DiffModel(host: model.host, sessionId: model.sessionId, ix: ix, paths: files)
+                    }
                         .id(row.ix)
                 }
                 if let error = model.error {
@@ -61,7 +68,10 @@ struct SessionView: View {
         .defaultScrollAnchor(.bottom)
         .background(Theme.surface)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(model: model)
+            VStack(spacing: 0) {
+                ChangesStrip(changes: changes) { showingDiff = DiffModel(changes: changes) }
+                Composer(model: model)
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.bar, for: .navigationBar)
@@ -79,6 +89,11 @@ struct SessionView: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
+            }
+            if let tasks = model.summary?.tasks {
+                ToolbarItem(placement: .topBarTrailing) {
+                    TasksButton(progress: tasks) { showingTasks = true }
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -98,6 +113,15 @@ struct SessionView: View {
             }
         }
         .task { await model.open() }
+        .task(id: model.host.hasWork) {
+            if model.host.hasWork {
+                await changes.open()
+            }
+        }
+        .sheet(item: $showingDiff) { ChangesSheet(model: $0) }
+        .sheet(isPresented: $showingTasks) {
+            TasksSheet(model: TasksModel(host: model.host, sessionId: model.sessionId))
+        }
         .task(id: "\(model.summary?.model ?? "")|\(model.summary?.mode ?? "")|\(model.host.generation)") {
             await controls.load()
         }
@@ -114,6 +138,7 @@ struct SessionView: View {
         }
         .onDisappear {
             let model = model
+            changes.close()
             Task { await model.close() }
         }
     }

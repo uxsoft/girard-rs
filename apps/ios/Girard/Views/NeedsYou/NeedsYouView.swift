@@ -158,12 +158,22 @@ struct WorkingRow: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             HStack(spacing: 12) {
-                Spinner(size: 14)
+                if let tasks = item.session.tasks {
+                    ProgressRing(progress: tasks, size: 16)
+                } else {
+                    Spinner(size: 14)
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.session.title)
                         .font(.subheadline)
                         .foregroundStyle(Theme.foreground)
                         .lineLimit(1)
+                    if let step = item.session.tasks?.step {
+                        Text(step)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.foreground)
+                            .lineLimit(1)
+                    }
                     Text(meta(now: context.date))
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
@@ -172,11 +182,20 @@ struct WorkingRow: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
+            .padding(.vertical, item.session.tasks?.step == nil ? 0 : 6)
             .frame(minHeight: 52)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Working: \(item.session.title), \(meta(now: context.date))")
+            .accessibilityLabel(label(now: context.date))
         }
+    }
+
+    private func label(now: Date) -> String {
+        var label = "Working: \(item.session.title), \(meta(now: now))"
+        if let tasks = item.session.tasks {
+            label += ", " + tasks.label + (tasks.step.map { ": \($0)" } ?? "")
+        }
+        return label
     }
 
     private func meta(now: Date) -> String {
