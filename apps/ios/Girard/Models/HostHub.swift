@@ -17,7 +17,7 @@ struct AttentionItem: Identifiable {
     var ref: SessionRef { SessionRef(hostId: host.id, sessionId: item.sessionId) }
     @MainActor var project: ProjectSummary? { host.project(item.projectId) }
     /// Whether the phone answers this one with a sheet.
-    var isAnswerable: Bool {
+    @MainActor var isAnswerable: Bool {
         item.requestId != nil && host.answersWithSheet(item.kind)
     }
 }
