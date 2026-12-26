@@ -366,6 +366,8 @@ fn items() -> Vec<RemoteItem> {
             schema: Some(
                 json!({ "type": "object", "properties": { "repo": { "type": "string" } } }),
             ),
+            property_order: vec!["repo".into()],
+            title: Some("Choose where to file it".into()),
             decision: Decision::Denied,
         },
         RemoteItem::Result {
@@ -377,6 +379,72 @@ fn items() -> Vec<RemoteItem> {
         RemoteItem::Notice {
             level: NoticeLevel::Warning,
             text: "Context is 90% full".into(),
+            actions: vec![],
+        },
+        RemoteItem::Notice {
+            level: NoticeLevel::Error,
+            text: "The conversation is too large to send".into(),
+            actions: vec![
+                ItemAction {
+                    id: "compact".into(),
+                    label: "Compact & continue".into(),
+                    destructive: false,
+                },
+                ItemAction {
+                    id: "clear".into(),
+                    label: "Start new conversation".into(),
+                    destructive: true,
+                },
+            ],
+        },
+        RemoteItem::ComputerAccess {
+            request_id: "computer-1".into(),
+            apps: vec![
+                AccessApp {
+                    name: "Kate".into(),
+                    warning: None,
+                },
+                AccessApp {
+                    name: "Konsole".into(),
+                    warning: Some("Equivalent to shell access".into()),
+                },
+            ],
+            reason: "To check the settings page".into(),
+            whole_desktop: true,
+            kept: vec!["Firefox".into()],
+            decision: Decision::Pending,
+        },
+        RemoteItem::McpRequest {
+            request_id: "mcp-1".into(),
+            action: McpAction::Update,
+            server_id: "linear".into(),
+            name: "Linear".into(),
+            transport: "http".into(),
+            target: "https://mcp.linear.app/mcp".into(),
+            changes: vec![FieldChange {
+                field: "URL".into(),
+                before: "https://mcp.linear.app/sse".into(),
+                after: "https://mcp.linear.app/mcp".into(),
+            }],
+            secrets: vec!["LINEAR_API_KEY".into()],
+            oauth: false,
+            reason: Some("The old address is gone".into()),
+            desktop_only: None,
+            decision: Decision::Pending,
+        },
+        RemoteItem::McpRequest {
+            request_id: "mcp-2".into(),
+            action: McpAction::SignIn,
+            server_id: "linear".into(),
+            name: "Linear".into(),
+            transport: "http".into(),
+            target: "https://mcp.linear.app/mcp".into(),
+            changes: vec![],
+            secrets: vec![],
+            oauth: true,
+            reason: None,
+            desktop_only: Some("Sign in on the computer.".into()),
+            decision: Decision::Denied,
         },
         RemoteItem::Review {
             request_id: "review:12".into(),
@@ -430,6 +498,11 @@ fn messages(f: &Fixture) -> Value {
         name: "Girard".into(),
         folder: "girard".into(),
         orchestrator_session_id: Some("5b1c0a8e-0000-4000-8000-000000000002".into()),
+    };
+    let job = |state| ProjectJob {
+        id: "job-1".into(),
+        name: "my-project".into(),
+        state,
     };
     let image = || ImageUpload {
         mime: "image/jpeg".into(),
@@ -552,6 +625,30 @@ fn messages(f: &Fixture) -> Value {
             }),
             mode: Some("plan".into()),
         },
+        Call::ItemAct {
+            session_id: session().id,
+            ix: 12,
+            action: "compact".into(),
+        },
+        Call::ProjectOptions,
+        Call::GithubRepos {
+            account: "uxsoft".into(),
+            query: Some("gir".into()),
+        },
+        Call::ProjectCreate {
+            name: "my-project".into(),
+            github: Some(NewRepo {
+                owner: "uxsoft/acme".into(),
+                private: true,
+            }),
+        },
+        Call::ProjectClone {
+            account: "uxsoft".into(),
+            repo: "uxsoft/girard".into(),
+        },
+        Call::ProjectCancel {
+            job_id: "job-1".into(),
+        },
     ];
     let mut controller = vec![
         serde_json::to_value(ControllerMessage::Hello {
@@ -617,7 +714,7 @@ fn messages(f: &Fixture) -> Value {
             Reply::Snapshot(Snapshot {
                 session: session(),
                 first_ix: 0,
-                total: 11,
+                total: 15,
                 items: items(),
             }),
         )),
@@ -700,6 +797,61 @@ fn messages(f: &Fixture) -> Value {
                 approve_mode: Some("acceptEdits".into()),
             }),
         )),
+        response(Response::ok(
+            26,
+            Reply::ProjectOptions(ProjectOptions {
+                folder: "Repos".into(),
+                accounts: vec!["uxsoft".into()],
+                owners: vec![
+                    RepoOwner {
+                        id: "uxsoft".into(),
+                        label: "uxsoft".into(),
+                    },
+                    RepoOwner {
+                        id: "uxsoft/acme".into(),
+                        label: "acme (as uxsoft)".into(),
+                    },
+                ],
+                owner: Some("uxsoft/acme".into()),
+                github: true,
+                private: true,
+                notice: None,
+                jobs: vec![
+                    job(JobState::Running {
+                        step: "Pushing…".into(),
+                    }),
+                    job(JobState::Failed {
+                        message: "The name is taken".into(),
+                    }),
+                ],
+            }),
+        )),
+        response(Response::ok(
+            27,
+            Reply::Repos {
+                repos: vec![RepoSummary {
+                    name: "uxsoft/girard".into(),
+                    description: Some("Coding agents on a desktop".into()),
+                    private: true,
+                    pushed_at: Some(1_800_000_000_000),
+                }],
+                more: true,
+            },
+        )),
+        response(Response::ok(
+            28,
+            Reply::ProjectJob {
+                job: job(JobState::Running {
+                    step: "Creating local repository…".into(),
+                }),
+            },
+        )),
+        event(Event::ProjectJob {
+            job: job(JobState::Done {
+                project_id: "p2".into(),
+                warning: Some("Pushing the first commit failed".into()),
+            }),
+        }),
         event(Event::ProjectsChanged {
             projects: vec![project],
         }),
@@ -782,6 +934,8 @@ fn messages(f: &Fixture) -> Value {
         { "decode_as": "host", "expect": "stage unknown", "json": { "type": "event", "event": "ticket_changed", "ticket": {
             "id": "t2", "project_id": "p1", "title": "Blocked one", "stage": "blocked", "flagged": false, "can_move_to": ["todo", "blocked"] } } },
         { "decode_as": "host", "expect": "item unknown", "json": { "type": "event", "event": "items", "session_id": "s", "upserts": [{ "ix": 0, "item": { "kind": "hologram" } }] } },
+        { "decode_as": "host", "expect": "job state unknown", "json": { "type": "event", "event": "project_job", "job": {
+            "id": "j", "name": "n", "state": { "state": "queued" } } } },
         { "decode_as": "host", "expect": "error code unknown", "json": { "type": "response", "id": 4, "error": { "code": "teapot", "message": "m" } } },
         { "decode_as": "controller", "expect": "unknown", "json": { "type": "bye" } },
         { "decode_as": "relay", "expect": "unknown", "json": { "type": "ping" } },

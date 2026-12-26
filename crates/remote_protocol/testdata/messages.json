@@ -11,7 +11,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 5
+        "minor": 6
       },
       "type": "hello"
     },
@@ -24,7 +24,7 @@
       "device_name": "Jan's iPhone",
       "protocol": {
         "major": 1,
-        "minor": 5
+        "minor": 6
       },
       "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU",
       "type": "pair"
@@ -283,6 +283,59 @@
         "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
       },
       "type": "request"
+    },
+    {
+      "id": 25,
+      "method": "item.act",
+      "params": {
+        "action": "compact",
+        "ix": 12,
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 26,
+      "method": "project.options",
+      "type": "request"
+    },
+    {
+      "id": 27,
+      "method": "github.repos",
+      "params": {
+        "account": "uxsoft",
+        "query": "gir"
+      },
+      "type": "request"
+    },
+    {
+      "id": 28,
+      "method": "project.create",
+      "params": {
+        "github": {
+          "owner": "uxsoft/acme",
+          "private": true
+        },
+        "name": "my-project"
+      },
+      "type": "request"
+    },
+    {
+      "id": 29,
+      "method": "project.clone",
+      "params": {
+        "account": "uxsoft",
+        "repo": "uxsoft/girard"
+      },
+      "type": "request"
+    },
+    {
+      "id": 30,
+      "method": "project.cancel",
+      "params": {
+        "job_id": "job-1"
+      },
+      "type": "request"
     }
   ],
   "description": "One example of every message; decoding then re-encoding each must give the same JSON (ignoring key order).",
@@ -295,7 +348,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 5
+        "minor": 6
       },
       "role": "full",
       "type": "welcome"
@@ -449,6 +502,9 @@
             "decision": "denied",
             "kind": "elicitation",
             "message": "Pick a repository",
+            "property_order": [
+              "repo"
+            ],
             "request_id": "req_4",
             "schema": {
               "properties": {
@@ -458,7 +514,8 @@
               },
               "type": "object"
             },
-            "server": "github"
+            "server": "github",
+            "title": "Choose where to file it"
           },
           {
             "cost_usd": 0.42,
@@ -470,6 +527,76 @@
             "kind": "notice",
             "level": "warning",
             "text": "Context is 90% full"
+          },
+          {
+            "actions": [
+              {
+                "destructive": false,
+                "id": "compact",
+                "label": "Compact & continue"
+              },
+              {
+                "destructive": true,
+                "id": "clear",
+                "label": "Start new conversation"
+              }
+            ],
+            "kind": "notice",
+            "level": "error",
+            "text": "The conversation is too large to send"
+          },
+          {
+            "apps": [
+              {
+                "name": "Kate"
+              },
+              {
+                "name": "Konsole",
+                "warning": "Equivalent to shell access"
+              }
+            ],
+            "decision": "pending",
+            "kept": [
+              "Firefox"
+            ],
+            "kind": "computer_access",
+            "reason": "To check the settings page",
+            "request_id": "computer-1",
+            "whole_desktop": true
+          },
+          {
+            "action": "update",
+            "changes": [
+              {
+                "after": "https://mcp.linear.app/mcp",
+                "before": "https://mcp.linear.app/sse",
+                "field": "URL"
+              }
+            ],
+            "decision": "pending",
+            "kind": "mcp_request",
+            "name": "Linear",
+            "oauth": false,
+            "reason": "The old address is gone",
+            "request_id": "mcp-1",
+            "secrets": [
+              "LINEAR_API_KEY"
+            ],
+            "server_id": "linear",
+            "target": "https://mcp.linear.app/mcp",
+            "transport": "http"
+          },
+          {
+            "action": "sign_in",
+            "decision": "denied",
+            "desktop_only": "Sign in on the computer.",
+            "kind": "mcp_request",
+            "name": "Linear",
+            "oauth": true,
+            "request_id": "mcp-2",
+            "server_id": "linear",
+            "target": "https://mcp.linear.app/mcp",
+            "transport": "http"
           },
           {
             "decision": "pending",
@@ -507,7 +634,7 @@
           "title": "Fix the login redirect",
           "updated_at": 1800000000000
         },
-        "total": 11
+        "total": 15
       },
       "type": "response"
     },
@@ -650,6 +777,92 @@
         ]
       },
       "type": "response"
+    },
+    {
+      "id": 26,
+      "ok": {
+        "accounts": [
+          "uxsoft"
+        ],
+        "folder": "Repos",
+        "github": true,
+        "jobs": [
+          {
+            "id": "job-1",
+            "name": "my-project",
+            "state": {
+              "state": "running",
+              "step": "Pushing…"
+            }
+          },
+          {
+            "id": "job-1",
+            "name": "my-project",
+            "state": {
+              "message": "The name is taken",
+              "state": "failed"
+            }
+          }
+        ],
+        "kind": "project_options",
+        "owner": "uxsoft/acme",
+        "owners": [
+          {
+            "id": "uxsoft",
+            "label": "uxsoft"
+          },
+          {
+            "id": "uxsoft/acme",
+            "label": "acme (as uxsoft)"
+          }
+        ],
+        "private": true
+      },
+      "type": "response"
+    },
+    {
+      "id": 27,
+      "ok": {
+        "kind": "repos",
+        "more": true,
+        "repos": [
+          {
+            "description": "Coding agents on a desktop",
+            "name": "uxsoft/girard",
+            "private": true,
+            "pushed_at": 1800000000000
+          }
+        ]
+      },
+      "type": "response"
+    },
+    {
+      "id": 28,
+      "ok": {
+        "job": {
+          "id": "job-1",
+          "name": "my-project",
+          "state": {
+            "state": "running",
+            "step": "Creating local repository…"
+          }
+        },
+        "kind": "project_job"
+      },
+      "type": "response"
+    },
+    {
+      "event": "project_job",
+      "job": {
+        "id": "job-1",
+        "name": "my-project",
+        "state": {
+          "project_id": "p2",
+          "state": "done",
+          "warning": "Pushing the first commit failed"
+        }
+      },
+      "type": "event"
     },
     {
       "event": "projects_changed",
@@ -818,6 +1031,21 @@
     },
     {
       "decode_as": "host",
+      "expect": "job state unknown",
+      "json": {
+        "event": "project_job",
+        "job": {
+          "id": "j",
+          "name": "n",
+          "state": {
+            "state": "queued"
+          }
+        },
+        "type": "event"
+      }
+    },
+    {
+      "decode_as": "host",
       "expect": "error code unknown",
       "json": {
         "error": {
@@ -971,7 +1199,7 @@
       "response": {
         "error": {
           "code": "unsupported",
-          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`"
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`"
         },
         "id": 9,
         "type": "response"
@@ -986,7 +1214,7 @@
       "response": {
         "error": {
           "code": "unsupported",
-          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`"
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`"
         },
         "id": 10,
         "type": "response"

@@ -9,6 +9,8 @@ public protocol HostConnecting: AnyObject, Sendable {
     var role: Role? { get async }
     /// The host, as of the last `welcome`.
     var hostInfo: PeerInfo? { get async }
+    /// The protocol the host speaks, as of the last `welcome`.
+    var hostProtocol: Version? { get async }
     /// Connects and says hello; see ``HostConnection/start()``.
     func start() async throws
     /// Closes for good.

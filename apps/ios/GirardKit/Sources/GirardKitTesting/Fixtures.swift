@@ -17,10 +17,20 @@ public struct Fixtures: Sendable {
     public var descriptions: [String: String]
     /// What `session.options` answers for every session.
     public var options: SessionOptions
+    /// What `project.options` answers.
+    public var projectOptions: ProjectOptions
+    /// What `github.repos` finds, for every account.
+    public var repos: [RepoSummary]
 
     public static let permissionRequest = "perm-1"
     public static let questionRequest = "question-1"
     public static let planRequest = "plan-1"
+    /// The form in the nightly audit's chat.
+    public static let formRequest = "form-1"
+    /// The cards in the Orchestrator's chat.
+    public static let computerRequest = "computer-1"
+    public static let mcpRequest = "mcp-1"
+    public static let secretsRequest = "mcp-2"
     /// A card that the desktop already answered: answering it is a conflict.
     public static let answeredRequest = "perm-answered"
 
@@ -208,6 +218,43 @@ public struct Fixtures: Sendable {
                 .tool(.init(id: "t3", name: "Read", summary: "crates/girard/src/store.rs", running: true)),
             ],
         ]
+        transcripts[Self.auditSession] = [
+            .user(.init(text: "Audit the dependencies and file what you find.")),
+            .elicitation(
+                .init(
+                    requestId: Self.formRequest, server: "Linear", message: "Where should the findings go?",
+                    schema: Self.formSchema, propertyOrder: ["title", "project", "labels", "estimate", "notify"],
+                    title: "New issue", decision: .pending)),
+        ]
+        transcripts[Self.orchestratorSession] = [
+            .user(.init(text: "Check the release notes in the browser, and connect our issue tracker.")),
+            .computerAccess(
+                .init(
+                    requestId: Self.computerRequest,
+                    apps: [
+                        AccessApp(name: "Firefox"), AccessApp(name: "Konsole", warning: "Can run any command"),
+                    ], reason: "Compare the release notes with the page.", wholeDesktop: true, decision: .pending)),
+            .mcpRequest(
+                .init(
+                    requestId: Self.mcpRequest, action: .create, serverId: "linear", name: "Linear",
+                    transport: "stdio", target: "npx -y @linear/mcp-server --workspace girard",
+                    secrets: ["LINEAR_API_KEY"], reason: "To read and file issues.", decision: .pending)),
+            .mcpRequest(
+                .init(
+                    requestId: Self.secretsRequest, action: .secrets, serverId: "linear", name: "Linear",
+                    transport: "stdio", target: "npx -y @linear/mcp-server --workspace girard",
+                    secrets: ["LINEAR_API_KEY"],
+                    desktopOnly: "Secrets are entered on the computer, so they never leave it.", decision: .pending)),
+        ]
+        transcripts[Self.commentsSession] = [
+            .user(.init(text: "Let me comment on single lines of a diff.")),
+            .notice(
+                level: .error, text: "The worktree’s setup failed: `pnpm install` exited with 1.",
+                actions: [
+                    ItemAction(id: "setup-retry", label: "Retry setup"),
+                    ItemAction(id: "setup-continue", label: "Continue anyway"),
+                ]),
+        ]
         descriptions = [
             "t-themes": "Let users pick a colour theme in Settings › Appearance, with light and dark variants.",
             Self.commentsTicket: "Comment on single lines of a diff, and send the comments to the agent.",
@@ -225,9 +272,51 @@ public struct Fixtures: Sendable {
             ], mode: "acceptEdits",
             approveModes: [
                 ModeOption(id: "bypassPermissions", label: "Bypass"),
+                ModeOption(id: "auto", label: "Auto", description: "Asks only about what looks risky"),
                 ModeOption(id: "acceptEdits", label: "Accept edits", description: "Edits files without asking"),
             ], approveMode: "acceptEdits")
+        projectOptions = ProjectOptions(
+            folder: "Repos", accounts: ["octocat"],
+            owners: [RepoOwner(id: "octocat", label: "octocat"), RepoOwner(id: "octocat/acme", label: "acme")],
+            owner: "octocat", github: true, private: true)
+        repos = [
+            RepoSummary(
+                name: "acme/website", description: "The marketing site", private: false, pushedAt: ms(60 * 3)),
+            RepoSummary(name: "octocat/dotfiles", private: true, pushedAt: ms(60 * 24 * 4)),
+            RepoSummary(name: "acme/billing", description: "Invoices and payments", private: true, pushedAt: ms(60 * 24 * 12)),
+        ]
     }
+
+    /// A form with a field of each kind.
+    public static let formSchema = JSONValue.object([
+        "type": .string("object"),
+        "required": .array([.string("title"), .string("project")]),
+        "properties": .object([
+            "title": .object([
+                "type": .string("string"), "title": .string("Title"), "default": .string("Dependency audit"),
+            ]),
+            "project": .object([
+                "type": .string("string"), "title": .string("Project"),
+                "enum": .array([.string("core"), .string("ios")]),
+                "enumNames": .array([.string("Core"), .string("iPhone app")]),
+            ]),
+            "labels": .object([
+                "type": .string("array"), "title": .string("Labels"),
+                "items": .object([
+                    "anyOf": .array([
+                        .object(["const": .string("security"), "title": .string("Security")]),
+                        .object(["const": .string("chore"), "title": .string("Chore")]),
+                    ])
+                ]),
+            ]),
+            "estimate": .object([
+                "type": .string("integer"), "title": .string("Estimate"), "description": .string("In points"),
+            ]),
+            "notify": .object([
+                "type": .string("boolean"), "title": .string("Notify the team"), "default": .bool(true),
+            ]),
+        ]),
+    ])
 
     /// What ticket `id` asks for.
     public func description(_ id: String) -> String {

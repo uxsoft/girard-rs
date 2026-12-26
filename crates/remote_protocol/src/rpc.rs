@@ -275,6 +275,50 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
     },
+    /// Presses one of a row's buttons ([`ItemAction`]), checked again
+    /// before it acts. Since 1.6.
+    #[serde(rename = "item.act")]
+    ItemAct {
+        session_id: String,
+        /// The row, as in [`ItemUpsert`].
+        ix: u32,
+        /// The [`ItemAction::id`].
+        action: String,
+    },
+    /// What a new project can be created with, and the ones being created.
+    /// Since 1.6.
+    #[serde(rename = "project.options")]
+    ProjectOptions,
+    /// The repositories a GitHub account sees, last pushed first. Since 1.6.
+    #[serde(rename = "github.repos")]
+    GithubRepos {
+        /// One of [`ProjectOptions::accounts`].
+        account: String,
+        /// Only those whose name or description contains it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+    /// Creates a project in the host's projects folder. Answered at once
+    /// with a [`ProjectJob`]; [`Event::ProjectJob`] follows it. Since 1.6.
+    #[serde(rename = "project.create")]
+    ProjectCreate {
+        name: String,
+        /// Its GitHub repository; without it the project stays on the host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github: Option<NewRepo>,
+    },
+    /// Clones a GitHub repository as a project, like
+    /// [`Call::ProjectCreate`]. Since 1.6.
+    #[serde(rename = "project.clone")]
+    ProjectClone {
+        /// One of [`ProjectOptions::accounts`].
+        account: String,
+        /// `owner/name`.
+        repo: String,
+    },
+    /// Stops a running [`ProjectJob`] and removes what it made. Since 1.6.
+    #[serde(rename = "project.cancel")]
+    ProjectCancel { job_id: String },
 }
 
 impl Call {
@@ -300,11 +344,18 @@ impl Call {
         "ticket.delete",
         "session.options",
         "session.configure",
+        "item.act",
+        "project.options",
+        "github.repos",
+        "project.create",
+        "project.clone",
+        "project.cancel",
     ];
 
     /// Whether a [`Role::View`] device may make this call: reads, and
     /// `device.set_push` and `device.rename`, which only concern the device
-    /// itself.
+    /// itself. `project.options` and `github.repos` read too, but the
+    /// user's GitHub accounts, which only creating a project needs.
     pub fn is_read_only(&self) -> bool {
         matches!(
             self,
@@ -390,6 +441,19 @@ pub enum Reply {
         data: Vec<u8>,
     },
     SessionOptions(SessionOptions),
+    /// The answer to `project.options`. Since 1.6.
+    ProjectOptions(ProjectOptions),
+    /// The answer to `github.repos`. Since 1.6.
+    Repos {
+        repos: Vec<RepoSummary>,
+        /// Whether more match than were sent.
+        #[serde(default)]
+        more: bool,
+    },
+    /// The job `project.create` or `project.clone` started. Since 1.6.
+    ProjectJob {
+        job: ProjectJob,
+    },
     /// A reply from a newer version; the request succeeded.
     #[serde(other)]
     Unknown,
@@ -448,6 +512,10 @@ pub enum Event {
     },
     TicketChanged {
         ticket: TicketSummary,
+    },
+    /// A project being created got further, or ended. Since 1.6.
+    ProjectJob {
+        job: ProjectJob,
     },
     #[serde(other)]
     Unknown,
@@ -669,6 +737,13 @@ pub enum RemoteItem {
         /// The JSON schema of the requested form.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         schema: Option<Value>,
+        /// The form's fields in the server's order; any others come after.
+        /// Since 1.6.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        property_order: Vec<String>,
+        /// A heading the server gave the request. Since 1.6.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
         decision: Decision,
     },
     Result {
@@ -683,6 +758,9 @@ pub enum RemoteItem {
     Notice {
         level: NoticeLevel,
         text: String,
+        /// The buttons it offers now, for `item.act`. Since 1.6.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<ItemAction>,
     },
     /// A code review's findings, to choose and edit before they go to the
     /// ticket's agent; answered with [`Answer::Review`]. Since 1.4.
@@ -693,12 +771,93 @@ pub enum RemoteItem {
         findings: Vec<ReviewFinding>,
         decision: Decision,
     },
+    /// An agent asking to see and control apps on the computer; answered
+    /// with [`Answer::Permission`], allow or deny. Since 1.6.
+    ComputerAccess {
+        request_id: String,
+        apps: Vec<AccessApp>,
+        reason: String,
+        /// The host can't keep the agent to these apps: allowing gives it
+        /// the whole screen, mouse and keyboard.
+        #[serde(default)]
+        whole_desktop: bool,
+        /// Apps the agent has already and keeps.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept: Vec<String>,
+        decision: Decision,
+    },
+    /// An agent's change to the host's MCP servers; answered with
+    /// [`Answer::Permission`], allow or deny. Since 1.6.
+    McpRequest {
+        request_id: String,
+        action: McpAction,
+        server_id: String,
+        name: String,
+        /// `stdio`, where `target` is a command the host will run, or
+        /// `http`, where it is a URL.
+        transport: String,
+        target: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<FieldChange>,
+        /// Names of the secrets it needs, never their values. They're
+        /// entered on the host.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        secrets: Vec<String>,
+        /// Whether the user signs in to it, which happens on the host.
+        #[serde(default)]
+        oauth: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// Why only the host can allow it; it can still be denied.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_only: Option<String>,
+        decision: Decision,
+    },
     /// Something the protocol doesn't model yet; show its label.
     Other {
         label: String,
     },
     #[serde(other)]
     Unknown,
+}
+
+/// A button on a row, pressed with `item.act`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemAction {
+    pub id: String,
+    pub label: String,
+    /// Ask before pressing it.
+    #[serde(default)]
+    pub destructive: bool,
+}
+
+/// An app an agent asks to control.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AccessApp {
+    pub name: String,
+    /// What allowing it gives beyond the app itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpAction {
+    Create,
+    Update,
+    Delete,
+    Secrets,
+    SignIn,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One changed field of an MCP server, as text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FieldChange {
+    pub field: String,
+    pub before: String,
+    pub after: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -861,6 +1020,86 @@ pub struct ModeOption {
     pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+}
+
+/// The answer to `project.options`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectOptions {
+    /// The name of the folder new projects go to, never its path.
+    pub folder: String,
+    /// Accounts to clone as.
+    pub accounts: Vec<String>,
+    /// Who a new repository can belong to: the accounts and their
+    /// organizations.
+    pub owners: Vec<RepoOwner>,
+    /// The [`RepoOwner::id`] last created under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Whether the last project got a GitHub repository.
+    pub github: bool,
+    /// Whether the last repository was private.
+    pub private: bool,
+    /// Why there are no accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    /// Projects being created, and those that ended lately.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<ProjectJob>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepoOwner {
+    pub id: String,
+    pub label: String,
+}
+
+/// The GitHub repository a new project gets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NewRepo {
+    /// A [`RepoOwner::id`].
+    pub owner: String,
+    pub private: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepoSummary {
+    /// `owner/name`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub private: bool,
+    /// Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_at: Option<i64>,
+}
+
+/// A project being created or cloned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectJob {
+    pub id: String,
+    /// The project's name.
+    pub name: String,
+    pub state: JobState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum JobState {
+    Running {
+        /// What it is doing, such as git's last progress line.
+        step: String,
+    },
+    Failed {
+        message: String,
+    },
+    Done {
+        project_id: String,
+        /// What went wrong once the project was there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

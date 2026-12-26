@@ -1,5 +1,24 @@
 {
   "$defs": {
+    "AccessApp": {
+      "description": "An app an agent asks to control.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "warning": {
+          "description": "What allowing it gives beyond the app itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "Answer": {
       "description": "An answer to a card.",
       "oneOf": [
@@ -605,6 +624,23 @@
           "type": "object"
         },
         {
+          "description": "A project being created got further, or ended. Since 1.6.",
+          "properties": {
+            "event": {
+              "const": "project_job",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/ProjectJob"
+            }
+          },
+          "required": [
+            "event",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "event": {
               "const": "unknown",
@@ -617,6 +653,26 @@
           "type": "object"
         }
       ]
+    },
+    "FieldChange": {
+      "description": "One changed field of an MCP server, as text.",
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "before",
+        "after"
+      ],
+      "type": "object"
     },
     "ForwardPush": {
       "description": "`POST /v1/push`: a sealed push handed to a service that holds the APNs\nkey, so a self-hosted relay doesn't need it.",
@@ -790,6 +846,27 @@
       ],
       "type": "object"
     },
+    "ItemAction": {
+      "description": "A button on a row, pressed with `item.act`.",
+      "properties": {
+        "destructive": {
+          "default": false,
+          "description": "Ask before pressing it.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
     "ItemUpsert": {
       "properties": {
         "item": {
@@ -806,6 +883,89 @@
         "item"
       ],
       "type": "object"
+    },
+    "JobState": {
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "const": "running",
+              "type": "string"
+            },
+            "step": {
+              "description": "What it is doing, such as git's last progress line.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "state": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "project_id": {
+              "type": "string"
+            },
+            "state": {
+              "const": "done",
+              "type": "string"
+            },
+            "warning": {
+              "description": "What went wrong once the project was there.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "project_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "McpAction": {
+      "enum": [
+        "create",
+        "update",
+        "delete",
+        "secrets",
+        "sign_in",
+        "unknown"
+      ],
+      "type": "string"
     },
     "ModeOption": {
       "properties": {
@@ -861,6 +1021,23 @@
       "required": [
         "provider",
         "id"
+      ],
+      "type": "object"
+    },
+    "NewRepo": {
+      "description": "The GitHub repository a new project gets.",
+      "properties": {
+        "owner": {
+          "description": "A [`RepoOwner::id`].",
+          "type": "string"
+        },
+        "private": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "owner",
+        "private"
       ],
       "type": "object"
     },
@@ -961,6 +1138,87 @@
         "deny"
       ],
       "type": "string"
+    },
+    "ProjectJob": {
+      "description": "A project being created or cloned.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "description": "The project's name.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ProjectOptions": {
+      "description": "The answer to `project.options`.",
+      "properties": {
+        "accounts": {
+          "description": "Accounts to clone as.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "folder": {
+          "description": "The name of the folder new projects go to, never its path.",
+          "type": "string"
+        },
+        "github": {
+          "description": "Whether the last project got a GitHub repository.",
+          "type": "boolean"
+        },
+        "jobs": {
+          "description": "Projects being created, and those that ended lately.",
+          "items": {
+            "$ref": "#/$defs/ProjectJob"
+          },
+          "type": "array"
+        },
+        "notice": {
+          "description": "Why there are no accounts.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner": {
+          "description": "The [`RepoOwner::id`] last created under.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owners": {
+          "description": "Who a new repository can belong to: the accounts and their\norganizations.",
+          "items": {
+            "$ref": "#/$defs/RepoOwner"
+          },
+          "type": "array"
+        },
+        "private": {
+          "description": "Whether the last repository was private.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "folder",
+        "accounts",
+        "owners",
+        "github",
+        "private"
+      ],
+      "type": "object"
     },
     "ProjectSummary": {
       "properties": {
@@ -1463,6 +1721,13 @@
             "message": {
               "type": "string"
             },
+            "property_order": {
+              "description": "The form's fields in the server's order; any others come after.\nSince 1.6.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "request_id": {
               "type": "string"
             },
@@ -1471,6 +1736,13 @@
             },
             "server": {
               "type": "string"
+            },
+            "title": {
+              "description": "A heading the server gave the request. Since 1.6.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "url": {
               "type": [
@@ -1527,6 +1799,13 @@
         },
         {
           "properties": {
+            "actions": {
+              "description": "The buttons it offers now, for `item.act`. Since 1.6.",
+              "items": {
+                "$ref": "#/$defs/ItemAction"
+              },
+              "type": "array"
+            },
             "kind": {
               "const": "notice",
               "type": "string"
@@ -1574,6 +1853,123 @@
             "request_id",
             "reviewer",
             "findings",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An agent asking to see and control apps on the computer; answered\nwith [`Answer::Permission`], allow or deny. Since 1.6.",
+          "properties": {
+            "apps": {
+              "items": {
+                "$ref": "#/$defs/AccessApp"
+              },
+              "type": "array"
+            },
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "kept": {
+              "description": "Apps the agent has already and keeps.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "computer_access",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "whole_desktop": {
+              "default": false,
+              "description": "The host can't keep the agent to these apps: allowing gives it\nthe whole screen, mouse and keyboard.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "apps",
+            "reason",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An agent's change to the host's MCP servers; answered with\n[`Answer::Permission`], allow or deny. Since 1.6.",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/McpAction"
+            },
+            "changes": {
+              "items": {
+                "$ref": "#/$defs/FieldChange"
+              },
+              "type": "array"
+            },
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "desktop_only": {
+              "description": "Why only the host can allow it; it can still be denied.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "mcp_request",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "oauth": {
+              "default": false,
+              "description": "Whether the user signs in to it, which happens on the host.",
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "secrets": {
+              "description": "Names of the secrets it needs, never their values. They're\nentered on the host.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "server_id": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "transport": {
+              "description": "`stdio`, where `target` is a command the host will run, or\n`http`, where it is a URL.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "action",
+            "server_id",
+            "name",
+            "transport",
+            "target",
             "decision"
           ],
           "type": "object"
@@ -1800,6 +2196,62 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/ProjectOptions",
+          "description": "The answer to `project.options`. Since 1.6.",
+          "properties": {
+            "kind": {
+              "const": "project_options",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to `github.repos`. Since 1.6.",
+          "properties": {
+            "kind": {
+              "const": "repos",
+              "type": "string"
+            },
+            "more": {
+              "default": false,
+              "description": "Whether more match than were sent.",
+              "type": "boolean"
+            },
+            "repos": {
+              "items": {
+                "$ref": "#/$defs/RepoSummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "repos"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The job `project.create` or `project.clone` started. Since 1.6.",
+          "properties": {
+            "job": {
+              "$ref": "#/$defs/ProjectJob"
+            },
+            "kind": {
+              "const": "project_job",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A reply from a newer version; the request succeeded.",
           "properties": {
             "kind": {
@@ -1813,6 +2265,51 @@
           "type": "object"
         }
       ]
+    },
+    "RepoOwner": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "RepoSummary": {
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "`owner/name`.",
+          "type": "string"
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "pushed_at": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "private"
+      ],
+      "type": "object"
     },
     "Request": {
       "description": "A request's method and parameters: `{\"method\": \"session.send\", \"params\": {…}}`.",
@@ -2385,6 +2882,181 @@
               },
               "required": [
                 "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Presses one of a row's buttons ([`ItemAction`]), checked again\nbefore it acts. Since 1.6.",
+          "properties": {
+            "method": {
+              "const": "item.act",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "action": {
+                  "description": "The [`ItemAction::id`].",
+                  "type": "string"
+                },
+                "ix": {
+                  "description": "The row, as in [`ItemUpsert`].",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "ix",
+                "action"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What a new project can be created with, and the ones being created.\nSince 1.6.",
+          "properties": {
+            "method": {
+              "const": "project.options",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The repositories a GitHub account sees, last pushed first. Since 1.6.",
+          "properties": {
+            "method": {
+              "const": "github.repos",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "account": {
+                  "description": "One of [`ProjectOptions::accounts`].",
+                  "type": "string"
+                },
+                "query": {
+                  "description": "Only those whose name or description contains it.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "account"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates a project in the host's projects folder. Answered at once\nwith a [`ProjectJob`]; [`Event::ProjectJob`] follows it. Since 1.6.",
+          "properties": {
+            "method": {
+              "const": "project.create",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "github": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/NewRepo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Its GitHub repository; without it the project stays on the host."
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Clones a GitHub repository as a project, like\n[`Call::ProjectCreate`]. Since 1.6.",
+          "properties": {
+            "method": {
+              "const": "project.clone",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "account": {
+                  "description": "One of [`ProjectOptions::accounts`].",
+                  "type": "string"
+                },
+                "repo": {
+                  "description": "`owner/name`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "account",
+                "repo"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops a running [`ProjectJob`] and removes what it made. Since 1.6.",
+          "properties": {
+            "method": {
+              "const": "project.cancel",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "job_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "job_id"
               ],
               "type": "object"
             }

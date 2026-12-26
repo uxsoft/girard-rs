@@ -194,6 +194,17 @@ public final class LoopbackHost: Sendable {
                 throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such session."))
             }
             return .sessionOptions(fixtures.options)
+        case .projectOptions:
+            return .projectOptions(fixtures.projectOptions)
+        case .githubRepos(_, let query):
+            let query = (query ?? "").lowercased()
+            return .repos(
+                fixtures.repos.filter { query.isEmpty || $0.name.lowercased().contains(query) }, more: false)
+        case .projectCreate(let name, _):
+            return .projectJob(ProjectJob(id: "job-1", name: name, state: .running(step: "Creating \(name)")))
+        case .projectClone(_, let repo):
+            return .projectJob(
+                ProjectJob(id: "job-1", name: Self.repoName(repo), state: .running(step: "Cloning \(repo)")))
         case .unknown(let method):
             throw HostConnectionError.unsupported("Unknown method \(method)")
         case .ticketCreate(let projectId, let title, _, let stage, _):
@@ -202,9 +213,14 @@ public final class LoopbackHost: Sendable {
                     id: "t-new", projectId: projectId, title: title, stage: stage, flagged: false,
                     canMoveTo: [.todo, .planning]), notice: nil)
         case .sessionUnsubscribe, .sessionSend, .sessionStop, .cardRespond, .ticketMove, .deviceSetPush,
-            .deviceRename, .ticketEdit, .ticketDelete, .sessionConfigure:
+            .deviceRename, .ticketEdit, .ticketDelete, .sessionConfigure, .itemAct, .projectCancel:
             return .done
         }
+    }
+
+    /// `name` of `owner/name`.
+    static func repoName(_ repo: String) -> String {
+        repo.split(separator: "/").last.map(String.init) ?? repo
     }
 
     /// A page of a transcript, as the desktop cuts it.
@@ -394,9 +410,68 @@ extension LoopbackHost {
                 }
                 broadcast(.sessionChanged(session: fixtures.sessions[ix]))
                 return .done
+            case .itemAct(let sessionId, let ix, let action):
+                guard var items = fixtures.transcripts[sessionId] else { return try missing() }
+                guard items.indices.contains(Int(ix)), case .notice(let level, let text, let actions) = items[Int(ix)],
+                    actions.contains(where: { $0.id == action })
+                else {
+                    throw HostConnectionError.rpc(RPCError(code: .conflict, message: "That's no longer possible."))
+                }
+                items[Int(ix)] = .notice(level: level, text: text, actions: [])
+                fixtures.transcripts[sessionId] = items
+                broadcast(
+                    .items(
+                        sessionId: sessionId, upserts: [ItemUpsert(ix: ix, item: items[Int(ix)])],
+                        total: UInt32(items.count)))
+                setStatus(sessionId, .working)
+                return .done
+            case .projectCreate(let name, _):
+                return try startProject(name: name, step: "Creating \(name)")
+            case .projectClone(_, let repo):
+                return try startProject(name: LoopbackHost.repoName(repo), step: "Cloning \(repo)")
+            case .projectCancel(let jobId):
+                guard let job = fixtures.projectOptions.jobs.first(where: { $0.id == jobId }) else {
+                    throw HostConnectionError.rpc(RPCError(code: .notFound, message: "There's no such job."))
+                }
+                if case .running = job.state {
+                    setJob(ProjectJob(id: jobId, name: job.name, state: .failed(message: "Cancelled.")))
+                }
+                return .done
             default:
                 return try LoopbackHost.answer(call, from: fixtures)
             }
+        }
+
+        /// Starts a project that is there a moment later.
+        private func startProject(name: String, step: String) throws -> Reply {
+            guard !fixtures.projects.contains(where: { $0.folder == name }) else {
+                throw HostConnectionError.rpc(
+                    RPCError(code: .conflict, message: "There's already a folder called \(name)."))
+            }
+            let job = ProjectJob(
+                id: "job-\(fixtures.projectOptions.jobs.count + 1)", name: name, state: .running(step: step))
+            setJob(job)
+            Task {
+                try? await Task.sleep(for: .milliseconds(800))
+                finishProject(job)
+            }
+            return .projectJob(job)
+        }
+
+        private func finishProject(_ job: ProjectJob) {
+            guard case .running? = fixtures.projectOptions.jobs.first(where: { $0.id == job.id })?.state else {
+                return
+            }
+            let project = ProjectSummary(id: "p-\(job.name)", name: job.name, folder: job.name)
+            fixtures.projects.append(project)
+            broadcast(.projectsChanged(projects: fixtures.projects))
+            setJob(ProjectJob(id: job.id, name: job.name, state: .done(projectId: project.id, warning: nil)))
+        }
+
+        private func setJob(_ job: ProjectJob) {
+            fixtures.projectOptions.jobs.removeAll { $0.id == job.id }
+            fixtures.projectOptions.jobs.append(job)
+            broadcast(.projectJob(job))
         }
 
         private func missing() throws -> Reply {
@@ -429,6 +504,23 @@ extension LoopbackHost {
                 card.findings = findings
                 card.decision = send && findings.contains(where: \.checked) ? .allowed : .denied
                 items[ix] = .review(card)
+            case (.elicitation(var card), .elicitation(let action, _)):
+                card.decision =
+                    switch action {
+                    case .accept: .allowed
+                    case .decline: .denied
+                    default: .cancelled
+                    }
+                items[ix] = .elicitation(card)
+            case (.computerAccess(var card), .permission(let choice, _)) where choice != .allowAlways:
+                card.decision = choice == .allow ? .allowed : .denied
+                items[ix] = .computerAccess(card)
+            case (.mcpRequest(var card), .permission(let choice, _)) where choice != .allowAlways:
+                if choice == .allow, let why = card.desktopOnly {
+                    throw HostConnectionError.rpc(RPCError(code: .forbidden, message: why))
+                }
+                card.decision = choice == .allow ? .allowed : .denied
+                items[ix] = .mcpRequest(card)
             default:
                 throw HostConnectionError.rpc(RPCError(code: .invalid, message: "That answer doesn't fit the card."))
             }
@@ -462,6 +554,8 @@ extension RemoteItem {
         case .plan(let card) where card.decision == .pending: card.requestId
         case .elicitation(let card) where card.decision == .pending: card.requestId
         case .review(let card) where card.decision == .pending: card.requestId
+        case .computerAccess(let card) where card.decision == .pending: card.requestId
+        case .mcpRequest(let card) where card.decision == .pending: card.requestId
         default: nil
         }
     }
