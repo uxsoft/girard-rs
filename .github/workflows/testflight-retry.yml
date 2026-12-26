@@ -1,0 +1,33 @@
+# Starts a TestFlight upload again when GitHub had no macOS runner for it: the
+# upload job then ends as "cancelled", without a single step, and the run as
+# failed. A build that ran and
+# failed is left alone, and a run gets at most three attempts.
+name: TestFlight retry
+
+on:
+  workflow_run:
+    workflows: [TestFlight]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - run: |
+          steps=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name == "upload" and .conclusion != "success") | .steps | length')
+          if [[ "$steps" == 0 ]]; then
+            gh run rerun "$RUN"
+            echo "No runner took the upload; started attempt $((ATTEMPT + 1))." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The upload ran and failed (or didn't fail), so it isn't retried."
+          fi

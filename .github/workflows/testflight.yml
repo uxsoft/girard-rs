@@ -12,9 +12,16 @@
 # Without the signing secrets, a release skips the upload with a notice
 # instead of failing; a run started by hand fails.
 #
-# Signing is automatic and cloud-managed, with the App Store Connect API
-# key the macOS release notarizes with: it needs the Admin role so Xcode
-# can create the distribution certificate and profiles. Secrets:
+# The archive is signed ad hoc, and only the export signs for real, with the
+# cloud-managed distribution certificate: automatic signing would make a new
+# development certificate for the archive on every run, since each starts on
+# a clean Mac, until Apple refuses more. The export goes to disk first, to
+# check its entitlements before anything is uploaded.
+#
+# The export signs with the App Store Connect API key the macOS release
+# notarizes with: it needs the Admin role so Xcode can create the
+# distribution certificate and profiles. testflight-retry.yml starts the
+# upload again when no macOS runner took it. Secrets:
 # APPLE_API_KEY_P8_BASE64, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and
 # APPLE_TEAM_ID. The one-time portal setup is in apps/ios/README.md.
 name: TestFlight
@@ -89,25 +96,27 @@ jobs:
           xcodebuild archive -project Girard.xcodeproj -scheme Girard -configuration Release \
             -destination generic/platform=iOS \
             -archivePath "$RUNNER_TEMP/Girard.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$AUTH_KEY_PATH" \
-            -authenticationKeyID "$APPLE_API_KEY_ID" \
-            -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            PROVISIONING_PROFILE_SPECIFIER= \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            AppIdentifierPrefix="$APPLE_TEAM_ID." \
             MARKETING_VERSION="${{ steps.version.outputs.version }}" \
             CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build }}" \
             GIRARD_APS_ENVIRONMENT=production \
             > "$RUNNER_TEMP/archive.log" 2>&1 \
             || { grep -E 'error:' "$RUNNER_TEMP/archive.log"; tail -40 "$RUNNER_TEMP/archive.log"; exit 1; }
-      - name: Upload to TestFlight
+      - name: Sign for the App Store
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          options() {
+            cat > "$RUNNER_TEMP/$1.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
             <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
+            <key>destination</key><string>$1</string>
             <key>teamID</key><string>$APPLE_TEAM_ID</string>
             <key>signingStyle</key><string>automatic</string>
             <key>manageAppVersionAndBuildNumber</key><false/>
@@ -115,17 +124,44 @@ jobs:
           </dict>
           </plist>
           EOF
+          }
+          options export
+          options upload
+          cat > "$RUNNER_TEMP/export.sh" <<'EOF'
+          # export.sh <export|upload>: signs the archive to disk, or uploads it.
           xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/Girard.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
-            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/$1.plist" \
+            -exportPath "$RUNNER_TEMP/$1" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$AUTH_KEY_PATH" \
             -authenticationKeyID "$APPLE_API_KEY_ID" \
             -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID" \
-            > "$RUNNER_TEMP/export.log" 2>&1 \
-            || { grep -E 'error' "$RUNNER_TEMP/export.log"; tail -40 "$RUNNER_TEMP/export.log"; exit 1; }
-          tail -5 "$RUNNER_TEMP/export.log"
+            > "$RUNNER_TEMP/$1.log" 2>&1 \
+            || { grep -E 'error' "$RUNNER_TEMP/$1.log"; tail -40 "$RUNNER_TEMP/$1.log"; exit 1; }
+          tail -5 "$RUNNER_TEMP/$1.log"
+          EOF
+          bash "$RUNNER_TEMP/export.sh" export
+      # An entitlement lost on the way would only show on the phone, as
+      # pushes that never open.
+      - name: Check the entitlements
+        run: |
+          unzip -q "$RUNNER_TEMP"/export/*.ipa -d "$RUNNER_TEMP/ipa"
+          app="$RUNNER_TEMP/ipa/Payload/Girard.app"
+          check() {
+            codesign -d --entitlements - --xml "$1" 2>/dev/null > "$RUNNER_TEMP/entitlements.plist"
+            plutil -p "$RUNNER_TEMP/entitlements.plist"
+            value=$(/usr/libexec/PlistBuddy -c "Print :$2" "$RUNNER_TEMP/entitlements.plist" || true)
+            [[ "$value" == "$3" ]] || { echo "::error::$(basename "$1"): $2 is '$value', not '$3'"; exit 1; }
+          }
+          for bundle in "$app" "$app/PlugIns/GirardNotify.appex"; do
+            check "$bundle" com.apple.security.application-groups:0 group.cz.uxsoft.girard
+            check "$bundle" keychain-access-groups:0 "$APPLE_TEAM_ID.cz.uxsoft.girard"
+          done
+          check "$app" aps-environment production
+      - name: Upload to TestFlight
+        run: |
+          bash "$RUNNER_TEMP/export.sh" upload
           echo "Uploaded Girard ${{ steps.version.outputs.version }} (${{ steps.version.outputs.build }}) to TestFlight from \`$GITHUB_REF_NAME\`." >> "$GITHUB_STEP_SUMMARY"
       - name: Remove the API key
         if: always()
