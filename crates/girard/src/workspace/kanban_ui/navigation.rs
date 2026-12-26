@@ -317,12 +317,29 @@ impl Workspace {
         }
         cx.notify();
     }
-    /// A local merge is running, so the remote and merge target must stay.
     pub(in crate::workspace) fn settings_blocked(&self, project_id: &str) -> bool {
-        self.workflow
-            .tickets
-            .iter()
-            .any(|t| t.project_id == project_id && t.stage == Stage::Merge && !t.remote)
+        self.settings_block_reason(project_id).is_some()
+    }
+
+    /// Why `project_id`'s repository settings can't change now, if anything.
+    /// A local merge has its target, so the remote and merge target must
+    /// stay. One that couldn't find a target needs them to change.
+    pub(in crate::workspace) fn settings_block_reason(
+        &self,
+        project_id: &str,
+    ) -> Option<&'static str> {
+        if self.workflow.remote_changes.contains(project_id) {
+            return Some(REMOTE_CHANGING);
+        }
+        let merging = self.workflow.tickets.iter().any(|t| {
+            t.project_id == project_id
+                && t.stage == Stage::Merge
+                && !t.remote
+                && (t.target.is_some()
+                    || self.workflow.ticket_operations.contains(&t.id)
+                    || self.workflow.merge_assisting.contains(&t.id))
+        });
+        merging.then_some(SETTINGS_BLOCKED)
     }
 
     /// Sets `project_id`'s remote and merge target; false, with a notification,
@@ -336,10 +353,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.settings_blocked(project_id) {
-            window.push_notification(SETTINGS_BLOCKED, cx);
+        if let Some(reason) = self.settings_block_reason(project_id) {
+            window.push_notification(reason, cx);
             return false;
         }
+        self.apply_repository_settings(project_id, remote, target, pull_requests, window, cx)
+    }
+
+    /// [`Self::save_repository_settings`], whatever merges.
+    fn apply_repository_settings(
+        &mut self,
+        project_id: &str,
+        remote: &str,
+        target: &str,
+        pull_requests: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // An empty remote merges locally.
         let (remote, target) = (remote.trim(), target.trim());
         if remote.starts_with('-') || target.starts_with('-') {
@@ -364,7 +394,8 @@ impl Workspace {
 
     /// Selects `remote` once its URL changed. Another repository merges into
     /// its own default, and its issues aren't the ones tickets link to: the
-    /// links close and the issue sync turns off.
+    /// links close and the issue sync turns off. Git's remote has changed
+    /// already, so nothing blocks this.
     pub(in crate::workspace) fn remote_url_changed(
         &mut self,
         project_id: &str,
@@ -381,7 +412,7 @@ impl Workspace {
         } else {
             project.target_branch.as_deref().unwrap_or_default()
         };
-        if !self.save_repository_settings(
+        if !self.apply_repository_settings(
             project_id,
             remote,
             target,
@@ -432,9 +463,7 @@ impl Workspace {
                 pull_requests: project.pull_requests,
                 branch: self.branch_label(&project, cx),
                 local: self.repository_local(&project, cx),
-                blocked: self
-                    .settings_blocked(project_id)
-                    .then(|| SETTINGS_BLOCKED.into()),
+                blocked: self.settings_block_reason(project_id).map(Into::into),
                 branches: None,
             },
             sync: SyncPresentation {
@@ -513,14 +542,20 @@ impl Workspace {
     /// Looks up where `project`'s tickets merge, into its cache entry.
     fn look_up_repository(project: ProjectRecord, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let (id, remote) = (project.id.clone(), project.remote.clone());
+            let (id, remote, target) = (
+                project.id.clone(),
+                project.remote.clone(),
+                project.target_branch.clone(),
+            );
             let found = cx
                 .background_executor()
                 .spawn(async move { kanban::destination(&project) })
                 .await;
             this.update(cx, |this, cx| {
-                // A remote saved since asks again.
-                if this.project(&id).is_some_and(|p| p.remote == remote)
+                // Settings saved since ask again.
+                if this
+                    .project(&id)
+                    .is_some_and(|p| p.remote == remote && p.target_branch == target)
                     && let Some(entry) = this.workflow.repositories.get_mut(&id)
                     && entry.as_ref() != Some(&found)
                 {

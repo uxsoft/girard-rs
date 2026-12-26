@@ -1531,6 +1531,91 @@ fn local_target_defaults_to_orchestrator_branch() {
     assert!(!local(&r.project));
 }
 
+/// A repository whose remote was added by hand records no default branch.
+#[test]
+fn a_missing_remote_default_is_looked_up() {
+    let mut r = Repo::new();
+    let path = r.project.path.clone();
+    let forget = || git(&path, &["remote", "set-head", "origin", "--delete"]).unwrap();
+    forget();
+    assert!(target(&r.project).is_err());
+    assert_eq!(resolve_target(&r.project).unwrap(), "main");
+    assert_eq!(target(&r.project).unwrap(), "main");
+
+    // Nothing fetched yet either: tickets still start and merge.
+    forget();
+    git(&path, &["update-ref", "-d", "refs/remotes/origin/main"]).unwrap();
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    std::fs::write(t.worktree.join("feature.txt"), "done").unwrap();
+    forget();
+    t.stage = Stage::Merge;
+    merge(&r.project, &mut t).unwrap();
+    assert_eq!(t.stage, Stage::Done);
+
+    // Unreachable: says what to do, and a chosen branch needs no remote.
+    forget();
+    std::fs::rename(&r.remote, r.remote.with_extension("gone")).unwrap();
+    let error = format!("{:#}", resolve_target(&r.project).unwrap_err());
+    assert!(
+        error.starts_with("Couldn't find origin's default branch; choose the merge target"),
+        "{error}"
+    );
+    r.project.target_branch = Some("dev".into());
+    assert_eq!(resolve_target(&r.project).unwrap(), "dev");
+}
+
+/// Tickets started at once on a remote never fetched all find its default.
+#[test]
+fn lookups_at_once_find_the_same_default() {
+    let r = Repo::new();
+    let path = &r.project.path;
+    for _ in 0..3 {
+        git(path, &["remote", "set-head", "origin", "--delete"]).unwrap();
+        git(path, &["update-ref", "-d", "refs/remotes/origin/main"]).unwrap();
+        std::thread::scope(|scope| {
+            let lookups: Vec<_> = (0..6)
+                .map(|_| scope.spawn(|| resolve_target(&r.project)))
+                .collect();
+            for lookup in lookups {
+                assert_eq!(lookup.join().unwrap().unwrap(), "main");
+            }
+        });
+    }
+}
+
+/// A review starts from the ticket's base at once, asking no remote.
+#[test]
+fn a_fork_point_doesnt_look_up_the_default_branch() {
+    let r = Repo::new();
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    git(
+        &r.project.path,
+        &["remote", "set-head", "origin", "--delete"],
+    )
+    .unwrap();
+    assert_eq!(merge_base(&r.project, &t).unwrap(), t.base.clone().unwrap());
+    assert!(target(&r.project).is_err());
+}
+
+#[test]
+fn a_merge_can_be_redirected_until_it_changes_git_state() {
+    let r = local_repo();
+    git(&r.project.path, &["switch", "-c", "experiment"]).unwrap();
+    let mut t = r.ticket();
+    assert_eq!(merge_target(&r.project, &t).unwrap(), "experiment");
+    t.target = Some("experiment".into());
+    git(&r.project.path, &["switch", "main"]).unwrap();
+    assert_eq!(merge_target(&r.project, &t).unwrap(), "main");
+    // No branch to read: the one it started with stays.
+    git(&r.project.path, &["checkout", "--detach"]).unwrap();
+    assert_eq!(merge_target(&r.project, &t).unwrap(), "experiment");
+    git(&r.project.path, &["switch", "main"]).unwrap();
+    t.step = MergeStep::Integrate;
+    assert_eq!(merge_target(&r.project, &t).unwrap(), "experiment");
+}
+
 #[test]
 fn instructions_ask_for_the_markers_girard_reads() {
     for instructions in [MERGE_INSTRUCTIONS, MERGE_PR_INSTRUCTIONS] {

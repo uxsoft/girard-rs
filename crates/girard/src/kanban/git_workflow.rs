@@ -1,6 +1,10 @@
 use super::*;
 use crate::github::with_account_repair;
 use pulls::{Checks, PullRequests, PullState};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 pub(super) fn text(path: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(git_stdout(path, args)?)?
@@ -49,6 +53,8 @@ fn local_head(path: &Path, branch: &str) -> Result<String> {
     .with_context(|| format!("Target branch {branch} doesn't exist"))
 }
 
+/// The branch `project`'s tickets merge into, as the repository knows it:
+/// nothing is fetched.
 pub fn target(project: &ProjectRecord) -> Result<String> {
     target_for(project, local(project))
 }
@@ -77,6 +83,61 @@ pub(super) fn target_for(project: &ProjectRecord, local: bool) -> Result<String>
     );
     Ok(branch)
 }
+
+/// Held while `repo`'s remote is asked for its default branch.
+fn lookup_lock(repo: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    locks.entry(repo.to_owned()).or_default().clone()
+}
+
+/// The branch to start `ticket`'s merge into, nothing fetched: the project's
+/// until the merge has begun changing Git state, so a merge started on the
+/// wrong branch can be redirected; the one it began with after that, or when
+/// the project's can't be found.
+pub fn merge_target(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
+    match &ticket.target {
+        Some(begun) if ticket.step != MergeStep::Commit => Ok(begun.clone()),
+        begun => target(project).or_else(|error| begun.clone().ok_or(error)),
+    }
+}
+
+/// [`target`], asking the remote for its default branch when the repository
+/// never recorded it: only a clone does, not a remote added later. Blocking.
+pub fn resolve_target(project: &ProjectRecord) -> Result<String> {
+    let known = target(project);
+    if known.is_ok() || project.target_branch.is_some() || local(project) {
+        return known;
+    }
+    let (path, remote) = (&project.path, &project.remote);
+    ensure!(!remote.starts_with('-'), "Invalid remote");
+    // Two lookups at once would fail on each other's ref locks.
+    let lookup = lookup_lock(path);
+    let _running = lookup.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(found) = target(project) {
+        return Ok(found);
+    }
+    let set_head = || {
+        with_account_repair(path, remote, || {
+            git(path, &["remote", "set-head", remote, "--auto"])
+        })
+    };
+    set_head()
+        .or_else(|_| {
+            // It can only name a branch that was fetched.
+            with_account_repair(path, remote, || git(path, &["fetch", "--quiet", remote]))?;
+            set_head()
+        })
+        .and_then(|_| target(project))
+        // Another git process may have recorded it meanwhile.
+        .or_else(|error| target(project).map_err(|_| error))
+        .with_context(|| {
+            format!(
+                "Couldn't find {remote}'s default branch; choose the merge target with the Kanban board's branch button"
+            )
+        })
+}
+
 pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
     ensure!(!ticket.deletion_pending, "Ticket is pending deletion");
     if ticket.prepared {
@@ -87,7 +148,7 @@ pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
         return Ok(());
     }
     if ticket.base.is_none() {
-        let branch = target(project)?;
+        let branch = resolve_target(project)?;
         ticket.base = Some(if local(project) {
             local_head(&project.path, &branch)?
         } else {
@@ -187,7 +248,7 @@ pub(super) fn merge_with(
 ) -> Result<()> {
     ensure!(!ticket.deletion_pending, "Ticket is pending deletion");
     if ticket.target.is_none() {
-        ticket.target = Some(target(project)?);
+        ticket.target = Some(resolve_target(project)?);
         ticket.save()?;
     }
     let branch = ticket
@@ -539,7 +600,7 @@ pub(super) fn open_pull_request_with(
         .target
         .clone()
         .map(Ok)
-        .unwrap_or_else(|| target(project))?;
+        .unwrap_or_else(|| resolve_target(project))?;
     if push {
         let refspec = format!("HEAD:refs/heads/{}", ticket.branch);
         with_account_repair(&project.path, &project.remote, || {
@@ -661,7 +722,9 @@ pub(super) fn delete_merge_anchor(repo: &Path, ticket_id: &str) -> Result<()> {
 }
 
 /// Where the ticket's changes fork from its target branch, fetched first when
-/// possible (or local), otherwise the commit the ticket started from.
+/// possible (or local), otherwise the commit the ticket started from. An
+/// unrecorded default branch isn't asked for: an unreachable remote would
+/// hold up the review.
 pub fn merge_base(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
     let path = &ticket.worktree;
     let fetched = ticket

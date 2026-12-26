@@ -1525,6 +1525,99 @@ fn a_remote_pointed_at_another_repository_stops_the_issue_sync() {
 
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan"]
+fn a_merge_without_a_target_leaves_the_repository_settings_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    // A remote that never told its default branch, and can't be asked.
+    let repo = temp.path().join("repo");
+    let git = |args: &[&str]| crate::git::git(temp.path(), args).unwrap();
+    git(&["init", repo.to_str().unwrap()]);
+    let gone = temp.path().join("gone.git");
+    git(&[
+        "-C",
+        repo.to_str().unwrap(),
+        "remote",
+        "add",
+        "origin",
+        gone.to_str().unwrap(),
+    ]);
+    let project = ProjectRecord::new("Girard".into(), repo);
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    ticket.stage = Stage::Merge;
+    ticket.prepared = true;
+    ticket.initial_sent = true;
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.id = ticket.session_id.clone();
+    store::save_session(&record).unwrap();
+    ticket.save().unwrap();
+    let saved_error = |id: &str| {
+        let tickets = kanban::load().unwrap().tickets;
+        tickets.into_iter().find(|t| t.id == id).unwrap().error
+    };
+    let mut cx = drawing_cx();
+    let (handle, workspace) = cx.open_workspace((1100., 700.));
+    cx.run_until_parked();
+    let (id, ticket_id) = (project.id.clone(), ticket.id.clone());
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            assert!(!w.settings_blocked(&id));
+            // Asking the remote holds the settings, until it fails.
+            w.start_merge_chat(&ticket_id, window, cx);
+            assert!(w.workflow.ticket_operations.contains(&ticket_id));
+            assert!(w.settings_blocked(&id));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            assert!(w.workflow.ticket_operations.is_empty());
+            let live = w.workflow.ticket(&ticket_id).unwrap();
+            assert_eq!(live.target, None);
+            // The card keeps the reason, across restarts too.
+            let error = live.error.clone().unwrap();
+            assert!(error.starts_with("Couldn't find origin's default branch"));
+            assert_eq!(saved_error(&ticket_id), Some(error));
+
+            // While the remote's URL changes, no merge starts.
+            w.workflow.remote_changes.insert(id.clone());
+            assert!(w.settings_blocked(&id));
+            assert!(w.project_merge_busy(&id, Some(&ticket_id), cx));
+            w.start_merge_chat(&ticket_id, window, cx);
+            w.run_ticket_operation(&ticket_id, true, window, cx);
+            assert!(w.workflow.ticket_operations.is_empty());
+            w.workflow.remote_changes.clear();
+
+            assert!(w.save_repository_settings(&id, "origin", "dev", false, window, cx));
+            // With a target found, the lookup's error is no longer the merge's.
+            w.start_merge_chat(&ticket_id, window, cx);
+            assert_eq!(w.workflow.ticket(&ticket_id).unwrap().error, None);
+            assert_eq!(saved_error(&ticket_id), None);
+            assert_eq!(
+                w.project(&id).unwrap().target_branch.as_deref(),
+                Some("dev")
+            );
+
+            w.workflow.merge_assisting.insert(ticket_id.clone());
+            assert!(w.settings_blocked(&id));
+            w.workflow.merge_assisting.clear();
+            w.ticket_mut(&ticket_id).unwrap().target = Some("dev".into());
+            assert!(!w.save_repository_settings(&id, "origin", "main", false, window, cx));
+            assert_eq!(
+                w.project(&id).unwrap().target_branch.as_deref(),
+                Some("dev")
+            );
+            // Git's remote already points elsewhere: that always goes through.
+            assert!(w.remote_url_changed(&id, "origin", true, window, cx));
+            assert_eq!(w.project(&id).unwrap().target_branch, None);
+        });
+    })
+    .unwrap();
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
 fn resetting_the_orchestrator_replaces_it_unless_merging() {
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));

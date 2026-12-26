@@ -59,12 +59,15 @@ impl Workspace {
         let plan = self
             .ticket_session(&ticket, cx)
             .and_then(|s| s.read(cx).record.final_plan.clone());
+        let (id, project_id) = (id.to_owned(), project.id.clone());
         let task = cx.background_executor().spawn(async move {
             kanban::open_pull_request(&project, &ticket, plan.as_deref(), push, draft)
         });
-        let id = id.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
+            // It may have recorded the remote's default branch.
+            this.update(cx, |this, cx| this.refresh_repository(&project_id, cx))
+                .ok();
             this.update_in(cx, |this, window, cx| match result {
                 Ok(link) => {
                     let Some(ticket) = this.ticket_mut(&id) else {
