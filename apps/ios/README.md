@@ -43,6 +43,24 @@ Since protocol 1.4:
 - **Orchestrator.** A project with an Orchestrator session has a pill on its
   row in Projects that opens it.
 
+Since protocol 1.6 (＋ and the new cards need a computer with it):
+
+- **Approve · Auto.** A plan's main button approves it into the mode it
+  names: Auto when the computer offers it, else the computer's own first
+  choice. The menu beside it holds the other modes.
+- **New project.** ＋ in Projects opens New (a name, and a private or public
+  GitHub repository or none) and Clone (a searchable list of an account's
+  repositories). Progress shows with Cancel, then the project opens.
+- **Forms.** An MCP server's question opens as a form with its fields,
+  defaults and choices. A link shows its whole address first and opens only
+  `http(s)`.
+- **Computer use and MCP servers.** An agent's request shows everything the
+  desktop's card does, with Allow and Deny. What needs a secret or a sign-in
+  can only be denied here and says why.
+- **Buttons in the transcript.** Retry a failed setup, container or turn, or
+  get a conversation that grew too long going again; starting a new one asks
+  first.
+
 ## Layout
 
 ```
@@ -197,8 +215,16 @@ TestFlight:
 - **Missing secrets.** A release without the secrets below skips the upload with a notice,
   checked on Linux so it costs no macOS minutes. A run started by hand fails instead.
 - **Push environment.** The archive is built with `GIRARD_APS_ENVIRONMENT=production`.
-- **Signing.** Signing is automatic and cloud-managed (`-allowProvisioningUpdates` with
-  an App Store Connect API key). No certificates or profiles are kept in the repository.
+- **Signing.** The archive is signed ad hoc, and the export signs it for distribution with
+  Apple's cloud-managed certificate (`-allowProvisioningUpdates` with an App Store Connect API
+  key). No certificates or profiles are kept in the repository, and no development certificate
+  is made: a fresh runner would make another each time, until Apple refuses more ("maximum
+  number of certificates"). Before uploading, the workflow checks that the app and
+  `GirardNotify` have their app group and keychain group, and the app production push.
+- **Old certificates.** Earlier runs left surplus "Apple Development" certificates behind. Revoke
+  the ones CI made once in the developer portal if a run still hits the limit.
+- **No runner.** GitHub sometimes never assigns a macOS runner. `testflight-retry.yml` then
+  runs the failed job again, up to 3 attempts in all. Builds that failed for real aren't retried.
 - **Secrets.** These are the same key the macOS release notarizes with:
 
   | Secret | |

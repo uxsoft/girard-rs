@@ -29,7 +29,8 @@ prompts.
 ## Safety
 
 - **Nothing without you.** The first action needs `request_computer_access`
-  and your **Allow for this task**. The card names each app and flags those
+  and your **Allow for this task**, here or from a paired phone with the
+  *Control* role. The card names each app and flags those
   that grant more: terminals and IDEs (*equivalent to shell access*), file
   managers (*can read or write any file*) and system settings. Agents can't
   ask for Girard itself.
