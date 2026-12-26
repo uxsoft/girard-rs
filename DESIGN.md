@@ -49,6 +49,11 @@ https://claude.ai/artifact/YTpc6P2fS9zZ933n6AojyZ. Girard controlling another Gi
 from three directions (variant A · a Remote computers fold in the sidebar tree), with the remote
 session, its cards, pairing and states: https://claude.ai/artifact/MU8R6Gu8cnpzaCQKGJ993v
 
+The iOS app's code changes, Autopilot and task list each had four directions:
+https://claude.ai/artifact/YWjD8FbxXWQb2Ukd81itiY. Chosen: changes D · Strip and sheet, board
+C · Pill and setup line, with one pill for the agent or a custom model, and progress D · Ring in
+the title. Page 4 draws the picks in detail.
+
 MCP servers' protocol and capabilities, and adding a server from its URL, were chosen for MCP
 2026-07-28 (variant B · Capability tabs): https://claude.ai/artifact/KxaQ8jWarU3iH7BWf3F1kE
 

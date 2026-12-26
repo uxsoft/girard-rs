@@ -330,7 +330,10 @@ fn requests_reach_the_host_and_answers_come_back_by_id() {
         .collect();
     assert_eq!(
         answers,
-        [ClientEvent::Response(Response::ok(other, Reply::Pong))]
+        [ClientEvent::Response(Box::new(Response::ok(
+            other,
+            Reply::Pong
+        )))]
     );
 
     // The app's answer, and an event after it.
@@ -344,10 +347,10 @@ fn requests_reach_the_host_and_answers_come_back_by_id() {
         .collect();
     assert_eq!(
         answers,
-        [ClientEvent::Response(Response::ok(
+        [ClientEvent::Response(Box::new(Response::ok(
             id,
             Reply::Sessions { sessions: vec![] }
-        ))]
+        )))]
     );
 }
 
@@ -364,11 +367,14 @@ fn a_watching_controller_is_refused_on_the_host() {
         .iter()
         .flat_map(|f| events(&client.on_frame(f)))
         .collect();
-    assert!(matches!(
-        &answers[..],
-        [ClientEvent::Response(Response { id: i, error: Some(e), .. })]
-            if *i == id && e.code == ErrorCode::Forbidden
-    ));
+    let [ClientEvent::Response(answer)] = &answers[..] else {
+        panic!("expected one answer, got {answers:?}");
+    };
+    assert_eq!(answer.id, id);
+    assert_eq!(
+        answer.error.as_ref().map(|e| e.code),
+        Some(ErrorCode::Forbidden)
+    );
 }
 
 #[test]

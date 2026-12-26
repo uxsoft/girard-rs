@@ -177,7 +177,9 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
   send pictures; projects carry `orchestrator_session_id` and sessions their `mode`. Since 1.5, `session.options` lists the modes a plan can be approved in (`approve_modes`, `approve_mode`), and approving a ticket's plan moves
   the ticket to In Progress. Since 1.6, an agent's requests to use the computer or change an MCP
   server are cards of their own, rows carry the buttons the desktop shows on them, and projects
-  can be created and cloned.
+  can be created and cloned. Since 1.7, a device can read what changed in a session and the lines
+  of an edit, follow the agent's task list, see and switch a board's Autopilot, and choose who
+  works on a ticket.
 
 | Method | Role | Does |
 |---|---|---|
@@ -191,6 +193,11 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `ticket.get{ticket_id}` | view | 1.4: `ticket_detail`: the ticket, its description (Markdown), its attachments (`name`, `image`), whether `ticket.edit` takes it, and why `ticket.delete` would be refused (`delete_block`) |
 | `ticket.attachment{ticket_id, name}` | view | 1.4: `file{name, mime, data}`, one attached picture (images only, at most 8 MiB) |
 | `session.options{session_id}` | view | 1.4: `session_options`: the models the session's harness offers (as the desktop's Custom picker), the modes, the current ones, and why either is fixed (`model_locked` when an agent preset sets the model, `mode_locked` while a ticket plans). Since 1.5 also `approve_modes`, the modes a plan card can be approved in (most autonomous first, never the plan mode), and `approve_mode`, the one to offer first: the ticket's execution mode while it plans |
+| `session.changes{session_id}` | view | 1.7: `changes{target?, files}`: the files changed in the session's checkout with lines added and removed. A ticket's whole branch against its merge target (`target`), uncommitted work included; elsewhere the uncommitted changes. Empty without a Git checkout |
+| `session.diff{session_id, path, all?}` | view | 1.7: `diffs{files}`: the lines of one of those files, in hunks, the first 40 or with `all` up to 2,000; `hidden` counts the rest and `note` says why there are none. Any other path is `not_found` |
+| `item.diff{session_id, ix, all?}` | view | 1.7: `diffs`, one per file, for a `permission` or `tool` item that carries `files` |
+| `session.tasks{session_id}` | view | 1.7: `tasks`: the agent's task list, each `pending`, `in_progress` or `completed` |
+| `board.get{project_id}` | view | 1.7: `board`: whether Autopilot is on, the ticket it works on with its step and when it reached each, the To Do queue, and why it switched itself off (`paused`) |
 | `session.send{session_id, text, images?}` | full | sends as the user: steers a running turn or starts one. Since 1.4 with up to 4 pictures (`{mime, data}`, JPEG or PNG, at most 6 MiB each); the text may then be empty |
 | `session.stop{session_id}` | full | the Stop button |
 | `session.configure{session_id, model?, mode?}` | full | 1.4: switches the model (`{provider, id}`, one `session.options` lists) or the mode; a fixed one is `forbidden` |
@@ -202,9 +209,11 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `project.clone{account, repo}` | full | 1.6: clones `owner/name` as a project, likewise; an existing clone of it is just added |
 | `project.cancel{job_id}` | full | 1.6: stops a running job and removes the folder it made |
 | `ticket.move{ticket_id, stage}` | full | moves a ticket, as dragging it would |
-| `ticket.create{project_id, title, description?, stage, images?}` | full | 1.4: adds a ticket to Backlog or To Do (title ≤ 500 characters, description ≤ 100,000, up to 4 pictures). `ticket{ticket, notice?}`; `notice` says why a ticket meant for To Do stayed in Backlog |
-| `ticket.edit{ticket_id, title?, description?, add_images?, remove?}` | full | 1.4: changes a ticket that hasn't started, as the desktop's edit dialog; `remove` names attachments to drop |
+| `ticket.create{project_id, title, description?, stage, images?, setup?}` | full | 1.4: adds a ticket to Backlog or To Do (title ≤ 500 characters, description ≤ 100,000, up to 4 pictures). `ticket{ticket, notice?}`; `notice` says why a ticket meant for To Do stayed in Backlog. Since 1.7 `setup` says who works on it, without changing what the desktop's next ticket starts with |
+| `ticket.edit{ticket_id, title?, description?, add_images?, remove?, setup?}` | full | 1.4: changes a ticket that hasn't started, as the desktop's edit dialog; `remove` names attachments to drop |
 | `ticket.delete{ticket_id}` | full | 1.4: deletes a ticket as the desktop's Delete does (its session, worktree and branch too), answered once that finishes; refused with the same reason the desktop gives |
+| `ticket.options{project_id, ticket_id?}` | full | 1.7: `ticket_options`: the agents, the harnesses that can run here with their models and modes (never a plan mode), and the ticket's `setup`, or what a new one gets |
+| `board.set_autopilot{project_id, on}` | full | 1.7: the board's Manual \| Autopilot switch, answered with the `board` |
 
 **Code reviews.** Since 1.4 a code review's findings are a `review` item (`request_id`
 `review:<ix>`, `reviewer`, `findings: [{checked, text, severity?}]`, `decision`) instead of an
@@ -235,6 +244,13 @@ a `step`, `failed` with a `message`, or `done` with the `project_id` and a `warn
 push failed. They go to device sessions that asked about projects, and a device that reconnects
 finds its job in `project.options`. A job that fails or is cancelled removes only the folder it
 made itself, and keeps it once its GitHub repository exists. At most three run at once.
+
+**Work in progress.** Since 1.7 a session carries `tasks {done, total, step?}` while its agent
+has a list to show, a ticket carries `agent`, the name of who works on it, and `permission` and
+`tool` items that edit files list them in `files`. `board_changed{project_id, board}` follows
+Autopilot. Diffs are read off the main thread, name files relative to the checkout, never say
+where the checkout is, and cut lines at 1,000 characters. `setup` is `{agent}` or `{harness,
+model}`, each with an optional `mode`; anything `ticket.options` doesn't offer is `invalid`.
 
 **What remote access can never do,** whatever the role: change settings, enter or read secrets,
 sign in to providers or MCP servers, or pair or revoke devices. Nor can a device start computer
