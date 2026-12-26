@@ -159,7 +159,7 @@ struct WorkingRow: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             HStack(spacing: 12) {
                 if let tasks = item.session.tasks {
-                    ProgressRing(progress: tasks, size: 16)
+                    ProgressRing(progress: tasks, size: 14)
                 } else {
                     Spinner(size: 14)
                 }

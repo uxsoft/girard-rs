@@ -193,7 +193,7 @@ struct SessionRow: View {
             HStack(spacing: 12) {
                 let tasks = session.status == .working ? session.tasks : nil
                 if let tasks {
-                    ProgressRing(progress: tasks, size: 18)
+                    ProgressRing(progress: tasks, size: 16)
                 } else {
                     StatusMark(kind: StatusMark.Kind(session))
                 }
