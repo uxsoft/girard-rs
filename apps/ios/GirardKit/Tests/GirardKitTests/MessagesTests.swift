@@ -101,6 +101,12 @@ import Testing
                     continue
                 }
                 #expect(upserts.map(\.item) == [.unknown])
+            case ("host", "job state unknown"):
+                guard case .event(.projectJob(let job)) = try ProtocolJSON.decode(HostMessage.self, from: json) else {
+                    Issue.record("not a job event")
+                    continue
+                }
+                #expect(job.state == .unknown)
             case ("host", "error code unknown"):
                 guard case .response(let response) = try ProtocolJSON.decode(HostMessage.self, from: json) else {
                     Issue.record("not a response")

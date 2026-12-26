@@ -170,12 +170,14 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 - **Requests.** `{"type":"request","id":7,"method":"session.send","params":{…}}` is answered by
   `{"type":"response","id":7,"ok":{…}}` or `…"error":{"code","message"}`.
 - **Events.** `{"type":"event","event":"items",…}` arrive for whatever the controller subscribed
-  to. Since 1.1, `items` carries the transcript's `total`. Since 1.2, `device.set_push` takes
+  to. Since 1.1, `items` carries the transcript's `total`: items from that index on are gone, for
+  example after the conversation was rewound, and the controller drops them. Since 1.2, `device.set_push` takes
   `finished`. Since 1.3, a device can rename itself with `device.rename`. Since 1.4, a device can
   add, read, edit and delete tickets, answer code reviews, switch a session's model and mode, and
-  send pictures; projects carry `orchestrator_session_id` and sessions their `mode`. Since 1.5, `session.options` lists the modes a plan can be approved in (`approve_modes`, `approve_mode`), and approving a ticket's plan moves the ticket to In Progress. Items from
-  that index on are gone, for example after the conversation was rewound, and the controller
-  drops them.
+  send pictures; projects carry `orchestrator_session_id` and sessions their `mode`. Since 1.5, `session.options` lists the modes a plan can be approved in (`approve_modes`, `approve_mode`), and approving a ticket's plan moves
+  the ticket to In Progress. Since 1.6, an agent's requests to use the computer or change an MCP
+  server are cards of their own, rows carry the buttons the desktop shows on them, and projects
+  can be created and cloned.
 
 | Method | Role | Does |
 |---|---|---|
@@ -193,6 +195,12 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `session.stop{session_id}` | full | the Stop button |
 | `session.configure{session_id, model?, mode?}` | full | 1.4: switches the model (`{provider, id}`, one `session.options` lists) or the mode; a fixed one is `forbidden` |
 | `card.respond{session_id, request_id, answer}` | full | answers a permission, question, plan or elicitation card, found by its request id, or since 1.4 a code review (`review:<ix>`, answer `{kind: "review", findings, send}`). Approving the plan of a ticket that plans moves the ticket to In Progress, as the desktop's Approve plan does, answered once the move finished; its `mode` becomes the ticket's execution mode. A plan that isn't final yet is a `conflict` that says so |
+| `item.act{session_id, ix, action}` | full | 1.6: presses one of the buttons a `notice` lists in `actions` (below). One that is no longer offered is a `conflict` |
+| `project.options` | full | 1.6: `project_options`: the accounts and owners a repository can belong to, the last choices, the projects folder's name, and the running and lately ended jobs |
+| `github.repos{account, query?}` | full | 1.6: `repos{repos, more}`: up to 100 of the account's repositories whose name or description matches, most recently pushed first |
+| `project.create{name, github?: {owner, private}}` | full | 1.6: creates a project, with a GitHub repository if asked. Answered at once with a `project_job` |
+| `project.clone{account, repo}` | full | 1.6: clones `owner/name` as a project, likewise; an existing clone of it is just added |
+| `project.cancel{job_id}` | full | 1.6: stops a running job and removes the folder it made |
 | `ticket.move{ticket_id, stage}` | full | moves a ticket, as dragging it would |
 | `ticket.create{project_id, title, description?, stage, images?}` | full | 1.4: adds a ticket to Backlog or To Do (title ≤ 500 characters, description ≤ 100,000, up to 4 pictures). `ticket{ticket, notice?}`; `notice` says why a ticket meant for To Do stayed in Backlog |
 | `ticket.edit{ticket_id, title?, description?, add_images?, remove?}` | full | 1.4: changes a ticket that hasn't started, as the desktop's edit dialog; `remove` names attachments to drop |
@@ -205,9 +213,32 @@ findings as the user left them, checked, reworded or added (at most 200, each �
 characters, none empty): `send: true` sends the checked ones to the agent, as the desktop's Send
 does; `send: false` dismisses the review.
 
-**What remote access can never do,** whatever the role: change settings, add or edit MCP
-servers or secrets, turn on computer use, sign in to providers, or pair or revoke devices. Those
-stay on the desktop, so a stolen phone can't widen its own reach.
+**Agents' requests.** Since 1.6 a `computer_access` item says which apps an agent wants to use,
+their warnings, why, and whether allowing gives it the whole desktop (`whole_desktop`); an
+`mcp_request` item says which MCP server it wants to add, change or remove, with the exact
+command or URL. Both are answered with `{kind: "permission", choice}`, `allow` or `deny`;
+`allow_always` is `invalid`, since these are asked every time. An `mcp_request` with
+`desktop_only` can be denied from a device but not allowed: entering secrets, signing in,
+Microsoft 365 changes, and commands too long to send whole. The host checks this itself and
+answers `forbidden`. A server allowed without the secrets it needs tells its agent they are
+missing.
+
+**Buttons on rows.** Since 1.6 a `notice` carries `actions: [{id, label, destructive}]`: *Retry
+setup* and *Continue anyway* for a failed worktree setup, *Retry* and *Cancel* for a container,
+*Retry* for a failed turn, *Compact & continue* and *Start new conversation* for one that grew
+too long. Rows are sent again when their buttons come or go. Notices about signing in say to do
+it on the computer.
+
+**Project jobs.** A device gives up on a request after 30 seconds and a clone can take minutes,
+so creating and cloning run as jobs. `project_job{job}` events carry the `state`: `running` with
+a `step`, `failed` with a `message`, or `done` with the `project_id` and a `warning` if the first
+push failed. They go to device sessions that asked about projects, and a device that reconnects
+finds its job in `project.options`. A job that fails or is cancelled removes only the folder it
+made itself, and keeps it once its GitHub repository exists. At most three run at once.
+
+**What remote access can never do,** whatever the role: change settings, enter or read secrets,
+sign in to providers or MCP servers, or pair or revoke devices. Nor can a device start computer
+use or change an MCP server by itself; a *Control* device can only answer an agent that asks.
 
 ## Push notifications
 
@@ -354,7 +385,8 @@ The `reason` in a `PushResult` is one of these:
 - `mapping.rs`: Girard's records as the protocol shows them. `ChatItem` becomes `RemoteItem`:
   - Tool output is cut at 4 KB (`truncated`), with a one-line summary.
   - Cards keep their request id.
-  - MCP-request and computer-access cards say to answer them on the desktop.
+  - `mcp_desktop_only` decides which MCP requests a device may only deny.
+  - `row_actions` lists the buttons each row offers now, for the rows sent and for `item.act`.
   - A message's `sender` names the device, session or automation it came from.
 
   It also builds `SessionSummary`, `Attention`, `ProjectSummary` (the folder's name, never its
@@ -375,13 +407,19 @@ Requests reach the GPUI app the way agent tools do:
   { device, call, reply }`. They go over a channel drained by `workspace/remote_peer.rs`, as
   `Workspace::start_peers` does for agent tools. Answers and events go back as `Command::Send`
   and `Command::Broadcast`.
-- **What a call does.** `remote_call` is the only way in, and it has no call for settings, MCP
-  servers, secrets, computer use or pairing:
+- **What a call does.** `remote_call` is the only way in, and it has no call for settings,
+  secrets, signing in or pairing:
   - `session.send` delivers as `Sender::Remote { device }`. It steers a running turn, starts one,
     or queues.
   - `session.stop` calls `Session::request_stop`.
   - `card.respond` finds the card with `Transcript::find_request` and calls the decision
     methods in `session/decisions.rs`. A card already answered is a `conflict`.
+  - Computer-access and MCP-request cards go through `decide_computer_access` and
+    `decide_mcp_request`, always without secret values.
+  - Projects are created in `workspace/remote_projects.rs`, sharing `project_create.rs` with the
+    New Project dialog and `github::clone` with the Clone dialog. They go in the folder the
+    desktop last used, and are added with `register_project`, which leaves what the desktop
+    shows alone.
   - A message's pictures are saved as the desktop saves pasted ones (`prepare_image`: the format
     is read from the bytes, and one over 2000 px or 3.75 MB is scaled down) and ride on the queued
     message (`deliver_peer_message_with`).
@@ -440,7 +478,8 @@ phone uses and only the v1 methods. Nothing in `remote_protocol` changed for it.
   transcript: tool rows (output cut at 4 KB says so), markdown, and permission, question, plan
   and elicitation cards answered with `card.respond`. Plans are approved in the host's most
   autonomous mode, as from the phone. A form an elicitation card can't fill, a sign-in URL, and
-  MCP-request and computer-access cards are answered on that computer. The composer is text
+  MCP-request and computer-access cards (shown read-only) are answered on that computer or from
+  a phone. The composer is text
   only (`session.send`, Stop is `session.stop`); a *view* role replaces it with a note.
 - `dialogs.rs`: Add a remote computer: paste the link (parsed as you type: relay, expiry, or
   what's wrong), name this computer, compare the code, wait for approval. Pairing is paste
@@ -464,7 +503,7 @@ the sidebar and answer its card. Secrets are in memory there (`secrets` feature
 | The relay, or its host, is compromised | It sees which ids connect, when, and how much. It can drop or delay traffic, but can't read, change, replay or inject it (Noise AEAD with ordered nonces; prologue bound to the host id). |
 | Network attacker | TLS to the relay, and Noise inside it. |
 | Someone photographs the QR code | They must use it within 5 minutes and before the real phone. The desktop then shows a device and a code that don't match the user's phone. The user declines, and the secret is spent. |
-| A phone is stolen | Its keys don't leave its keychain and aren't synced. Face ID lock is optional. Revoking it on the desktop removes it from the allow-list and deletes its key, so KK fails. A *view* device can't act at all. |
+| A phone is stolen | Its keys don't leave its keychain and aren't synced. Face ID lock is optional. Revoking it on the desktop removes it from the allow-list and deletes its key, so KK fails. A *view* device can't act at all. Until it is revoked, a *Control* phone can send messages to agents, approve commands, and allow an agent computer use or an MCP server, all of which can run anything you can. Turn on the Face ID lock, which every answer asks for, or pair with *Only watch* if you don't need to answer. |
 | A malicious or prompt-injected agent | Remote access adds nothing an agent can reach: the remote API isn't one of Girard's MCP tools, and an agent's messages can't pair devices. |
 | A malicious controller app or a downgrade | The version is negotiated inside the encrypted session. Roles are enforced on the host, not the phone. |
 | DoS on the relay | Limits per IP and per host, frame caps, auth timeouts. No state to exhaust beyond memory per connection. |

@@ -123,7 +123,7 @@ enum AppTab: Hashable, Sendable {
     /// locked both wait under the lock.
     func openPush(_ route: PushRoute) {
         guard let host = showSession(route) else { return }
-        if let requestId = route.requestId, AttentionItem.answersWithSheet(route.kind) {
+        if let requestId = route.requestId, host.answersWithSheet(route.kind) {
             openCard(host: host, sessionId: route.sessionId, requestId: requestId)
         }
     }

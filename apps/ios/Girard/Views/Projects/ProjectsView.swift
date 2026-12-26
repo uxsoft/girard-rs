@@ -11,6 +11,8 @@ struct ProjectRef: Hashable {
 struct ProjectsView: View {
     @Environment(AppModel.self) private var app
     @State private var path = NavigationPath()
+    /// The computer the New project sheet starts on.
+    @State private var creatingOn: HostModel?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -48,6 +50,23 @@ struct ProjectsView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Projects")
+            .toolbar {
+                // Hidden where no computer would take it: only watched,
+                // offline, or older than 1.6.
+                if let host = app.hub.projectHosts.first {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            creatingOn = host
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("New project")
+                    }
+                }
+            }
+            .sheet(item: $creatingOn) { host in
+                NewProjectSheet(host: host) { path.append($0) }
+            }
             .navigationDestination(for: ProjectRef.self) { ref in
                 if let host = app.hub.host(ref.hostId) {
                     SessionsView(host: host, projectId: ref.projectId)

@@ -1,8 +1,9 @@
 //! The remote calls added in protocol 1.4 (docs/remote-control.md): a
 //! device adds, edits and deletes tickets, answers a code review's
 //! checklist, switches a session's model or mode, and sends pictures with a
-//! message. Each goes through the same checks as the desktop's own buttons,
-//! and none of it reaches settings, MCP servers or secrets.
+//! message. Since 1.6 it also presses a row's buttons. Each goes through the
+//! same checks as the desktop's own buttons, and none of it reaches
+//! settings, MCP servers or secrets.
 
 use futures::channel::oneshot;
 use remote_protocol::rpc::{self, Answer, ErrorCode, ImageUpload, Reply};
@@ -16,7 +17,11 @@ use crate::{
         Stage, Ticket, TicketAttachment,
         attachments::{self as ticket_files, MAX_ATTACHMENTS},
     },
-    remote::{RemoteDevice, RemoteResult},
+    remote::{
+        RemoteDevice, RemoteResult,
+        mapping::{self, RowAction},
+    },
+    session::{ContainerAction, SetupAction},
     store::{ChatItem, Decision, RemoteMark, ReviewItem, SavedAttachment, SavedImage},
 };
 
@@ -122,6 +127,67 @@ fn check_description(description: &str) -> Checked<String> {
 }
 
 impl Workspace {
+    /// Presses button `action` of row `ix`, if the row still offers it.
+    pub(super) fn remote_item_act(
+        &mut self,
+        device: &RemoteDevice,
+        session_id: &str,
+        ix: usize,
+        action: &str,
+        cx: &mut Context<Self>,
+    ) -> RemoteResult {
+        // Not `remote_target`: a failed setup itself makes its conversation
+        // read-only. `row_actions` leaves out what that rules out.
+        let Some(session) = self.session_by_id(session_id, cx) else {
+            return refuse(ErrorCode::NotFound, "There's no such session.");
+        };
+        let title = session.read(cx).record.title.clone();
+        session.update(cx, |s, cx| s.ensure_transcript(cx));
+        let offered = mapping::row_actions(session.read(cx));
+        let Some(action) = RowAction::from_id(action)
+            .filter(|action| offered.get(&ix).is_some_and(|row| row.contains(action)))
+        else {
+            return refuse(ErrorCode::Conflict, "That's no longer possible.");
+        };
+        // The card outlives its ticket's state: nothing happens while the
+        // ticket is being deleted, nor without a worktree to go on in.
+        if matches!(action, RowAction::SetupRetry | RowAction::SetupContinue)
+            && !self
+                .workflow
+                .ticket_of_session(session_id)
+                .is_some_and(|t| {
+                    !t.prepared
+                        && !t.deletion_pending
+                        && !self.workflow.ticket_operations.contains(&t.id)
+                        && (action == RowAction::SetupRetry || t.worktree.join(".git").exists())
+                })
+        {
+            return refuse(ErrorCode::Conflict, "That's no longer possible.");
+        }
+        // These start the agent: say why it can't, which the desktop would
+        // show in a notification of its own.
+        if !matches!(
+            action,
+            RowAction::SetupRetry | RowAction::SetupContinue | RowAction::ContainerCancel
+        ) {
+            self.fill_missing_model(cx);
+            self.spawn_context(&session, cx)
+                .map_err(|error| (ErrorCode::Unavailable, error))?;
+        }
+        session.update(cx, |s, cx| match action {
+            RowAction::SetupRetry => s.request_setup_action(SetupAction::Retry, cx),
+            RowAction::SetupContinue => s.request_setup_action(SetupAction::Continue, cx),
+            RowAction::ContainerRetry => s.container_action(ContainerAction::Retry, cx),
+            RowAction::ContainerCancel => s.container_action(ContainerAction::Cancel, cx),
+            RowAction::Retry => cx.emit(SessionEvent::RetryTurn),
+            RowAction::Compact => s.compact_and_continue(cx),
+            RowAction::NewConversation => s.start_new_conversation(cx),
+        });
+        let what = format!("Pressed {}", action.label());
+        self.remote_log(device, &what, &title, Some(session_id), None, cx);
+        Ok(Reply::Done)
+    }
+
     /// Saves `images` off the main thread, then runs `finish` with them.
     fn after_images(
         &mut self,

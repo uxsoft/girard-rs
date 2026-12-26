@@ -99,6 +99,8 @@ public actor HostConnection {
     public private(set) var role: Role?
     /// The host, as of the last `welcome`.
     public private(set) var hostInfo: PeerInfo?
+    /// The protocol the host speaks, as of the last `welcome`.
+    public private(set) var hostProtocol: Version?
 
     private struct Link {
         let generation: Int
@@ -270,6 +272,7 @@ public actor HostConnection {
             guard await !watchdog.value else { throw HostConnectionError.timeout }
             role = welcome.role
             hostInfo = welcome.host
+            hostProtocol = welcome.protocolVersion
             install(transport: transport, session: session, reassembler: reassembler, frames: frames)
             report(.connected(welcome.role))
         } catch {

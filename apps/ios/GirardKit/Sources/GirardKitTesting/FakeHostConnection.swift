@@ -9,6 +9,7 @@ public actor FakeHostConnection: HostConnecting {
     public nonisolated let host: PairedHost
     public var role: Role?
     public var hostInfo: PeerInfo? = PeerInfo(name: "Jan’s workstation", version: "0.1.40", platform: "linux")
+    public var hostProtocol: Version? = protocolVersion
     /// Every request, in order.
     public private(set) var calls: [Call] = []
     public private(set) var starts = 0
@@ -44,6 +45,11 @@ public actor FakeHostConnection: HostConnecting {
 
     public func setStartError(_ error: (any Error)?) {
         startError = error
+    }
+
+    /// As if the host ran an older Girard.
+    public func setProtocol(_ version: Version) {
+        hostProtocol = version
     }
 
     public func setRole(_ role: Role) {

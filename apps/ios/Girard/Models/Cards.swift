@@ -11,6 +11,8 @@ extension RemoteItem {
         case .plan(let card): card.requestId
         case .elicitation(let card): card.requestId
         case .review(let card): card.requestId
+        case .computerAccess(let card): card.requestId
+        case .mcpRequest(let card): card.requestId
         default: nil
         }
     }
@@ -23,6 +25,8 @@ extension RemoteItem {
         case .plan(let card): card.decision
         case .elicitation(let card): card.decision
         case .review(let card): card.decision
+        case .computerAccess(let card): card.decision
+        case .mcpRequest(let card): card.decision
         default: nil
         }
     }

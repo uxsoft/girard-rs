@@ -424,6 +424,7 @@ fn notice(text: &str) -> RemoteItem {
     RemoteItem::Notice {
         level: NoticeLevel::Info,
         text: text.into(),
+        actions: Vec::new(),
     }
 }
 

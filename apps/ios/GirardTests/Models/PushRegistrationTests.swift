@@ -280,7 +280,7 @@ import Testing
     @Test func aFailedAnswerSaysWhy() async throws {
         let connections = FakeConnections { host in
             FakeHostConnection(host: host) { _ in
-                throw HostConnectionError.rpc(RPCError(code: .conflict, message: "answered"))
+                throw HostConnectionError.rpc(RPCError(code: .conflict, message: "This card was already answered."))
             }
         }
         let app = AppModel(deps: try testDeps(connections: connections), defaults: testDefaults())

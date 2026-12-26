@@ -234,6 +234,33 @@ impl Session {
         self.dispatch_message(wait.message, wait.implementation, spawn, cx);
     }
 
+    /// `text` held back by a container that couldn't start.
+    #[cfg(test)]
+    pub(crate) fn preview_failed_container(
+        &mut self,
+        text: &str,
+        spec: ContainerSpec,
+        cx: &mut Context<Self>,
+    ) {
+        let card = self.push(ChatItem::ContainerPrep {
+            status: SetupStatus::Failed,
+            sandbox: spec.sandbox_name.clone(),
+            phase: ContainerPhase::Starting,
+            output: String::new(),
+            error: Some("podman isn't installed".into()),
+            started_at: Utc::now(),
+            finished_at: Some(Utc::now()),
+        });
+        self.container_wait = Some(ContainerWait {
+            message: text.into(),
+            implementation: false,
+            spec,
+            card: Some(card),
+            task: None,
+        });
+        self.changed(cx);
+    }
+
     /// A container card's button.
     pub fn container_action(&mut self, action: ContainerAction, cx: &mut Context<Self>) {
         match action {

@@ -25,12 +25,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     github::{self, Account},
+    project_create::{self, LET_GO, NewRepo, Owner, Prefs, remove_later},
     runtime::{on_tokio, on_tokio_cancellable},
-    store,
 };
 
 /// A project the dialog created.
@@ -44,72 +43,6 @@ pub struct NewProject {
 
 pub enum NewProjectEvent {
     Done(NewProject),
-}
-
-/// Remembered between dialogs, in `new_project.json`.
-#[derive(Serialize, Deserialize)]
-struct Prefs {
-    #[serde(default = "yes")]
-    github: bool,
-    #[serde(default)]
-    public: bool,
-    /// [`Owner::key`] of the owner last created under.
-    #[serde(default)]
-    owner: Option<String>,
-}
-
-fn yes() -> bool {
-    true
-}
-
-impl Default for Prefs {
-    fn default() -> Self {
-        Self {
-            github: true,
-            public: false,
-            owner: None,
-        }
-    }
-}
-
-impl Prefs {
-    const FILE: &str = "new_project.json";
-
-    fn load() -> Self {
-        store::load_setting(Self::FILE)
-    }
-
-    fn save(&self) {
-        store::save_quietly(Self::FILE, self, "new project preferences");
-    }
-}
-
-/// Who a new repository belongs to: a signed-in account, or one of its
-/// organizations created as that account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Owner {
-    account: Account,
-    org: Option<String>,
-}
-
-impl Owner {
-    fn label(&self) -> String {
-        match &self.org {
-            Some(org) => format!("{org} (as {})", self.account.label()),
-            None => self.account.label(),
-        }
-    }
-
-    fn login(&self) -> &str {
-        self.org.as_deref().unwrap_or(&self.account.login)
-    }
-
-    fn key(&self) -> String {
-        match &self.org {
-            Some(org) => format!("{}/{org}", self.account.label()),
-            None => self.account.label(),
-        }
-    }
 }
 
 /// The dialog's width, before the UI scale.
@@ -293,10 +226,7 @@ impl NewProjectDialog {
         }
         let name = self.name.read(cx).value().trim().to_string();
         if !github::valid_repo_name(&name) {
-            return self.fail(
-                "Name the project with letters, digits, “.”, “-” or “_”, without spaces.",
-                cx,
-            );
+            return self.fail(project_create::BAD_NAME, cx);
         }
         let owner = if self.prefs.github {
             match (&self.owners, &self.owner) {
@@ -338,37 +268,8 @@ impl NewProjectDialog {
                 }
             }
         });
-        let readme = github::readme(&name);
-        let (to, repo_name) = (dest.clone(), name.clone());
-        let work = async move {
-            let dir = to.clone();
-            tokio::task::spawn_blocking(move || {
-                github::init_repo(&dir)?;
-                github::initial_commit(&dir, &readme)
-            })
-            .await??;
-            let Some(owner) = owner else {
-                return anyhow::Ok(None);
-            };
-            let _ = tx.unbounded_send(format!("Creating {}/{repo_name} on GitHub…", owner.login()));
-            let auth = github::account_auth(&owner.account).await?;
-            let repo =
-                github::create_repo(&auth, owner.org.as_deref(), &repo_name, private).await?;
-            published.store(true, Ordering::SeqCst);
-            let _ = tx.unbounded_send("Pushing…".into());
-            let full_name = repo.name_with_owner.clone();
-            let account = owner.account.clone();
-            let pushed = tokio::task::spawn_blocking(move || github::publish(&to, &repo, &account))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|r| r);
-            let warning = pushed.err().map(|err| {
-                format!(
-                    "Created {full_name} on GitHub, but pushing the first commit failed: {err:#}"
-                )
-            });
-            Ok(warning)
-        };
+        let repo = owner.map(|owner| NewRepo { owner, private });
+        let work = project_create::create(name.clone(), dest.clone(), repo, published, tx);
         let task = cx.spawn(async move |this, cx| {
             let result = on_tokio_cancellable(work).await;
             this.update(cx, |this, cx| {
@@ -412,7 +313,7 @@ impl NewProjectDialog {
                     dest.display()
                 ));
             } else {
-                remove_later(dest, Duration::from_millis(300));
+                remove_later(dest, LET_GO);
                 self.error = Some("Cancelled.".into());
             }
         }
@@ -548,15 +449,6 @@ fn place_card(
         )
 }
 
-/// Removes `dir` in the background after `delay`, giving killed processes a
-/// moment to let go of it.
-fn remove_later(dir: PathBuf, delay: Duration) {
-    std::thread::spawn(move || {
-        std::thread::sleep(delay);
-        let _ = std::fs::remove_dir_all(dir);
-    });
-}
-
 impl Drop for NewProjectDialog {
     /// Closing the dialog mid-way stops the work; don't leave half a project.
     fn drop(&mut self) {
@@ -564,7 +456,7 @@ impl Drop for NewProjectDialog {
             && self.create_task.take().is_some()
             && !self.published.load(Ordering::SeqCst)
         {
-            remove_later(dest, Duration::from_millis(300));
+            remove_later(dest, LET_GO);
         }
     }
 }
@@ -800,6 +692,62 @@ mod tests {
     }
 
     #[test]
+    fn creates_a_local_project() {
+        use super::NewProjectEvent;
+        use crate::test_support::plain_cx;
+        use gpui_kit::{px, size};
+        use std::time::{Duration, Instant};
+
+        let temp = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+        let config = temp.path().join("gitconfig");
+        std::fs::write(&config, "[user]\n\tname = Test\n\temail = t@example.com\n").unwrap();
+        // SAFETY: nextest gives each test a process of its own.
+        unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", config) };
+        let parent = temp.path().join("Repos");
+        let created = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut cx = plain_cx();
+        let mut dialog = None;
+        let handle = cx
+            .open_window(size(px(900.), px(720.)), |window, cx| {
+                let view = cx.new(|cx| {
+                    let mut d = NewProjectDialog::new(parent.clone(), window, cx);
+                    d._tasks.clear();
+                    d.prefs.github = false;
+                    d
+                });
+                let done = created.clone();
+                cx.subscribe(&view, move |_, event, _| {
+                    let NewProjectEvent::Done(project) = event;
+                    *done.borrow_mut() = Some((project.path.clone(), project.warning.clone()));
+                })
+                .detach();
+                dialog = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let dialog = dialog.unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            dialog.update(cx, |d, cx| {
+                d.name.update(cx, |i, cx| i.set_value("notes", window, cx));
+                d.create(window, cx);
+                assert_eq!(d.error, None);
+            })
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while created.borrow().is_none() {
+            assert!(Instant::now() < deadline, "still creating");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        let dir = parent.join("notes");
+        assert_eq!(created.take(), Some((dir.clone(), None)));
+        let log = crate::git::git(&dir, &["log", "--format=%s"]).unwrap();
+        assert_eq!(log, b"Initial commit\n");
+    }
+
+    #[test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/new-project-ui-test"]
     fn new_project_ui_preview() {
         use crate::test_support::{HeadlessExt as _, preview_cx, preview_output};
@@ -880,21 +828,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn prefs_default_to_private_github_repositories() {
-        let prefs: Prefs = serde_json::from_str("{}").unwrap();
-        assert!(prefs.github && !prefs.public && prefs.owner.is_none());
-        let owner = Owner {
-            account: Account {
-                host: "ghe.corp.com".into(),
-                login: "me".into(),
-                active: false,
-            },
-            org: Some("team".into()),
-        };
-        assert_eq!(owner.key(), "me@ghe.corp.com/team");
-        assert_eq!(owner.login(), "team");
     }
 }

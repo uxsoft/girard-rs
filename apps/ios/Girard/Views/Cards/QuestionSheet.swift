@@ -92,6 +92,8 @@ struct OptionRow: View {
     let option: QuestionOption
     let multiSelect: Bool
     let selected: Bool
+    /// One line, for a form's plain values.
+    var compact = false
     let pick: () -> Void
 
     var body: some View {
@@ -113,7 +115,7 @@ struct OptionRow: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .frame(minHeight: 60)
+            .frame(minHeight: compact ? 44 : 60)
             .background(selected ? Theme.accentSoft : Theme.card, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
                 RoundedRectangle(cornerRadius: 12)

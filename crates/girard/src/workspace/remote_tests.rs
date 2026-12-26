@@ -22,6 +22,9 @@ use crate::kanban::{Stage, Ticket};
 use crate::remote::{self, devices::PairedDevice, keys::HostKeys, test_phone::Phone};
 use crate::store::{ChatItem, ChatPresentation, Decision};
 
+mod projects;
+mod requests;
+
 const IPHONE: &str = "Jan’s iPhone";
 
 fn setup() -> store::AgentSetup {
@@ -655,7 +658,7 @@ fn every_card_kind_is_answered_from_a_device_once() {
         ),
         Reply::Done
     );
-    // MCP servers are never changed remotely.
+    // A request that can't be read is only allowed where it was made.
     assert_eq!(
         rig.error(d, respond("m1", allow.clone())),
         ErrorCode::Forbidden
@@ -1421,8 +1424,10 @@ fn upload() -> rpc::ImageUpload {
 }
 
 impl Rig {
-    /// Connects the provider the seeded setup uses, so tickets can queue.
+    /// Connects the provider the seeded setup uses, so tickets can queue
+    /// and their agents start, whether or not the CLI is installed here.
     fn connect_provider(&mut self) {
+        crate::harnesses::pretend_installed(agent_core::HarnessKind::Codex);
         let workspace = self.workspace.clone();
         self.cx.update(|cx| {
             workspace.update(cx, |w, cx| {

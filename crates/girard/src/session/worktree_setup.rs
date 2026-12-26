@@ -69,6 +69,14 @@ impl Session {
         self.changed(cx);
     }
 
+    /// A setup card that failed; its row.
+    #[cfg(test)]
+    pub(crate) fn push_failed_setup(&mut self, cx: &mut Context<Self>) -> usize {
+        let ix = self.begin_worktree_setup("npm ci".into(), cx);
+        self.finish_worktree_setup(ix, SetupStatus::Failed, Some(1), cx);
+        ix
+    }
+
     /// Marks the last setup card skipped, once the user went on without it.
     pub fn skip_worktree_setup(&mut self, cx: &mut Context<Self>) {
         self.ensure_transcript(cx);
@@ -89,6 +97,15 @@ impl Session {
             .items
             .iter()
             .rposition(|item| matches!(item, ChatItem::WorktreeSetup { .. }))
+    }
+
+    /// Whether setup card `ix` has buttons. An unfinished setup itself keeps
+    /// the session from running, which mustn't take away the way out of it.
+    pub fn setup_answerable(&self, ix: usize) -> bool {
+        self.last_setup_item() == Some(ix)
+            && !self.deletion_detached
+            && !self.record.review_done()
+            && self.record.ticket != Some(TicketPhase::Done)
     }
 
     /// A setup card's button: the workspace runs the setup.

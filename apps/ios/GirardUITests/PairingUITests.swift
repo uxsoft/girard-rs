@@ -46,13 +46,14 @@ import XCTest
         XCTAssertTrue(app.staticTexts["pairing-code"].waitForExistence(timeout: 10))
         capture(app, "1-code")
         XCTAssertTrue(app.staticTexts["Waiting for approval"].exists)
-        // The test desktop approves eight seconds after the code shows.
+        // The test desktop approves twenty seconds after the code shows,
+        // which a slow CI Mac needs to type a name.
         let name = app.textFields["device-name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
         name.typeText(" Pro")
 
-        XCTAssertTrue(app.staticTexts["Paired with Jan’s workstation"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Paired with Jan’s workstation"].waitForExistence(timeout: 40))
         app.buttons["Done"].tap()
 
         // Needs you lists the desktop's cards; answer the permission.
@@ -73,6 +74,26 @@ import XCTest
         // The session goes on working.
         let working = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Working: Fix the login redirect'"))
         XCTAssertTrue(working.firstMatch.waitForExistence(timeout: 10))
+    }
+
+    func testCreatesAProject() {
+        let app = launch("accept")
+        paste(into: app)
+        XCTAssertTrue(app.staticTexts["Paired with Jan’s workstation"].waitForExistence(timeout: 40))
+        app.buttons["Done"].tap()
+        app.tabBars.buttons["Projects"].tap()
+        let add = app.buttons["New project"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        let name = app.textFields["project-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap()
+        name.typeText("notes")
+        capture(app, "5-new-project")
+        app.buttons["Create"].tap()
+        // The project opens once the desktop has it.
+        XCTAssertTrue(app.navigationBars["notes"].waitForExistence(timeout: 15))
+        capture(app, "6-project")
     }
 
     func testADeclineSaysSo() {

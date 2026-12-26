@@ -213,8 +213,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Adds a project for `path` (or reuses the one already there) and opens a
-    /// new session in it.
+    /// Adds a project for `path` (or reuses the one already there) and opens
+    /// its board.
     pub(super) fn add_project(
         &mut self,
         name: String,
@@ -222,6 +222,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let id = self.register_project(name, path, window, cx);
+        self.open_board(&id, cx);
+    }
+
+    /// Adds a project for `path`, or finds the one already there, with its
+    /// Orchestrator; what the window shows stays. Returns its id.
+    pub(super) fn register_project(
+        &mut self,
+        name: String,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
         let id = match self.projects.iter().find(|p| p.path == path) {
             Some(p) => p.id.clone(),
             None => {
@@ -233,7 +246,8 @@ impl Workspace {
         };
         self.save_projects();
         self.ensure_orchestrator(&id, window, cx);
-        self.open_board(&id, cx);
+        cx.notify();
+        id
     }
 
     /// Turns the project's name in the sidebar into an input.
@@ -693,7 +707,7 @@ impl Workspace {
     }
 
     /// Where new projects go: the folder last cloned or created into.
-    fn projects_dir(&self) -> PathBuf {
+    pub(super) fn projects_dir(&self) -> PathBuf {
         self.settings.clone_dir.clone().unwrap_or_else(|| {
             dirs::home_dir()
                 .unwrap_or_else(std::env::temp_dir)

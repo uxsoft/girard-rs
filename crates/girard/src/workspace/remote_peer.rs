@@ -7,10 +7,12 @@
 //! finishes in the window, once it has. The host already refused what a
 //! device's role doesn't allow.
 //!
-//! Remote access can never change settings, add or edit MCP servers or
-//! secrets, turn on computer use, sign in to providers, or pair or revoke
-//! devices. [`Workspace::remote_call`] is the only way in, and it has no
-//! call for any of that: keep it so.
+//! Remote access can never change settings, enter or read secrets, sign in
+//! to providers or MCP servers, or pair or revoke devices.
+//! [`Workspace::remote_call`] is the only way in, and it has no call for
+//! any of that: keep it so. A device with the *Control* role can answer an
+//! agent's own request to use the computer or change an MCP server, as the
+//! desktop card does, but never starts either itself.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
@@ -56,6 +58,8 @@ pub(super) struct RemoteState {
     flush: Option<Task<()>>,
     /// What connected devices were last told.
     sent: Sent,
+    /// Projects devices create, and the repositories they looked through.
+    pub(super) projects: super::remote_projects::RemoteProjects,
 }
 
 struct RemoteSub {
@@ -68,6 +72,9 @@ struct RemoteSub {
     /// without a result. A checklist can be edited while it waits, so its
     /// findings are kept as sent.
     open: BTreeMap<usize, Option<Vec<ReviewItem>>>,
+    /// The buttons rows were last sent with: they come and go with the
+    /// session's state while the row stays the same.
+    actions: BTreeMap<usize, Vec<mapping::RowAction>>,
 }
 
 /// What devices were last told, as cheap marks of what a summary is made
@@ -226,6 +233,11 @@ impl Workspace {
                 request_id,
                 answer,
             } => return self.remote_respond(&device, &session_id, &request_id, answer, cx),
+            Call::ItemAct {
+                session_id,
+                ix,
+                action,
+            } => self.remote_item_act(&device, &session_id, ix as usize, &action, cx),
             Call::TicketsList { project_id, stages } => {
                 if self.project(&project_id).is_none() {
                     refuse(ErrorCode::NotFound, "There's no such project.")
@@ -290,6 +302,17 @@ impl Workspace {
                 model,
                 mode,
             } => self.remote_session_configure(&device, &session_id, model, mode, cx),
+            Call::ProjectOptions => return self.remote_project_options(&device, cx),
+            Call::GithubRepos { account, query } => {
+                return self.remote_repos(account, query, cx);
+            }
+            Call::ProjectCreate { name, github } => {
+                self.remote_project_create(&device, name, github, cx)
+            }
+            Call::ProjectClone { account, repo } => {
+                return self.remote_project_clone(device, account, repo, cx);
+            }
+            Call::ProjectCancel { job_id } => self.remote_project_cancel(&device, &job_id, cx),
             // The hub keeps push tokens and names with the devices.
             Call::DeviceSetPush { .. } | Call::DeviceRename { .. } => {
                 refuse(ErrorCode::Internal, "Handled by the host.")
@@ -409,15 +432,13 @@ impl Workspace {
         };
         let last = (first + limit).min(total);
         let busy = s.is_busy();
+        let actions = mapping::row_actions(s);
         let snapshot = rpc::Snapshot {
             session: mapping::session_summary(s, ticket.as_deref()),
             first_ix: first as u32,
             total: total as u32,
             items: (first..last)
-                .filter_map(|ix| {
-                    let item = items.get(ix)?;
-                    Some(mapping::item_at(ix, item, busy && ix + 1 == total))
-                })
+                .filter_map(|ix| mapping::row(s, ix, busy && ix + 1 == total, &actions))
                 .collect(),
         };
         let open = items
@@ -441,6 +462,7 @@ impl Workspace {
                 rev,
                 len: total,
                 open,
+                actions,
             },
         );
         cx.notify();
@@ -461,7 +483,12 @@ impl Workspace {
         };
         let s = session.read(cx);
         let items = &s.record.items;
-        if !items.is_loaded() || items.rev() == sub.rev {
+        if !items.is_loaded() {
+            return;
+        }
+        let actions = mapping::row_actions(s);
+        let same_items = items.rev() == sub.rev;
+        if same_items && actions == sub.actions {
             return;
         }
         let len = items.len();
@@ -473,7 +500,17 @@ impl Workspace {
         } else {
             sub.len.saturating_sub(1)
         };
-        let mut rows: BTreeSet<usize> = (start..len).collect();
+        // Rows that gained or lost buttons.
+        let pressed: BTreeSet<usize> = actions
+            .keys()
+            .chain(sub.actions.keys())
+            .copied()
+            .filter(|ix| *ix < len && actions.get(ix) != sub.actions.get(ix))
+            .collect();
+        let mut rows = pressed;
+        if !same_items {
+            rows.extend(start..len);
+        }
         rows.extend(sub.open.keys().copied().filter(|&ix| ix < len));
         let busy = s.is_busy();
         let mut upserts = Vec::new();
@@ -487,18 +524,22 @@ impl Workspace {
                 // Rows open before that are still the same need not go again.
                 let same = sub.open.get(&ix) == Some(&now);
                 still_open.insert(ix, now);
-                if ix < start && same {
+                if same && (ix < start || same_items) {
                     continue;
                 }
             }
+            let Some(row) = mapping::row(s, ix, busy && ix + 1 == len, &actions) else {
+                continue;
+            };
             upserts.push(ItemUpsert {
                 ix: ix as u32,
-                item: mapping::item_at(ix, item, busy && ix + 1 == len),
+                item: row,
             });
         }
         sub.rev = items.rev();
         sub.len = len;
         sub.open = still_open;
+        sub.actions = actions;
         if upserts.is_empty() && !shrunk {
             return;
         }
@@ -515,6 +556,7 @@ impl Workspace {
     /// A device's session ended (`None`: every device's, with the host):
     /// so do its subscriptions.
     fn remote_closed(&mut self, channel: Option<u32>, cx: &mut Context<Self>) {
+        self.remote.projects.closed(channel);
         let before = self.remote.subs.len();
         self.remote
             .subs
@@ -820,12 +862,6 @@ impl Workspace {
         let Some(item) = s.record.items.get(ix) else {
             return refuse(ErrorCode::NotFound, "There's no such card.");
         };
-        if matches!(
-            item,
-            ChatItem::McpRequest { .. } | ChatItem::ComputerAccess { .. }
-        ) {
-            return refuse(ErrorCode::Forbidden, "Answer this on the desktop.");
-        }
         if !item.is_pending() {
             return refuse(ErrorCode::Conflict, "This card was already answered.");
         }
@@ -847,6 +883,47 @@ impl Workspace {
                 };
                 session.update(cx, |s, cx| s.respond_permission(ix, choice, cx));
                 what
+            }
+            (
+                ChatItem::McpRequest { request, .. } | ChatItem::ComputerAccess { request, .. },
+                Answer::Permission { choice, .. },
+            ) => {
+                let mcp = matches!(item, ChatItem::McpRequest { .. });
+                let allow = match choice {
+                    rpc::PermissionChoice::Allow => true,
+                    rpc::PermissionChoice::Deny => false,
+                    rpc::PermissionChoice::AllowAlways => {
+                        return refuse(ErrorCode::Invalid, "This is asked every time.");
+                    }
+                };
+                // Whatever the device was shown: secrets and signing in
+                // stay here, as does what it couldn't show.
+                let desktop_only = if mcp {
+                    mapping::mcp_desktop_only(request)
+                } else {
+                    serde_json::from_value::<crate::computer_use::card::AccessView>(request.clone())
+                        .is_err()
+                        .then_some("This request can only be read on the computer.")
+                };
+                if let Some(why) = desktop_only.filter(|_| allow) {
+                    return refuse(ErrorCode::Forbidden, why);
+                }
+                let what = match (mcp, allow) {
+                    (true, true) => "Allowed an MCP server change",
+                    (true, false) => "Denied an MCP server change",
+                    (false, true) => "Allowed computer use",
+                    (false, false) => "Denied computer use",
+                };
+                session.update(cx, |s, cx| {
+                    if mcp {
+                        // A server allowed without the secrets it needs
+                        // tells its agent so.
+                        s.decide_mcp_request(ix, allow, Vec::new(), cx)
+                    } else {
+                        s.decide_computer_access(ix, allow, cx)
+                    }
+                });
+                what.into()
             }
             (ChatItem::Question { input, .. }, Answer::Questions { answers }) => {
                 if answers.len() != mapping::question_count(input) {
@@ -923,7 +1000,8 @@ impl Workspace {
                 // Checked as the desktop card checks its form: a decided card
                 // can't be corrected.
                 let content = match action {
-                    rpc::ElicitationAction::Accept => Some(
+                    // A page has no form.
+                    rpc::ElicitationAction::Accept if request.url.is_none() => Some(
                         crate::elicitation_card::check_content(request, content.as_ref())
                             .map_err(|error| (ErrorCode::Invalid, error))?,
                     ),
@@ -1075,7 +1153,7 @@ impl Workspace {
 
     /// Tells every connected device what changed since it was last told.
     /// Only what changed is summarized again.
-    fn send_remote_changes(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn send_remote_changes(&mut self, cx: &mut Context<Self>) {
         self.remote.flush = None;
         let mut events = Vec::new();
 
