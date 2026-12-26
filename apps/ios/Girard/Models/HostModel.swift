@@ -46,6 +46,8 @@ enum HostSignal: Sendable {
     /// The role this device has there, as of the last `welcome`.
     private(set) var role: Role
     private(set) var platform: String?
+    /// The protocol the computer speaks, as of the last `welcome`.
+    private(set) var hostProtocol: Version?
     private(set) var projects: [ProjectSummary] = []
     private(set) var sessions: [String: SessionSummary] = [:]
     private(set) var attention: [Attention] = []
@@ -82,6 +84,21 @@ enum HostSignal: Sendable {
 
     var name: String { host.name }
     var canWrite: Bool { role.effective == .full }
+    /// Whether projects can be created there right now; older computers
+    /// can't take it from a phone.
+    var canCreateProjects: Bool {
+        status.isConnected && canWrite && hostProtocol?.has(1, 6) == true
+    }
+
+    /// The kinds the phone answers with a sheet; the rest open the session.
+    /// A computer older than 1.6 doesn't describe the last two.
+    func answersWithSheet(_ kind: AttentionKind) -> Bool {
+        switch kind {
+        case .permission, .question, .plan, .review, .elicitation: true
+        case .computerAccess, .mcpRequest: hostProtocol?.has(1, 6) ?? true
+        case .error, .finished, .unknown: false
+        }
+    }
 
     var orderedSessions: [SessionSummary] {
         sessions.values.sorted { $0.updatedAt > $1.updatedAt }
@@ -186,6 +203,7 @@ enum HostSignal: Sendable {
             offlineSince = nil
             Task {
                 platform = await connection.hostInfo?.platform
+                hostProtocol = await connection.hostProtocol
                 await refresh()
                 await sendPendingRename()
                 await onConnected?(self)
@@ -216,8 +234,8 @@ enum HostSignal: Sendable {
             workingSince[sessionId] = nil
         case .attentionChanged(let items):
             attention = items
-        case .items, .ticketChanged, .unknown:
-            // Only open transcripts and boards care; they hear it below.
+        case .items, .ticketChanged, .projectJob, .unknown:
+            // Only open transcripts, boards and sheets care; they hear it below.
             break
         }
         notify(.event(event))

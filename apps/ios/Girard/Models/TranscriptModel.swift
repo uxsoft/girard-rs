@@ -225,6 +225,24 @@ struct TranscriptRow: Identifiable, Equatable, Sendable {
         }
     }
 
+    // MARK: Row buttons
+
+    /// Rows with a button's call on its way.
+    private(set) var pressing: Set<UInt32> = []
+
+    /// Presses a row's button. Says why it didn't go through, if it didn't.
+    func press(_ action: ItemAction, row ix: UInt32) async -> String? {
+        guard canWrite, !pressing.contains(ix) else { return nil }
+        pressing.insert(ix)
+        defer { pressing.remove(ix) }
+        do {
+            _ = try await host.request(.itemAct(sessionId: sessionId, ix: ix, action: action.id))
+            return nil
+        } catch {
+            return Self.message(error, host: host.name)
+        }
+    }
+
     static func message(_ error: any Error, host: String) -> String {
         switch error {
         case HostConnectionError.rpc(let rpc) where rpc.code == .forbidden:

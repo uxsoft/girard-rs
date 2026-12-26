@@ -205,6 +205,80 @@ import Testing
         draft.remove(0)
         draft.remove(blank)
         #expect(draft.rows.map(\.id) == [0])
-        #expect(AttentionItem.answersWithSheet(.review))
+    }
+
+    @Test func thePhoneAnswersEveryKindOfCard() async throws {
+        let (card, fake, _) = try await model(
+            requestId: Fixtures.computerRequest, session: Fixtures.orchestratorSession)
+        #expect(card.isPending && card.canAnswer)
+        for kind in [
+            AttentionKind.permission, .question, .plan, .review, .elicitation, .computerAccess, .mcpRequest,
+        ] {
+            #expect(card.host.answersWithSheet(kind))
+        }
+        #expect(!card.host.answersWithSheet(.finished))
+        await card.respond(.permission(choice: .allow, message: nil))
+        #expect(
+            await fake.calls.last
+                == .cardRespond(
+                    sessionId: Fixtures.orchestratorSession, requestId: Fixtures.computerRequest,
+                    answer: .permission(choice: .allow, message: nil)))
+    }
+
+    @Test func anOlderComputerKeepsWhatItCantDescribe() async throws {
+        let connections = FakeConnections { .serving(Fixtures(), host: $0) }
+        let hub = HostHub(deps: try testDeps(connections: connections))
+        await hub.setActive(true)
+        let host = try #require(hub.hosts.first)
+        await eventually { host.loaded }
+        #expect(hub.projectHosts.count == 1)
+        let fake = try #require(connections.latest(host.id))
+        await fake.setProtocol(Version(major: 1, minor: 5))
+        await fake.report(.connected(.full))
+        await eventually("the older version") { hub.projectHosts.isEmpty }
+        #expect(host.answersWithSheet(.elicitation))
+        #expect(!host.answersWithSheet(.mcpRequest) && !host.answersWithSheet(.computerAccess))
+        // A computer that only lets the phone watch takes no projects either.
+        await fake.setProtocol(protocolVersion)
+        await fake.report(.connected(.view))
+        await eventually { host.role == .view }
+        #expect(hub.projectHosts.isEmpty)
+    }
+
+    @Test func plansStartOnAuto() {
+        var options = Fixtures().options
+        #expect(PlanText.startingMode(options) == "auto")
+        options.approveModes.removeAll { $0.id == "auto" }
+        #expect(PlanText.startingMode(options) == "acceptEdits")
+        options.approveMode = "gone"
+        #expect(PlanText.startingMode(options) == "bypassPermissions")
+        options.approveModes = []
+        #expect(PlanText.startingMode(options) == nil)
+    }
+
+    @Test func rowButtonsPressOnce() async throws {
+        let connections = FakeConnections { .serving(Fixtures(), host: $0) }
+        let hub = HostHub(deps: try testDeps(connections: connections))
+        await hub.setActive(true)
+        let host = try #require(hub.hosts.first)
+        await eventually { host.loaded }
+        let transcript = TranscriptModel(host: host, sessionId: Fixtures.commentsSession)
+        await transcript.open()
+        let row = try #require(transcript.rows.last)
+        guard case .notice(_, _, let actions) = row.item else {
+            Issue.record("expected a notice")
+            return
+        }
+        #expect(actions.map(\.label) == ["Retry setup", "Continue anyway"])
+        let fake = try #require(connections.latest(host.id))
+        #expect(await transcript.press(actions[0], row: row.ix) == nil)
+        #expect(
+            await fake.calls.last
+                == .itemAct(sessionId: Fixtures.commentsSession, ix: row.ix, action: "setup-retry"))
+        await fake.setHandler { _ in
+            throw HostConnectionError.rpc(RPCError(code: .conflict, message: "That's no longer possible."))
+        }
+        #expect(await transcript.press(actions[1], row: row.ix) == "That's no longer possible.")
+        #expect(transcript.pressing.isEmpty)
     }
 }

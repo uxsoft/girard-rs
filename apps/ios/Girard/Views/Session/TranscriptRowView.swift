@@ -16,16 +16,14 @@ struct TranscriptRowView: View {
             ThinkingRow(text: text)
         case .tool(let tool):
             ToolRow(tool: tool)
-        case .permission, .question, .plan, .elicitation:
+        case .permission, .question, .plan, .elicitation, .computerAccess, .mcpRequest:
             InlineCard(item: row.item, transcript: transcript)
         case .review(let review):
             ReviewInlineCard(review: review, transcript: transcript)
         case .result(let result):
             ResultRow(result: result)
-        case .notice(let level, let text):
-            Label(text, systemImage: level == .error ? "exclamationmark.octagon" : level == .warning ? "exclamationmark.triangle" : "info.circle")
-                .font(.footnote)
-                .foregroundStyle(level == .error ? Theme.danger : level == .warning ? Theme.warning : Theme.muted)
+        case .notice(let level, let text, let actions):
+            NoticeRow(ix: row.ix, level: level, text: text, actions: actions, transcript: transcript)
         case .other(let label):
             Text(label).font(.footnote).foregroundStyle(Theme.muted)
         case .unknown:
@@ -59,6 +57,65 @@ struct UserBubble: View {
         .padding(.leading, 48)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(user.sender ?? "You"): \(user.text)")
+    }
+}
+
+/// A notice, with the buttons that act on it, such as Retry on a failed
+/// setup.
+struct NoticeRow: View {
+    let ix: UInt32
+    let level: NoticeLevel
+    let text: String
+    let actions: [ItemAction]
+    let transcript: TranscriptModel
+    /// The button waiting for a second tap.
+    @State private var confirming: ItemAction?
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(
+                text,
+                systemImage: level == .error
+                    ? "exclamationmark.octagon" : level == .warning ? "exclamationmark.triangle" : "info.circle"
+            )
+            .font(.footnote)
+            .foregroundStyle(level == .error ? Theme.danger : level == .warning ? Theme.warning : Theme.muted)
+            if !actions.isEmpty && transcript.canWrite {
+                HStack(spacing: 8) {
+                    ForEach(actions) { action in
+                        Button(action.label) {
+                            if action.destructive {
+                                confirming = action
+                            } else {
+                                press(action)
+                            }
+                        }
+                        .buttonStyle(CompactButtonStyle(kind: action.id == actions.first?.id ? .primary : .secondary))
+                    }
+                }
+                .disabled(transcript.pressing.contains(ix))
+            }
+            if let failure {
+                Text(failure).font(.footnote).foregroundStyle(Theme.danger)
+            }
+        }
+        .confirmationDialog(
+            confirming.map { "\($0.label)?" } ?? "",
+            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+            titleVisibility: .visible, presenting: confirming
+        ) { action in
+            Button(action.label, role: .destructive) { press(action) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This can’t be undone.")
+        }
+        .onChange(of: actions) { failure = nil }
+    }
+
+    private func press(_ action: ItemAction) {
+        failure = nil
+        Task { failure = await transcript.press(action, row: ix) }
     }
 }
 
@@ -202,6 +259,8 @@ struct InlineCard: View {
         case .permission: "terminal"
         case .question: "questionmark.bubble"
         case .plan: "list.bullet.clipboard"
+        case .computerAccess: "cursorarrow.rays"
+        case .mcpRequest: "puzzlepiece.extension"
         default: "doc.text"
         }
     }
@@ -211,7 +270,9 @@ struct InlineCard: View {
         case .permission(let card): PermissionText.title(card.toolName)
         case .question(let card): card.questions.count == 1 ? "A question" : "\(card.questions.count) questions"
         case .plan: "Plan ready"
-        case .elicitation(let card): "\(card.server) asks for details"
+        case .elicitation(let card): card.title ?? "\(card.server) asks for details"
+        case .computerAccess(let card): RequestText.title(card)
+        case .mcpRequest(let card): RequestText.title(card)
         default: ""
         }
     }
@@ -232,6 +293,19 @@ struct InlineCard: View {
             Text(PlanText.headline(card.plan)).font(.subheadline).foregroundStyle(Theme.foreground)
         case .elicitation(let card):
             Text(card.message).font(.subheadline).foregroundStyle(Theme.foreground)
+        case .computerAccess(let card):
+            Text(card.reason).font(.subheadline).foregroundStyle(Theme.foreground)
+        case .mcpRequest(let card):
+            if !card.target.isEmpty {
+                Text(card.target)
+                    .font(.monoBody)
+                    .foregroundStyle(Theme.foreground)
+                    .lineLimit(3)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
+            }
         default:
             EmptyView()
         }
@@ -260,6 +334,14 @@ struct InlineCard: View {
             Button("Answer") { open(card.requestId) }.buttonStyle(CompactButtonStyle(kind: .primary))
         case .plan(let card):
             Button("Review the plan") { open(card.requestId) }.buttonStyle(CompactButtonStyle(kind: .primary))
+        case .elicitation(let card):
+            Button(card.url == nil ? "Fill in" : "See the request") { open(card.requestId) }
+                .buttonStyle(CompactButtonStyle(kind: .primary))
+        case .computerAccess(let card):
+            // Allowing takes the whole card: what it gives is in the sheet.
+            Button("See the request") { open(card.requestId) }.buttonStyle(CompactButtonStyle(kind: .primary))
+        case .mcpRequest(let card):
+            Button("See the request") { open(card.requestId) }.buttonStyle(CompactButtonStyle(kind: .primary))
         default:
             Text("Answer this on the computer.").font(.footnote).foregroundStyle(Theme.muted)
         }
@@ -271,12 +353,15 @@ struct InlineCard: View {
         case .question(let card):
             card.answers.isEmpty ? Self.label(card.decision) : "Answered: \(card.answers.joined(separator: "; "))"
         case .plan(let card): card.decision == .allowed ? "Approved" : card.decision == .denied ? "Kept planning" : Self.label(card.decision)
-        case .elicitation(let card): Self.label(card.decision)
+        case .elicitation(let card):
+            card.decision == .allowed ? "Sent" : card.decision == .denied ? "Declined" : Self.label(card.decision)
+        case .computerAccess(let card): Self.label(card.decision)
+        case .mcpRequest(let card): RequestText.decided(card)
         default: nil
         }
     }
 
-    static func label(_ decision: Decision) -> String {
+    nonisolated static func label(_ decision: Decision) -> String {
         switch decision {
         case .allowed: "Allowed"
         case .allowedAlways: "Always allowed"
@@ -433,5 +518,15 @@ enum PlanText {
             }
         }
         return "A plan"
+    }
+
+    /// The mode Approve starts on: Auto when it's offered, else the
+    /// computer's own choice, else its first.
+    static func startingMode(_ options: SessionOptions) -> String? {
+        let offered = options.approveModes.map(\.id)
+        if offered.contains("auto") {
+            return "auto"
+        }
+        return options.approveMode.flatMap { offered.contains($0) ? $0 : nil } ?? offered.first
     }
 }

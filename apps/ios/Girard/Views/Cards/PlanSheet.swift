@@ -55,25 +55,31 @@ struct PlanSheet: View {
         }
     }
 
-    @ViewBuilder private func modePicker(_ modes: [ModeOption]) -> some View {
-        let picker = Picker("Continue in", selection: $mode) {
-            ForEach(modes, id: \.id) { mode in
-                Text(mode.label).tag(Optional(mode.id))
+    /// The other modes, beside Approve.
+    private func modeMenu(_ modes: [ModeOption]) -> some View {
+        Menu {
+            Picker("Continue in", selection: $mode) {
+                ForEach(modes, id: \.id) { mode in
+                    Text(mode.label).tag(Optional(mode.id))
+                }
             }
+        } label: {
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Theme.foreground)
+                .frame(width: 50, height: 50)
+                .background(Theme.secondary, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
         }
-        if modes.count <= 3 {
-            picker.pickerStyle(.segmented)
-        } else {
-            HStack {
-                Text("Continue in").font(.subheadline).foregroundStyle(Theme.muted)
-                Spacer()
-                picker.pickerStyle(.menu)
-            }
-        }
+        .accessibilityLabel("Continue in another mode")
+        .accessibilityValue(chosen?.label ?? "")
     }
 
+    /// The mode Approve continues in, once they load.
+    private var chosen: ModeOption? { modes?.first { $0.id == mode } }
+
     /// Asks the host which modes the plan can continue in. Without them,
-    /// Approve sends no mode and the host picks its most autonomous.
+    /// Approve sends no mode and the host picks one.
     private func loadModes() async {
         let options: SessionOptions?
         do {
@@ -87,26 +93,28 @@ struct PlanSheet: View {
         } catch {
             options = nil
         }
-        let offered = options?.approveModes ?? []
-        modes = offered
-        mode = options?.approveMode.flatMap { id in offered.contains { $0.id == id } ? id : nil }
-            ?? offered.first?.id
+        modes = options?.approveModes ?? []
+        mode = options.flatMap(PlanText.startingMode)
     }
 
     private var footer: some View {
         VStack(spacing: 10) {
             CardFailure(model: model)
             if model.host.canWrite {
-                if let modes, modes.count > 1 {
-                    modePicker(modes)
-                }
-                HStack(spacing: 8) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button(chosen.map { "Approve · \($0.label)" } ?? "Approve") {
+                            Task { await model.respond(.plan(approve: true, mode: mode, feedback: nil)) }
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        if let modes, modes.count > 1 {
+                            modeMenu(modes)
+                        }
+                    }
                     Button("Keep planning") { askingFeedback = true }
                         .buttonStyle(SecondaryButtonStyle())
-                    Button("Approve") {
-                        Task { await model.respond(.plan(approve: true, mode: mode, feedback: nil)) }
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
                 }
                 .disabled(!model.canAnswer)
             }

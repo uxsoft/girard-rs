@@ -18,12 +18,7 @@ struct AttentionItem: Identifiable {
     @MainActor var project: ProjectSummary? { host.project(item.projectId) }
     /// Whether the phone answers this one with a sheet.
     var isAnswerable: Bool {
-        item.requestId != nil && Self.answersWithSheet(item.kind)
-    }
-
-    /// The kinds the phone answers with a sheet; the rest open the session.
-    static func answersWithSheet(_ kind: AttentionKind) -> Bool {
-        [.permission, .question, .plan, .review].contains(kind)
+        item.requestId != nil && host.answersWithSheet(item.kind)
     }
 }
 
@@ -140,6 +135,11 @@ struct WorkingItem: Identifiable {
             return (hosts[0].name, hosts[0].status)
         }
         return nil
+    }
+
+    /// The computers a project can be created on right now.
+    var projectHosts: [HostModel] {
+        hosts.filter(\.canCreateProjects)
     }
 
     var connectedCount: Int {

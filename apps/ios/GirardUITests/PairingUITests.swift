@@ -75,6 +75,26 @@ import XCTest
         XCTAssertTrue(working.firstMatch.waitForExistence(timeout: 10))
     }
 
+    func testCreatesAProject() {
+        let app = launch("accept")
+        paste(into: app)
+        XCTAssertTrue(app.staticTexts["Paired with Jan’s workstation"].waitForExistence(timeout: 20))
+        app.buttons["Done"].tap()
+        app.tabBars.buttons["Projects"].tap()
+        let add = app.buttons["New project"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        let name = app.textFields["project-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap()
+        name.typeText("notes")
+        capture(app, "5-new-project")
+        app.buttons["Create"].tap()
+        // The project opens once the desktop has it.
+        XCTAssertTrue(app.navigationBars["notes"].waitForExistence(timeout: 15))
+        capture(app, "6-project")
+    }
+
     func testADeclineSaysSo() {
         let app = launch("decline")
         paste(into: app)

@@ -72,6 +72,47 @@ final class ScreenshotTests: XCTestCase {
         try await shootCard(app, "plan-sheet", session: Fixtures.searchSession, request: Fixtures.planRequest, sheet: false)
     }
 
+    @MainActor func testFormSheet() async throws {
+        let app = try await makeApp()
+        try await shootCard(app, "form-sheet", session: Fixtures.auditSession, request: Fixtures.formRequest)
+    }
+
+    @MainActor func testComputerAccessSheet() async throws {
+        let app = try await makeApp()
+        try await shootCard(
+            app, "computer-access-sheet", session: Fixtures.orchestratorSession, request: Fixtures.computerRequest)
+    }
+
+    @MainActor func testMcpRequestSheets() async throws {
+        let app = try await makeApp()
+        try await shootCard(app, "mcp-request-sheet", session: Fixtures.orchestratorSession, request: Fixtures.mcpRequest)
+        try await shootCard(
+            app, "mcp-secrets-sheet", session: Fixtures.orchestratorSession, request: Fixtures.secretsRequest)
+    }
+
+    @MainActor func testCardsInTheTranscript() async throws {
+        let app = try await makeApp()
+        for (name, session) in [
+            ("session-requests", Fixtures.orchestratorSession), ("session-notice", Fixtures.commentsSession),
+        ] {
+            let transcript = TranscriptModel(host: app.hub.hosts[0], sessionId: session)
+            await transcript.open()
+            try await shoot(app, name, NavigationStack { SessionView(model: transcript) })
+        }
+    }
+
+    @MainActor func testProjects() async throws {
+        let app = try await makeApp()
+        app.tab = .projects
+        try await shoot(app, "projects", MainTabs())
+        try await shoot(app, "new-project", NewProjectSheet(host: app.hub.hosts[0]) { _ in })
+        try await shoot(app, "clone-project", NewProjectSheet(host: app.hub.hosts[0], way: .clone) { _ in })
+        let running = ProjectJob(id: "job-1", name: "website", state: .running(step: "Receiving objects: 42% (1234/2938)"))
+        try await shoot(
+            app, "project-job",
+            ProjectJobView(model: NewProjectModel(host: app.hub.hosts[0]), job: running) { _ in }.background(Theme.surface))
+    }
+
     @MainActor func testPairScan() async throws {
         let app = try await makeApp()
         let pairing = PairingModel(deps: app.deps, keys: app.hub.keys, deviceName: "Jan’s iPhone") { _, _, _ in }

@@ -20,6 +20,15 @@ struct CardSheet: View {
             case .review(let card) where model.isPending:
                 ReviewSheet(model: model, card: card)
                     .presentationDetents([.large])
+            case .elicitation(let card) where model.isPending:
+                ElicitationSheet(model: model, card: card)
+                    .presentationDetents(card.url == nil ? [.large] : [.medium, .large])
+            case .computerAccess(let card) where model.isPending:
+                ComputerAccessSheet(model: model, card: card)
+                    .presentationDetents([.fraction(0.72), .large])
+            case .mcpRequest(let card) where model.isPending:
+                McpRequestSheet(model: model, card: card)
+                    .presentationDetents([.fraction(0.72), .large])
             default:
                 if model.isGone {
                     GoneCard(host: model.host.name)
