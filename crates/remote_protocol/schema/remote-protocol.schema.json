@@ -901,6 +901,48 @@
           "type": "object"
         },
         {
+          "description": "Bytes from the server behind a tunnel, for the device that opened\nit. Since 1.8.",
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "event": {
+              "const": "tunnel_data",
+              "type": "string"
+            },
+            "id": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event",
+            "id",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The server hung up. Since 1.8.",
+          "properties": {
+            "event": {
+              "const": "tunnel_closed",
+              "type": "string"
+            },
+            "id": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "event": {
               "const": "unknown",
@@ -964,6 +1006,45 @@
       "required": [
         "file",
         "hunks"
+      ],
+      "type": "object"
+    },
+    "FileEntry": {
+      "description": "A file or folder of a session's checkout.",
+      "properties": {
+        "changed": {
+          "default": 0,
+          "description": "How many changed files a folder holds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dir": {
+          "default": false,
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "description": "Relative to the checkout.",
+          "type": "string"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the file changed on its branch, or since the last commit."
+        }
+      },
+      "required": [
+        "name",
+        "path"
       ],
       "type": "object"
     },
@@ -1306,6 +1387,26 @@
           "type": "string"
         }
       ]
+    },
+    "LocalServer": {
+      "description": "A program listening on a port of the host.",
+      "properties": {
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "process": {
+          "description": "The program's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "port",
+        "process"
+      ],
+      "type": "object"
     },
     "McpAction": {
       "enum": [
@@ -1919,6 +2020,13 @@
         },
         {
           "properties": {
+            "file": {
+              "description": "The file it is about without editing it, for `file.read`.\nSince 1.8.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "files": {
               "description": "The files it edits, for `item.diff`. Since 1.7.",
               "items": {
@@ -2698,6 +2806,70 @@
           },
           "required": [
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to `files.list` and `files.find`. Since 1.8.",
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/FileEntry"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "files",
+              "type": "string"
+            },
+            "more": {
+              "default": false,
+              "description": "Whether there are more than were sent.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to `servers.list`. Since 1.8.",
+          "properties": {
+            "kind": {
+              "const": "servers",
+              "type": "string"
+            },
+            "servers": {
+              "items": {
+                "$ref": "#/$defs/LocalServer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "servers"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to `tunnel.open`. Since 1.8.",
+          "properties": {
+            "id": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "tunnel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
           ],
           "type": "object"
         },
@@ -3733,6 +3905,244 @@
               },
               "required": [
                 "project_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A folder of a session's checkout, without what Git ignores. Since 1.8.",
+          "properties": {
+            "method": {
+              "const": "files.list",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "path": {
+                  "description": "Relative to the checkout; empty for the checkout itself.",
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The files of a session's checkout whose path matches, best first.\nSince 1.8.",
+          "properties": {
+            "method": {
+              "const": "files.find",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "query"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One of those files, as [`Reply::File`] named by its path in the\ncheckout. `path` may be the end of one, as agents write them.\nSince 1.8.",
+          "properties": {
+            "method": {
+              "const": "file.read",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "exact": {
+                  "description": "Only the file at that very path, as a page's own files are named.",
+                  "type": "boolean"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The local servers a session's processes run. Since 1.8.",
+          "properties": {
+            "method": {
+              "const": "servers.list",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Connects to a port on the host itself. Since 1.8.",
+          "properties": {
+            "method": {
+              "const": "tunnel.open",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "port": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "port"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Bytes for the server, answered once it took them. Since 1.8.",
+          "properties": {
+            "method": {
+              "const": "tunnel.write",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "data": {
+                  "type": "string"
+                },
+                "id": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "data"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The device handled this many more bytes of [`Event::TunnelData`]:\nthe host stops at [`TUNNEL_WINDOW`] unacknowledged. Since 1.8.",
+          "properties": {
+            "method": {
+              "const": "tunnel.ack",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "bytes": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "id": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "bytes"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "tunnel.close",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "id": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id"
               ],
               "type": "object"
             }

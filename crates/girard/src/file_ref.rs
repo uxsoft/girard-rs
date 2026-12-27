@@ -42,7 +42,7 @@ impl FileRef {
 
 /// Takes the line off the end of `text`: `:12`, `:12:5`, `:12-20`, `#L12`
 /// or `#L12-L20`.
-fn split_line(text: &str) -> (&str, Option<u32>) {
+pub(crate) fn split_line(text: &str) -> (&str, Option<u32>) {
     let number = |s: &str| s.parse::<u32>().ok().filter(|n| *n > 0);
     if let Some((path, anchor)) = text.rsplit_once("#L") {
         let first = anchor.split(['-', 'C']).next().and_then(number);

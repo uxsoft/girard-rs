@@ -11,7 +11,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 7
+        "minor": 8
       },
       "type": "hello"
     },
@@ -24,7 +24,7 @@
       "device_name": "Jan's iPhone",
       "protocol": {
         "major": 1,
-        "minor": 7
+        "minor": 8
       },
       "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU",
       "type": "pair"
@@ -408,6 +408,77 @@
         "ticket_id": "t1"
       },
       "type": "request"
+    },
+    {
+      "id": 38,
+      "method": "files.list",
+      "params": {
+        "path": "docs",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 39,
+      "method": "files.find",
+      "params": {
+        "query": "export",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 40,
+      "method": "file.read",
+      "params": {
+        "exact": true,
+        "path": "docs/export.md",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 41,
+      "method": "servers.list",
+      "params": {
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 42,
+      "method": "tunnel.open",
+      "params": {
+        "port": 5173,
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 43,
+      "method": "tunnel.write",
+      "params": {
+        "data": "R0VUIC8gSFRUUC8xLjENCg",
+        "id": 1
+      },
+      "type": "request"
+    },
+    {
+      "id": 44,
+      "method": "tunnel.ack",
+      "params": {
+        "bytes": 4096,
+        "id": 1
+      },
+      "type": "request"
+    },
+    {
+      "id": 45,
+      "method": "tunnel.close",
+      "params": {
+        "id": 1
+      },
+      "type": "request"
     }
   ],
   "description": "One example of every message; decoding then re-encoding each must give the same JSON (ignoring key order).",
@@ -420,7 +491,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 7
+        "minor": 8
       },
       "role": "full",
       "type": "welcome"
@@ -526,6 +597,7 @@
             "text": "I'll run the tests first."
           },
           {
+            "file": "src/router.rs",
             "files": [
               "src/router.rs"
             ],
@@ -1118,6 +1190,61 @@
       "type": "response"
     },
     {
+      "id": 38,
+      "ok": {
+        "entries": [
+          {
+            "changed": 2,
+            "dir": true,
+            "name": "design",
+            "path": "docs/design"
+          },
+          {
+            "changed": 0,
+            "dir": false,
+            "name": "export.md",
+            "path": "docs/export.md",
+            "status": "added"
+          }
+        ],
+        "kind": "files",
+        "more": false
+      },
+      "type": "response"
+    },
+    {
+      "id": 41,
+      "ok": {
+        "kind": "servers",
+        "servers": [
+          {
+            "port": 5173,
+            "process": "node"
+          }
+        ]
+      },
+      "type": "response"
+    },
+    {
+      "id": 42,
+      "ok": {
+        "id": 1,
+        "kind": "tunnel"
+      },
+      "type": "response"
+    },
+    {
+      "data": "SFRUUC8xLjEgMjAwIE9LDQo",
+      "event": "tunnel_data",
+      "id": 1,
+      "type": "event"
+    },
+    {
+      "event": "tunnel_closed",
+      "id": 1,
+      "type": "event"
+    },
+    {
       "board": {
         "autopilot": false,
         "paused": "“Fix the login redirect” couldn't start"
@@ -1497,7 +1624,7 @@
       "response": {
         "error": {
           "code": "unsupported",
-          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`, `session.changes`, `session.diff`, `item.diff`, `session.tasks`, `board.get`, `board.set_autopilot`, `ticket.options`"
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`, `session.changes`, `session.diff`, `item.diff`, `session.tasks`, `board.get`, `board.set_autopilot`, `ticket.options`, `files.list`, `files.find`, `file.read`, `servers.list`, `tunnel.open`, `tunnel.write`, `tunnel.ack`, `tunnel.close`"
         },
         "id": 9,
         "type": "response"
@@ -1512,7 +1639,7 @@
       "response": {
         "error": {
           "code": "unsupported",
-          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`, `session.changes`, `session.diff`, `item.diff`, `session.tasks`, `board.get`, `board.set_autopilot`, `ticket.options`"
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`, `session.changes`, `session.diff`, `item.diff`, `session.tasks`, `board.get`, `board.set_autopilot`, `ticket.options`, `files.list`, `files.find`, `file.read`, `servers.list`, `tunnel.open`, `tunnel.write`, `tunnel.ack`, `tunnel.close`"
         },
         "id": 10,
         "type": "response"

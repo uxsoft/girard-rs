@@ -13,7 +13,7 @@ struct TranscriptRowView: View {
         case .user(let user):
             UserBubble(user: user)
         case .assistant(let text):
-            MarkdownView(text)
+            MarkdownView(text, style: .chat)
         case .thinking(let text):
             ThinkingRow(text: text)
         case .tool(let tool):
@@ -149,17 +149,19 @@ struct ThinkingRow: View {
     }
 }
 
-/// A tool call in one line; tap to see its output, or an edit's lines.
+/// A tool call in one line; tap to see its output, an edit's lines, or the
+/// file it read.
 struct ToolRow: View {
     let tool: RemoteItem.Tool
     var showEdit: (() -> Void)?
     @State private var open = false
+    @Environment(\.markdownLinks) private var links
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                if let showEdit, !tool.isError {
-                    showEdit()
+                if let show {
+                    show()
                 } else if tool.output != nil {
                     open.toggle()
                 }
@@ -175,7 +177,7 @@ struct ToolRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 0)
-                    if showEdit != nil, !tool.isError {
+                    if show != nil {
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(Theme.faint)
@@ -188,6 +190,11 @@ struct ToolRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(tool.name), \(tool.summary), \(status)")
             .accessibilityHint(hint)
+            .contextMenu {
+                if show != nil, tool.output != nil {
+                    Button(open ? "Hide output" : "Show output", systemImage: "text.alignleft") { open.toggle() }
+                }
+            }
             if open, let output = tool.output {
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(output + (tool.truncated ? "\n…" : ""))
@@ -201,8 +208,16 @@ struct ToolRow: View {
         }
     }
 
+    /// What a tap shows instead of the output, unless the tool failed.
+    private var show: (() -> Void)? {
+        if tool.isError { return nil }
+        if let showEdit { return showEdit }
+        guard links.opensFiles, let file = tool.file else { return nil }
+        return { links.open(.file(FileRef(path: file))) }
+    }
+
     private var hint: String {
-        if showEdit != nil, !tool.isError { return "Shows the changes" }
+        if show != nil { return showEdit != nil ? "Shows the changes" : "Shows the file" }
         return tool.output == nil ? "" : open ? "Hides the output" : "Shows the output"
     }
 
@@ -576,9 +591,9 @@ enum PermissionText {
 enum PlanText {
     /// The plan's first heading or line.
     static func headline(_ plan: String) -> String {
-        for block in Markdown.blocks(plan) {
+        for block in MarkdownParser.blocks(plan) {
             switch block {
-            case .heading(_, let text), .paragraph(let text): return text
+            case .heading(_, let text), .paragraph(let text): return text.plain
             default: continue
             }
         }

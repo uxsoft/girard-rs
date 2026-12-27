@@ -27,6 +27,7 @@ struct SessionView: View {
     /// The changes, or one edit, shown over the chat.
     @State private var showingDiff: DiffModel?
     @State private var showingTasks = false
+    @State private var files: FilesPlace?
 
     init(host: HostModel, sessionId: String) {
         self.init(model: TranscriptModel(host: host, sessionId: sessionId))
@@ -95,6 +96,16 @@ struct SessionView: View {
                     TasksButton(progress: tasks) { showingTasks = true }
                 }
             }
+            if model.host.hasFiles {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        files = FilesPlace()
+                    } label: {
+                        Image(systemName: "folder").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Files")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     SessionControlsMenu(controls: controls)
@@ -118,6 +129,7 @@ struct SessionView: View {
                 await changes.open()
             }
         }
+        .opensFiles(of: model.sessionId, on: model.host, changes: changes, place: $files)
         .sheet(item: $showingDiff) { ChangesSheet(model: $0) }
         .sheet(isPresented: $showingTasks) {
             TasksSheet(model: TasksModel(host: model.host, sessionId: model.sessionId))

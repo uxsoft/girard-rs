@@ -342,10 +342,28 @@ impl Workspace {
                 project_id,
                 ticket_id,
             } => self.remote_ticket_options(&project_id, ticket_id.as_deref(), cx),
-            // The hub keeps push tokens and names with the devices.
-            Call::DeviceSetPush { .. } | Call::DeviceRename { .. } => {
-                refuse(ErrorCode::Internal, "Handled by the host.")
+            Call::FilesList { session_id, path } => {
+                return self.remote_files_list(&session_id, path, cx);
             }
+            Call::FilesFind { session_id, query } => {
+                return self.remote_files_find(&session_id, query, cx);
+            }
+            Call::FileRead {
+                session_id,
+                path,
+                exact,
+            } => return self.remote_file_read(&session_id, path, exact, cx),
+            Call::ServersList { session_id } => return self.remote_servers(&session_id, cx),
+            Call::TunnelOpen { session_id, port } => {
+                return self.remote_tunnel_open(device, &session_id, port, cx);
+            }
+            // The hub keeps push tokens and names with the devices, and the
+            // tunnels.
+            Call::DeviceSetPush { .. }
+            | Call::DeviceRename { .. }
+            | Call::TunnelWrite { .. }
+            | Call::TunnelAck { .. }
+            | Call::TunnelClose { .. } => refuse(ErrorCode::Internal, "Handled by the host."),
         };
         RemoteReply::Now(result)
     }

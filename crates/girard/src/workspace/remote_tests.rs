@@ -24,6 +24,7 @@ use crate::store::{ChatItem, ChatPresentation, Decision};
 
 mod board;
 mod changes;
+mod files;
 mod projects;
 mod requests;
 

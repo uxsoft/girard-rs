@@ -22,6 +22,11 @@ settings:
 packages:
   GirardKit:
     path: GirardKit
+  # Apple's parser for GitHub-flavoured Markdown. Pinned: it reads what
+  # agents write.
+  swift-markdown:
+    url: https://github.com/swiftlang/swift-markdown.git
+    exactVersion: 0.7.3
 targets:
   Girard:
     type: application
@@ -36,6 +41,8 @@ targets:
     dependencies:
       - package: GirardKit
         product: GirardKit
+      - package: swift-markdown
+        product: Markdown
       # Embedded: opens sealed pushes.
       - target: GirardNotify
     settings:
@@ -70,6 +77,10 @@ targets:
           - UIInterfaceOrientationPortrait
         NSCameraUsageDescription: Girard scans the pairing code your computer shows, and takes the photos you send to your agents.
         NSFaceIDUsageDescription: Girard asks for Face ID when it opens and before you answer a card.
+        # Pages of the computer's local servers, at http://localhost on this
+        # phone; the way there is the encrypted connection.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         CFBundleURLTypes:
           - CFBundleURLName: $(GIRARD_BUNDLE_ID).pair
             CFBundleURLSchemes:

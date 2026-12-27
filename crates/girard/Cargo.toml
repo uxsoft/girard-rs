@@ -128,6 +128,10 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 # The canvas's Processes tool: the process table, with working directories
 # and environments, on every platform.
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
+# The local servers a paired device can open: who listens on which port.
+listeners = "0.6"
+# What a file sent to a paired device is, by its extension.
+mime_guess = "2"
 
 [target.'cfg(unix)'.dependencies]
 # Hands the canvas browser its DevTools pipes (fds 3 and 4).

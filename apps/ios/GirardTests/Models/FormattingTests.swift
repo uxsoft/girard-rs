@@ -8,43 +8,6 @@ import Testing
 @testable import Girard
 
 @Suite struct FormattingTests {
-    @Test func markdownBlocks() {
-        let source = """
-            # Search across sessions #
-
-            Index every **saved** transcript
-            in SQLite FTS5.
-
-            ## Steps
-
-            1. Add `search_index.rs`.
-            2. Index transcripts
-               when they’re saved.
-            - a bullet
-            > quoted
-            > twice
-
-            ```rust
-            fn main() {}
-
-            ```
-            ---
-            """
-        #expect(
-            Markdown.blocks(source) == [
-                .heading(level: 1, text: "Search across sessions"),
-                .paragraph("Index every **saved** transcript\nin SQLite FTS5."),
-                .heading(level: 2, text: "Steps"),
-                .list(start: 1, items: ["Add `search_index.rs`.", "Index transcripts when they’re saved."]),
-                .list(start: nil, items: ["a bullet"]),
-                .quote("quoted\ntwice"),
-                .code(language: "rust", text: "fn main() {}\n"),
-                .rule,
-            ])
-        #expect(Markdown.blocks("```\nunclosed") == [.code(language: nil, text: "unclosed")])
-        #expect(Markdown.blocks("#hashtag") == [.paragraph("#hashtag")])
-    }
-
     @Test func times() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let ms = { (seconds: Double) in Int64((1_000_000 - seconds) * 1000) }

@@ -266,6 +266,14 @@ pub fn in_dir(dir: &Path) -> Vec<ProcessInfo> {
     found
 }
 
+/// What `session` started, wherever it runs, and whatever runs in `dir`.
+/// Blocking.
+pub fn of_session(session: &str, dir: &Path) -> Vec<ProcessInfo> {
+    let mut found = Scanner::default().scan();
+    found.retain(|p| p.session.as_deref() == Some(session) || p.within(dir));
+    found
+}
+
 /// A process to end, with its start time so a reused pid is left alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
