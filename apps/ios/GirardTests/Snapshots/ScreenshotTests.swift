@@ -71,6 +71,31 @@ final class ScreenshotTests: XCTestCase {
         try await shoot(app, "changes", SheetBackdrop { ChangesSheet(model: DiffModel(changes: changes)) })
     }
 
+    @MainActor func testMarkdownAndFiles() async throws {
+        let app = try await makeApp(.documented())
+        let host = app.hub.hosts[0]
+        let transcript = TranscriptModel(host: host, sessionId: Fixtures.exportSession)
+        await transcript.open()
+        try await shoot(app, "session-markdown", NavigationStack { SessionView(model: transcript) })
+        for (name, path) in [
+            ("files", []), ("files-folder", [.folder("docs")]),
+            ("file-markdown", [.file(FileRef(path: "docs/export.md"))]),
+            ("file-web", [.file(FileRef(path: "reports/benchmark.html"))]),
+            ("file-code", [.file(FileRef(path: "crates/girard/src/export.rs", line: 4))]),
+            ("file-missing", [.file(FileRef(path: "docs/gone.md"))]),
+            ("server-missing", [.server(port: 4000, path: "")]),
+        ] as [(String, [FilesRoute])] {
+            let files = FilesModel(host: host, sessionId: Fixtures.exportSession)
+            try await shoot(app, name, SheetBackdrop { FilesSheet(files: files, path: path) })
+        }
+        let block = try XCTUnwrap(
+            MarkdownParser.blocks("| Format | Size | Opens in |\n|---|--:|---|\n| **HTML** | 212 KB | Browser |").first)
+        guard case .table(let table) = block else { return XCTFail("expected a table") }
+        try await shoot(
+            app, "markdown-reader",
+            MarkdownReader(title: "Table", copied: "") { _ in MarkdownTableView(table: table, style: .document) })
+    }
+
     @MainActor func testTasks() async throws {
         let app = try await makeApp()
         let host = app.hub.hosts[0]

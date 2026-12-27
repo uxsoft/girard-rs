@@ -180,6 +180,15 @@ pub fn row(
             .map(|path| edit_diff::display_path(path, &session.record.cwd).to_string())
             .collect();
     }
+    if let (RemoteItem::Tool { files, file, .. }, ChatItem::Tool { name, input, .. }) =
+        (&mut row, item)
+        && files.is_empty()
+    {
+        *file = crate::session::tool_file(name, input)
+            .map(|f| edit_diff::display_path(&f.path, &session.record.cwd).to_string())
+            // Others are outside the checkout, which a device can't read.
+            .filter(|path| std::path::Path::new(path).is_relative());
+    }
     Some(row)
 }
 
@@ -390,6 +399,7 @@ pub fn item(item: &ChatItem, streaming: bool) -> RemoteItem {
                 running: result.is_none() && streaming,
                 truncated,
                 files: Vec::new(),
+                file: None,
             }
         }
         ChatItem::Permission {

@@ -95,8 +95,9 @@ enum ChangesText {
             self.changes = changes
             revision += 1
         } catch HostConnectionError.rpc {
-            // Its folder is gone, or it never had one.
+            // Its folder is gone, or it isn't in Git.
             changes = nil
+            revision += 1
         } catch {}
     }
 

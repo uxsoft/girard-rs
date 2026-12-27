@@ -365,6 +365,7 @@ fn items() -> Vec<RemoteItem> {
             running: false,
             truncated: true,
             files: vec!["src/router.rs".into()],
+            file: Some("src/router.rs".into()),
         },
         RemoteItem::Permission {
             request_id: "req_1".into(),
@@ -734,6 +735,32 @@ fn messages(f: &Fixture) -> Value {
             project_id: "p1".into(),
             ticket_id: Some("t1".into()),
         },
+        Call::FilesList {
+            session_id: session().id,
+            path: "docs".into(),
+        },
+        Call::FilesFind {
+            session_id: session().id,
+            query: "export".into(),
+        },
+        Call::FileRead {
+            session_id: session().id,
+            path: "docs/export.md".into(),
+            exact: true,
+        },
+        Call::ServersList {
+            session_id: session().id,
+        },
+        Call::TunnelOpen {
+            session_id: session().id,
+            port: 5173,
+        },
+        Call::TunnelWrite {
+            id: 1,
+            data: b"GET / HTTP/1.1\r\n".to_vec(),
+        },
+        Call::TunnelAck { id: 1, bytes: 4096 },
+        Call::TunnelClose { id: 1 },
     ];
     let mut controller = vec![
         serde_json::to_value(ControllerMessage::Hello {
@@ -1055,6 +1082,43 @@ fn messages(f: &Fixture) -> Value {
                 },
             }),
         )),
+        response(Response::ok(
+            38,
+            Reply::Files {
+                entries: vec![
+                    FileEntry {
+                        name: "design".into(),
+                        path: "docs/design".into(),
+                        dir: true,
+                        status: None,
+                        changed: 2,
+                    },
+                    FileEntry {
+                        name: "export.md".into(),
+                        path: "docs/export.md".into(),
+                        dir: false,
+                        status: Some(FileStatus::Added),
+                        changed: 0,
+                    },
+                ],
+                more: false,
+            },
+        )),
+        response(Response::ok(
+            41,
+            Reply::Servers {
+                servers: vec![LocalServer {
+                    port: 5173,
+                    process: "node".into(),
+                }],
+            },
+        )),
+        response(Response::ok(42, Reply::Tunnel { id: 1 })),
+        event(Event::TunnelData {
+            id: 1,
+            data: b"HTTP/1.1 200 OK\r\n".to_vec(),
+        }),
+        event(Event::TunnelClosed { id: 1 }),
         event(Event::BoardChanged {
             project_id: "p1".into(),
             board: Box::new(Board {

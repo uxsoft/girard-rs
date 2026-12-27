@@ -74,16 +74,20 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+pub(super) fn file_status(status: FileStatus) -> rpc::FileStatus {
+    match status {
+        FileStatus::Modified | FileStatus::Conflicted => rpc::FileStatus::Modified,
+        FileStatus::Added | FileStatus::Untracked => rpc::FileStatus::Added,
+        FileStatus::Deleted => rpc::FileStatus::Deleted,
+        FileStatus::Renamed => rpc::FileStatus::Renamed,
+    }
+}
+
 fn changed_file(file: &FileDiff) -> rpc::ChangedFile {
     rpc::ChangedFile {
         path: file.path.clone(),
         old_path: file.old_path.clone(),
-        status: match file.status {
-            FileStatus::Modified | FileStatus::Conflicted => rpc::FileStatus::Modified,
-            FileStatus::Added | FileStatus::Untracked => rpc::FileStatus::Added,
-            FileStatus::Deleted => rpc::FileStatus::Deleted,
-            FileStatus::Renamed => rpc::FileStatus::Renamed,
-        },
+        status: file_status(file.status),
         added: count(file.additions),
         removed: count(file.deletions),
         binary: file.binary,
@@ -132,7 +136,7 @@ fn shorten(mut text: String) -> String {
 }
 
 /// Runs `read`, which blocks, off the main thread.
-fn later(
+pub(super) fn later(
     cx: &mut Context<Workspace>,
     read: impl FnOnce() -> RemoteResult + Send + 'static,
 ) -> RemoteReply {

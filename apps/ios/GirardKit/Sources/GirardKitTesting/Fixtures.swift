@@ -32,6 +32,11 @@ public struct Fixtures: Sendable {
     /// Each project's autopilot, by project id; projects missing here are
     /// on Manual.
     public var boards: [String: Board]
+    /// Session id to its files, by their path.
+    public var files: [String: [String: Data]] = [:]
+    /// Session id to how some of those changed.
+    public var fileStatuses: [String: [String: ChangedFile.Status]] = [:]
+    public var servers: [String: [LocalServer]] = [:]
     /// What `ticket.options` answers for every project.
     public var ticketOptions: TicketOptions
 
@@ -371,6 +376,151 @@ public struct Fixtures: Sendable {
         fixtures.attention[0].text = "Edit · \(files[0])"
         return fixtures
     }
+
+    /// The same, with the export session done: a reply with every kind of
+    /// Markdown, and the documents it wrote.
+    public static func documented(now: Date = Date()) -> Fixtures {
+        var fixtures = Fixtures(now: now)
+        fixtures.transcripts[exportSession] = [
+            .user(.init(text: "Which formats can we export to?")),
+            .assistant(text: exportReply),
+            .tool(.init(id: "f1", name: "Read", summary: "docs/export.md", output: "# Exporting", file: "docs/export.md")),
+        ]
+        if let ix = fixtures.sessions.firstIndex(where: { $0.id == exportSession }) {
+            fixtures.sessions[ix].status = .idle
+            fixtures.sessions[ix].tasks = nil
+        }
+        let texts = [
+            "Cargo.toml": "[workspace]\nmembers = [\"crates/*\"]\n", "README.md": "# Girard\n",
+            "crates/girard/src/export.rs": exportCode, "docs/export.md": exportGuide, "docs/remote-control.md": "# Remote\n",
+            "reports/benchmark.html": exportReport, "reports/style.css": exportStyle, "scripts/build.sh": "cargo build\n",
+        ]
+        fixtures.files[exportSession] = texts.mapValues { Data($0.utf8) }
+        fixtures.fileStatuses[exportSession] = [
+            "README.md": .modified, "docs/export.md": .added, "docs/remote-control.md": .modified,
+            "crates/girard/src/export.rs": .added, "reports/benchmark.html": .added, "reports/style.css": .added,
+        ]
+        fixtures.servers[exportSession] = [LocalServer(port: 5173, process: "node")]
+        return fixtures
+    }
+
+    /// The folder's own files and folders, folders first; nil when it has none.
+    func entries(_ sessionId: String, in folder: String) -> [FileEntry]? {
+        let prefix = folder.isEmpty ? "" : folder + "/"
+        let paths = (files[sessionId] ?? [:]).keys.filter { $0.hasPrefix(prefix) }.sorted()
+        guard !paths.isEmpty || folder.isEmpty else { return nil }
+        var folders: [FileEntry] = []
+        for path in paths {
+            let parts = path.dropFirst(prefix.count).split(separator: "/")
+            guard parts.count > 1 else { continue }
+            let name = String(parts[0])
+            if folders.last?.name != name {
+                folders.append(FileEntry(name: name, path: prefix + name, dir: true))
+            }
+            if fileStatuses[sessionId]?[path] != nil {
+                folders[folders.count - 1].changed += 1
+            }
+        }
+        return folders
+            + paths.filter { !$0.dropFirst(prefix.count).contains("/") }.map { entry(sessionId, $0) }
+    }
+
+    func entry(_ sessionId: String, _ path: String) -> FileEntry {
+        FileEntry(
+            name: path.split(separator: "/").last.map(String.init) ?? path, path: path,
+            status: fileStatuses[sessionId]?[path])
+    }
+
+    static func mime(_ path: String) -> String {
+        switch path.split(separator: ".").last {
+        case "md": "text/markdown"
+        case "html": "text/html"
+        case "css": "text/css"
+        case "png": "image/png"
+        default: "text/plain"
+        }
+    }
+
+    static let exportCode = """
+        pub fn export(t: &Transcript) -> String {
+            let mut out = String::new();
+            for item in t.items() {
+                write_item(&mut out, item);
+            }
+            out
+        }
+
+        """
+
+    static let exportReply = """
+        ## Export formats
+
+        The export now writes **every message** and
+        leaves out hidden tool output. The rules are in `docs/export.md`.
+
+        - [x] Write the exporter
+          - [x] Keep tool output short
+        - [ ] Add a Share button
+
+        | Format | Size | Opens in | Keeps pictures | Tables |
+        |---|---:|---|---|---|
+        | **Markdown** | 48 KB | Any editor | As links | Yes |
+        | **HTML** | 212 KB | Browser | Inside the file | Yes |
+        | **Plain text** | 39 KB | Any editor | No | No |
+
+        ```rust
+        \(exportCode.dropLast())
+        ```
+
+        Try it at http://localhost:5173, or see [the report](reports/benchmark.html).
+        """
+
+    static let exportGuide = """
+        # Exporting a transcript
+
+        Girard writes a session as one Markdown file, ready to attach to a ticket.
+
+        ## What is left out
+
+        - Thinking, unless you ask for it
+        - Tool output past `40` lines
+
+        | Format | Size | Opens in |
+        |---|---:|---|
+        | **Markdown** | 48 KB | Any editor |
+        | **HTML** | 212 KB | Browser |
+        | **Plain text** | 39 KB | Any editor |
+
+        ## From the command line
+
+        ```sh
+        girard export --format md
+        ```
+
+        The file is saved beside the project unless you choose another folder. See
+        [the report](../reports/benchmark.html).
+        """
+
+    static let exportStyle = """
+        body { margin: 0; padding: 26px 20px; background: #101a28; color: #dde6f2; font: 15px/1.5 -apple-system; }
+        h1 { margin: 6px 0 20px; font-size: 28px; line-height: 1.15; color: #fff; }
+        div { display: flex; align-items: center; gap: 10px; height: 30px; }
+        span { width: 84px; }
+        i { height: 14px; border-radius: 3px; background: #7db3ff; }
+        """
+
+    static let exportReport = """
+        <!doctype html>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width">
+        <link rel="stylesheet" href="style.css">
+        <small>Run on 412 transcripts</small>
+        <h1>Export benchmark</h1>
+        <div><span>Markdown</span><i style="width: 62px"></i>48 ms</div>
+        <div><span>HTML</span><i style="width: 170px"></i>131 ms</div>
+        <div><span>Plain text</span><i style="width: 40px"></i>31 ms</div>
+        <p>HTML is slowest because it highlights code. All three finish before the share sheet opens.</p>
+        """
 
     /// The login session's branch: a long edit, a short one, a new file, a
     /// renamed one and a picture.

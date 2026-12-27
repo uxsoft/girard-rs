@@ -54,6 +54,10 @@ https://claude.ai/artifact/YWjD8FbxXWQb2Ukd81itiY. Chosen: changes D · Strip an
 C · Pill and setup line, with one pill for the agent or a custom model, and progress D · Ring in
 the title. Page 4 draws the picks in detail.
 
+Its Markdown and its canvas for files and web pages each had four directions:
+https://claude.ai/artifact/AzjD1ynh91wFNgfvcVQoQP. Chosen: Markdown C · Expand (long tables and
+code are cut in the chat and open full screen) and canvas A · Folder sheet.
+
 MCP servers' protocol and capabilities, and adding a server from its URL, were chosen for MCP
 2026-07-28 (variant B · Capability tabs): https://claude.ai/artifact/KxaQ8jWarU3iH7BWf3F1kE
 

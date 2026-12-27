@@ -47,6 +47,17 @@ impl Hit {
     }
 }
 
+/// A file or folder in [`FileIndex::list`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub name: String,
+    pub path: String,
+    pub dir: bool,
+    pub status: Option<FileStatus>,
+    /// Changed files in a folder.
+    pub changed: u32,
+}
+
 /// The files a query finds, best first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hits {
@@ -88,7 +99,7 @@ impl FileIndex {
     }
 
     /// Reads the files below `dir`. Blocks on Git and the disk.
-    fn read(dir: &Path, target: Option<&Target>) -> Self {
+    pub(crate) fn read(dir: &Path, target: Option<&Target>) -> Self {
         let list = |args: &[&str]| git_stdout(dir, args).ok().map(|out| split(&out));
         let Some(mut files) = list(&["ls-files", "-co", "--exclude-standard", "-z"]) else {
             return Self::new(walk(dir), Vec::new());
@@ -175,6 +186,56 @@ impl FileIndex {
                     .collect(),
             ),
         }
+    }
+
+    /// Whether the file at exactly `path` is listed.
+    pub fn contains(&self, path: &str) -> bool {
+        self.by_name
+            .get(name_of(path))
+            .is_some_and(|named| named.iter().any(|ix| self.files[*ix as usize] == path))
+    }
+
+    /// What `folder` (empty for the whole) holds: folders first, then files,
+    /// each by name ignoring case. Folders exist by the files in them, so
+    /// one with only ignored files isn't there. `None` for no such folder.
+    pub fn list(&self, folder: &str) -> Option<Vec<Listed>> {
+        let below = |path: &str| -> Option<(String, bool)> {
+            let rest = match folder {
+                "" => path,
+                _ => path.strip_prefix(folder)?.strip_prefix('/')?,
+            };
+            Some(match rest.split_once('/') {
+                Some((dir, _)) => (dir.to_string(), true),
+                None => (rest.to_string(), false),
+            })
+        };
+        let mut found: HashMap<(String, bool), Listed> = HashMap::new();
+        for path in &self.files {
+            if let Some((name, dir)) = below(path) {
+                found.entry((name, dir)).or_insert_with_key(|key| Listed {
+                    path: match folder {
+                        "" => key.0.clone(),
+                        _ => format!("{folder}/{}", key.0),
+                    },
+                    name: key.0.clone(),
+                    dir,
+                    status: None,
+                    changed: 0,
+                });
+            }
+        }
+        for (path, status) in &self.changed {
+            if let Some(entry) = below(path).and_then(|key| found.get_mut(&key)) {
+                if entry.dir {
+                    entry.changed += 1;
+                } else {
+                    entry.status = Some(*status);
+                }
+            }
+        }
+        let mut found: Vec<Listed> = found.into_values().collect();
+        found.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase(), e.name.clone()));
+        (folder.is_empty() || !found.is_empty()).then_some(found)
     }
 
     /// The listed file `path` names, whole or by the end of its path. Of
@@ -299,6 +360,25 @@ impl FileIndexes {
         .detach();
     }
 
+    /// `dir`'s files as they are now, or were at most [`FRESH`] ago.
+    pub fn current(
+        &mut self,
+        dir: &Path,
+        target: Option<Target>,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Option<Arc<FileIndex>>> + Send + use<> {
+        self.refresh(dir, target, cx);
+        let slot = self.folders.get(dir);
+        let reading = slot.and_then(|slot| slot.reading.clone());
+        let index = slot.and_then(|slot| slot.index.clone());
+        async move {
+            match reading {
+                Some(reading) => Some(reading.await),
+                None => index,
+            }
+        }
+    }
+
     /// `dir`'s files, read now if they never were.
     pub fn load(
         &mut self,
@@ -323,6 +403,44 @@ impl FileIndexes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn lists_a_folder() {
+        let index = index(
+            &[
+                "README.md",
+                "docs/a.md",
+                "docs/deep/b.md",
+                "Zed/z",
+                "docsx/n",
+            ],
+            &["docs/deep/b.md", "docs/a.md", "README.md"],
+        );
+        let names = |folder: &str| {
+            let listed = index.list(folder)?;
+            let brief = |e: Listed| (e.path, e.dir, e.status.is_some(), e.changed);
+            Some(listed.into_iter().map(brief).collect::<Vec<_>>())
+        };
+        let row = |path: &str, dir, status, changed| (path.to_string(), dir, status, changed);
+        assert_eq!(
+            names("").unwrap(),
+            [
+                row("docs", true, false, 2),
+                row("docsx", true, false, 0),
+                row("Zed", true, false, 0),
+                row("README.md", false, true, 0),
+            ]
+        );
+        assert_eq!(
+            names("docs").unwrap(),
+            [
+                row("docs/deep", true, false, 1),
+                row("docs/a.md", false, true, 0),
+            ]
+        );
+        assert_eq!(names("nope"), None);
+        assert!(index.contains("docs/a.md") && !index.contains("a.md"));
+    }
     use crate::git::git;
     use std::prelude::v1::test;
 

@@ -94,6 +94,12 @@ enum HostSignal: Sendable {
     /// who works on a ticket.
     var hasWork: Bool { hostProtocol?.has(1, 7) == true }
 
+    /// Whether it can show a session's files.
+    var hasFiles: Bool { hostProtocol?.has(1, 8) == true }
+
+    /// Whether this iPhone may open servers running there.
+    var hasServers: Bool { hasFiles && canWrite }
+
     /// The kinds the phone answers with a sheet; the rest open the session.
     /// A computer older than 1.6 doesn't describe the last two.
     func answersWithSheet(_ kind: AttentionKind) -> Bool {
@@ -238,8 +244,8 @@ enum HostSignal: Sendable {
             workingSince[sessionId] = nil
         case .attentionChanged(let items):
             attention = items
-        case .items, .ticketChanged, .projectJob, .boardChanged, .unknown:
-            // Only open transcripts, boards and sheets care; they hear it below.
+        case .items, .ticketChanged, .projectJob, .boardChanged, .tunnelData, .tunnelClosed, .unknown:
+            // Only open transcripts, boards, sheets and tunnels care; they hear it below.
             break
         }
         notify(.event(event))

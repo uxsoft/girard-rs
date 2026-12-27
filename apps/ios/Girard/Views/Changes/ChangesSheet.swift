@@ -66,18 +66,7 @@ struct ChangesSheet: View {
                 if !model.files.isEmpty {
                     LineCountsView(counts: model.counts)
                 }
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 30, height: 30)
-                        .background(Theme.secondary, in: Circle())
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
+                SheetCloseButton { dismiss() }
             }
             .padding(.leading, 16)
             .padding(.trailing, 8)

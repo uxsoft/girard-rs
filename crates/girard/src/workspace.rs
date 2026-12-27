@@ -1483,6 +1483,7 @@ mod remote_board;
 mod remote_changes;
 #[cfg(test)]
 mod remote_client_tests;
+mod remote_files;
 mod remote_peer;
 mod remote_projects;
 mod remote_push;

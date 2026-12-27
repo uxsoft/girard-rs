@@ -179,7 +179,9 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
   server are cards of their own, rows carry the buttons the desktop shows on them, and projects
   can be created and cloned. Since 1.7, a device can read what changed in a session and the lines
   of an edit, follow the agent's task list, see and switch a board's Autopilot, and choose who
-  works on a ticket.
+  works on a ticket. Since 1.8, a device can browse, search and read a session's files, and a
+  *Control* device can open the web servers running on the computer; `tool` items name the file
+  they are about in `file`.
 
 | Method | Role | Does |
 |---|---|---|
@@ -198,6 +200,9 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `item.diff{session_id, ix, all?}` | view | 1.7: `diffs`, one per file, for a `permission` or `tool` item that carries `files` |
 | `session.tasks{session_id}` | view | 1.7: `tasks`: the agent's task list, each `pending`, `in_progress` or `completed` |
 | `board.get{project_id}` | view | 1.7: `board`: whether Autopilot is on, the ticket it works on with its step and when it reached each, the To Do queue, and why it switched itself off (`paused`) |
+| `files.list{session_id, path?}` | view | 1.8: `files{entries, more}`: a folder of the session's checkout (`""` is the checkout), folders first, each entry `{name, path, dir, status?, changed}`; at most 2,000. Never `.git` or what Git ignores |
+| `files.find{session_id, query}` | view | 1.8: `files`: the 50 files whose path matches best |
+| `file.read{session_id, path, exact?}` | view | 1.8: `file{name, mime, data}`, one of those files, at most 8 MiB; `name` is its path in the checkout. `path` may be absolute, carry a line, or be the end of a path, as agents write them, unless `exact` |
 | `session.send{session_id, text, images?}` | full | sends as the user: steers a running turn or starts one. Since 1.4 with up to 4 pictures (`{mime, data}`, JPEG or PNG, at most 6 MiB each); the text may then be empty |
 | `session.stop{session_id}` | full | the Stop button |
 | `session.configure{session_id, model?, mode?}` | full | 1.4: switches the model (`{provider, id}`, one `session.options` lists) or the mode; a fixed one is `forbidden` |
@@ -214,6 +219,9 @@ Noise transport messages carry JSON (`remote_protocol::rpc`), split into frames
 | `ticket.delete{ticket_id}` | full | 1.4: deletes a ticket as the desktop's Delete does (its session, worktree and branch too), answered once that finishes; refused with the same reason the desktop gives |
 | `ticket.options{project_id, ticket_id?}` | full | 1.7: `ticket_options`: the agents, the harnesses that can run here with their models and modes (never a plan mode), and the ticket's `setup`, or what a new one gets |
 | `board.set_autopilot{project_id, on}` | full | 1.7: the board's Manual \| Autopilot switch, answered with the `board` |
+| `servers.list{session_id}` | full | 1.8: `servers{servers: [{port, process}]}`: the ports the session's own processes listen on |
+| `tunnel.open{session_id, port}` | full | 1.8: `tunnel{id}`: connects to that port of the computer's loopback interface |
+| `tunnel.write{id, data}`, `tunnel.ack{id, bytes}`, `tunnel.close{id}` | full | 1.8: the device's side of a tunnel (below) |
 
 **Code reviews.** Since 1.4 a code review's findings are a `review` item (`request_id`
 `review:<ix>`, `reviewer`, `findings: [{checked, text, severity?}]`, `decision`) instead of an
@@ -244,6 +252,23 @@ a `step`, `failed` with a `message`, or `done` with the `project_id` and a `warn
 push failed. They go to device sessions that asked about projects, and a device that reconnects
 finds its job in `project.options`. A job that fails or is cancelled removes only the folder it
 made itself, and keeps it once its GitHub repository exists. At most three run at once.
+
+**Files.** Since 1.8 the list that search and *Open file* use on the desktop (`FileIndex`: what
+`git ls-files` shows, tracked and untracked without ignored files; outside Git, everything but
+hidden and ignored files) is also the list of what a device may see. A path is looked up in it,
+never opened as asked, so `..`, `.git/config` or an ignored `.env` are `not_found`. A symlink is
+followed only to another file on the list. A miss reads the list again first, so a file an agent
+just wrote is found.
+
+**Tunnels.** A tunnel is one TCP connection to a port of the computer, carried in the encrypted
+session. The host connects to `127.0.0.1`, else `::1`, and never to another machine; Girard's own
+ports are refused. It sends nothing until the device's first `tunnel.write` or `tunnel.ack`, so
+the device knows the id before data arrives. Then `tunnel_data{id, data}` events carry up to
+32 KiB each, with at most 256 KiB not yet acknowledged, so a page can't outrun a slow phone.
+`tunnel_closed{id}` follows when the server hangs up. A device has at most 32 open, and they close
+with its connection, when it is revoked and when its role changes. The events go only to the
+device that opened the tunnel. A server in a container isn't in `servers.list`, but its published
+port can be opened by number.
 
 **Work in progress.** Since 1.7 a session carries `tasks {done, total, step?}` while its agent
 has a list to show, a ticket carries `agent`, the name of who works on it, and `permission` and
@@ -407,6 +432,8 @@ The `reason` in a `PushResult` is one of these:
 
   It also builds `SessionSummary`, `Attention`, `ProjectSummary` (the folder's name, never its
   path) and `TicketSummary`.
+- `tunnel.rs`: the tunnels to local servers, on the shared runtime, and which ports have a
+  listener. Their bytes don't pass through the workspace; it only checks that the session exists.
 - `mod.rs`: `RemoteHub`, what Settings › Remote access shows. Its settings are in
   `~/.girard/remote/remote.json`: `enabled` (off by default), `paused` (disconnected until Resume,
   across restarts) and `relay_url` (empty until set).
@@ -452,6 +479,9 @@ Requests reach the GPUI app the way agent tools do:
     own window, and the device is answered once they finish. A move to Merge changes the stage
     only then. A remote move never switches the conversation shown.
   - An elicitation's answer is checked against its form, as the desktop card checks it.
+  - Files and servers are in `workspace/remote_files.rs`: the shared `FileIndex` off the UI
+    thread, and `processes::of_session` matched with the listening ports. Opening a server is
+    logged in the Activity tab once per 10 minutes and port, not per connection.
 - **Subscriptions.** A subscription observes the `Session` and diffs its transcript by revision
   and length. It sends `items` upserts: new rows, the row still streaming as it grows, and cards
   and tools that changed. A transcript that got shorter sends its latest page and its new
@@ -519,9 +549,11 @@ the sidebar and answer its card. Secrets are in memory there (`secrets` feature
 | The relay, or its host, is compromised | It sees which ids connect, when, and how much. It can drop or delay traffic, but can't read, change, replay or inject it (Noise AEAD with ordered nonces; prologue bound to the host id). |
 | Network attacker | TLS to the relay, and Noise inside it. |
 | Someone photographs the QR code | They must use it within 5 minutes and before the real phone. The desktop then shows a device and a code that don't match the user's phone. The user declines, and the secret is spent. |
-| A phone is stolen | Its keys don't leave its keychain and aren't synced. Face ID lock is optional. Revoking it on the desktop removes it from the allow-list and deletes its key, so KK fails. A *view* device can't act at all. Until it is revoked, a *Control* phone can send messages to agents, approve commands, and allow an agent computer use or an MCP server, all of which can run anything you can. Turn on the Face ID lock, which every answer asks for, or pair with *Only watch* if you don't need to answer. |
+| A phone is stolen | Its keys don't leave its keychain and aren't synced. Face ID lock is optional. Revoking it on the desktop removes it from the allow-list and deletes its key, so KK fails. A *view* device can't act at all, but reads transcripts and every file in the sessions' folders that Git doesn't ignore. Until it is revoked, a *Control* phone can also reach servers on the computer's localhost, send messages to agents, approve commands, and allow an agent computer use or an MCP server, all of which can run anything you can. Turn on the Face ID lock, which every answer asks for, or pair with *Only watch* if you don't need to answer. |
 | A malicious or prompt-injected agent | Remote access adds nothing an agent can reach: the remote API isn't one of Girard's MCP tools, and an agent's messages can't pair devices. |
 | A malicious controller app or a downgrade | The version is negotiated inside the encrypted session. Roles are enforced on the host, not the phone. |
+| A hostile web page in a session's folder | On the phone it runs in WebKit without a bridge to the app, storage or cookies. Its scripts can read the session's files (not ignored ones) as the page itself does; a content policy stops them sending requests or forms elsewhere, though not every trick, such as an address in a picture. Links to other sites open only when tapped, in Safari. |
+| Another app on the phone | While a server's page is open and Girard is in front, its port is open on the phone's own loopback interface, where other apps could reach the server too. It closes with the page. |
 | DoS on the relay | Limits per IP and per host, frame caps, auth timeouts. No state to exhaust beyond memory per connection. |
 | Push contents | Sealed per device. Apple and the relay see only the generic alert. |
 

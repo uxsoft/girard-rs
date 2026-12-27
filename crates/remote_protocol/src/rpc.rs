@@ -367,7 +367,55 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket_id: Option<String>,
     },
+    /// A folder of a session's checkout, without what Git ignores. Since 1.8.
+    #[serde(rename = "files.list")]
+    FilesList {
+        session_id: String,
+        /// Relative to the checkout; empty for the checkout itself.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        path: String,
+    },
+    /// The files of a session's checkout whose path matches, best first.
+    /// Since 1.8.
+    #[serde(rename = "files.find")]
+    FilesFind { session_id: String, query: String },
+    /// One of those files, as [`Reply::File`] named by its path in the
+    /// checkout. `path` may be the end of one, as agents write them.
+    /// Since 1.8.
+    #[serde(rename = "file.read")]
+    FileRead {
+        session_id: String,
+        path: String,
+        /// Only the file at that very path, as a page's own files are named.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exact: bool,
+    },
+    /// The local servers a session's processes run. Since 1.8.
+    #[serde(rename = "servers.list")]
+    ServersList { session_id: String },
+    /// Connects to a port on the host itself. Since 1.8.
+    #[serde(rename = "tunnel.open")]
+    TunnelOpen { session_id: String, port: u16 },
+    /// Bytes for the server, answered once it took them. Since 1.8.
+    #[serde(rename = "tunnel.write")]
+    TunnelWrite {
+        id: u32,
+        #[serde(with = "b64_serde")]
+        #[schemars(with = "String")]
+        data: Vec<u8>,
+    },
+    /// The device handled this many more bytes of [`Event::TunnelData`]:
+    /// the host stops at [`TUNNEL_WINDOW`] unacknowledged. Since 1.8.
+    #[serde(rename = "tunnel.ack")]
+    TunnelAck { id: u32, bytes: u32 },
+    #[serde(rename = "tunnel.close")]
+    TunnelClose { id: u32 },
 }
+
+/// Most bytes of a tunnel under way to a device. Since 1.8.
+pub const TUNNEL_WINDOW: usize = 256 * 1024;
+/// Most bytes in one `tunnel.write` or [`Event::TunnelData`]. Since 1.8.
+pub const TUNNEL_CHUNK: usize = 32 * 1024;
 
 impl Call {
     /// Every method this version knows, as sent in `method`.
@@ -405,12 +453,21 @@ impl Call {
         "board.get",
         "board.set_autopilot",
         "ticket.options",
+        "files.list",
+        "files.find",
+        "file.read",
+        "servers.list",
+        "tunnel.open",
+        "tunnel.write",
+        "tunnel.ack",
+        "tunnel.close",
     ];
 
     /// Whether a [`Role::View`] device may make this call: reads, and
     /// `device.set_push` and `device.rename`, which only concern the device
     /// itself. `project.options` and `github.repos` read too, but the
-    /// user's GitHub accounts, which only creating a project needs.
+    /// user's GitHub accounts, which only creating a project needs. Local
+    /// servers are left out: a page there can change things.
     pub fn is_read_only(&self) -> bool {
         matches!(
             self,
@@ -429,6 +486,9 @@ impl Call {
                 | Self::ItemDiff { .. }
                 | Self::SessionTasks { .. }
                 | Self::BoardGet { .. }
+                | Self::FilesList { .. }
+                | Self::FilesFind { .. }
+                | Self::FileRead { .. }
                 | Self::DeviceSetPush { .. }
                 | Self::DeviceRename { .. }
         )
@@ -530,6 +590,21 @@ pub enum Reply {
     },
     /// The answer to `ticket.options`. Since 1.7.
     TicketOptions(TicketOptions),
+    /// The answer to `files.list` and `files.find`. Since 1.8.
+    Files {
+        entries: Vec<FileEntry>,
+        /// Whether there are more than were sent.
+        #[serde(default)]
+        more: bool,
+    },
+    /// The answer to `servers.list`. Since 1.8.
+    Servers {
+        servers: Vec<LocalServer>,
+    },
+    /// The answer to `tunnel.open`. Since 1.8.
+    Tunnel {
+        id: u32,
+    },
     /// A reply from a newer version; the request succeeded.
     #[serde(other)]
     Unknown,
@@ -598,8 +673,44 @@ pub enum Event {
         project_id: String,
         board: Box<Board>,
     },
+    /// Bytes from the server behind a tunnel, for the device that opened
+    /// it. Since 1.8.
+    TunnelData {
+        id: u32,
+        #[serde(with = "b64_serde")]
+        #[schemars(with = "String")]
+        data: Vec<u8>,
+    },
+    /// The server hung up. Since 1.8.
+    TunnelClosed {
+        id: u32,
+    },
     #[serde(other)]
     Unknown,
+}
+
+/// A file or folder of a session's checkout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileEntry {
+    pub name: String,
+    /// Relative to the checkout.
+    pub path: String,
+    #[serde(default)]
+    pub dir: bool,
+    /// How the file changed on its branch, or since the last commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<FileStatus>,
+    /// How many changed files a folder holds.
+    #[serde(default)]
+    pub changed: u32,
+}
+
+/// A program listening on a port of the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalServer {
+    pub port: u16,
+    /// The program's name.
+    pub process: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -995,6 +1106,10 @@ pub enum RemoteItem {
         /// The files it edits, for `item.diff`. Since 1.7.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
+        /// The file it is about without editing it, for `file.read`.
+        /// Since 1.8.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
     },
     Permission {
         request_id: String,
@@ -1609,8 +1724,23 @@ mod tests {
                 project_id: "p".into(),
                 on: true,
             },
+            Call::ServersList {
+                session_id: "s".into(),
+            },
+            Call::TunnelOpen {
+                session_id: "s".into(),
+                port: 5173,
+            },
         ] {
             assert!(!write.is_read_only(), "{write:?}");
         }
+        assert!(
+            Call::FileRead {
+                session_id: "s".into(),
+                path: "README.md".into(),
+                exact: false,
+            }
+            .is_read_only()
+        );
     }
 }

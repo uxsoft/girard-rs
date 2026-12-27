@@ -12,6 +12,7 @@ struct PlanSheet: View {
     @State private var mode: String?
     @State private var askingFeedback = false
     @State private var feedback = ""
+    @State private var files: FilesPlace?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -22,6 +23,7 @@ struct PlanSheet: View {
                     .padding(.vertical, 18)
             }
             .background(Theme.surface)
+            .opensFiles(of: model.transcript.sessionId, on: model.transcript.host, place: $files)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 footer
             }

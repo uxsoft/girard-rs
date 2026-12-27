@@ -78,6 +78,32 @@ Since protocol 1.7 (with an older computer these don't show):
 - **Who works on it.** New and Edit ticket have one pill for the agent or a
   custom model. Its sheet also sets the mode used after the plan is approved.
 
+Since protocol 1.8 (with an older computer the folder button doesn't show and
+file names are plain text):
+
+- **Files.** The folder button in a session's title bar opens its folder over
+  the chat: search by name, folders, and files marked New or Changed
+  (`FilesModel`). Git-ignored files aren't there. Only watching is enough.
+- **Previews.** Markdown is laid out, HTML, SVG and PDF open in WebKit,
+  pictures zoom, and other text has line numbers. An HTML page loads its own
+  styles, scripts and pictures through `girard-file:` addresses, which
+  `WebPreview` answers with `file.read`. Share hands a copy to another app. The
+  preview follows the agent's edits.
+- **File names in a chat** are links that open the preview at their line
+  (`FileRef`, the desktop's rules). The row of a tool that read a file opens
+  it; hold the row for the output.
+- **Local servers** (*Control* only). The servers a session runs, or any port
+  you enter, open as a page. `ServerModel` listens on the phone's loopback
+  interface, on the same port number when it is free, and carries each
+  connection through a tunnel, so forms and live reload work. The port is open
+  only while the page is on screen and Girard is in front.
+
+**Markdown** is parsed by Apple's `swift-markdown` into `MarkdownBlock`s. A chat
+cuts tables of more than 5 rows, or with columns that don't fit, and code of
+more than 4 lines, with Open for the whole of it. Plans, tickets and documents
+show everything. Pictures from the web are links, so reading a reply contacts no
+server.
+
 ## Layout
 
 ```
@@ -106,14 +132,14 @@ apps/ios/
     App/                   # entry point, root view and tabs, live dependencies
     Models/                # no SwiftUI: computers, transcripts, cards, pairing, lock, settings
     Design/                # the canvas's colour tokens and shared components
-    Views/                 # Needs you, Projects, Session, Cards, Boards, Pairing, Settings
+    Views/                 # Needs you, Projects, Session, Files, Cards, Boards, Pairing, Settings
   GirardTests/             # model tests (Swift Testing) and the screenshot renderer
   GirardUITests/           # pairs with LoopbackHost and answers a card
   GirardNotify/            # Notification Service Extension: opens the sealed push
 ```
 
-- **Targets:** iOS 18, Swift 6 with strict concurrency. No third-party
-  dependencies: CryptoKit covers X25519, Ed25519, ChaCha20-Poly1305, SHA-256.
+- **Targets:** iOS 18, Swift 6 with strict concurrency. The only package
+  is Apple's `swift-markdown`, pinned; CryptoKit covers X25519, Ed25519, ChaCha20-Poly1305, SHA-256.
 - **One protocol, pinned twice.** The Rust crate `remote_protocol` is the
   source of truth. Its JSON schema (`crates/remote_protocol/schema/`) and
   test vectors (`crates/remote_protocol/testdata/`) are what the Swift code

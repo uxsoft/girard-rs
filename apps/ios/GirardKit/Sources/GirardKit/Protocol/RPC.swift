@@ -6,7 +6,7 @@ import Foundation
 // decode as `.unknown`; and methods.
 
 /// The protocol version this package speaks.
-public let protocolVersion = Version(major: 1, minor: 7)
+public let protocolVersion = Version(major: 1, minor: 8)
 
 public struct Version: Codable, Sendable, Equatable {
     public var major: UInt16
@@ -256,6 +256,25 @@ public enum Call: Codable, Sendable, Equatable {
     case boardSetAutopilot(projectId: String, on: Bool)
     /// Who can work on a project's tickets. Since 1.7.
     case ticketOptions(projectId: String, ticketId: String?)
+    /// A folder of a session's checkout, `""` for the checkout itself,
+    /// without what Git ignores. Since 1.8.
+    case filesList(sessionId: String, path: String)
+    /// The checkout's files whose path matches, best first. Since 1.8.
+    case filesFind(sessionId: String, query: String)
+    /// One of those files, as ``Reply/file(name:mime:data:)`` named by its
+    /// path in the checkout. `path` may be the end of one, unless `exact`.
+    /// Since 1.8.
+    case fileRead(sessionId: String, path: String, exact: Bool = false)
+    /// The local servers a session's processes run. Since 1.8.
+    case serversList(sessionId: String)
+    /// Connects to a port on the computer itself. Since 1.8.
+    case tunnelOpen(sessionId: String, port: UInt16)
+    /// Bytes for the server, answered once it took them. Since 1.8.
+    case tunnelWrite(id: UInt32, data: Data)
+    /// This many more bytes of ``Event/tunnelData(id:data:)`` were handled.
+    /// Since 1.8.
+    case tunnelAck(id: UInt32, bytes: UInt32)
+    case tunnelClose(id: UInt32)
     /// A method this version doesn't know. Only decoding makes it.
     case unknown(method: String)
 
@@ -267,7 +286,8 @@ public enum Call: Codable, Sendable, Equatable {
         "ticket.edit", "ticket.delete", "session.options", "session.configure",
         "item.act", "project.options", "github.repos", "project.create", "project.clone", "project.cancel",
         "session.changes", "session.diff", "item.diff", "session.tasks", "board.get", "board.set_autopilot",
-        "ticket.options",
+        "ticket.options", "files.list", "files.find", "file.read", "servers.list", "tunnel.open", "tunnel.write",
+        "tunnel.ack", "tunnel.close",
     ]
 
     public var method: String {
@@ -305,6 +325,14 @@ public enum Call: Codable, Sendable, Equatable {
         case .boardGet: "board.get"
         case .boardSetAutopilot: "board.set_autopilot"
         case .ticketOptions: "ticket.options"
+        case .filesList: "files.list"
+        case .filesFind: "files.find"
+        case .fileRead: "file.read"
+        case .serversList: "servers.list"
+        case .tunnelOpen: "tunnel.open"
+        case .tunnelWrite: "tunnel.write"
+        case .tunnelAck: "tunnel.ack"
+        case .tunnelClose: "tunnel.close"
         case .unknown(let method): method
         }
     }
@@ -314,11 +342,12 @@ public enum Call: Codable, Sendable, Equatable {
         switch self {
         case .ping, .projectsList, .sessionsList, .attentionList, .sessionSubscribe, .sessionUnsubscribe,
             .ticketsList, .deviceSetPush, .deviceRename, .ticketGet, .ticketAttachment, .sessionOptions,
-            .sessionChanges, .sessionDiff, .itemDiff, .sessionTasks, .boardGet:
+            .sessionChanges, .sessionDiff, .itemDiff, .sessionTasks, .boardGet, .filesList, .filesFind, .fileRead:
             true
         case .sessionSend, .sessionStop, .cardRespond, .ticketMove, .ticketCreate, .ticketEdit, .ticketDelete,
             .sessionConfigure, .itemAct, .projectOptions, .githubRepos, .projectCreate, .projectClone, .projectCancel,
-            .boardSetAutopilot, .ticketOptions, .unknown:
+            .boardSetAutopilot, .ticketOptions, .serversList, .tunnelOpen, .tunnelWrite, .tunnelAck, .tunnelClose,
+            .unknown:
             false
         }
     }
@@ -344,6 +373,7 @@ public enum Call: Codable, Sendable, Equatable {
         case ix, action, account, query, github, repo
         case jobId = "job_id"
         case path, all, on, setup
+        case id, port, data, bytes, exact
     }
 
     public init(from decoder: Decoder) throws {
@@ -468,6 +498,33 @@ public enum Call: Codable, Sendable, Equatable {
             self = .ticketOptions(
                 projectId: try p.decode(String.self, forKey: .projectId),
                 ticketId: try p.decodeIfPresent(String.self, forKey: .ticketId))
+        case "files.list":
+            self = .filesList(
+                sessionId: try p.decode(String.self, forKey: .sessionId),
+                path: try p.decode(String.self, forKey: .path, default: ""))
+        case "files.find":
+            self = .filesFind(
+                sessionId: try p.decode(String.self, forKey: .sessionId),
+                query: try p.decode(String.self, forKey: .query))
+        case "file.read":
+            self = .fileRead(
+                sessionId: try p.decode(String.self, forKey: .sessionId),
+                path: try p.decode(String.self, forKey: .path),
+                exact: try p.decode(Bool.self, forKey: .exact, default: false))
+        case "servers.list":
+            self = .serversList(sessionId: try p.decode(String.self, forKey: .sessionId))
+        case "tunnel.open":
+            self = .tunnelOpen(
+                sessionId: try p.decode(String.self, forKey: .sessionId),
+                port: try p.decode(UInt16.self, forKey: .port))
+        case "tunnel.write":
+            self = .tunnelWrite(
+                id: try p.decode(UInt32.self, forKey: .id), data: try p.decodeBase64(forKey: .data))
+        case "tunnel.ack":
+            self = .tunnelAck(
+                id: try p.decode(UInt32.self, forKey: .id), bytes: try p.decode(UInt32.self, forKey: .bytes))
+        case "tunnel.close":
+            self = .tunnelClose(id: try p.decode(UInt32.self, forKey: .id))
         default:
             self = .deviceSetPush(
                 apnsToken: try p.decodeIfPresent(String.self, forKey: .apnsToken),
@@ -493,7 +550,7 @@ public enum Call: Codable, Sendable, Equatable {
             try p.encodeIfPresent(fromIx, forKey: .fromIx)
             try p.encodeIfPresent(limit, forKey: .limit)
         case .sessionUnsubscribe(let sessionId), .sessionStop(let sessionId), .sessionOptions(let sessionId),
-            .sessionChanges(let sessionId), .sessionTasks(let sessionId):
+            .sessionChanges(let sessionId), .sessionTasks(let sessionId), .serversList(let sessionId):
             try p.encode(sessionId, forKey: .sessionId)
         case .sessionSend(let sessionId, let text, let images):
             try p.encode(sessionId, forKey: .sessionId)
@@ -573,6 +630,27 @@ public enum Call: Codable, Sendable, Equatable {
         case .ticketOptions(let projectId, let ticketId):
             try p.encode(projectId, forKey: .projectId)
             try p.encodeIfPresent(ticketId, forKey: .ticketId)
+        case .filesList(let sessionId, let path):
+            try p.encode(sessionId, forKey: .sessionId)
+            if !path.isEmpty { try p.encode(path, forKey: .path) }
+        case .filesFind(let sessionId, let query):
+            try p.encode(sessionId, forKey: .sessionId)
+            try p.encode(query, forKey: .query)
+        case .fileRead(let sessionId, let path, let exact):
+            try p.encode(sessionId, forKey: .sessionId)
+            try p.encode(path, forKey: .path)
+            if exact { try p.encode(exact, forKey: .exact) }
+        case .tunnelOpen(let sessionId, let port):
+            try p.encode(sessionId, forKey: .sessionId)
+            try p.encode(port, forKey: .port)
+        case .tunnelWrite(let id, let data):
+            try p.encode(id, forKey: .id)
+            try p.encodeBase64(data, forKey: .data)
+        case .tunnelAck(let id, let bytes):
+            try p.encode(id, forKey: .id)
+            try p.encode(bytes, forKey: .bytes)
+        case .tunnelClose(let id):
+            try p.encode(id, forKey: .id)
         case .ping, .projectsList, .attentionList, .projectOptions, .unknown:
             break
         }
@@ -730,12 +808,18 @@ public enum Reply: Codable, Sendable, Equatable {
     case board(Board)
     /// Since 1.7.
     case ticketOptions(TicketOptions)
+    /// The answer to `files.list` and `files.find`. Since 1.8.
+    case files([FileEntry], more: Bool)
+    /// Since 1.8.
+    case servers([LocalServer])
+    /// The answer to `tunnel.open`. Since 1.8.
+    case tunnel(id: UInt32)
     /// A reply from a newer version; the request succeeded.
     case unknown
 
     enum CodingKeys: String, CodingKey {
         case projects, sessions, items, tickets, ticket, notice, name, mime, data, repos, more, job
-        case files, tasks, board
+        case files, tasks, board, entries, servers, id
     }
 
     public init(from decoder: Decoder) throws {
@@ -770,6 +854,12 @@ public enum Reply: Codable, Sendable, Equatable {
         case "tasks": self = .tasks(try c.decode([AgentTask].self, forKey: .tasks))
         case "board": self = .board(try c.decode(Board.self, forKey: .board))
         case "ticket_options": self = .ticketOptions(try TicketOptions(from: decoder))
+        case "files":
+            self = .files(
+                try c.decode([FileEntry].self, forKey: .entries),
+                more: try c.decode(Bool.self, forKey: .more, default: false))
+        case "servers": self = .servers(try c.decode([LocalServer].self, forKey: .servers))
+        case "tunnel": self = .tunnel(id: try c.decode(UInt32.self, forKey: .id))
         default: self = .unknown
         }
     }
@@ -835,6 +925,16 @@ public enum Reply: Codable, Sendable, Equatable {
         case .ticketOptions(let options):
             kind = "ticket_options"
             try options.encode(to: encoder)
+        case .files(let entries, let more):
+            kind = "files"
+            try c.encode(entries, forKey: .entries)
+            try c.encode(more, forKey: .more)
+        case .servers(let servers):
+            kind = "servers"
+            try c.encode(servers, forKey: .servers)
+        case .tunnel(let id):
+            kind = "tunnel"
+            try c.encode(id, forKey: .id)
         case .unknown: kind = "unknown"
         }
         try encoder.encodeTag("kind", kind)
@@ -885,12 +985,16 @@ public enum Event: Codable, Sendable, Equatable {
     case projectJob(ProjectJob)
     /// A board's autopilot was switched, or got further. Since 1.7.
     case boardChanged(projectId: String, board: Board)
+    /// Bytes from the server behind a tunnel this device opened. Since 1.8.
+    case tunnelData(id: UInt32, data: Data)
+    /// The server hung up. Since 1.8.
+    case tunnelClosed(id: UInt32)
     case unknown
 
     enum CodingKeys: String, CodingKey {
         case projects, session
         case sessionId = "session_id"
-        case upserts, total, items, ticket, job, board
+        case upserts, total, items, ticket, job, board, id, data
         case projectId = "project_id"
     }
 
@@ -918,6 +1022,11 @@ public enum Event: Codable, Sendable, Equatable {
             self = .boardChanged(
                 projectId: try c.decode(String.self, forKey: .projectId),
                 board: try c.decode(Board.self, forKey: .board))
+        case "tunnel_data":
+            self = .tunnelData(
+                id: try c.decode(UInt32.self, forKey: .id), data: try c.decodeBase64(forKey: .data))
+        case "tunnel_closed":
+            self = .tunnelClosed(id: try c.decode(UInt32.self, forKey: .id))
         default:
             self = .unknown
         }
@@ -954,6 +1063,13 @@ public enum Event: Codable, Sendable, Equatable {
             event = "board_changed"
             try c.encode(projectId, forKey: .projectId)
             try c.encode(board, forKey: .board)
+        case .tunnelData(let id, let data):
+            event = "tunnel_data"
+            try c.encode(id, forKey: .id)
+            try c.encodeBase64(data, forKey: .data)
+        case .tunnelClosed(let id):
+            event = "tunnel_closed"
+            try c.encode(id, forKey: .id)
         case .unknown:
             event = "unknown"
         }
@@ -1259,10 +1375,12 @@ public enum RemoteItem: Codable, Sendable, Equatable {
         public var truncated: Bool
         /// The files it edits, for `item.diff`. Since 1.7.
         public var files: [String]
+        /// The file it is about without editing it, for `file.read`. Since 1.8.
+        public var file: String?
 
         public init(
             id: String, name: String, summary: String, output: String? = nil, isError: Bool = false,
-            running: Bool = false, truncated: Bool = false, files: [String] = []
+            running: Bool = false, truncated: Bool = false, files: [String] = [], file: String? = nil
         ) {
             self.id = id
             self.name = name
@@ -1272,12 +1390,13 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             self.running = running
             self.truncated = truncated
             self.files = files
+            self.file = file
         }
 
         enum CodingKeys: String, CodingKey {
             case id, name, summary, output
             case isError = "is_error"
-            case running, truncated, files
+            case running, truncated, files, file
         }
 
         public init(from decoder: Decoder) throws {
@@ -1290,6 +1409,7 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             running = try c.decode(Bool.self, forKey: .running, default: false)
             truncated = try c.decode(Bool.self, forKey: .truncated, default: false)
             files = try c.decode([String].self, forKey: .files, default: [])
+            file = try c.decodeIfPresent(String.self, forKey: .file)
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -1302,6 +1422,7 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             try c.encode(running, forKey: .running)
             try c.encode(truncated, forKey: .truncated)
             if !files.isEmpty { try c.encode(files, forKey: .files) }
+            try c.encodeIfPresent(file, forKey: .file)
         }
     }
 

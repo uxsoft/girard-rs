@@ -245,7 +245,35 @@ public final class LoopbackHost: Sendable {
             return .board(Self.switched(fixtures.boards[projectId] ?? Board(), on: on))
         case .ticketOptions:
             return .ticketOptions(fixtures.ticketOptions)
-        case .sessionUnsubscribe, .sessionSend, .sessionStop, .cardRespond, .ticketMove, .deviceSetPush,
+        case .filesList(let sessionId, let path):
+            guard let entries = fixtures.entries(sessionId, in: path) else {
+                throw HostConnectionError.rpc(
+                    RPCError(code: .notFound, message: "This folder isn't there, or Git ignores it."))
+            }
+            return .files(entries, more: false)
+        case .filesFind(let sessionId, let query):
+            let paths = (fixtures.files[sessionId] ?? [:]).keys.sorted()
+            return .files(
+                paths.filter { $0.lowercased().contains(query.lowercased()) }.map { fixtures.entry(sessionId, $0) },
+                more: false)
+        case .fileRead(let sessionId, let path, let exact):
+            let files = fixtures.files[sessionId] ?? [:]
+            let found = files[path] != nil ? path : exact ? nil : files.keys.sorted().first { $0.hasSuffix("/" + path) }
+            guard let found, let data = files[found] else {
+                throw HostConnectionError.rpc(
+                    RPCError(
+                        code: .notFound, message: "This file isn't in the session's folder, or Git ignores it."))
+            }
+            return .file(name: found, mime: Fixtures.mime(found), data: data)
+        case .serversList(let sessionId):
+            return .servers(fixtures.servers[sessionId] ?? [])
+        case .tunnelOpen(let sessionId, let port):
+            guard fixtures.servers[sessionId]?.contains(where: { $0.port == port }) == true else {
+                throw HostConnectionError.rpc(
+                    RPCError(code: .unavailable, message: "Nothing answers on port \(port)."))
+            }
+            return .tunnel(id: 1)
+        case .sessionUnsubscribe, .tunnelWrite, .tunnelAck, .tunnelClose, .sessionSend, .sessionStop, .cardRespond, .ticketMove, .deviceSetPush,
             .deviceRename, .ticketEdit, .ticketDelete, .sessionConfigure, .itemAct, .projectCancel:
             return .done
         }

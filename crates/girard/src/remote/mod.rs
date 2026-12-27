@@ -17,6 +17,7 @@ pub mod settings;
 pub mod socket;
 #[cfg(test)]
 pub mod test_phone;
+pub mod tunnel;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -122,6 +123,11 @@ pub struct RemoteHub {
     host: Option<Running>,
     /// Where requests go: the workspace that answers them.
     bridge: Option<BridgeSender>,
+    /// Devices' connections to servers on this computer.
+    tunnels: tunnel::Tunnels,
+    /// When each device last opened a port, so the Activity tab has one
+    /// entry for a page rather than one per connection.
+    ports_opened: HashMap<(String, u16), i64>,
     /// Devices' push keys, read from the keychain when first needed.
     push_keys: HashMap<String, [u8; 32]>,
     /// The pushes being read from the keychain for, by device.
@@ -181,6 +187,8 @@ impl RemoteHub {
             loading_keys: false,
             host: None,
             bridge: None,
+            tunnels: Default::default(),
+            ports_opened: HashMap::new(),
             push_keys: HashMap::new(),
             waiting_for_key: HashMap::new(),
             last_push: 0,
@@ -372,6 +380,7 @@ impl RemoteHub {
             self.pushes.clear();
             self.online.clear();
             self.pairing = None;
+            self.tunnels.clear();
             // Channel ids mean nothing once the socket is gone: the next
             // one may give a channel to another device.
             if let Some(bridge) = &self.bridge {
@@ -524,6 +533,7 @@ impl RemoteHub {
                 }
             }
             Event::Closed { channel } => {
+                self.tunnels.close_channel(channel);
                 if let Some(bridge) = &self.bridge {
                     let _ = bridge.unbounded_send(RemoteInbound::Closed { channel });
                 }
@@ -582,6 +592,31 @@ impl RemoteHub {
             self.respond(channel, Response::ok(id, Reply::Done));
             return;
         }
+        // A page's bytes don't need the workspace.
+        match request.call {
+            Call::TunnelWrite { id: tunnel, data } => {
+                let answer = match self.tunnels.write(channel, tunnel, data) {
+                    Ok(answer) => answer,
+                    Err((code, message)) => {
+                        self.respond(channel, Response::error(id, code, message));
+                        return;
+                    }
+                };
+                self.respond_later(channel, id, answer, cx);
+                return;
+            }
+            Call::TunnelAck { id: tunnel, bytes } => {
+                self.tunnels.ack(channel, tunnel, bytes);
+                self.respond(channel, Response::ok(id, Reply::Done));
+                return;
+            }
+            Call::TunnelClose { id: tunnel } => {
+                self.tunnels.close(channel, tunnel);
+                self.respond(channel, Response::ok(id, Reply::Done));
+                return;
+            }
+            _ => {}
+        }
         let Some(bridge) = &self.bridge else {
             self.respond(
                 channel,
@@ -603,6 +638,17 @@ impl RemoteHub {
             );
             return;
         }
+        self.respond_later(channel, id, answer, cx);
+    }
+
+    /// Answers request `id` once `answer` is in.
+    fn respond_later(
+        &self,
+        channel: u32,
+        id: u64,
+        answer: oneshot::Receiver<RemoteResult>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let response = match answer.await {
                 Ok(Ok(reply)) => Response::ok(id, reply),
@@ -613,6 +659,35 @@ impl RemoteHub {
                 .ok();
         })
         .detach();
+    }
+
+    /// Connects `device` to `port` of this computer for `session`.
+    pub fn open_tunnel(
+        &mut self,
+        device: &RemoteDevice,
+        session: String,
+        port: u16,
+    ) -> oneshot::Receiver<RemoteResult> {
+        /// Seconds without a connection after which a page counts as opened
+        /// again.
+        const SAME_PAGE: i64 = 600;
+        let now = host::unix_now();
+        let last = self.ports_opened.insert((device.id.clone(), port), now);
+        if last.is_none_or(|last| now - last > SAME_PAGE) {
+            let what = format!("localhost:{port}");
+            self.log_action(device, "Opened a local server", &what, Some(session), None);
+        }
+        let channel = device.channel;
+        let commands = self.host.as_ref().map(|host| host.commands.clone());
+        let send = move |event| {
+            if let Some(commands) = &commands {
+                let _ = commands.send(Command::Send {
+                    channel,
+                    message: Box::new(HostMessage::Event(event)),
+                });
+            }
+        };
+        self.tunnels.open(channel, port, std::sync::Arc::new(send))
     }
 
     fn respond(&self, channel: u32, response: Response) {
