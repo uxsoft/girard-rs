@@ -23,6 +23,7 @@ struct BoardsView: View {
     @State private var path = NavigationPath()
     @State private var model: BoardModel?
     @State private var creating = false
+    @State private var showingAutopilot = false
     /// Why a new ticket stayed in Backlog.
     @State private var notice: String?
     /// The board picked for the user until they pick one, kept while it's
@@ -52,7 +53,9 @@ struct BoardsView: View {
             if let model {
                 TicketEditorSheet(
                     kind: .create, draft: TicketDraft(column: model.selected),
-                    projectName: model.host.project(model.projectId)?.name
+                    projectName: model.host.project(model.projectId)?.name,
+                    setup: TicketSetupModel(host: model.host, projectId: model.projectId),
+                    note: { model.addingNote($0) }
                 ) { draft in
                     switch await model.create(draft) {
                     case .created(_, let why):
@@ -60,6 +63,18 @@ struct BoardsView: View {
                         return nil
                     case .failed(let message):
                         return message
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showingAutopilot) {
+            if let model {
+                AutopilotSheet(model: model) { ticket in
+                    showingAutopilot = false
+                    if let session = model.session(for: ticket) {
+                        path.append(SessionRef(hostId: model.host.id, sessionId: session.id))
+                    } else {
+                        path.append(TicketRef(hostId: model.host.id, ticketId: ticket.id))
                     }
                 }
             }
@@ -118,14 +133,9 @@ struct BoardsView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Board")
-                .font(.largeTitle.weight(.bold))
-                .foregroundStyle(Theme.foreground)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 8)
+        HStack(alignment: .center, spacing: 8) {
             let boards = self.boards
-            if let current, let name = boards.first(where: { $0.ref == current })?.name {
+            if let current, let name = app.hub.host(current.hostId)?.project(current.projectId)?.name {
                 if boards.count > 1 {
                     Menu {
                         Picker("Project", selection: pick) {
@@ -134,20 +144,26 @@ struct BoardsView: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Text(name).lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                        HStack(spacing: 6) {
+                            title(name)
+                            Image(systemName: "chevron.down")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.muted)
                         }
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.muted)
                     }
-                    .accessibilityLabel("Project: \(name)")
+                    .accessibilityLabel("Board: \(name)")
                 } else {
-                    Text(name)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
+                    title(name)
                 }
+            } else {
+                title("Board")
+            }
+            Spacer(minLength: 0)
+            if let model, model.host.id == current?.hostId, model.projectId == current?.projectId,
+                let autopilot = model.autopilot
+            {
+                AutopilotPill(board: autopilot) { showingAutopilot = true }
+                    .layoutPriority(1)
             }
             if let model, model.host.canWrite, model.host.id == current?.hostId, model.projectId == current?.projectId {
                 Button {
@@ -167,6 +183,15 @@ struct BoardsView: View {
         .padding(.horizontal, 20)
         .padding(.top, 16)
         .padding(.bottom, 6)
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text)
+            .font(.largeTitle.weight(.bold))
+            .foregroundStyle(Theme.foreground)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var pick: Binding<BoardRef> {
@@ -265,6 +290,7 @@ struct BoardColumns: View {
                     TicketCard(
                         ticket: ticket, badge: model.badge(for: ticket), session: model.session(for: ticket),
                         canMove: !model.moves(for: ticket).isEmpty, isMoving: model.moving.contains(ticket.id),
+                        queue: model.queueLabel(for: ticket),
                         open: opener(ticket),
                         move: { moving = ticket })
                 }

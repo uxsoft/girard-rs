@@ -11,7 +11,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 6
+        "minor": 7
       },
       "type": "hello"
     },
@@ -24,7 +24,7 @@
       "device_name": "Jan's iPhone",
       "protocol": {
         "major": 1,
-        "minor": 6
+        "minor": 7
       },
       "relay_public": "HOVqSMgv-ZFioUvFRGEmdOXWH7kxfmXUBVeA_by03DU",
       "type": "pair"
@@ -221,6 +221,10 @@
           }
         ],
         "project_id": "p1",
+        "setup": {
+          "agent": "frontend",
+          "mode": "auto"
+        },
         "stage": "todo",
         "title": "Answer reviews from the phone"
       },
@@ -251,6 +255,13 @@
         "remove": [
           "screenshot.jpg"
         ],
+        "setup": {
+          "harness": "claude",
+          "model": {
+            "id": "claude-opus-5-5",
+            "provider": "anthropic"
+          }
+        },
         "ticket_id": "t1"
       },
       "type": "request"
@@ -336,6 +347,67 @@
         "job_id": "job-1"
       },
       "type": "request"
+    },
+    {
+      "id": 31,
+      "method": "session.changes",
+      "params": {
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 32,
+      "method": "session.diff",
+      "params": {
+        "all": true,
+        "path": "src/router.rs",
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 33,
+      "method": "item.diff",
+      "params": {
+        "ix": 4,
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 34,
+      "method": "session.tasks",
+      "params": {
+        "session_id": "5b1c0a8e-0000-4000-8000-000000000001"
+      },
+      "type": "request"
+    },
+    {
+      "id": 35,
+      "method": "board.get",
+      "params": {
+        "project_id": "p1"
+      },
+      "type": "request"
+    },
+    {
+      "id": 36,
+      "method": "board.set_autopilot",
+      "params": {
+        "on": true,
+        "project_id": "p1"
+      },
+      "type": "request"
+    },
+    {
+      "id": 37,
+      "method": "ticket.options",
+      "params": {
+        "project_id": "p1",
+        "ticket_id": "t1"
+      },
+      "type": "request"
     }
   ],
   "description": "One example of every message; decoding then re-encoding each must give the same JSON (ignoring key order).",
@@ -348,7 +420,7 @@
       },
       "protocol": {
         "major": 1,
-        "minor": 6
+        "minor": 7
       },
       "role": "full",
       "type": "welcome"
@@ -404,6 +476,11 @@
             "model": "claude-opus-5-5",
             "project_id": "p1",
             "status": "needs_input",
+            "tasks": {
+              "done": 3,
+              "step": "Running the tests",
+              "total": 7
+            },
             "ticket_id": "t1",
             "title": "Fix the login redirect",
             "updated_at": 1800000000000
@@ -449,6 +526,9 @@
             "text": "I'll run the tests first."
           },
           {
+            "files": [
+              "src/router.rs"
+            ],
             "id": "toolu_1",
             "is_error": false,
             "kind": "tool",
@@ -461,6 +541,9 @@
           {
             "can_always": true,
             "decision": "pending",
+            "files": [
+              "src/router.rs"
+            ],
             "input": {
               "command": "cargo nextest run"
             },
@@ -630,6 +713,11 @@
           "model": "claude-opus-5-5",
           "project_id": "p1",
           "status": "needs_input",
+          "tasks": {
+            "done": 3,
+            "step": "Running the tests",
+            "total": 7
+          },
           "ticket_id": "t1",
           "title": "Fix the login redirect",
           "updated_at": 1800000000000
@@ -651,6 +739,7 @@
         "kind": "tickets",
         "tickets": [
           {
+            "agent": "Frontend",
             "branch": "girard/t1",
             "can_move_to": [
               "todo",
@@ -682,6 +771,7 @@
         "kind": "ticket",
         "notice": "Connect a provider to plan tickets.",
         "ticket": {
+          "agent": "Frontend",
           "branch": "girard/t1",
           "can_move_to": [
             "todo",
@@ -712,6 +802,7 @@
         "editable": false,
         "kind": "ticket_detail",
         "ticket": {
+          "agent": "Frontend",
           "branch": "girard/t1",
           "can_move_to": [
             "todo",
@@ -852,6 +943,190 @@
       "type": "response"
     },
     {
+      "id": 31,
+      "ok": {
+        "files": [
+          {
+            "added": 1,
+            "binary": false,
+            "old_path": "src/routes.rs",
+            "path": "src/router.rs",
+            "removed": 1,
+            "status": "renamed"
+          }
+        ],
+        "kind": "changes",
+        "target": "origin/main"
+      },
+      "type": "response"
+    },
+    {
+      "id": 32,
+      "ok": {
+        "files": [
+          {
+            "file": {
+              "added": 1,
+              "binary": false,
+              "old_path": "src/routes.rs",
+              "path": "src/router.rs",
+              "removed": 1,
+              "status": "renamed"
+            },
+            "hidden": 12,
+            "hunks": [
+              {
+                "header": "@@ -1,2 +1,2 @@ fn route()",
+                "lines": [
+                  {
+                    "kind": "context",
+                    "new": 1,
+                    "old": 1,
+                    "text": "fn route() {"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 2,
+                    "text": "    go(\"/\")"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 2,
+                    "text": "    go(next)"
+                  },
+                  {
+                    "kind": "note",
+                    "text": "No newline at end of file"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "file": {
+              "added": 0,
+              "binary": true,
+              "path": "logo.png",
+              "removed": 0,
+              "status": "added"
+            },
+            "hidden": 0,
+            "hunks": [],
+            "note": "Binary file"
+          }
+        ],
+        "kind": "diffs"
+      },
+      "type": "response"
+    },
+    {
+      "id": 34,
+      "ok": {
+        "kind": "tasks",
+        "tasks": [
+          {
+            "active": "Reading the router",
+            "status": "completed",
+            "text": "Read the router"
+          },
+          {
+            "active": "Running the tests",
+            "status": "in_progress",
+            "text": "Run the tests"
+          },
+          {
+            "active": "Update the docs",
+            "status": "pending",
+            "text": "Update the docs"
+          }
+        ]
+      },
+      "type": "response"
+    },
+    {
+      "id": 35,
+      "ok": {
+        "board": {
+          "autopilot": true,
+          "current": {
+            "reached": [
+              {
+                "at": 1800000000000,
+                "step": "plan"
+              },
+              {
+                "at": 1800000600000,
+                "step": "implement"
+              }
+            ],
+            "step": "implement",
+            "ticket_id": "t1",
+            "title": "Fix the login redirect",
+            "waiting": true
+          },
+          "queue": [
+            "t2",
+            "t3"
+          ]
+        },
+        "kind": "board"
+      },
+      "type": "response"
+    },
+    {
+      "id": 37,
+      "ok": {
+        "agents": [
+          {
+            "harness": "claude",
+            "id": "frontend",
+            "model": "Sonnet 5.5",
+            "name": "Frontend"
+          }
+        ],
+        "harnesses": [
+          {
+            "id": "claude",
+            "models": [
+              {
+                "id": "claude-opus-5-5",
+                "name": "Opus 5.5",
+                "provider": "anthropic",
+                "provider_name": "Anthropic"
+              }
+            ],
+            "modes": [
+              {
+                "id": "auto",
+                "label": "Auto"
+              }
+            ],
+            "name": "Claude Code"
+          }
+        ],
+        "kind": "ticket_options",
+        "setup": {
+          "agent": "frontend",
+          "harness": "claude",
+          "mode": "auto",
+          "model": {
+            "id": "claude-sonnet-5-5",
+            "provider": "anthropic"
+          }
+        }
+      },
+      "type": "response"
+    },
+    {
+      "board": {
+        "autopilot": false,
+        "paused": "“Fix the login redirect” couldn't start"
+      },
+      "event": "board_changed",
+      "project_id": "p1",
+      "type": "event"
+    },
+    {
       "event": "project_job",
       "job": {
         "id": "job-1",
@@ -887,6 +1162,11 @@
         "model": "claude-opus-5-5",
         "project_id": "p1",
         "status": "needs_input",
+        "tasks": {
+          "done": 3,
+          "step": "Running the tests",
+          "total": 7
+        },
         "ticket_id": "t1",
         "title": "Fix the login redirect",
         "updated_at": 1800000000000
@@ -931,6 +1211,7 @@
     {
       "event": "ticket_changed",
       "ticket": {
+        "agent": "Frontend",
         "branch": "girard/t1",
         "can_move_to": [
           "todo",
@@ -1041,6 +1322,23 @@
             "state": "queued"
           }
         },
+        "type": "event"
+      }
+    },
+    {
+      "decode_as": "host",
+      "expect": "autopilot step unknown",
+      "json": {
+        "board": {
+          "autopilot": true,
+          "current": {
+            "step": "deploy",
+            "ticket_id": "t1",
+            "title": "T"
+          }
+        },
+        "event": "board_changed",
+        "project_id": "p1",
         "type": "event"
       }
     },
@@ -1199,7 +1497,7 @@
       "response": {
         "error": {
           "code": "unsupported",
-          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`"
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`, `session.changes`, `session.diff`, `item.diff`, `session.tasks`, `board.get`, `board.set_autopilot`, `ticket.options`"
         },
         "id": 9,
         "type": "response"
@@ -1214,7 +1512,7 @@
       "response": {
         "error": {
           "code": "unsupported",
-          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`"
+          "message": "unknown variant `session.fork`, expected one of `ping`, `projects.list`, `sessions.list`, `attention.list`, `session.subscribe`, `session.unsubscribe`, `session.send`, `session.stop`, `card.respond`, `tickets.list`, `ticket.move`, `device.set_push`, `device.rename`, `ticket.create`, `ticket.get`, `ticket.attachment`, `ticket.edit`, `ticket.delete`, `session.options`, `session.configure`, `item.act`, `project.options`, `github.repos`, `project.create`, `project.clone`, `project.cancel`, `session.changes`, `session.diff`, `item.diff`, `session.tasks`, `board.get`, `board.set_autopilot`, `ticket.options`"
         },
         "id": 10,
         "type": "response"

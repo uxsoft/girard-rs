@@ -1479,6 +1479,8 @@ mod quick_ticket;
 mod quit;
 mod recovery;
 mod remote_actions;
+mod remote_board;
+mod remote_changes;
 #[cfg(test)]
 mod remote_client_tests;
 mod remote_peer;

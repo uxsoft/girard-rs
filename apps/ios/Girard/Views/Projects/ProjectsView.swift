@@ -191,12 +191,23 @@ struct SessionRow: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             HStack(spacing: 12) {
-                StatusMark(kind: StatusMark.Kind(session))
+                let tasks = session.status == .working ? session.tasks : nil
+                if let tasks {
+                    ProgressRing(progress: tasks, size: 16)
+                } else {
+                    StatusMark(kind: StatusMark.Kind(session))
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.title)
                         .font(.subheadline)
                         .foregroundStyle(Theme.foreground)
                         .lineLimit(1)
+                    if let step = tasks?.step {
+                        Text(step)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.foreground)
+                            .lineLimit(1)
+                    }
                     Text(SessionGroup.meta(session))
                         .font(.caption)
                         .foregroundStyle(Theme.muted)

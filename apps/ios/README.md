@@ -61,6 +61,23 @@ Since protocol 1.6 (＋ and the new cards need a computer with it):
   get a conversation that grew too long going again; starting a new one asks
   first.
 
+Since protocol 1.7 (with an older computer these don't show):
+
+- **Changes.** A strip over the composer sums up what the session changed.
+  It opens a sheet over the chat with a chip per file and the shown file's
+  lines, numbered and signed. An edit's row opens the same sheet for that
+  edit. The strip reads again when a turn ends, and at most every 2 seconds
+  while the agent edits (`ChangesModel`).
+- **Edit permissions** show those lines in the card, with the answers pinned
+  under them. When they can't be read, the card names the files.
+- **Tasks.** A ring in the title bar counts the agent's task list and opens
+  it. Session rows and ticket cards show the ring and the current step.
+- **Autopilot.** The pill by the project's name says Manual or the current
+  step. Its sheet has the switch, the ticket's steps with times, and the
+  queue.
+- **Who works on it.** New and Edit ticket have one pill for the agent or a
+  custom model. Its sheet also sets the mode used after the plan is approved.
+
 ## Layout
 
 ```
@@ -153,7 +170,7 @@ apps/ios/
   `GIRARD_APS_ENVIRONMENT` (`development` by default) to match the relay's
   APNs host.
 - **Test host.** A debug build launched with `-girard-test-host
-  <accept|view|decline|silent>` pairs with `LoopbackHost` instead of a
+  <accept|edit|view|decline|silent>` pairs with `LoopbackHost` instead of a
   relay; the UI tests use it. Its pairing link is `LoopbackHost().offerURI()`.
 
 ## Building

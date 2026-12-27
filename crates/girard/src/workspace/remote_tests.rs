@@ -22,6 +22,8 @@ use crate::kanban::{Stage, Ticket};
 use crate::remote::{self, devices::PairedDevice, keys::HostKeys, test_phone::Phone};
 use crate::store::{ChatItem, ChatPresentation, Decision};
 
+mod board;
+mod changes;
 mod projects;
 mod requests;
 
@@ -1466,6 +1468,7 @@ fn a_device_adds_reads_edits_and_deletes_tickets() {
         description: Some("  Answer reviews on the phone.  ".into()),
         stage,
         images,
+        setup: None,
     };
 
     assert_eq!(
@@ -1538,6 +1541,7 @@ fn a_device_adds_reads_edits_and_deletes_tickets() {
         description: None,
         add_images: vec![],
         remove,
+        setup: None,
     };
     assert_eq!(
         rig.error(d, edit(None, vec!["Nope.png".into()])),
@@ -1945,6 +1949,7 @@ fn a_device_sends_pictures_with_a_message() {
                 description: None,
                 stage: rpc::Stage::Backlog,
                 images: vec![],
+                setup: None,
             }
         ),
         ErrorCode::Forbidden
@@ -1983,6 +1988,7 @@ fn a_file_named_twice_is_removed_once() {
             description: None,
             stage: rpc::Stage::Backlog,
             images: vec![upload()],
+            setup: None,
         },
     ) else {
         panic!("expected a ticket");
@@ -1995,6 +2001,7 @@ fn a_file_named_twice_is_removed_once() {
             description: None,
             add_images: vec![],
             remove: vec!["Photo.png".into(); 2],
+            setup: None,
         },
     );
     assert!(rig.ticket(&ticket.id).unwrap().attachments.is_empty());

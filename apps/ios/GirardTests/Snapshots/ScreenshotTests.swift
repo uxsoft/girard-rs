@@ -14,8 +14,8 @@ import XCTest
 /// written there. Nothing is compared: they are for looking at.
 final class ScreenshotTests: XCTestCase {
     /// An app connected to a fake computer serving the fixtures.
-    @MainActor func makeApp() async throws -> AppModel {
-        let connections = FakeConnections { .serving(Fixtures(now: Date()), host: $0) }
+    @MainActor func makeApp(_ fixtures: Fixtures = Fixtures(now: Date())) async throws -> AppModel {
+        let connections = FakeConnections { [fixtures] in .serving(fixtures, host: $0) }
         let keychain = GirardKeychain(store: InMemorySecretStore())
         try keychain.save(PairedHost.fixture())
         let deps = Dependencies(
@@ -60,6 +60,47 @@ final class ScreenshotTests: XCTestCase {
     @MainActor func testPermissionSheet() async throws {
         let app = try await makeApp()
         try await shootCard(app, "permission-sheet", session: Fixtures.loginSession, request: Fixtures.permissionRequest)
+    }
+
+    @MainActor func testChanges() async throws {
+        let app = try await makeApp(.editing())
+        let host = app.hub.hosts[0]
+        try await shootCard(app, "edit-permission", session: Fixtures.loginSession, request: Fixtures.permissionRequest)
+        let changes = ChangesModel(host: host, sessionId: Fixtures.loginSession)
+        await changes.open()
+        try await shoot(app, "changes", SheetBackdrop { ChangesSheet(model: DiffModel(changes: changes)) })
+    }
+
+    @MainActor func testTasks() async throws {
+        let app = try await makeApp()
+        let host = app.hub.hosts[0]
+        let transcript = TranscriptModel(host: host, sessionId: Fixtures.exportSession)
+        await transcript.open()
+        try await shoot(app, "session-working", NavigationStack { SessionView(model: transcript) })
+        try await shoot(
+            app, "tasks", SheetBackdrop { TasksSheet(model: TasksModel(host: host, sessionId: Fixtures.exportSession)) })
+    }
+
+    @MainActor func testAutopilotAndAgents() async throws {
+        let app = try await makeApp()
+        let host = app.hub.hosts[0]
+        let board = BoardModel(host: host, projectId: "p-girard")
+        await board.open()
+        try await shoot(app, "autopilot", SheetBackdrop { AutopilotSheet(model: board) { _ in } })
+        board.selected = .todo
+        try await shoot(
+            app, "board-todo", BoardColumns(model: board, open: { _ in }, openTicket: { _ in }).background(Theme.background))
+        let setup = TicketSetupModel(host: host, projectId: "p-girard")
+        await setup.load()
+        var draft = TicketDraft(column: .todo)
+        draft.title = "Keep drafts when the app closes"
+        draft.description = "Save what’s typed in each session’s composer and put it back when it opens again."
+        try await shoot(
+            app, "new-ticket",
+            TicketEditorSheet(
+                kind: .create, draft: draft, projectName: "girard", setup: setup, note: { board.addingNote($0) }
+            ) { _ in nil })
+        try await shoot(app, "agent-picker", AgentPickerSheet(setup: setup))
     }
 
     @MainActor func testQuestionSheet() async throws {

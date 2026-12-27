@@ -39,6 +39,13 @@ struct MoveOption: Equatable, Identifiable, Sendable {
     /// Tickets with a move on its way.
     private(set) var moving: Set<String> = []
 
+    /// What Autopilot does here; nil until read, and from a computer too
+    /// old to say.
+    private(set) var autopilot: Board?
+    /// The switch is on its way.
+    private(set) var switching = false
+    private var autopilotVersion = 0
+
     /// The desktop's columns, in order.
     static let stages: [Stage] = [.backlog, .todo, .planning, .inProgress, .codeReview, .merge, .done]
 
@@ -84,6 +91,7 @@ struct MoveOption: Equatable, Identifiable, Sendable {
             }
             loaded = true
             loadError = nil
+            await refreshAutopilot()
         } catch {
             guard read == version else { return }
             loadError = TranscriptModel.message(error, host: host.name)
@@ -102,6 +110,9 @@ struct MoveOption: Equatable, Identifiable, Sendable {
             upsert(ticket)
             // The event's `can_move_to` may lag: read it fresh shortly.
             scheduleRefresh()
+        case .event(.boardChanged(let projectId, let board)) where projectId == self.projectId:
+            autopilotVersion += 1
+            autopilot = board
         case .state(.connected):
             scheduleRefresh(after: .zero)
         default:
@@ -133,6 +144,60 @@ struct MoveOption: Equatable, Identifiable, Sendable {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             await self?.refresh()
+        }
+    }
+
+    // MARK: Autopilot
+
+    private func refreshAutopilot() async {
+        guard host.hasWork else { return }
+        autopilotVersion += 1
+        let read = autopilotVersion
+        if case .board(let board)? = try? await host.request(.boardGet(projectId: projectId)), read == autopilotVersion {
+            autopilot = board
+        }
+    }
+
+    /// Switches between Manual and Autopilot; returns why it didn't, for
+    /// the user.
+    func setAutopilot(_ on: Bool) async -> String? {
+        guard !switching else { return nil }
+        switching = true
+        defer { switching = false }
+        do {
+            if case .board(let board) = try await host.request(.boardSetAutopilot(projectId: projectId, on: on)) {
+                autopilotVersion += 1
+                autopilot = board
+            }
+            return nil
+        } catch {
+            return TranscriptModel.message(error, host: host.name)
+        }
+    }
+
+    /// The tickets Autopilot starts next, in order.
+    var queue: [TicketSummary] {
+        (autopilot?.queue ?? []).compactMap { id in tickets.first { $0.id == id } }
+    }
+
+    /// "Next in queue", "2nd in queue" while Autopilot is on.
+    func queueLabel(for ticket: TicketSummary) -> String? {
+        guard let autopilot, autopilot.autopilot, let index = autopilot.queue.firstIndex(of: ticket.id) else {
+            return nil
+        }
+        return index == 0 ? "Next in queue" : "\(Format.ordinal(index + 1)) in queue"
+    }
+
+    /// What becomes of a ticket added to `stage`.
+    func addingNote(_ stage: Stage) -> String {
+        guard stage == .todo else { return "It waits in Backlog until you move it." }
+        guard let autopilot else { return "In To Do it starts as soon as there's room." }
+        guard autopilot.autopilot else { return "It waits in To Do until you start it." }
+        let ahead = autopilot.queue.count + (autopilot.current == nil ? 0 : 1)
+        switch ahead {
+        case 0: return "Autopilot starts it next."
+        case 1: return "It joins the queue. Autopilot starts it after 1 other."
+        default: return "It joins the queue. Autopilot starts it after \(ahead) others."
         }
     }
 

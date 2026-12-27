@@ -83,7 +83,9 @@ struct TicketDetailView: View {
             if let detail = model.detail {
                 TicketEditorSheet(
                     kind: .edit(attachments: detail.attachments, pictures: model.pictures),
-                    draft: TicketDraft(editing: detail), projectName: model.host.project(detail.ticket.projectId)?.name
+                    draft: TicketDraft(editing: detail), projectName: model.host.project(detail.ticket.projectId)?.name,
+                    setup: TicketSetupModel(
+                        host: model.host, projectId: detail.ticket.projectId, ticketId: detail.ticket.id)
                 ) { draft in
                     await model.save(draft)
                 }
@@ -167,6 +169,12 @@ struct TicketDetailView: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(Theme.foreground)
                 .accessibilityAddTraits(.isHeader)
+            if let agent = detail.ticket.agent {
+                Label(agent, systemImage: "bolt")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityLabel("\(agent) works on it")
+            }
             if let error = detail.ticket.error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.footnote)

@@ -17,6 +17,8 @@ struct TicketDraft: Equatable, Sendable {
     var photos: [PickedPhoto] = []
     /// An existing ticket's attachments the user took off.
     var removed: Set<String> = []
+    /// Who works on it, when it isn't who the computer would pick.
+    var setup: TicketSetup?
 
     /// The columns a phone adds tickets to.
     static let stages: [Stage] = [.backlog, .todo]
@@ -65,7 +67,7 @@ extension BoardModel {
                 .ticketCreate(
                     projectId: projectId, title: draft.trimmedTitle,
                     description: description.isEmpty ? nil : description, stage: draft.stage,
-                    images: draft.photos.map(\.upload)))
+                    images: draft.photos.map(\.upload), setup: draft.setup))
             await refresh()
             guard case .ticket(let ticket, let notice) = reply else { return .failed("Something went wrong.") }
             selected = ticket.stage
@@ -162,7 +164,7 @@ extension BoardModel {
                 .ticketEdit(
                     ticketId: ticketId, title: title == detail.ticket.title ? nil : title,
                     description: description == detail.description ? nil : description,
-                    addImages: draft.photos.map(\.upload), remove: draft.removed.sorted()))
+                    addImages: draft.photos.map(\.upload), remove: draft.removed.sorted(), setup: draft.setup))
             await load()
             return nil
         } catch {

@@ -9,7 +9,7 @@ use futures::channel::oneshot;
 use remote_protocol::rpc::{self, Answer, ErrorCode, ImageUpload, Reply};
 
 use super::kanban_ui::{MoveOrigin, ReviewDecided};
-use super::peer_tickets::edit_refusal;
+use super::peer_tickets::{TicketEdits, edit_refusal};
 use super::remote_peer::{RemoteReply, refuse};
 use super::*;
 use crate::{
@@ -339,6 +339,7 @@ impl Workspace {
         description: Option<String>,
         stage: rpc::Stage,
         images: Vec<ImageUpload>,
+        setup: Option<rpc::TicketSetup>,
         cx: &mut Context<Self>,
     ) -> RemoteReply {
         let checked = (|| {
@@ -360,7 +361,12 @@ impl Workspace {
             let project = self
                 .project(&project_id)
                 .ok_or((ErrorCode::NotFound, "There's no such project.".to_string()))?;
-            let ticket = Ticket::new(project, title, description, self.new_ticket_defaults(cx));
+            // Only this ticket: the desktop's next one starts as before.
+            let mut agent = self.new_ticket_defaults(cx);
+            if let Some(setup) = &setup {
+                agent = self.remote_apply_setup(agent, setup, cx)?;
+            }
+            let ticket = Ticket::new(project, title, description, agent);
             Ok((ticket, stage))
         })();
         let (ticket, stage) = match checked {
@@ -470,6 +476,7 @@ impl Workspace {
         description: Option<String>,
         add_images: Vec<ImageUpload>,
         remove: Vec<String>,
+        setup: Option<rpc::TicketSetup>,
         cx: &mut Context<Self>,
     ) -> RemoteReply {
         let checked = (|| {
@@ -506,24 +513,25 @@ impl Workspace {
                     format!("A ticket can carry up to {MAX_ATTACHMENTS} attachments."),
                 ));
             }
-            Ok((ticket.project_id, title, description, names))
+            let setup = setup
+                .map(|setup| self.remote_apply_setup(ticket.setup, &setup, cx))
+                .transpose()?;
+            let edits = TicketEdits {
+                title,
+                description,
+                setup,
+            };
+            Ok((ticket.project_id, edits, names))
         })();
-        let (project_id, title, description, remove) = match checked {
+        let (project_id, edits, remove) = match checked {
             Ok(checked) => checked,
             Err(error) => return RemoteReply::Now(Err(error)),
         };
         self.after_images(
             add_images,
             Box::new(move |this, saved, cx| {
-                this.finish_edit(
-                    &project_id,
-                    &ticket_id,
-                    (title, description),
-                    &remove,
-                    photos(saved),
-                    cx,
-                )
-                .map_err(|error| (ErrorCode::Conflict, error))?;
+                this.finish_edit(&project_id, &ticket_id, edits, &remove, photos(saved), cx)
+                    .map_err(|error| (ErrorCode::Conflict, error))?;
                 let ticket = this.remote_find_ticket(&ticket_id)?;
                 this.remote_log(
                     &device,
@@ -611,9 +619,18 @@ impl Workspace {
     }
 
     fn remote_models(&self, session: &Session, cx: &App) -> Vec<rpc::ModelOption> {
+        self.remote_harness_models(session.record.setup.harness, cx)
+    }
+
+    /// The models `harness` can use.
+    pub(super) fn remote_harness_models(
+        &self,
+        harness: agent_core::HarnessKind,
+        cx: &App,
+    ) -> Vec<rpc::ModelOption> {
         self.hub
             .read(cx)
-            .models_for(session.record.setup.harness)
+            .models_for(harness)
             .iter()
             .map(|choice| rpc::ModelOption {
                 provider: choice.provider_id.clone(),

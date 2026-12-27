@@ -371,7 +371,7 @@ where
                     }
                 }
                 Out::Event(ClientEvent::Event(event)) => {
-                    let _ = events.send(ConnEvent::Event(event));
+                    let _ = events.send(ConnEvent::Event(*event));
                 }
                 Out::Event(ClientEvent::Refused { code, message }) => {
                     refused = Some(refusal(code, &message));

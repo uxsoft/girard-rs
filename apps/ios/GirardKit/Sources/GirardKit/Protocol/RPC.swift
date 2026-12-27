@@ -6,7 +6,7 @@ import Foundation
 // decode as `.unknown`; and methods.
 
 /// The protocol version this package speaks.
-public let protocolVersion = Version(major: 1, minor: 6)
+public let protocolVersion = Version(major: 1, minor: 7)
 
 public struct Version: Codable, Sendable, Equatable {
     public var major: UInt16
@@ -207,14 +207,18 @@ public enum Call: Codable, Sendable, Equatable {
     /// Renames this device on the host. Since 1.3.
     case deviceRename(name: String)
     /// Adds a ticket to the Backlog or To Do. Since 1.4.
-    case ticketCreate(projectId: String, title: String, description: String?, stage: Stage, images: [ImageUpload] = [])
+    /// `setup` says who works on it, since 1.7.
+    case ticketCreate(
+        projectId: String, title: String, description: String?, stage: Stage, images: [ImageUpload] = [],
+        setup: TicketSetup? = nil)
     /// A ticket's description and attachments. Since 1.4.
     case ticketGet(ticketId: String)
     /// One of a ticket's pictures, by name. Since 1.4.
     case ticketAttachment(ticketId: String, name: String)
     /// Changes a ticket that hasn't started. Since 1.4.
     case ticketEdit(
-        ticketId: String, title: String?, description: String?, addImages: [ImageUpload] = [], remove: [String] = [])
+        ticketId: String, title: String?, description: String?, addImages: [ImageUpload] = [], remove: [String] = [],
+        setup: TicketSetup? = nil)
     /// Deletes a ticket with its session, worktree and branch. Since 1.4.
     case ticketDelete(ticketId: String)
     /// The models and modes a session can switch to. Since 1.4.
@@ -235,6 +239,23 @@ public enum Call: Codable, Sendable, Equatable {
     case projectClone(account: String, repo: String)
     /// Stops a running ``ProjectJob``. Since 1.6.
     case projectCancel(jobId: String)
+    /// The files changed in a session's checkout: a ticket's since its
+    /// branch left the merge target, otherwise the uncommitted ones.
+    /// Since 1.7.
+    case sessionChanges(sessionId: String)
+    /// The lines changed in one of those files: the first ones, or with
+    /// `all` up to 2,000. Since 1.7.
+    case sessionDiff(sessionId: String, path: String, all: Bool = false)
+    /// The lines an edit's row changes. Since 1.7.
+    case itemDiff(sessionId: String, ix: UInt32, all: Bool = false)
+    /// The agent's task list. Since 1.7.
+    case sessionTasks(sessionId: String)
+    /// What a board's autopilot is doing. Since 1.7.
+    case boardGet(projectId: String)
+    /// Switches a board between Manual and Autopilot. Since 1.7.
+    case boardSetAutopilot(projectId: String, on: Bool)
+    /// Who can work on a project's tickets. Since 1.7.
+    case ticketOptions(projectId: String, ticketId: String?)
     /// A method this version doesn't know. Only decoding makes it.
     case unknown(method: String)
 
@@ -245,6 +266,8 @@ public enum Call: Codable, Sendable, Equatable {
         "ticket.move", "device.set_push", "device.rename", "ticket.create", "ticket.get", "ticket.attachment",
         "ticket.edit", "ticket.delete", "session.options", "session.configure",
         "item.act", "project.options", "github.repos", "project.create", "project.clone", "project.cancel",
+        "session.changes", "session.diff", "item.diff", "session.tasks", "board.get", "board.set_autopilot",
+        "ticket.options",
     ]
 
     public var method: String {
@@ -275,6 +298,13 @@ public enum Call: Codable, Sendable, Equatable {
         case .projectCreate: "project.create"
         case .projectClone: "project.clone"
         case .projectCancel: "project.cancel"
+        case .sessionChanges: "session.changes"
+        case .sessionDiff: "session.diff"
+        case .itemDiff: "item.diff"
+        case .sessionTasks: "session.tasks"
+        case .boardGet: "board.get"
+        case .boardSetAutopilot: "board.set_autopilot"
+        case .ticketOptions: "ticket.options"
         case .unknown(let method): method
         }
     }
@@ -283,11 +313,12 @@ public enum Call: Codable, Sendable, Equatable {
     public var isReadOnly: Bool {
         switch self {
         case .ping, .projectsList, .sessionsList, .attentionList, .sessionSubscribe, .sessionUnsubscribe,
-            .ticketsList, .deviceSetPush, .deviceRename, .ticketGet, .ticketAttachment, .sessionOptions:
+            .ticketsList, .deviceSetPush, .deviceRename, .ticketGet, .ticketAttachment, .sessionOptions,
+            .sessionChanges, .sessionDiff, .itemDiff, .sessionTasks, .boardGet:
             true
         case .sessionSend, .sessionStop, .cardRespond, .ticketMove, .ticketCreate, .ticketEdit, .ticketDelete,
             .sessionConfigure, .itemAct, .projectOptions, .githubRepos, .projectCreate, .projectClone, .projectCancel,
-            .unknown:
+            .boardSetAutopilot, .ticketOptions, .unknown:
             false
         }
     }
@@ -312,6 +343,7 @@ public enum Call: Codable, Sendable, Equatable {
         case remove, model, mode
         case ix, action, account, query, github, repo
         case jobId = "job_id"
+        case path, all, on, setup
     }
 
     public init(from decoder: Decoder) throws {
@@ -368,7 +400,8 @@ public enum Call: Codable, Sendable, Equatable {
                 title: try p.decode(String.self, forKey: .title),
                 description: try p.decodeIfPresent(String.self, forKey: .description),
                 stage: try p.decode(Stage.self, forKey: .stage),
-                images: try p.decode([ImageUpload].self, forKey: .images, default: []))
+                images: try p.decode([ImageUpload].self, forKey: .images, default: []),
+                setup: try p.decodeIfPresent(TicketSetup.self, forKey: .setup))
         case "ticket.get":
             self = .ticketGet(ticketId: try p.decode(String.self, forKey: .ticketId))
         case "ticket.attachment":
@@ -381,7 +414,8 @@ public enum Call: Codable, Sendable, Equatable {
                 title: try p.decodeIfPresent(String.self, forKey: .title),
                 description: try p.decodeIfPresent(String.self, forKey: .description),
                 addImages: try p.decode([ImageUpload].self, forKey: .addImages, default: []),
-                remove: try p.decode([String].self, forKey: .remove, default: []))
+                remove: try p.decode([String].self, forKey: .remove, default: []),
+                setup: try p.decodeIfPresent(TicketSetup.self, forKey: .setup))
         case "ticket.delete":
             self = .ticketDelete(ticketId: try p.decode(String.self, forKey: .ticketId))
         case "session.options":
@@ -410,6 +444,30 @@ public enum Call: Codable, Sendable, Equatable {
                 repo: try p.decode(String.self, forKey: .repo))
         case "project.cancel":
             self = .projectCancel(jobId: try p.decode(String.self, forKey: .jobId))
+        case "session.changes":
+            self = .sessionChanges(sessionId: try p.decode(String.self, forKey: .sessionId))
+        case "session.diff":
+            self = .sessionDiff(
+                sessionId: try p.decode(String.self, forKey: .sessionId),
+                path: try p.decode(String.self, forKey: .path),
+                all: try p.decode(Bool.self, forKey: .all, default: false))
+        case "item.diff":
+            self = .itemDiff(
+                sessionId: try p.decode(String.self, forKey: .sessionId),
+                ix: try p.decode(UInt32.self, forKey: .ix),
+                all: try p.decode(Bool.self, forKey: .all, default: false))
+        case "session.tasks":
+            self = .sessionTasks(sessionId: try p.decode(String.self, forKey: .sessionId))
+        case "board.get":
+            self = .boardGet(projectId: try p.decode(String.self, forKey: .projectId))
+        case "board.set_autopilot":
+            self = .boardSetAutopilot(
+                projectId: try p.decode(String.self, forKey: .projectId),
+                on: try p.decode(Bool.self, forKey: .on))
+        case "ticket.options":
+            self = .ticketOptions(
+                projectId: try p.decode(String.self, forKey: .projectId),
+                ticketId: try p.decodeIfPresent(String.self, forKey: .ticketId))
         default:
             self = .deviceSetPush(
                 apnsToken: try p.decodeIfPresent(String.self, forKey: .apnsToken),
@@ -434,7 +492,8 @@ public enum Call: Codable, Sendable, Equatable {
             try p.encode(sessionId, forKey: .sessionId)
             try p.encodeIfPresent(fromIx, forKey: .fromIx)
             try p.encodeIfPresent(limit, forKey: .limit)
-        case .sessionUnsubscribe(let sessionId), .sessionStop(let sessionId), .sessionOptions(let sessionId):
+        case .sessionUnsubscribe(let sessionId), .sessionStop(let sessionId), .sessionOptions(let sessionId),
+            .sessionChanges(let sessionId), .sessionTasks(let sessionId):
             try p.encode(sessionId, forKey: .sessionId)
         case .sessionSend(let sessionId, let text, let images):
             try p.encode(sessionId, forKey: .sessionId)
@@ -460,23 +519,25 @@ public enum Call: Codable, Sendable, Equatable {
             try p.encode(finished, forKey: .finished)
         case .deviceRename(let name):
             try p.encode(name, forKey: .name)
-        case .ticketCreate(let projectId, let title, let description, let stage, let images):
+        case .ticketCreate(let projectId, let title, let description, let stage, let images, let setup):
             try p.encode(projectId, forKey: .projectId)
             try p.encode(title, forKey: .title)
             try p.encodeIfPresent(description, forKey: .description)
             try p.encode(stage, forKey: .stage)
             if !images.isEmpty { try p.encode(images, forKey: .images) }
+            try p.encodeIfPresent(setup, forKey: .setup)
         case .ticketGet(let ticketId), .ticketDelete(let ticketId):
             try p.encode(ticketId, forKey: .ticketId)
         case .ticketAttachment(let ticketId, let name):
             try p.encode(ticketId, forKey: .ticketId)
             try p.encode(name, forKey: .name)
-        case .ticketEdit(let ticketId, let title, let description, let addImages, let remove):
+        case .ticketEdit(let ticketId, let title, let description, let addImages, let remove, let setup):
             try p.encode(ticketId, forKey: .ticketId)
             try p.encodeIfPresent(title, forKey: .title)
             try p.encodeIfPresent(description, forKey: .description)
             if !addImages.isEmpty { try p.encode(addImages, forKey: .addImages) }
             if !remove.isEmpty { try p.encode(remove, forKey: .remove) }
+            try p.encodeIfPresent(setup, forKey: .setup)
         case .sessionConfigure(let sessionId, let model, let mode):
             try p.encode(sessionId, forKey: .sessionId)
             try p.encodeIfPresent(model, forKey: .model)
@@ -496,6 +557,22 @@ public enum Call: Codable, Sendable, Equatable {
             try p.encode(repo, forKey: .repo)
         case .projectCancel(let jobId):
             try p.encode(jobId, forKey: .jobId)
+        case .sessionDiff(let sessionId, let path, let all):
+            try p.encode(sessionId, forKey: .sessionId)
+            try p.encode(path, forKey: .path)
+            if all { try p.encode(all, forKey: .all) }
+        case .itemDiff(let sessionId, let ix, let all):
+            try p.encode(sessionId, forKey: .sessionId)
+            try p.encode(ix, forKey: .ix)
+            if all { try p.encode(all, forKey: .all) }
+        case .boardGet(let projectId):
+            try p.encode(projectId, forKey: .projectId)
+        case .boardSetAutopilot(let projectId, let on):
+            try p.encode(projectId, forKey: .projectId)
+            try p.encode(on, forKey: .on)
+        case .ticketOptions(let projectId, let ticketId):
+            try p.encode(projectId, forKey: .projectId)
+            try p.encodeIfPresent(ticketId, forKey: .ticketId)
         case .ping, .projectsList, .attentionList, .projectOptions, .unknown:
             break
         }
@@ -643,11 +720,22 @@ public enum Reply: Codable, Sendable, Equatable {
     case repos([RepoSummary], more: Bool)
     /// The job `project.create` or `project.clone` started. Since 1.6.
     case projectJob(ProjectJob)
+    /// Since 1.7.
+    case changes(Changes)
+    /// The answer to `session.diff` and `item.diff`. Since 1.7.
+    case diffs([FileDiff])
+    /// Since 1.7.
+    case tasks([AgentTask])
+    /// The answer to `board.get` and `board.set_autopilot`. Since 1.7.
+    case board(Board)
+    /// Since 1.7.
+    case ticketOptions(TicketOptions)
     /// A reply from a newer version; the request succeeded.
     case unknown
 
     enum CodingKeys: String, CodingKey {
         case projects, sessions, items, tickets, ticket, notice, name, mime, data, repos, more, job
+        case files, tasks, board
     }
 
     public init(from decoder: Decoder) throws {
@@ -677,6 +765,11 @@ public enum Reply: Codable, Sendable, Equatable {
                 try c.decode([RepoSummary].self, forKey: .repos),
                 more: try c.decode(Bool.self, forKey: .more, default: false))
         case "project_job": self = .projectJob(try c.decode(ProjectJob.self, forKey: .job))
+        case "changes": self = .changes(try Changes(from: decoder))
+        case "diffs": self = .diffs(try c.decode([FileDiff].self, forKey: .files))
+        case "tasks": self = .tasks(try c.decode([AgentTask].self, forKey: .tasks))
+        case "board": self = .board(try c.decode(Board.self, forKey: .board))
+        case "ticket_options": self = .ticketOptions(try TicketOptions(from: decoder))
         default: self = .unknown
         }
     }
@@ -727,6 +820,21 @@ public enum Reply: Codable, Sendable, Equatable {
         case .projectJob(let job):
             kind = "project_job"
             try c.encode(job, forKey: .job)
+        case .changes(let changes):
+            kind = "changes"
+            try changes.encode(to: encoder)
+        case .diffs(let files):
+            kind = "diffs"
+            try c.encode(files, forKey: .files)
+        case .tasks(let tasks):
+            kind = "tasks"
+            try c.encode(tasks, forKey: .tasks)
+        case .board(let board):
+            kind = "board"
+            try c.encode(board, forKey: .board)
+        case .ticketOptions(let options):
+            kind = "ticket_options"
+            try options.encode(to: encoder)
         case .unknown: kind = "unknown"
         }
         try encoder.encodeTag("kind", kind)
@@ -775,12 +883,15 @@ public enum Event: Codable, Sendable, Equatable {
     case ticketChanged(ticket: TicketSummary)
     /// A project being created got further, or ended. Since 1.6.
     case projectJob(ProjectJob)
+    /// A board's autopilot was switched, or got further. Since 1.7.
+    case boardChanged(projectId: String, board: Board)
     case unknown
 
     enum CodingKeys: String, CodingKey {
         case projects, session
         case sessionId = "session_id"
-        case upserts, total, items, ticket, job
+        case upserts, total, items, ticket, job, board
+        case projectId = "project_id"
     }
 
     public init(from decoder: Decoder) throws {
@@ -803,6 +914,10 @@ public enum Event: Codable, Sendable, Equatable {
             self = .ticketChanged(ticket: try c.decode(TicketSummary.self, forKey: .ticket))
         case "project_job":
             self = .projectJob(try c.decode(ProjectJob.self, forKey: .job))
+        case "board_changed":
+            self = .boardChanged(
+                projectId: try c.decode(String.self, forKey: .projectId),
+                board: try c.decode(Board.self, forKey: .board))
         default:
             self = .unknown
         }
@@ -835,6 +950,10 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectJob(let job):
             event = "project_job"
             try c.encode(job, forKey: .job)
+        case .boardChanged(let projectId, let board):
+            event = "board_changed"
+            try c.encode(projectId, forKey: .projectId)
+            try c.encode(board, forKey: .board)
         case .unknown:
             event = "unknown"
         }
@@ -881,11 +1000,14 @@ public struct SessionSummary: Codable, Sendable, Equatable {
     public var updatedAt: Int64
     /// What it waits for, when it does.
     public var attention: AttentionKind?
+    /// How far the agent is through its task list, while it has one to
+    /// show. Since 1.7.
+    public var tasks: TaskProgress?
 
     public init(
         id: String, projectId: String? = nil, title: String, kind: SessionKind, status: SessionStatus,
         harness: String, model: String? = nil, mode: String? = nil, ticketId: String? = nil, updatedAt: Int64,
-        attention: AttentionKind? = nil
+        attention: AttentionKind? = nil, tasks: TaskProgress? = nil
     ) {
         self.mode = mode
         self.id = id
@@ -898,6 +1020,7 @@ public struct SessionSummary: Codable, Sendable, Equatable {
         self.ticketId = ticketId
         self.updatedAt = updatedAt
         self.attention = attention
+        self.tasks = tasks
     }
 
     enum CodingKeys: String, CodingKey {
@@ -906,7 +1029,7 @@ public struct SessionSummary: Codable, Sendable, Equatable {
         case title, kind, status, harness, model, mode
         case ticketId = "ticket_id"
         case updatedAt = "updated_at"
-        case attention
+        case attention, tasks
     }
 }
 
@@ -1008,10 +1131,13 @@ public struct TicketSummary: Codable, Sendable, Equatable {
     public var error: String?
     /// The columns `ticket.move` accepts right now.
     public var canMoveTo: [Stage]
+    /// Who works on it, or will: an agent's name, or a model's. Since 1.7.
+    public var agent: String?
 
     public init(
         id: String, projectId: String, title: String, stage: Stage, sessionId: String? = nil, branch: String? = nil,
-        flagged: Bool, issue: UInt64? = nil, pullRequest: UInt64? = nil, error: String? = nil, canMoveTo: [Stage]
+        flagged: Bool, issue: UInt64? = nil, pullRequest: UInt64? = nil, error: String? = nil, canMoveTo: [Stage],
+        agent: String? = nil
     ) {
         self.id = id
         self.projectId = projectId
@@ -1024,6 +1150,7 @@ public struct TicketSummary: Codable, Sendable, Equatable {
         self.pullRequest = pullRequest
         self.error = error
         self.canMoveTo = canMoveTo
+        self.agent = agent
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1035,6 +1162,7 @@ public struct TicketSummary: Codable, Sendable, Equatable {
         case pullRequest = "pull_request"
         case error
         case canMoveTo = "can_move_to"
+        case agent
     }
 }
 
@@ -1129,10 +1257,12 @@ public enum RemoteItem: Codable, Sendable, Equatable {
         public var isError: Bool
         public var running: Bool
         public var truncated: Bool
+        /// The files it edits, for `item.diff`. Since 1.7.
+        public var files: [String]
 
         public init(
             id: String, name: String, summary: String, output: String? = nil, isError: Bool = false,
-            running: Bool = false, truncated: Bool = false
+            running: Bool = false, truncated: Bool = false, files: [String] = []
         ) {
             self.id = id
             self.name = name
@@ -1141,12 +1271,13 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             self.isError = isError
             self.running = running
             self.truncated = truncated
+            self.files = files
         }
 
         enum CodingKeys: String, CodingKey {
             case id, name, summary, output
             case isError = "is_error"
-            case running, truncated
+            case running, truncated, files
         }
 
         public init(from decoder: Decoder) throws {
@@ -1158,6 +1289,19 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             isError = try c.decode(Bool.self, forKey: .isError, default: false)
             running = try c.decode(Bool.self, forKey: .running, default: false)
             truncated = try c.decode(Bool.self, forKey: .truncated, default: false)
+            files = try c.decode([String].self, forKey: .files, default: [])
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id)
+            try c.encode(name, forKey: .name)
+            try c.encode(summary, forKey: .summary)
+            try c.encodeIfPresent(output, forKey: .output)
+            try c.encode(isError, forKey: .isError)
+            try c.encode(running, forKey: .running)
+            try c.encode(truncated, forKey: .truncated)
+            if !files.isEmpty { try c.encode(files, forKey: .files) }
         }
     }
 
@@ -1169,11 +1313,13 @@ public enum RemoteItem: Codable, Sendable, Equatable {
         public var reason: String?
         /// Whether "Always allow" is offered.
         public var canAlways: Bool
+        /// The files it would edit, for `item.diff`. Since 1.7.
+        public var files: [String]
         public var decision: Decision
 
         public init(
             requestId: String, toolName: String, summary: String, input: JSONValue, reason: String? = nil,
-            canAlways: Bool = false, decision: Decision
+            canAlways: Bool = false, files: [String] = [], decision: Decision
         ) {
             self.requestId = requestId
             self.toolName = toolName
@@ -1181,6 +1327,7 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             self.input = input
             self.reason = reason
             self.canAlways = canAlways
+            self.files = files
             self.decision = decision
         }
 
@@ -1189,7 +1336,7 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             case toolName = "tool_name"
             case summary, input, reason
             case canAlways = "can_always"
-            case decision
+            case files, decision
         }
 
         public init(from decoder: Decoder) throws {
@@ -1201,7 +1348,20 @@ public enum RemoteItem: Codable, Sendable, Equatable {
             input = try c.decode(JSONValue.self, forKey: .input, default: .null)
             reason = try c.decodeIfPresent(String.self, forKey: .reason)
             canAlways = try c.decode(Bool.self, forKey: .canAlways, default: false)
+            files = try c.decode([String].self, forKey: .files, default: [])
             decision = try c.decode(Decision.self, forKey: .decision)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(requestId, forKey: .requestId)
+            try c.encode(toolName, forKey: .toolName)
+            try c.encode(summary, forKey: .summary)
+            try c.encode(input, forKey: .input)
+            try c.encodeIfPresent(reason, forKey: .reason)
+            try c.encode(canAlways, forKey: .canAlways)
+            if !files.isEmpty { try c.encode(files, forKey: .files) }
+            try c.encode(decision, forKey: .decision)
         }
     }
 

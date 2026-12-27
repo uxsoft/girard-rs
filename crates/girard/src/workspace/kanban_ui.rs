@@ -1148,6 +1148,9 @@ pub(super) struct WorkflowState {
     pub(super) git_status_read: std::collections::HashSet<String>,
     /// Where each ticket's agent last finished a turn, for autopilot.
     pub(super) autopilot_turns: HashMap<String, autopilot::TurnMark>,
+    /// Why each project's autopilot last switched itself off, until it is
+    /// switched again.
+    pub(super) autopilot_paused: HashMap<String, String>,
 }
 
 impl WorkflowState {

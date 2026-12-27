@@ -749,6 +749,7 @@ impl Session {
         self.as_yours(cx, |s, cx| {
             s.start_busy(cx);
             s.push(item);
+            s.refresh_todos();
             s.changed(cx);
         });
     }

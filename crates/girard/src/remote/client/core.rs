@@ -71,8 +71,8 @@ pub enum ClientEvent {
         role: Role,
         host: PeerInfo,
     },
-    Response(Response),
-    Event(rpc::Event),
+    Response(Box<Response>),
+    Event(Box<rpc::Event>),
     /// The relay refused; the socket closes next.
     Refused {
         code: RelayError,
@@ -235,7 +235,7 @@ impl ClientCore {
             tracing::warn!("remote: a message from the host didn't decode");
             // A response still answers its request, as an error.
             return undecodable_response(&json)
-                .map(|response| vec![Out::Event(ClientEvent::Response(response))])
+                .map(|response| vec![Out::Event(ClientEvent::Response(Box::new(response)))])
                 .unwrap_or_default();
         };
         let event = match message {
@@ -271,8 +271,8 @@ impl ClientCore {
                 self.phase = Phase::Done;
                 ClientEvent::Rejected(reason)
             }
-            HostMessage::Response(response) => ClientEvent::Response(response),
-            HostMessage::Event(event) => ClientEvent::Event(event),
+            HostMessage::Response(response) => ClientEvent::Response(Box::new(response)),
+            HostMessage::Event(event) => ClientEvent::Event(Box::new(event)),
             HostMessage::Unknown => return Vec::new(),
         };
         vec![Out::Event(event)]
