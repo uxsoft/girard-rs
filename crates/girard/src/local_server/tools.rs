@@ -5,8 +5,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall,
-    computer_tools, graph_tools, mcp_tools,
+    DEFAULT_DOCUMENT_CHARS, MAX_DESCRIPTION_CHARS, MAX_DOCUMENT_CHARS, MAX_MESSAGE_CHARS,
+    MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall, computer_tools, graph_tools, mcp_tools,
 };
 use crate::kanban::Stage;
 
@@ -211,38 +211,123 @@ haven't started. Moving tickets stays with you.",
         id: "canvas",
         project_only: false,
         name: "Canvas",
-        description: "Let agents show Markdown files they wrote in the canvas \
-viewer.",
-        tools: &[Tool {
-            name: "open_markdown",
-            description: "Show a Markdown file in Girard's canvas viewer, next to the conversation. It renders \
+        description: "Let agents show Markdown files and Office documents in the canvas, and read \
+the text of Office documents.",
+        tools: &[
+            Tool {
+                name: "open_markdown",
+                description: "Show a Markdown file in Girard's canvas viewer, next to the conversation. It renders \
     GitHub-flavoured Markdown with tables and highlighted code, Mermaid diagrams (```mermaid \
     fences) and LaTeX math ($…$ inline, $$…$$ blocks), and reloads as the file changes. Use it \
     for reports, plans or documents you wrote for the user.",
-            schema: || {
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "The file, absolute or relative to your working directory.",
+                schema: || {
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "The file, absolute or relative to your working directory.",
+                            },
                         },
-                    },
-                    "required": ["path"],
-                })
+                        "required": ["path"],
+                    })
+                },
+                parse: |args| {
+                    Ok(ToolCall::OpenMarkdown {
+                        path: text_arg(args, "path", MAX_PATH_CHARS)?
+                            .ok_or("`path` is required.")?,
+                    })
+                },
             },
-            parse: |args| {
-                Ok(ToolCall::OpenMarkdown {
-                    path: text_arg(args, "path", MAX_PATH_CHARS)?.ok_or("`path` is required.")?,
-                })
+            Tool {
+                name: "open_document",
+                description: "Show a Word, Excel or PowerPoint document (.docx, .xlsx, .pptx) in Girard's canvas, \
+next to the conversation, and get its outline: headings, sheets or slides. The preview reloads as \
+the file changes. It shows content, not exact layout: Word as formatted text, Excel as a grid of \
+the values last saved (formulas aren't calculated), PowerPoint as each slide's text and notes. \
+Fails, saying why, if the document can't be read, for example because it is damaged or too large, \
+so it also checks one you wrote.",
+                schema: || {
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "The file, absolute or relative to your working directory.",
+                            },
+                        },
+                        "required": ["path"],
+                    })
+                },
+                parse: |args| {
+                    Ok(ToolCall::OpenDocument {
+                        path: text_arg(args, "path", MAX_PATH_CHARS)?
+                            .ok_or("`path` is required.")?,
+                    })
+                },
             },
-        }],
+            Tool {
+                name: "read_document",
+                description: "Read the text of a Word, Excel or PowerPoint document (.docx, .xlsx, .pptx), without \
+showing it: Word as Markdown, Excel as each sheet's cells with their addresses, PowerPoint as each \
+slide's text and notes. Long documents come in pages; pass the returned `next_offset` as `offset` \
+for the next one.",
+                schema: || {
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "The file, absolute or relative to your working directory.",
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "The character to start at (default 0).",
+                            },
+                            "max_chars": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": MAX_DOCUMENT_CHARS,
+                                "description": format!(
+                                    "Most characters to return (default {DEFAULT_DOCUMENT_CHARS})."
+                                ),
+                            },
+                        },
+                        "required": ["path"],
+                    })
+                },
+                parse: |args| {
+                    Ok(ToolCall::ReadDocument {
+                        path: text_arg(args, "path", MAX_PATH_CHARS)?
+                            .ok_or("`path` is required.")?,
+                        offset: count_arg(args, "offset")?.unwrap_or(0),
+                        max_chars: count_arg(args, "max_chars")?
+                            .unwrap_or(DEFAULT_DOCUMENT_CHARS)
+                            .clamp(1, MAX_DOCUMENT_CHARS),
+                    })
+                },
+            },
+        ],
         instructions: |tools| {
-            tools.contains(&"open_markdown").then(|| {
-                "Use open_markdown to show the user a Markdown file you wrote, such as a report, \
-plan or document, in Girard's canvas next to the conversation."
-                    .into()
-            })
+            let uses = [
+                (
+                    "open_markdown",
+                    "Use open_markdown to show the user a Markdown file you wrote, such as a \
+report, plan or document, in Girard's canvas next to the conversation.",
+                ),
+                (
+                    "open_document",
+                    "Use open_document to show the user a Word, Excel or PowerPoint document \
+there, and read_document to read one's text.",
+                ),
+            ];
+            let uses: Vec<&str> = uses
+                .into_iter()
+                .filter(|(tool, _)| tools.contains(tool))
+                .map(|(_, use_it)| use_it)
+                .collect();
+            (!uses.is_empty()).then(|| uses.join(" "))
         },
     },
     ToolGroup {
@@ -1002,6 +1087,18 @@ fn parse_schedule_wakeup(args: &Value) -> Result<ToolCall, String> {
         in_minutes,
         message: text_arg(args, "message", MAX_MESSAGE_CHARS)?.ok_or("`message` is required.")?,
     })
+}
+
+/// The whole number argument `key`; `None` when left out.
+fn count_arg(args: &Value, key: &str) -> Result<Option<usize>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` must be a whole number.")),
+    }
 }
 
 /// The trimmed text argument `key`; `None` when left out.

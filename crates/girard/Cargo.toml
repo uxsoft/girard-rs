@@ -62,6 +62,10 @@ providers.workspace = true
 # The AWS profiles the Bedrock form offers.
 bedrock.workspace = true
 web_search.workspace = true
+# Word, Excel and PowerPoint documents in the canvas.
+bitefoundry-docx.workspace = true
+bitefoundry-pptx.workspace = true
+bitefoundry-xlsx.workspace = true
 # On gpui-fast, longbridge's retained-mode GPUI (docs/history/gpui-fast-evaluation.md).
 gpui-kit = { version = "1", features = ["gpui-fast"] }
 # The canvas browser: Chromium (CEF) under the window.

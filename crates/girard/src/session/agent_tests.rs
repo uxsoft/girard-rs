@@ -47,6 +47,15 @@ struct FakeProcess(
     futures::channel::mpsc::UnboundedSender<Event>,
 );
 
+impl Session {
+    /// As though its harness ran, in a container or not.
+    pub(crate) fn pretend_to_run(&mut self, in_container: bool) {
+        let (events, _) = futures::channel::mpsc::unbounded();
+        self.process = Some(Box::new(FakeProcess(Default::default(), events)));
+        self.process_in_container = in_container;
+    }
+}
+
 impl AgentProcess for FakeProcess {
     fn send_user_message(&self, text: &str, attachments: &[agent_core::Attachment]) {
         let mut observed = self.0.lock().unwrap();

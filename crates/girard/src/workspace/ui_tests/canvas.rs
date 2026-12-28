@@ -1129,3 +1129,235 @@ fn inspecting_a_subagent_leaves_later_row_clicks_alone() {
     settle(&mut cx);
     assert_eq!(selected(&mut cx), None);
 }
+
+/// An agent opens a document in its canvas, reads it page by page, and is
+/// told what is wrong with a damaged one, which opens no tab.
+#[test]
+fn agents_open_and_read_documents() {
+    use crate::local_server::ToolCall;
+    use crate::office::fixtures;
+    use crate::workspace::{OfflineWorkspaces, peer_mcp::PeerReply};
+    use crate::{session::Session, store};
+    use futures::FutureExt as _;
+
+    let _offline = OfflineWorkspaces::new();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Documents".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    std::fs::write(
+        temp.path().join("sales.xlsx"),
+        fixtures::xlsx(&[("A1", "Region"), ("B1", "7")]),
+    )
+    .unwrap();
+    std::fs::write(temp.path().join("broken.docx"), "not a document").unwrap();
+    let mut cx = plain_cx();
+    let (handle, workspace, caller) = cx.open_workspace_with((1000., 700.), |w, _, cx| {
+        let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+        record.cwd = project.path.clone();
+        let id = record.id.clone();
+        let session = cx.new(|cx| Session::new(record, cx));
+        w.sessions.push(session.clone());
+        w.active = Some(session);
+        w.settings.ui.active_board = None;
+        id
+    });
+    let mut call = |call: ToolCall| {
+        let reply = cx
+            .update_window(handle.into(), |_, _, cx| {
+                workspace.update(cx, |w, cx| w.peer_call(&caller, call, false, cx))
+            })
+            .unwrap();
+        let PeerReply::Later(answer) = reply else {
+            panic!("documents are read off the main thread");
+        };
+        cx.run_until_parked();
+        let result = answer.now_or_never().expect("an answer");
+        let tabs = cx.update(|cx| {
+            let w = workspace.read(cx);
+            let tabs = w.settings.ui.canvas_tabs.get(&project.id);
+            tabs.map(|t| t.tabs.clone()).unwrap_or_default()
+        });
+        (result, tabs)
+    };
+    let open = |path: &str| ToolCall::OpenDocument { path: path.into() };
+
+    let (failed, tabs) = call(open("broken.docx"));
+    assert!(failed.unwrap_err().contains("damaged"));
+    assert!(tabs.is_empty());
+    let (missing, _) = call(open("gone.docx"));
+    assert!(missing.unwrap_err().contains("No file at"));
+
+    for _ in 0..2 {
+        let (opened, tabs) = call(open("sales.xlsx"));
+        let opened = opened.unwrap();
+        assert_eq!(opened["kind"], "excel");
+        assert_eq!(opened["visible"], true);
+        assert_eq!(opened["summary"]["sheets"][0]["columns"], 2);
+        assert_eq!(tabs.len(), 1, "opening it again reuses the tab");
+        assert_eq!(tabs[0].tool, crate::canvas::CanvasTool::Office);
+    }
+
+    let read = |offset| ToolCall::ReadDocument {
+        path: "sales.xlsx".into(),
+        offset,
+        max_chars: 10,
+    };
+    let (first, _) = call(read(0));
+    let first = first.unwrap();
+    assert_eq!(first["text"], "## Sheet: ");
+    assert_eq!(first["next_offset"], 10);
+    let (rest, _) = call(read(10_000));
+    assert_eq!(rest.unwrap()["next_offset"], serde_json::Value::Null);
+}
+
+/// A sandboxed agent stays confined to its folder however its sandbox was
+/// changed since: gone, or taken from an agent still running in it.
+#[test]
+fn contained_agents_read_no_documents_elsewhere() {
+    use crate::local_server::ToolCall;
+    use crate::workspace::{OfflineWorkspaces, peer_mcp::PeerReply};
+    use crate::{agents, office::fixtures, session::Session, store};
+    use futures::FutureExt as _;
+
+    let _offline = OfflineWorkspaces::new();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let folder = temp.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let private = temp.path().join("private.docx");
+    std::fs::write(&private, fixtures::docx(&["Secret"])).unwrap();
+    let project = store::ProjectRecord::new("Documents".into(), folder);
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let agent = |sandbox: Option<&str>| {
+        let config = agents::AgentConfig {
+            name: sandbox.unwrap_or("free").into(),
+            harness: agent_core::HarnessKind::ClaudeCode,
+            provider: "claude".into(),
+            model: "opus".into(),
+            effort: None,
+            girard_tools: None,
+            mcp_servers: None,
+            skills: None,
+            sandbox: sandbox.map(String::from),
+        };
+        agents::create(config, None).unwrap()
+    };
+    let (free, orphaned) = (agent(None), agent(Some("deleted")));
+    let mut cx = plain_cx();
+    cx.update(agents::init);
+    for (agent, contained, reads) in [
+        (&free, false, true),
+        (&free, true, false),
+        (&orphaned, false, false),
+    ] {
+        let (handle, workspace, caller) = cx.open_workspace_with((1000., 700.), |w, _, cx| {
+            let setup = store::AgentSetup {
+                agent: Some(agent.clone()),
+                ..Default::default()
+            };
+            let mut record = store::SessionRecord::new(&project, setup);
+            record.cwd = project.path.clone();
+            let id = record.id.clone();
+            let session = cx.new(|cx| Session::new(record, cx));
+            session.update(cx, |s, _| s.pretend_to_run(contained));
+            w.sessions.push(session);
+            id
+        });
+        let call = ToolCall::ReadDocument {
+            path: private.to_string_lossy().into(),
+            offset: 0,
+            max_chars: 100,
+        };
+        let reply = cx
+            .update_window(handle.into(), |_, _, cx| {
+                workspace.update(cx, |w, cx| w.peer_call(&caller, call, false, cx))
+            })
+            .unwrap();
+        let PeerReply::Later(answer) = reply else {
+            panic!("documents are read off the main thread");
+        };
+        cx.run_until_parked();
+        let answer = answer.now_or_never().expect("an answer");
+        match answer {
+            Ok(answer) => assert!(reads && answer["text"].as_str().unwrap().contains("Secret")),
+            Err(e) => assert!(
+                !reads && e.contains("outside your working directory"),
+                "{e}"
+            ),
+        }
+    }
+}
+
+/// Office documents in the canvas, before and after they change, in both
+/// appearances.
+#[test]
+#[ignore = "requires Vulkan; writes target/office-viewer-test"]
+fn office_viewer_preview() {
+    use crate::office::fixtures;
+    use crate::{session::Session, store};
+
+    let output = preview_output("office-viewer-test");
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Office preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let documents = [
+        (
+            "report.docx",
+            fixtures::docx(&["Quarterly report", "Revenue grew by $5 million."]),
+            fixtures::docx(&["Quarterly report", "Revised: revenue grew by $6 million."]),
+        ),
+        (
+            "sales.xlsx",
+            fixtures::xlsx(&[
+                ("A1", "Region"),
+                ("B1", "Total"),
+                ("A2", "North"),
+                ("B2", "1200"),
+            ]),
+            fixtures::xlsx(&[
+                ("A1", "Region"),
+                ("B1", "Total"),
+                ("A2", "South"),
+                ("B2", "3400"),
+            ]),
+        ),
+        (
+            "deck.pptx",
+            fixtures::pptx("Roadmap", "Welcome everyone."),
+            fixtures::pptx("New roadmap", "Thank everyone."),
+        ),
+    ];
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        for (name, before, after) in &documents {
+            let file = temp.path().join(name);
+            std::fs::write(&file, before).unwrap();
+            let mut cx = preview_cx(mode);
+            let (handle, workspace, ()) = cx.open_workspace_with((1400., 900.), |w, _, cx| {
+                let record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.ui.active_board = None;
+                w.settings.ui.canvas_width = Some(700.);
+            });
+            cx.update_window(handle.into(), |_, _, cx| {
+                workspace.update(cx, |w, cx| {
+                    assert!(w.open_markdown(project.id.clone(), file.clone(), cx));
+                });
+            })
+            .unwrap();
+            for (step, bytes) in [("opened", None), ("changed", Some(after))] {
+                if let Some(bytes) = bytes {
+                    std::fs::write(&file, bytes).unwrap();
+                }
+                cx.frames(handle, 3, Duration::from_millis(1100));
+                let shot = cx.capture_screenshot(handle.into()).unwrap();
+                assert_canvas_drawn(&shot, name);
+                shot.save(output.join(format!("{name}-{step}-{appearance}.png")))
+                    .unwrap();
+            }
+        }
+    }
+}

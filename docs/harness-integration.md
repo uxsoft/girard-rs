@@ -232,6 +232,7 @@ reaches it through Girard's gateway:
 | List sessions and message one | `intercom` | `list_sessions`, `send_message` → `Session::deliver` | ✅ | ✅ | ✅ | ✅ |  |
 | Create, list and edit tickets | `tickets` | `create_ticket`, `list_tickets`, `edit_ticket` | ✅ | ✅ | ✅ | ✅ |  |
 | Open a Markdown file in the canvas | `canvas` | `open_markdown` | ✅ | ✅ | ✅ | ✅ |  |
+| Open and read an Office document | `documents` | `open_document`, `read_document` | ✅ | ✅ | ✅ | ✅ |  |
 | Web search | `web_search` | `web_search` (DuckDuckGo or Serper) | ✅ | ✅ | ✅ | ⏸ ✅ |  |
 | Use a global skill without asking | `skills_index` | skills index in the message context, `read_dirs` (Claude `--add-dir`; Codex and Copilot approve reads inside them) | ❌ | ✅ | ✅ | ✅ | **Claude:** the agent didn't use the skill: I don't know it. |
 | List and save skills | `skills_tools` | `list_skills`, `save_skill` | ✅ | ✅ | ✅ | ✅ |  |

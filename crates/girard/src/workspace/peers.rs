@@ -4,6 +4,8 @@
 
 use futures::{FutureExt as _, StreamExt as _, channel::oneshot};
 use serde_json::{Value, json};
+use std::fs::File;
+use std::path::Path;
 
 use super::peer_mcp::PeerReply;
 use super::*;
@@ -99,8 +101,95 @@ impl Workspace {
                 }
                 Err(error) => PeerReply::Now(Err(error)),
             },
+            ToolCall::OpenDocument { path } => {
+                self.document_call(&caller_session, path, DocumentUse::Open, cx)
+            }
+            ToolCall::ReadDocument {
+                path,
+                offset,
+                max_chars,
+            } => {
+                let page = DocumentUse::Read { offset, max_chars };
+                self.document_call(&caller_session, path, page, cx)
+            }
             call => PeerReply::Now(self.peer_call_now(&caller_session, caller, call, cx)),
         }
+    }
+
+    /// Reads an Office document for `caller` off the main thread, and shows
+    /// it in the caller's canvas when it asked to open it. A sandboxed agent
+    /// gets only files in its working directory, as the answer tells what is
+    /// in them.
+    fn document_call(
+        &mut self,
+        caller: &Entity<Session>,
+        path: String,
+        purpose: DocumentUse,
+        cx: &mut Context<Self>,
+    ) -> PeerReply {
+        let sandboxed = self.is_sandboxed(caller, cx);
+        let record = &caller.read(cx).record;
+        let canvas = super::canvas_panel::session_canvas_scope(record);
+        let cwd = record.cwd.clone();
+        let opens = matches!(purpose, DocumentUse::Open);
+        // The answer is made there too, and the document dropped: a workbook
+        // may have millions of cells.
+        let read = cx.background_executor().spawn(async move {
+            let (path, document) = if sandboxed {
+                let (path, file) = open_caller_file(&path, &cwd)?;
+                let document = crate::office::load_file(&path, file);
+                (path, document)
+            } else {
+                let path = document_path(&path, &cwd)?;
+                let document = crate::office::load(&path);
+                (path, document)
+            };
+            let document = document.map_err(|e| e.to_string())?;
+            let kind = document.kind().name();
+            let answer = match purpose {
+                DocumentUse::Open => json!({
+                    "opened": path,
+                    "kind": kind,
+                    "summary": document.summary(),
+                }),
+                DocumentUse::Read { offset, max_chars } => {
+                    let page = document.text(offset, max_chars);
+                    json!({
+                        "path": path,
+                        "kind": kind,
+                        "text": page.text,
+                        "next_offset": page.next_offset,
+                    })
+                }
+            };
+            Ok::<_, String>((path, answer))
+        });
+        if !opens {
+            return PeerReply::Later(async move { Ok(read.await?.1) }.boxed());
+        }
+        let (tx, rx) = oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            let result = match read.await {
+                Err(e) => Err(e),
+                // The harness gave up on the call.
+                Ok(_) if tx.is_canceled() => return,
+                Ok((path, mut answer)) => this
+                    .update(cx, |this, cx| {
+                        answer["visible"] = this.open_markdown(canvas, path, cx).into();
+                        answer
+                    })
+                    .map_err(|_| "Girard is closing.".to_string()),
+            };
+            tx.send(result).ok();
+        })
+        .detach();
+        PeerReply::Later(
+            async move {
+                rx.await
+                    .unwrap_or_else(|_| Err("Girard is closing.".into()))
+            }
+            .boxed(),
+        )
     }
 
     fn peer_call_now(
@@ -218,7 +307,9 @@ impl Workspace {
             | ToolCall::AskUser { .. }
             | ToolCall::ListTickets { .. }
             | ToolCall::CreateTicket { .. }
-            | ToolCall::EditTicket { .. } => {
+            | ToolCall::EditTicket { .. }
+            | ToolCall::OpenDocument { .. }
+            | ToolCall::ReadDocument { .. } => {
                 Err("This tool is not available to your session.".into())
             }
         }
@@ -503,6 +594,72 @@ fn session_plan(r: &store::SessionRecord) -> Option<String> {
     .filter(|plan| !plan.trim().is_empty())
 }
 
+/// What an agent reads an Office document for.
+enum DocumentUse {
+    Open,
+    Read { offset: usize, max_chars: usize },
+}
+
+/// The document `path` names, resolved against `cwd`.
+fn document_path(path: &str, cwd: &Path) -> Result<PathBuf, String> {
+    let resolved =
+        crate::markdown::local_path(path, cwd).ok_or("`path` must be a file path, not a URL.")?;
+    // Keep one tab per file however the agent spells its path.
+    std::fs::canonicalize(&resolved).map_err(|_| format!("No file at {}.", resolved.display()))
+}
+
+/// Opens the file `path` names for a sandboxed agent: only one in `cwd`. The
+/// agent can change that folder while this looks, so what was checked is what
+/// is opened, and read from here on.
+fn open_caller_file(path: &str, cwd: &Path) -> Result<(PathBuf, File), String> {
+    let mut files = super::peer_tickets::caller_files(&[path.to_string()], cwd)?;
+    let missing = || format!("No file at {path}.");
+    let resolved = files.pop().ok_or_else(missing)?;
+    let root = std::fs::canonicalize(cwd).map_err(|_| missing())?;
+    let within = resolved.strip_prefix(&root).map_err(|_| missing())?;
+    let file = open_beneath(&root, within)
+        .map_err(|e| format!("Couldn't open the file at {path}: {e}"))?;
+    Ok((resolved, file))
+}
+
+/// Opens `path` in the folder `root`, one name at a time and through no
+/// links, so nothing put in its way since leads elsewhere.
+#[cfg(unix)]
+fn open_beneath(root: &Path, path: &Path) -> std::io::Result<File> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let mut opened = File::open(root)?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        };
+        let name = std::ffi::CString::new(name.as_bytes())?;
+        // Without waiting on a pipe.
+        let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        if parts.peek().is_some() {
+            flags |= libc::O_DIRECTORY;
+        }
+        // SAFETY: the folder is open and the name ends in a NUL for the call,
+        // and the new descriptor is owned by nothing else.
+        opened = unsafe {
+            let fd = libc::openat(opened.as_raw_fd(), name.as_ptr(), flags);
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            File::from_raw_fd(fd)
+        };
+    }
+    Ok(opened)
+}
+
+/// Sandboxes need Linux or macOS (`containers::unsupported_reason`).
+#[cfg(not(unix))]
+fn open_beneath(_: &Path, _: &Path) -> std::io::Result<File> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// The readable file `path` names, resolved against `cwd`.
 fn markdown_file(path: &str, cwd: &std::path::Path) -> Result<PathBuf, String> {
     let resolved =
@@ -523,6 +680,56 @@ fn markdown_file(path: &str, cwd: &std::path::Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use crate::store::{AgentSetup, ProjectRecord};
+
+    #[::core::prelude::v1::test]
+    fn sandboxed_agents_read_documents_only_in_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("work");
+        std::fs::create_dir(&cwd).unwrap();
+        let (inside, outside) = (cwd.join("a.docx"), dir.path().join("b.docx"));
+        std::fs::write(&inside, "a").unwrap();
+        std::fs::write(&outside, "b").unwrap();
+        let inside = inside.canonicalize().unwrap();
+        let outside = outside.canonicalize().unwrap();
+        assert_eq!(document_path("a.docx", &cwd), Ok(inside.clone()));
+        assert!(document_path("gone.docx", &cwd).is_err());
+        #[cfg(unix)]
+        {
+            use std::io::Read as _;
+            let (path, mut file) = open_caller_file("a.docx", &cwd).unwrap();
+            let mut text = String::new();
+            file.read_to_string(&mut text).unwrap();
+            assert_eq!((path, text.as_str()), (inside, "a"));
+            std::os::unix::fs::symlink(&outside, cwd.join("link.docx")).unwrap();
+            assert!(open_caller_file("link.docx", &cwd).is_err());
+        }
+        for path in ["../b.docx", outside.to_str().unwrap()] {
+            assert!(open_caller_file(path, &cwd).is_err(), "{path}");
+            assert_eq!(document_path(path, &cwd), Ok(outside.clone()));
+        }
+        assert!(open_caller_file("gone.docx", &cwd).is_err());
+    }
+
+    /// As when the agent swaps a file or a folder for a link once its path
+    /// was checked.
+    #[cfg(unix)]
+    #[::core::prelude::v1::test]
+    fn a_link_put_in_the_way_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (root, outside) = (dir.path().join("work"), dir.path().join("outside"));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(root.join("sub/a.docx"), "a").unwrap();
+        std::fs::write(outside.join("a.docx"), "b").unwrap();
+        assert!(open_beneath(&root, Path::new("sub/a.docx")).is_ok());
+        assert!(open_beneath(&root, Path::new("../outside/a.docx")).is_err());
+        symlink(outside.join("a.docx"), root.join("file.docx")).unwrap();
+        assert!(open_beneath(&root, Path::new("file.docx")).is_err());
+        std::fs::rename(root.join("sub"), root.join("was")).unwrap();
+        symlink(&outside, root.join("sub")).unwrap();
+        assert!(open_beneath(&root, Path::new("sub/a.docx")).is_err());
+    }
 
     #[::core::prelude::v1::test]
     fn plan_prefers_the_proposal_then_the_approved_item() {

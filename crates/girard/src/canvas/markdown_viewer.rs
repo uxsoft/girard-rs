@@ -1,8 +1,8 @@
-//! The canvas's Markdown tool: one file, rendered, and reloaded while it is
-//! shown whenever it changes on disk.
+//! The canvas's Markdown tool: one file, rendered, and reloaded whenever it
+//! changes on disk.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -15,10 +15,8 @@ use super::file_editor::{self, FileEditor, FileEditorEvent, Loaded, Stamp, file_
 
 /// Largest file the viewer reads, in bytes.
 pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
-/// How often a shown file is checked for changes.
+/// How often an open file is checked for changes.
 const POLL: Duration = Duration::from_secs(1);
-/// How recently the viewer must have been drawn to count as shown.
-const SHOWN: Duration = Duration::from_secs(2);
 
 /// Extensions rendered as Markdown; anything else shows as code.
 const MARKDOWN_EXTENSIONS: [&str; 6] = ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"];
@@ -53,16 +51,13 @@ pub struct MarkdownViewer {
     source: Option<(Entity<FileEditor>, Subscription)>,
     /// The source is on show rather than the rendered file.
     editing: bool,
-    /// When the viewer was last drawn; polling pauses while it isn't.
-    drawn: Option<Instant>,
     _poll: Task<()>,
 }
 
 impl MarkdownViewer {
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
-            let drawn = |this: &Self| this.drawn;
-            super::poll::poll(&this, cx, (POLL, SHOWN), drawn, async |cx, first| {
+            super::poll::follow(&this, cx, POLL, async |cx, first| {
                 let (path, stamp) =
                     this.read_with(cx, |this, _| (this.path.clone(), this.stamp))?;
                 let loaded = cx
@@ -75,7 +70,13 @@ impl MarkdownViewer {
                 if let Some((stamp, content)) = loaded {
                     this.update(cx, |this, cx| {
                         this.stamp = stamp;
-                        if this.content != content {
+                        // Its Markdown only names the picture, which GPUI
+                        // keeps by its path.
+                        let picture = !first && is_image(&this.path);
+                        if picture {
+                            ImageSource::from(this.path.clone()).remove_asset(cx);
+                        }
+                        if picture || this.content != content {
                             this.content = content;
                             cx.notify();
                         }
@@ -91,7 +92,6 @@ impl MarkdownViewer {
             stamp: None,
             source: None,
             editing: false,
-            drawn: None,
             _poll: poll,
         }
     }
@@ -195,7 +195,6 @@ impl MarkdownViewer {
 impl Render for MarkdownViewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::CanvasRender);
-        self.drawn = Some(Instant::now());
         if self.editing
             && let Some((source, _)) = &self.source
         {
@@ -266,10 +265,15 @@ fn read(path: &Path) -> Content {
     }
 }
 
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 /// A picture as Markdown showing it, its path relative to its folder.
 fn as_image(path: &Path) -> Option<String> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+    if !is_image(path) {
         return None;
     }
     let name = path.file_name()?.to_string_lossy();
@@ -338,5 +342,60 @@ mod tests {
         assert!(matches!(read(&binary), Content::Unreadable(_)));
         assert_eq!(read(&dir.path().join("gone.md")), Content::Missing);
         assert!(matches!(read(dir.path()), Content::Unreadable(_)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_idle_tab_follows_its_file() {
+        use crate::workspace::test_support::plain_cx;
+        let dir = tempfile::tempdir().unwrap();
+        let (text, picture) = (dir.path().join("a.md"), dir.path().join("b.png"));
+        let png = |side: u32| {
+            image::RgbaImage::new(side, side).save(&picture).unwrap();
+        };
+        std::fs::write(&text, "# One").unwrap();
+        png(4);
+        let mut cx = plain_cx();
+        let open = |cx: &mut HeadlessAppContext, path: &Path| {
+            let mut viewer = None;
+            let window = cx
+                .open_window(size(px(400.), px(300.)), |window, cx| {
+                    let view = cx.new(|cx| MarkdownViewer::new(path.to_path_buf(), cx));
+                    viewer = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            (viewer.unwrap(), window)
+        };
+        let (doc, _doc_window) = open(&mut cx, &text);
+        let (shown, _picture_window) = open(&mut cx, &picture);
+        let source = ImageSource::from(picture.clone());
+        cx.update(|cx| {
+            if !source.is_asset_cached(cx) {
+                cx.fetch_asset::<ImgResourceLoader>(&Resource::Path(picture.clone().into()));
+            }
+            assert!(source.is_asset_cached(cx));
+        });
+
+        std::fs::write(&text, "# Changed").unwrap();
+        png(9);
+        cx.advance_clock(POLL);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let content = &doc.read(cx).content;
+            assert_eq!(content, &Content::Text("# Changed".into()));
+            assert_eq!(shown.read(cx).stamp, file_stamp(&picture));
+            // Decoded again, whether or not a redraw has asked for it yet.
+            cx.fetch_asset::<ImgResourceLoader>(&Resource::Path(picture.clone().into()));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let resource = Resource::Path(picture.clone().into());
+            let image = cx.fetch_asset::<ImgResourceLoader>(&resource);
+            let size = image.unwrap().unwrap().size(0);
+            assert_eq!(size.width.0, 9, "the old picture is kept");
+        });
     }
 }

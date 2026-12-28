@@ -29,6 +29,20 @@ const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// The thread [`install`] ran on: the app's, whose panics most often end it.
 static APP_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
+std::thread_local! {
+    /// Whether a [`catch_panic`] on this thread recovers from a panic.
+    static RECOVERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, `None` when it panics. The panic is logged, but isn't a crash:
+/// for code that may fail on what it is given, such as a file's parser.
+pub fn catch_panic<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> Option<R> {
+    let before = RECOVERS.replace(true);
+    let result = std::panic::catch_unwind(f);
+    RECOVERS.set(before);
+    result.ok()
+}
+
 /// Installs the panic hook; call before anything else can panic, on the
 /// app's main thread.
 pub fn install() {
@@ -38,8 +52,10 @@ pub fn install() {
         crate::log_repeat::flush_all();
         let report = format_report(info, &Backtrace::force_capture());
         tracing::error!("{report}");
-        // Tokio catches panics on its threads; the app keeps running.
-        let fatal = std::thread::current().name() != Some(crate::runtime::THREAD_NAME);
+        // Tokio catches panics on its threads, and `catch_panic` its own;
+        // the app keeps running.
+        let fatal = std::thread::current().name() != Some(crate::runtime::THREAD_NAME)
+            && !RECOVERS.try_with(std::cell::Cell::get).unwrap_or(false);
         if let Err(err) = record(&store::data_dir(), &report, fatal) {
             eprintln!("could not write crash log: {err}");
         }
@@ -551,7 +567,7 @@ mod tests {
         ) else {
             return;
         };
-        if how == "panic" || how == "caught" {
+        if ["panic", "caught", "recovered", "recovered-exit"].contains(&how.as_str()) {
             // The panic hook records under the data folder: `dir` here.
             install();
         }
@@ -599,6 +615,15 @@ mod tests {
                     let caught = std::panic::catch_unwind(|| panic!("caught on purpose"));
                     assert!(caught.is_err());
                     mark_quitting();
+                    libc::exit(0)
+                }
+                "recovered" | "recovered-exit" => {
+                    // As a document that its parser can't take.
+                    assert_eq!(catch_panic(|| 1), Some(1));
+                    assert_eq!(catch_panic(|| panic!("recovered on purpose")), None::<()>);
+                    if how == "recovered" {
+                        mark_quitting();
+                    }
                     libc::exit(0)
                 }
                 _ => {
@@ -695,6 +720,16 @@ mod tests {
         let (status, log, _) = run("caught");
         assert_eq!(status.code(), Some(0), "{log}");
         assert!(log.contains("caught on purpose"), "{log}");
+
+        // One expected is logged without counting as a crash, and a stray
+        // exit after it is still recorded.
+        let (status, log, marked) = run("recovered");
+        assert_eq!(status.code(), Some(0), "{log}");
+        assert!(log.contains("recovered on purpose"), "{log}");
+        assert!(!marked);
+        let (_, log, marked) = run("recovered-exit");
+        assert!(log.contains("exit without quitting"), "{log}");
+        assert!(marked);
 
         // Its report doesn't crash as the thread's locals go (on macOS).
         let (status, log, marked) = run("exit");

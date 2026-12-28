@@ -26,6 +26,14 @@ impl Workspace {
                 };
                 viewer.cached(tool_style()).into_any_element()
             }
+            (CanvasTool::Office, Some(path)) => self
+                .canvas
+                .office_viewers
+                .entry(tab.id.clone())
+                .or_insert_with(|| cx.new(|cx| OfficeViewer::new(path.clone(), window, cx)))
+                .clone()
+                .cached(tool_style())
+                .into_any_element(),
             (CanvasTool::Editor, Some(path)) => self
                 .file_editor(&tab.id, path, window, cx)
                 .cached(tool_style())

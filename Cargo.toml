@@ -33,6 +33,10 @@ secrets = { path = "crates/secrets" }
 # The canvas browser; its CEF build is girard's `browser` feature. Built on
 # gpui-fast, as gpui-kit is.
 gpui_web = { git = "https://github.com/uxsoft/gpui-web", rev = "e944cb69f1cb761673473a73a2e46a5f2375a687", default-features = false, features = ["gpui-fast"] }
+# Reads Office documents for the canvas (crates/girard/src/office.rs): v0.20.3.
+bitefoundry-docx = { git = "https://github.com/BiteFoundry/bitefoundry-ooxml", rev = "15985b2103b90371e635a4c81b1cb0da10acc7fc", default-features = false }
+bitefoundry-pptx = { git = "https://github.com/BiteFoundry/bitefoundry-ooxml", rev = "15985b2103b90371e635a4c81b1cb0da10acc7fc", default-features = false }
+bitefoundry-xlsx = { git = "https://github.com/BiteFoundry/bitefoundry-ooxml", rev = "15985b2103b90371e635a4c81b1cb0da10acc7fc", default-features = false }
 web_search = { path = "crates/web_search" }
 
 [profile.dev.package."*"]

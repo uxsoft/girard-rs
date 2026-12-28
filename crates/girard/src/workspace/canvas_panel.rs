@@ -18,6 +18,7 @@ use crate::canvas::{
     file_explorer::{FileExplorer, FileExplorerEvent},
     findings_panel::{FindingsPanel, FindingsPanelEvent},
     markdown_viewer::MarkdownViewer,
+    office_viewer::OfficeViewer,
     terminal::view::{TerminalEvent, TerminalView},
 };
 use crate::kanban::Ticket;
@@ -63,6 +64,7 @@ pub(super) struct CanvasViews {
     /// goes.
     pub(super) focus: FocusHandle,
     pub(super) markdown_viewers: HashMap<String, Entity<MarkdownViewer>>,
+    pub(super) office_viewers: HashMap<String, Entity<OfficeViewer>>,
     pub(super) file_editors: HashMap<String, Entity<FileEditor>>,
     /// Close requests from Markdown and Editor tabs.
     pub(super) file_events: HashMap<String, Subscription>,
@@ -96,6 +98,7 @@ impl CanvasViews {
             middle_press: None,
             focus,
             markdown_viewers: HashMap::new(),
+            office_viewers: HashMap::new(),
             file_editors: HashMap::new(),
             file_events: HashMap::new(),
             diff_viewers: HashMap::new(),
@@ -119,6 +122,7 @@ impl CanvasViews {
         cx: &App,
     ) -> Vec<Entity<gpui_web::WebView>> {
         self.markdown_viewers.retain(|id, _| open(id));
+        self.office_viewers.retain(|id, _| open(id));
         self.file_editors.retain(|id, _| open(id));
         self.file_events.retain(|id, _| open(id));
         self.diff_viewers.retain(|id, _| open(id));

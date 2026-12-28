@@ -51,8 +51,13 @@ pub const MAX_MESSAGE_CHARS: usize = 8000;
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest ticket description they accept, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
-/// Longest path `open_markdown` accepts, in characters.
+/// Longest path the canvas tools accept, in characters.
 pub const MAX_PATH_CHARS: usize = 4096;
+
+/// Characters `read_document` returns unless asked for fewer or more, and
+/// the most it returns.
+pub const DEFAULT_DOCUMENT_CHARS: usize = 20_000;
+pub const MAX_DOCUMENT_CHARS: usize = 50_000;
 
 /// How long harnesses wait for one of Girard's tool calls. Some wait for the
 /// user, who gets [`DECISION_TIMEOUT`] to answer.
@@ -240,6 +245,18 @@ pub enum ToolCall {
     /// caller's working directory.
     OpenMarkdown {
         path: String,
+    },
+    /// Shows an Office document in the caller's canvas; `path` as for
+    /// [`Self::OpenMarkdown`].
+    OpenDocument {
+        path: String,
+    },
+    /// Up to `max_chars` characters of an Office document's text from
+    /// character `offset`.
+    ReadDocument {
+        path: String,
+        offset: usize,
+        max_chars: usize,
     },
     ListSkills,
     /// Creates or updates a global skill. `description` and `body` may be
