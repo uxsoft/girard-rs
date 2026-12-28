@@ -73,6 +73,22 @@ impl Workspace {
         session: &Entity<Session>,
         cx: &App,
     ) -> Option<crate::containers::ContainerSpec> {
+        self.container_spec(session, cx)?.ok()
+    }
+
+    /// Whether `session`'s agent is confined to a container, for what Girard
+    /// does on its behalf: one it runs in now, though its agent or sandbox
+    /// was changed or deleted since, or one it is meant for but can't get.
+    pub(in crate::workspace) fn is_sandboxed(&self, session: &Entity<Session>, cx: &App) -> bool {
+        session.read(cx).in_container() || self.container_spec(session, cx).is_some()
+    }
+
+    /// The container of `session`'s agent, or why its sandbox can't be used.
+    fn container_spec(
+        &self,
+        session: &Entity<Session>,
+        cx: &App,
+    ) -> Option<Result<crate::containers::ContainerSpec, String>> {
         let r = &session.read(cx).record;
         let agent = crate::agents::try_hub(cx)?
             .read(cx)
@@ -84,8 +100,7 @@ impl Workspace {
             r.setup.harness,
             &r.id,
             &r.cwd,
-        )?
-        .ok()
+        )
     }
 
     /// The explorer of Files tab `id`, showing `dir`.
@@ -178,7 +193,7 @@ impl Workspace {
             .filter(|id| self.project(id).is_some())
     }
 
-    /// Points Markdown tabs showing `from`, or a file inside it, at its new
+    /// Points tabs showing `from`, or a file inside it, at its new
     /// path `to`.
     pub(super) fn follow_rename(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         let mut moved = Vec::new();
@@ -188,7 +203,12 @@ impl Workspace {
             .canvas_tabs
             .values_mut()
             .flat_map(|tabs| tabs.tabs.iter_mut())
-            .filter(|tab| matches!(tab.tool, CanvasTool::Markdown | CanvasTool::Editor))
+            .filter(|tab| {
+                matches!(
+                    tab.tool,
+                    CanvasTool::Markdown | CanvasTool::Editor | CanvasTool::Office
+                )
+            })
         {
             let Some(rest) = tab.path.as_deref().and_then(|p| p.strip_prefix(from).ok()) else {
                 continue;
@@ -208,6 +228,9 @@ impl Workspace {
         self.canvas
             .markdown_viewers
             .retain(|id, viewer| !moved.contains(id) || viewer.read(cx).is_dirty(cx));
+        self.canvas
+            .office_viewers
+            .retain(|id, _| !moved.contains(id));
         self.canvas
             .file_editors
             .retain(|id, editor| !moved.contains(id) || editor.read(cx).is_dirty(cx));
@@ -372,8 +395,8 @@ impl Workspace {
         crate::canvas::browser::hub::hub(cx).update(cx, |hub, cx| hub.forget(scope, cx));
     }
 
-    /// Shows `path` in a Markdown tab of `scope`, reusing one already showing
-    /// it, and opens the canvas when that scope is on screen. Returns whether
+    /// Shows `path`, a Markdown or Office document, in a tab of `scope`,
+    /// reusing one already showing it, and opens the canvas when that scope is on screen. Returns whether
     /// the file is now visible.
     pub(in crate::workspace) fn open_markdown(
         &mut self,

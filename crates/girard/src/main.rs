@@ -70,6 +70,7 @@ mod movable_dialog;
 mod new_project_dialog;
 mod notices;
 mod notifications;
+mod office;
 mod ollama_models;
 mod palette;
 mod perf;

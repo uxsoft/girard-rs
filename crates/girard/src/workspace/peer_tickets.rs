@@ -120,6 +120,8 @@ impl Workspace {
             | ToolCall::PublishHomeBrief(_)
             | ToolCall::Mcp(_)
             | ToolCall::Graph(_)
+            | ToolCall::OpenDocument { .. }
+            | ToolCall::ReadDocument { .. }
             | ToolCall::Computer(_) => PeerReply::Now(Err("Not a ticket tool.".into())),
         }
     }
@@ -349,14 +351,14 @@ fn ticket_entry(ticket: &Ticket, editable: bool) -> Value {
 }
 
 /// The files at `paths`, absolute or relative to `cwd`, which they must lie
-/// in: a sandboxed agent can't have Girard copy files it can't read itself.
+/// in: a sandboxed agent can't have Girard copy or read files it can't itself.
 /// A file named twice is taken once.
-fn caller_files(paths: &[String], cwd: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn caller_files(paths: &[String], cwd: &Path) -> Result<Vec<PathBuf>, String> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let root = std::fs::canonicalize(cwd)
-        .map_err(|_| "Your working directory is gone; files can't be attached.".to_string())?;
+    let root =
+        std::fs::canonicalize(cwd).map_err(|_| "Your working directory is gone.".to_string())?;
     let mut files: Vec<PathBuf> = Vec::new();
     for path in paths {
         let resolved = resolve_caller_file(path, cwd, &root)?;
@@ -373,8 +375,8 @@ fn resolve_caller_file(path: &str, cwd: &Path, root: &Path) -> Result<PathBuf, S
         std::fs::canonicalize(cwd.join(path)).map_err(|_| format!("No file at {path}."))?;
     if !resolved.starts_with(root) {
         return Err(format!(
-            "{path} is outside your working directory. Attach files from your working \
-             directory; copy others there first."
+            "{path} is outside your working directory. Use files in your working directory; \
+             copy others there first."
         ));
     }
     Ok(resolved)

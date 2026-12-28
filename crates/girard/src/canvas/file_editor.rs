@@ -3,7 +3,7 @@
 
 use crate::design::px;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -17,10 +17,8 @@ use gpui_kit::*;
 use super::markdown_viewer::MAX_FILE_BYTES;
 use crate::code_editor::{self, CodeEditor, CodeEditorEvent};
 
-/// How often a shown file is checked for changes.
+/// How often an open file is checked for changes.
 const POLL: Duration = Duration::from_secs(1);
-/// How recently the editor must have been drawn to count as shown.
-const SHOWN: Duration = Duration::from_secs(2);
 
 /// When and how big the file was when read; a change in either means it
 /// changed on disk.
@@ -110,13 +108,13 @@ pub struct FileEditor {
     state: State,
     /// The file as last read or saved.
     stamp: Stamp,
+    /// The file as last looked at, which under unsaved edits may be newer.
+    seen: Stamp,
     conflict: Option<Conflict>,
     /// Closing the tab waits on the user's answer about unsaved changes.
     confirm_close: bool,
     saving: bool,
     error: Option<String>,
-    /// When the editor was last drawn; polling pauses while it isn't.
-    drawn: Option<Instant>,
     /// The 1-based line to put the cursor on once the file has loaded.
     pending_line: Option<u32>,
     _poll: Task<()>,
@@ -147,15 +145,17 @@ impl FileEditor {
             },
         );
         let poll = cx.spawn_in(window, async move |this, cx| {
-            let drawn = |this: &Self| this.drawn;
-            super::poll::poll(&this, cx, (POLL, SHOWN), drawn, async |cx, first| {
-                let (path, stamp) =
-                    this.read_with(cx, |this, _| (this.path.clone(), this.stamp))?;
+            super::poll::follow(&this, cx, POLL, async |cx, first| {
+                let (path, seen, behind) = this.read_with(cx, |this, cx| {
+                    // Edits that kept a newer version out may be undone.
+                    let behind = this.stamp != this.seen && !this.is_dirty(cx);
+                    (this.path.clone(), this.seen, behind)
+                })?;
                 let loaded = cx
                     .background_executor()
                     .spawn(async move {
                         let now = file_stamp(&path);
-                        (now != stamp || first).then(|| (now, read(&path)))
+                        (now != seen || first || behind).then(|| (now, read(&path)))
                     })
                     .await;
                 if let Some((stamp, loaded)) = loaded {
@@ -172,11 +172,11 @@ impl FileEditor {
             editor,
             state: State::Loading,
             stamp: None,
+            seen: None,
             conflict: None,
             confirm_close: false,
             saving: false,
             error: None,
-            drawn: None,
             pending_line: None,
             _poll: poll,
             _subscription: subscription,
@@ -224,6 +224,7 @@ impl FileEditor {
         cx: &mut Context<Self>,
     ) {
         let dirty = self.is_dirty(cx);
+        self.seen = stamp;
         match loaded {
             Loaded::Text(text) => {
                 if dirty {
@@ -292,6 +293,7 @@ impl FileEditor {
                 match written {
                     Ok(stamp) => {
                         this.stamp = stamp;
+                        this.seen = stamp;
                         this.conflict = None;
                         // Edits made while saving stay unsaved.
                         this.editor.update(cx, |editor, cx| {
@@ -421,7 +423,6 @@ impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = window;
         crate::perf::count(crate::perf::Counter::CanvasRender);
-        self.drawn = Some(Instant::now());
         let theme = cx.theme().clone();
         let note = |text: String| super::note(text, &theme);
         let name = self
@@ -557,5 +558,65 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "echo someone else, longer\n"
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn reads_a_change_under_unsaved_edits_once() {
+        use std::{cell::Cell, rc::Rc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one").unwrap();
+        let mut cx = crate::workspace::test_support::plain_cx();
+        let mut editor = None;
+        let size = size(gpui_kit::px(600.), gpui_kit::px(400.));
+        let window: AnyWindowHandle = cx
+            .open_window(size, |window, cx| {
+                let view = cx.new(|cx| FileEditor::new(path.clone(), window, cx));
+                editor = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap()
+            .into();
+        let editor = editor.unwrap();
+        cx.run_until_parked();
+        let edit = |cx: &mut HeadlessAppContext, text: &str| {
+            cx.update_window(window, |_, window, cx| {
+                editor.update(cx, |e, cx| e.preview_edit(text, window, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let tick = |cx: &mut HeadlessAppContext| {
+            cx.advance_clock(POLL);
+            cx.run_until_parked();
+        };
+        edit(&mut cx, "mine");
+        std::fs::write(&path, "theirs").unwrap();
+        tick(&mut cx);
+        assert_eq!(
+            cx.update(|cx| editor.read(cx).conflict),
+            Some(Conflict::Changed)
+        );
+
+        let notified = Rc::new(Cell::new(0));
+        let count = notified.clone();
+        let _observed = cx.update(|cx| cx.observe(&editor, move |_, _| count.set(count.get() + 1)));
+        for _ in 0..3 {
+            tick(&mut cx);
+        }
+        assert_eq!(notified.get(), 0, "nothing new on disk");
+        std::fs::write(&path, "theirs again").unwrap();
+        tick(&mut cx);
+        assert!(notified.get() > 0);
+
+        // With the edits undone, the version on disk comes in.
+        edit(&mut cx, "one");
+        tick(&mut cx);
+        cx.update(|cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.editor.read(cx).text(cx), "theirs again");
+            assert_eq!(editor.conflict, None);
+        });
     }
 }

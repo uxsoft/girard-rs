@@ -1,7 +1,7 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
 //! project. Diff tabs show a checkout's uncommitted changes, Files tabs browse
-//! its folder, Markdown tabs show a document or picture, Editor tabs edit a
-//! text file, To-dos tabs show the open session's task list, Subagents tabs
+//! its folder, Markdown tabs show a document or picture, Office tabs show a
+//! Word, Excel or PowerPoint document, Editor tabs edit a text file, To-dos tabs show the open session's task list, Subagents tabs
 //! show what the open session's subagents are doing, Browser tabs show web
 //! pages, Terminal tabs run a shell and Processes tabs list what the
 //! project's tickets and sessions have running.
@@ -19,6 +19,7 @@ pub mod file_explorer;
 pub mod files;
 pub mod findings_panel;
 pub mod markdown_viewer;
+pub mod office_viewer;
 mod poll;
 pub mod processes;
 pub mod subagents_panel;
@@ -48,6 +49,9 @@ pub enum CanvasTool {
     /// A text file being edited. Not offered as a new tab: it opens from
     /// Files.
     Editor,
+    /// A Word, Excel or PowerPoint document. Not offered as a new tab: it
+    /// opens from Files, or when an agent shows one.
+    Office,
     /// The open session's code review findings. Not offered as a new tab:
     /// it opens when an agent reports findings.
     Findings,
@@ -76,6 +80,7 @@ impl CanvasTool {
             Self::Terminal => "Terminal",
             Self::Processes => "Processes",
             Self::Editor => "Editor",
+            Self::Office => "Document",
             Self::Findings => "Findings",
         }
     }
@@ -101,6 +106,7 @@ impl CanvasTool {
             Self::Terminal => Lucide::SquareTerminal,
             Self::Processes => Lucide::Activity,
             Self::Editor => Lucide::FileCode,
+            Self::Office => Lucide::FileText,
             Self::Findings => Lucide::Search,
         })
     }
@@ -281,7 +287,9 @@ impl CanvasTabs {
             {
                 return self.show(tab.tool);
             }
-            CanvasTool::Markdown | CanvasTool::Editor if tab.path.is_some() => {
+            CanvasTool::Markdown | CanvasTool::Editor | CanvasTool::Office
+                if tab.path.is_some() =>
+            {
                 if let Some(open) = self
                     .tabs
                     .iter()
@@ -414,11 +422,13 @@ impl ClosedTabs {
     }
 }
 
-/// The tool a file opens in: documents and pictures in Markdown, other
-/// files in the editor.
+/// The tool a file opens in: documents and pictures in Markdown, Office
+/// documents in Office, other files in the editor.
 pub fn tool_for_file(path: &Path) -> CanvasTool {
     if markdown_viewer::renders(path) {
         CanvasTool::Markdown
+    } else if crate::office::is_document(path) {
+        CanvasTool::Office
     } else {
         CanvasTool::Editor
     }
@@ -460,6 +470,7 @@ pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
         CanvasTool::Terminal => "Open a session or board to start a shell",
         CanvasTool::Processes => "Open a session or board to see its processes",
         CanvasTool::Editor => "Open a file from Files to edit it",
+        CanvasTool::Office => "Agents open Office documents here",
         CanvasTool::Findings => "Open a session to see its code review findings",
     };
     v_flex()
@@ -802,6 +813,14 @@ mod tests {
         assert_eq!(
             tool_for_file(Path::new("/r/Dockerfile")),
             CanvasTool::Editor
+        );
+        for name in ["a.docx", "b.XLSM", "c.pptx", "old.doc"] {
+            assert_eq!(tool_for_file(Path::new(name)), CanvasTool::Office);
+        }
+        assert!(!CanvasTool::ALL.contains(&CanvasTool::Office));
+        assert_eq!(
+            serde_json::to_string(&CanvasTool::Office).unwrap(),
+            "\"office\""
         );
         assert!(!CanvasTool::ALL.contains(&CanvasTool::Editor));
         assert_eq!(

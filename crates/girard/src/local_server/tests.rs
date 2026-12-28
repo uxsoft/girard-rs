@@ -43,6 +43,14 @@ fn echo() -> ToolSender {
                     value
                 }
                 ToolCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
+                ToolCall::OpenDocument { path } => {
+                    json!({ "caller": req.caller, "document": path })
+                }
+                ToolCall::ReadDocument {
+                    path,
+                    offset,
+                    max_chars,
+                } => json!({ "document": path, "offset": offset, "max_chars": max_chars }),
                 ToolCall::ListSkills => json!({ "caller": req.caller, "call": "list_skills" }),
                 ToolCall::SaveSkill {
                     name,
@@ -139,6 +147,8 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "create_ticket",
             "edit_ticket",
             "open_markdown",
+            "open_document",
+            "read_document",
             "web_search",
             "list_skills",
             "save_skill",
@@ -294,6 +304,8 @@ async fn leaves_out_disabled_tool_groups() {
             "create_ticket",
             "edit_ticket",
             "open_markdown",
+            "open_document",
+            "read_document",
             "web_search",
             "list_skills",
             "save_skill",
@@ -576,6 +588,39 @@ async fn forwards_and_checks_open_markdown() {
             .unwrap()
             .contains("open_markdown")
     );
+}
+
+#[test]
+fn reads_document_arguments() {
+    let parse = |args: Value| {
+        let spec = TOOL_GROUPS.iter().flat_map(|g| g.tools);
+        let spec = spec.into_iter().find(|t| t.name == "read_document");
+        (spec.unwrap().parse)(&args)
+    };
+    let read = |args| match parse(args).unwrap_or_else(|e| panic!("{e}")) {
+        ToolCall::ReadDocument {
+            path,
+            offset,
+            max_chars,
+        } => (path, offset, max_chars),
+        _ => panic!("another call"),
+    };
+    let a = "a.docx".to_string();
+    assert_eq!(
+        read(json!({ "path": "a.docx" })),
+        (a.clone(), 0, DEFAULT_DOCUMENT_CHARS)
+    );
+    assert_eq!(
+        read(json!({ "path": "a.docx", "offset": 7, "max_chars": 9_000_000 })),
+        (a, 7, MAX_DOCUMENT_CHARS)
+    );
+    for args in [
+        json!({}),
+        json!({ "path": "a.docx", "offset": -1 }),
+        json!({ "path": "a.docx", "max_chars": "many" }),
+    ] {
+        assert!(parse(args.clone()).is_err(), "{args}");
+    }
 }
 
 #[tokio::test]

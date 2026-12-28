@@ -42,6 +42,14 @@ pub(in super::super) const ALL: &[Scenario] = &[
         run: canvas,
     },
     Scenario {
+        id: "documents",
+        area: AREA,
+        feature: "Open and read an Office document",
+        mechanism: "`open_document`, `read_document`",
+        expected: &[],
+        run: documents,
+    },
+    Scenario {
         id: "web_search",
         area: AREA,
         feature: "Web search",
@@ -228,6 +236,37 @@ fn canvas(h: HarnessKind) -> Outcome {
                 opened,
                 "no Markdown tab for NOTES.md; tools: {:?}",
                 tool_names(rig)
+            );
+            Ok(Outcome::Pass)
+        },
+    )
+}
+
+fn documents(h: HarnessKind) -> Outcome {
+    live(
+        "documents",
+        h,
+        |s| s.record.setup.mode = free_mode(h).into(),
+        |rig| {
+            let bytes = crate::office::fixtures::docx(&["The launch code word is marmalade."]);
+            std::fs::write(rig.repo.join("PLAN.docx"), bytes).unwrap();
+            call(
+                rig,
+                "Show me PLAN.docx (in the current directory) with the girard MCP server's \
+                 `open_document` tool, then read it with its `read_document` tool. Reply DONE.",
+            )?;
+            let opened = rig.cx.update(|cx| {
+                let tabs = &rig.workspace.read(cx).settings.ui.canvas_tabs;
+                tabs.values().flat_map(|t| t.tabs.iter()).any(|t| {
+                    t.tool == CanvasTool::Office
+                        && t.path.as_ref().is_some_and(|p| p.ends_with("PLAN.docx"))
+                })
+            });
+            let tools = tool_names(rig);
+            ensure!(opened, "no tab for PLAN.docx; tools: {tools:?}");
+            ensure!(
+                tools.iter().any(|t| t.contains("read_document")),
+                "the document wasn't read; tools: {tools:?}"
             );
             Ok(Outcome::Pass)
         },

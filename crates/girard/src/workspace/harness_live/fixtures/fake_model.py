@@ -920,6 +920,15 @@ def canvas(ctx):
     return Text("DONE")
 
 
+@rule(r"Show me PLAN\.docx")
+def documents(ctx):
+    tool = ["open_document", "read_document"][len(ctx.steps) : len(ctx.steps) + 1]
+    name = ctx.mcp(tool[0]) if tool else None
+    if name:
+        return ctx.call(name, {"path": ctx.absolute("PLAN.docx")})
+    return Text("DONE")
+
+
 @rule(r"Search the web with the girard MCP server's `web_search` tool")
 def web_search(ctx):
     name = ctx.mcp("web_search")
