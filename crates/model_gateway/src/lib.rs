@@ -9,7 +9,8 @@
 //! * `/v1/chat/completions` — OpenAI Chat Completions (Copilot CLI).
 //!
 //! A request is passed through when the upstream serves the model in the
-//! client's format. Otherwise it is decoded into the wire-neutral `ir` and
+//! client's format, and takes the tools that come in it
+//! ([`Upstream::functions_only`]). Otherwise it is decoded into the wire-neutral `ir` and
 //! encoded in a format the upstream does serve, and the answer comes back
 //! the same way (see `wire`). Each format has one codec, so any harness
 //! reaches any model in one translation, and a harness speaking a new format
@@ -186,6 +187,26 @@ pub trait Upstream: Send + Sync + 'static {
     fn request_headers(&self, initiator: &str) -> Vec<(String, String)> {
         let _ = initiator;
         Vec::new()
+    }
+
+    /// Changes a request for `path` to what an HTTP upstream takes, such as
+    /// leaving out a field it always refuses.
+    fn adapt_request(&self, path: &str, body: &mut Value) {
+        let _ = (path, body);
+    }
+
+    /// The only tools it takes on Responses are functions (and its own web
+    /// search): Codex's `custom` and `namespace` tools are turned into
+    /// functions, and the calls to them back.
+    fn functions_only(&self) -> bool {
+        false
+    }
+
+    /// The upstream answered 401 to `creds`. True when it can give others,
+    /// which [`Self::credentials`] is then asked for.
+    fn credentials_refused<'a>(&'a self, creds: &'a UpstreamCredentials) -> BoxFuture<'a, bool> {
+        let _ = creds;
+        Box::pin(async { false })
     }
 
     /// Gets `model` ready before a request for it is sent, when the

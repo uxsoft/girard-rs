@@ -31,6 +31,14 @@ pub(crate) fn repair_openai_request(req: &mut Value, message: &str) -> bool {
         let think = remove_path(req, &["think"]);
         return effort || reasoning || think;
     }
+    // xAI, which names the parameter its own way: `Model grok-build-0.1 does
+    // not support parameter reasoningEffort.`
+    if let Some((_, name)) = message.split_once("does not support parameter ") {
+        let name = name.split_whitespace().next().unwrap_or_default();
+        let name = snake_case(name.trim_matches(|c: char| !c.is_ascii_alphanumeric()));
+        let nested = name == "reasoning_effort" && remove_path(req, &["reasoning", "effort"]);
+        return remove_path(req, &[&name]) || nested;
+    }
     // Some upstreams (Copilot) don't run OpenAI's server-side search tool.
     if lower.contains("web search tool is not supported") {
         let Some(tools) = req["tools"].as_array_mut() else {
@@ -60,6 +68,18 @@ pub(crate) fn repair_openai_request(req: &mut Value, message: &str) -> bool {
     };
     let path: Vec<&str> = name.split('.').collect();
     remove_path(req, &path)
+}
+
+/// `reasoningEffort` → `reasoning_effort`.
+fn snake_case(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && !out.is_empty() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
 }
 
 /// The first `'...'`, `"..."` or `` `...` `` quoted word in `s`.

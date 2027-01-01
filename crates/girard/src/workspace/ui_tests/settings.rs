@@ -544,7 +544,7 @@ fn settings_ui_preview() {
                 .update_window(handle.into(), |_, window, cx| {
                     workspace.update(cx, |w, cx| {
                         w.hub.update(cx, |h, cx| {
-                            if h.providers().len() < 5 {
+                            if h.providers().len() < 6 {
                                 h.save_endpoint(
                                     None,
                                     "OpenRouter",
@@ -627,6 +627,18 @@ fn settings_ui_preview() {
             })
             .unwrap();
             shoot(&mut cx, "harnesses");
+            cx.update_window(handle.into(), |_, window, cx| {
+                settings.update(cx, |s, cx| {
+                    s.preview_nav_search("auto mode", window, cx);
+                    s.open_first_match(cx);
+                });
+                assert_eq!(
+                    settings.read(cx).section(),
+                    crate::settings_dialog::Section::AutoMode
+                );
+            })
+            .unwrap();
+            shoot(&mut cx, "auto-mode");
             cx.update_window(handle.into(), |_, window, cx| {
                 // A search narrows the sidebar; Enter opens the first match.
                 settings.update(cx, |s, cx| {

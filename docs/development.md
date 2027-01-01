@@ -7,17 +7,17 @@ How Girard is built, tested, packaged and released. For using it, see the [user 
 ```mermaid
 flowchart LR
   UI[GPUI app<br/>sidebar · transcript · composer · settings] --> H[Harness trait<br/>Claude Code · Codex · Copilot CLI]
-  UI --> PR[Provider trait<br/>Claude · ChatGPT · Copilot · OpenAI-compatible]
+  UI --> PR[Provider trait<br/>Claude · ChatGPT · Copilot · Grok · OpenAI-compatible]
   H -->|native auth| Vendor[Anthropic / OpenAI / Copilot]
   H -->|Messages · Responses · Chat| GW[Local gateway<br/>127.0.0.1:random]
   PR -->|Upstream| GW
-  GW --> Up[api.githubcopilot.com<br/>or endpoint base URL]
+  GW --> Up[api.githubcopilot.com<br/>api.x.ai<br/>or endpoint base URL]
 ```
 
 | Crate | Purpose |
 |---|---|
 | `agent_core` | Shared vocabulary: `HarnessKind`, `ProviderKind`, the `route(harness, provider)` compatibility matrix, the `Harness`/`AgentProcess` traits, models, modes, and the agent event stream. |
-| `providers` | The `Provider` trait (sign in/out, connect → account + models + optional gateway `Upstream`), the five implementations, the endpoint and Bedrock `Registry`, `launch`, which turns a provider connection plus a route into a harness `Binding`, and `copilot_auth`: GitHub device-flow login, Copilot token exchange and refresh, and model listing. |
+| `providers` | The `Provider` trait (sign in/out, connect → account + models + optional gateway `Upstream`), its implementations, the endpoint and Bedrock `Registry`, `launch`, which turns a provider connection plus a route into a harness `Binding`, `copilot_auth`: GitHub device-flow login, Copilot token exchange and refresh, and model listing, and `grok_auth`: xAI device-flow login and the process-wide session that refreshes its tokens (each refresh token works once). |
 | `secrets` | The OS keychain (`keyring`), with Linux fallbacks to `systemd-creds` encrypted files and the kernel keyring. |
 | `bedrock` | One AWS profile and region: credentials through the AWS SDK, `aws sso login`, Claude model discovery, and `InvokeModel` with Anthropic's own request body. |
 | `model_gateway` | The local model gateway (secret-protected). Serves `/v1/messages`, `/v1/responses` and `/v1/chat/completions` for every connected upstream. A request passes through when the upstream serves the model in the client's format; otherwise its format's codec (`wire`) decodes it into a wire-neutral representation (`ir`) and another codec encodes it in a format the upstream serves, preferring Messages for Claude models and Responses for the rest, and the answer comes back the same way, streamed or whole. Each format has one codec, so a harness speaking a new format needs only a codec for it. Signed reasoning (Anthropic's thinking signatures, OpenAI's encrypted reasoning) crosses formats inside the other format's opaque field, so a tool loop keeps its reasoning. Upstream rejections are repaired and retried on every route. An upstream that isn't a plain HTTP endpoint (Bedrock) answers the request itself through `Upstream::send`. |

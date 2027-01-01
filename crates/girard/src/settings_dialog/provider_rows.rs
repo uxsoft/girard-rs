@@ -140,6 +140,7 @@ impl SettingsDialog {
 
         let icon = match kind {
             ProviderKind::Copilot => Icon::new(IconName::Github),
+            ProviderKind::Grok => Icon::new(crate::assets::BrandIcon::Grok),
             ProviderKind::OpenAiCompatible => Icon::new(IconName::Globe),
             // The component set has no cloud; the icon assets do.
             ProviderKind::Bedrock => Icon::new(gpui_kit::assets::IconName::Cloud),

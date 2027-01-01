@@ -357,6 +357,46 @@ pub fn parse_openrouter_key(v: &Value, usage: &mut Usage) {
     }
 }
 
+// MARK: Grok
+
+/// The Grok CLI backend's `GET /v1/billing?format=credits`. Amounts are in
+/// cents, as `{"val": n}`; every field may be missing.
+pub fn parse_grok_billing(v: &Value, usage: &mut Usage) {
+    let config = &v["config"];
+    let cents = |key: &str| config[key]["val"].as_f64().unwrap_or_default().abs() / 100.;
+    usage.plan = ["subscriptionTier", "subscription_tier"]
+        .into_iter()
+        .find_map(|key| v[key].as_str())
+        .filter(|plan| !plan.is_empty())
+        .map(str::to_string);
+    let period = &config["currentPeriod"];
+    let percent = config["creditUsagePercent"].as_f64().or_else(|| {
+        let limit = cents("monthlyLimit");
+        (limit > 0.).then(|| cents("used") / limit * 100.)
+    });
+    match percent {
+        Some(percent) => usage.meters.push(UsageMeter {
+            label: match period["type"].as_str() {
+                Some(kind) if kind.ends_with("WEEKLY") => "Week".into(),
+                _ => "Month".into(),
+            },
+            used_percent: percent.clamp(0., 100.) as f32,
+            detail: None,
+            resets_at: iso_time(&period["end"]).or_else(|| iso_time(&config["billingPeriodEnd"])),
+        }),
+        None => usage.note = Some("xAI doesn't say how much of the plan is used".into()),
+    }
+    let cap = cents("onDemandCap");
+    if cap > 0. {
+        usage.spend = Some(Spend {
+            label: "Extra usage".into(),
+            amount: cents("onDemandUsed"),
+            limit: Some(cap),
+            currency: "USD".into(),
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +482,42 @@ mod tests {
         assert!((m.used_percent - 70.7).abs() < 0.1);
         assert!(m.resets_at.is_some());
         assert_eq!(usage.note.as_deref(), Some("Unlimited: Chat, Completions"));
+    }
+
+    #[test]
+    fn parses_grok_billing() {
+        let mut u = empty();
+        let v = json!({"subscriptionTier": "SuperGrok", "config": {
+            "creditUsagePercent": 34.0,
+            "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY",
+                "start": "2026-12-28T00:00:00Z", "end": "2027-01-04T00:00:00Z"},
+            "onDemandCap": {"val": 5000}, "onDemandUsed": {"val": 340},
+        }});
+        parse_grok_billing(&v, &mut u);
+        assert_eq!(u.plan.as_deref(), Some("SuperGrok"));
+        assert_eq!(u.meters.len(), 1);
+        assert_eq!(
+            (u.meters[0].label.as_str(), u.meters[0].used_percent),
+            ("Week", 34.)
+        );
+        assert!(u.meters[0].resets_at.is_some());
+        assert_eq!(u.spend.unwrap().summary(), "$3.40 of $50.00");
+
+        // A month in money; a cap of nothing (`{}` is zero) isn't a limit.
+        let mut u = empty();
+        let v = json!({"config": {"monthlyLimit": {"val": 2000}, "used": {"val": 500},
+            "billingPeriodEnd": "2027-02-01T00:00:00Z", "onDemandCap": {}}});
+        parse_grok_billing(&v, &mut u);
+        assert_eq!(
+            (u.meters[0].label.as_str(), u.meters[0].used_percent),
+            ("Month", 25.)
+        );
+        assert!(u.meters[0].resets_at.is_some() && u.spend.is_none());
+
+        // Not told is not 0%.
+        let mut u = empty();
+        parse_grok_billing(&json!({"config": {}}), &mut u);
+        assert!(u.meters.is_empty() && u.note.is_some());
     }
 
     #[test]

@@ -259,7 +259,8 @@ async fn serve(
         api,
     };
     let streaming = req["stream"].as_bool().unwrap_or(false);
-    if wire == client {
+    let rewritten = wire == WireApi::Responses && upstream.functions_only();
+    if wire == client && !rewritten {
         passthrough(&target, wire, headers, req, streaming).await
     } else {
         tracing::debug!("translating {client:?} to {wire:?} for {model}");

@@ -14,6 +14,8 @@ mod claude;
 pub use claude::{sign_in_expiry, subscription_access_token};
 mod copilot;
 pub mod copilot_auth;
+mod grok;
+pub mod grok_auth;
 pub mod ollama;
 mod openai;
 mod registry;
@@ -37,6 +39,7 @@ pub use bedrock::{BedrockConfig, BedrockProvider};
 pub use chatgpt::ChatGptProvider;
 pub use claude::ClaudeProvider;
 pub use copilot::{CopilotProvider, CopilotUpstream};
+pub use grok::{GrokProvider, GrokUpstream};
 pub use ollama::OllamaProvider;
 pub use openai::{DevProvider, OpenAiCompatibleProvider};
 pub use registry::{EndpointConfig, PRESETS, Preset, Registry};
@@ -45,6 +48,8 @@ pub use usage::{ApiValue, Spend, Usage, UsageMeter, money};
 pub const CLAUDE_ID: &str = "claude";
 pub const CHATGPT_ID: &str = "chatgpt";
 pub const COPILOT_ID: &str = "copilot";
+/// Not `grok`, which an endpoint the user named Grok has.
+pub const GROK_ID: &str = "grok-subscription";
 pub const DEV_ID: &str = "dev";
 pub const OLLAMA_ID: &str = "ollama";
 

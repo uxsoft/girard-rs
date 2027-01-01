@@ -1,7 +1,7 @@
 # Girard
 
 A desktop agent orchestrator in the spirit of the GitHub Copilot app, built in Rust with [GPUI](https://www.gpui.rs/) (via `gpui-kit`).
-Sign in with your **Claude**, **ChatGPT** or **GitHub Copilot** subscription — or add any **OpenAI-compatible endpoint** (OpenRouter, a local server, …) — and run multiple coding agents side by side, each in its own folder. Every session picks its own **harness** (Claude Code, Codex or Copilot CLI) and **model**.
+Sign in with your **Claude**, **ChatGPT**, **GitHub Copilot** or **Grok** subscription — or add any **OpenAI-compatible endpoint** (OpenRouter, a local server, …) — and run multiple coding agents side by side, each in its own folder. Every session picks its own **harness** (Claude Code, Codex or Copilot CLI) and **model**.
 
 ![Girard's Kanban board, with tickets from the Backlog to Done](docs/images/screenshot.png)
 
@@ -50,4 +50,5 @@ The first build downloads Chromium (CEF) for the canvas browser. Where that isn'
 ## Notes
 
 - The Copilot API used by the gateway is the same one used by Copilot editor integrations; it is not a documented public API and may change. Use it within the terms of your Copilot subscription.
+- xAI registers no sign-in clients for other apps, so signing in to Grok uses the public client id of its own Grok CLI, as OpenCode does, and xAI's page may say "Grok Build". Models are served from xAI's public API (`api.x.ai`), which not every Grok plan includes. Use it within the terms of your subscription.
 - Networks that intercept TLS are supported: HTTP uses the platform TLS stack (system trust store).

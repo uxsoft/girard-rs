@@ -26,10 +26,11 @@ use crate::provider_hub::ProviderHub;
 use crate::session::auto_review::{ReviewRequest, Verdict};
 
 /// The providers the matrix shows, as Settings › Harnesses does.
-const PROVIDERS: [ProviderKind; 7] = [
+const PROVIDERS: [ProviderKind; 8] = [
     ProviderKind::ClaudeSubscription,
     ProviderKind::ChatGpt,
     ProviderKind::Copilot,
+    ProviderKind::Grok,
     ProviderKind::Bedrock,
     ProviderKind::OpenAiCompatible,
     ProviderKind::Ollama,
@@ -48,6 +49,7 @@ fn column_label(kind: ProviderKind) -> &'static str {
         ProviderKind::ClaudeSubscription => "Claude",
         ProviderKind::ChatGpt => "ChatGPT",
         ProviderKind::Copilot => "Copilot",
+        ProviderKind::Grok => "Grok",
         ProviderKind::Bedrock => "Bedrock",
         ProviderKind::OpenAiCompatible => "Endpoints",
         ProviderKind::Ollama => "Ollama",
@@ -474,7 +476,8 @@ impl AutoModeSettings {
         let brand = crate::design::brand(cx);
         let name = decider_name(decider, self.hub.read(cx));
         let reachable = self.hub.read(cx).decider_reachable();
-        const COLUMN: f32 = 92.;
+        // Every column fits the dialog at its full width.
+        const COLUMN: f32 = 80.;
         let cell = |text: SharedString, girard: bool| {
             div()
                 .w(px(COLUMN))
@@ -562,7 +565,7 @@ impl AutoModeSettings {
                     .border_color(theme.border)
                     .child(
                         v_flex()
-                            .min_w(px(110. + 7. * COLUMN + 24.))
+                            .min_w(px(110. + PROVIDERS.len() as f32 * COLUMN + 24.))
                             .child(header)
                             .children(rows),
                     ),

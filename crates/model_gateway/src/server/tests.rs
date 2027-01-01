@@ -1466,3 +1466,230 @@ fn safeguard_betas_go_with_their_field() {
     ));
     assert!(!refuses_safeguards("max_tokens: field required"));
 }
+
+/// xAI's error shape: the message is read from it, not the `code` key, so a
+/// refused parameter is repaired and the client sees plain words.
+#[test]
+fn reads_xais_error_shape() {
+    let body = r#"{"code":"invalid-argument","error":"Unsupported parameter: 'top_p'"}"#;
+    let message = forward::error_message(body);
+    assert_eq!(message, "Unsupported parameter: 'top_p'");
+    let mut req = json!({"model": "grok-4.7", "code": 1, "top_p": 1});
+    assert!(repair_openai_request(&mut req, &message));
+    assert_eq!(req, json!({"model": "grok-4.7", "code": 1}));
+}
+
+/// An upstream changes what it is sent on every route, passed through or
+/// translated.
+#[tokio::test]
+async fn upstreams_adapt_their_requests() {
+    struct Adapting(Arc<WireFake>);
+    impl Upstream for Adapting {
+        fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+            self.0.credentials()
+        }
+        fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+            self.0.models()
+        }
+        fn adapt_request(&self, path: &str, body: &mut Value) {
+            assert_eq!(path, RESPONSES_PATH);
+            body["reasoning"]
+                .as_object_mut()
+                .map(|r| r.remove("summary"));
+        }
+    }
+    let reply = json!({"id": "r", "status": "completed", "output": [
+        {"type": "message", "content": [{"type": "output_text", "text": "ok"}]},
+    ]});
+    let fake = WireFake::start(RESPONSES_PATH, "grok-4.7", None, reply, vec![]).await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("grok", Arc::new(Adapting(fake.clone())));
+    for (url, body) in [
+        (
+            format!("{}/responses", gateway.openai_base("grok")),
+            json!({"model": "grok-4.7", "input": "hi",
+                   "reasoning": {"effort": "low", "summary": "auto"}}),
+        ),
+        (
+            format!("{}/v1/messages", gateway.anthropic_base("grok")),
+            json!({"model": "grok-4.7", "max_tokens": 9, "output_config": {"effort": "low"},
+                   "thinking": {"type": "adaptive"},
+                   "messages": [{"role": "user", "content": "hi"}]}),
+        ),
+    ] {
+        let (status, text) = post_json(url, &gateway.secret, body).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let sent = fake.requests.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["reasoning"], json!({"effort": "low"}));
+    }
+}
+
+/// xAI's refusal of an effort, on both wires; the user's own choice stays.
+#[test]
+fn repairs_an_effort_xai_refuses() {
+    let message = "Model grok-build-0.1 does not support parameter reasoningEffort.";
+    for (req, left) in [
+        (
+            json!({"reasoning": {"effort": "low", "summary": "auto"}}),
+            json!({"reasoning": {"summary": "auto"}}),
+        ),
+        (json!({"reasoning_effort": "low"}), json!({})),
+    ] {
+        assert!(!repair_openai_with_effort(&mut req.clone(), message, true));
+        let mut repaired = req;
+        assert!(repair_openai_with_effort(&mut repaired, message, false));
+        assert_eq!(repaired, left);
+        assert!(!repair_openai_request(&mut repaired, message));
+    }
+}
+
+/// [`WireFake`] taking only functions, as xAI does.
+struct FunctionsOnly(Arc<WireFake>);
+
+impl Upstream for FunctionsOnly {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+        self.0.credentials()
+    }
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        self.0.models()
+    }
+    fn functions_only(&self) -> bool {
+        true
+    }
+}
+
+/// Codex's freeform and namespaced tools reach such an upstream as functions,
+/// those in its history too, and the calls come back as Codex offered them.
+#[tokio::test]
+async fn codex_tools_become_functions_and_calls_come_back() {
+    let output = json!([
+        {"type": "function_call", "id": "1", "call_id": "c1", "name": "apply_patch",
+         "arguments": r#"{"input":"*** Begin Patch"}"#},
+        {"type": "function_call", "id": "2", "call_id": "c2", "name": "mcp__docs__search",
+         "arguments": r#"{"q":"x"}"#},
+    ]);
+    let events = vec![
+        json!({"type": "response.created", "response": {"id": "r", "model": "grok-4.7"}}),
+        json!({"type": "response.output_item.done", "output_index": 0, "item": output[0]}),
+        json!({"type": "response.output_item.done", "output_index": 1, "item": output[1]}),
+        json!({"type": "response.completed", "response": {"id": "r", "status": "completed"}}),
+    ];
+    let reply = json!({"id": "r", "status": "completed", "output": output});
+    let fake = WireFake::start(RESPONSES_PATH, "grok-4.7", None, reply, events).await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("grok", Arc::new(FunctionsOnly(fake.clone())));
+    let body = json!({
+        "model": "grok-4.7", "prompt_cache_key": "k",
+        "tools": [
+            {"type": "custom", "name": "apply_patch", "description": "Patches.",
+             "format": {"type": "grammar", "syntax": "lark", "definition": "start: x"}},
+            {"type": "namespace", "name": "mcp__docs", "tools": [
+                {"type": "function", "name": "search", "parameters": {"type": "object"}}]},
+        ],
+        "input": [
+            {"type": "message", "role": "user", "content": "hi"},
+            {"type": "custom_tool_call", "call_id": "c0", "name": "apply_patch", "input": "old"},
+            {"type": "custom_tool_call_output", "call_id": "c0", "output": "done"},
+        ],
+    });
+    let url = format!("{}/responses", gateway.openai_base("grok"));
+    let (status, text) = post_json(url.clone(), &gateway.secret, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let sent = fake.requests.lock().unwrap().pop().unwrap();
+    let kinds: Vec<&str> = (sent["tools"].as_array().unwrap().iter())
+        .map(|t| t["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["function", "function"]);
+    assert_eq!(sent["input"][1]["type"], "function_call");
+    assert_eq!(sent["input"][1]["arguments"], r#"{"input":"old"}"#);
+    assert_eq!(sent["input"][2]["type"], "function_call_output");
+    assert_eq!(sent["prompt_cache_key"], "k");
+
+    let check = |output: &Value| {
+        assert_eq!(output[0]["type"], "custom_tool_call");
+        assert_eq!(output[0]["input"], "*** Begin Patch");
+        assert_eq!(output[1]["namespace"], "mcp__docs");
+        assert_eq!(output[1]["name"], "search");
+    };
+    check(&serde_json::from_str::<Value>(&text).unwrap()["output"]);
+
+    let mut streamed = body;
+    streamed["stream"] = json!(true);
+    let (status, text) = post_json(url, &gateway.secret, streamed).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let last = text.lines().rfind(|l| l.starts_with("data: ")).unwrap();
+    let last: Value = serde_json::from_str(&last["data: ".len()..]).unwrap();
+    check(&last["response"]["output"]);
+}
+
+/// Credentials refused before their time are replaced, once per request.
+#[tokio::test]
+async fn refused_credentials_are_renewed_once() {
+    struct Expiring {
+        base: String,
+        /// The token handed out, and whether it can be replaced.
+        token: Mutex<u32>,
+        renews: bool,
+    }
+    impl Upstream for Expiring {
+        fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+            let headers = vec![("x-token".into(), self.token.lock().unwrap().to_string())];
+            let api_base = self.base.clone();
+            Box::pin(async { Ok(UpstreamCredentials { api_base, headers }) })
+        }
+        fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+            Box::pin(async { Ok(vec![UpstreamModel::new("m", &[CHAT_PATH])]) })
+        }
+        fn credentials_refused<'a>(
+            &'a self,
+            creds: &'a UpstreamCredentials,
+        ) -> futures::future::BoxFuture<'a, bool> {
+            let mut token = self.token.lock().unwrap();
+            assert_eq!(creds.headers[0].1, token.to_string());
+            *token += 1;
+            Box::pin(async { self.renews })
+        }
+    }
+    // Accepts only token 1.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let app = Router::new().route(
+        CHAT_PATH,
+        post(move |headers: HeaderMap| async move {
+            let token = headers["x-token"].to_str().unwrap().to_string();
+            log.lock().unwrap().push(token.clone());
+            if token == "1" {
+                Json(json!({"choices": []})).into_response()
+            } else {
+                (StatusCode::UNAUTHORIZED, Json(json!({"error": "expired"}))).into_response()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let gateway = start().await.unwrap();
+    for (first, renews, want, tokens) in [
+        (0, true, StatusCode::OK, vec!["0", "1"]),
+        (5, true, StatusCode::UNAUTHORIZED, vec!["5", "6"]),
+        (0, false, StatusCode::UNAUTHORIZED, vec!["0"]),
+    ] {
+        let token = Mutex::new(first);
+        let base = base.clone();
+        gateway.set_upstream(
+            "up",
+            Arc::new(Expiring {
+                base,
+                token,
+                renews,
+            }),
+        );
+        let url = format!("{}/chat/completions", gateway.openai_base("up"));
+        let body = json!({"model": "m", "messages": []});
+        let (status, text) = post_json(url, &gateway.secret, body).await;
+        assert_eq!(status, want, "{text}");
+        assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), tokens);
+    }
+    server.abort();
+}

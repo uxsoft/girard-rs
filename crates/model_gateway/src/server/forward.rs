@@ -60,10 +60,17 @@ pub(super) fn upstream_request(
     req
 }
 
+/// What an upstream's error body says: OpenAI's and Anthropic's
+/// `{"error": {"message"}}`, or xAI's `{"code", "error"}`.
 pub(super) fn error_message(text: &str) -> String {
     serde_json::from_str::<Value>(text)
         .ok()
-        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+        .and_then(|v| {
+            v["error"]["message"]
+                .as_str()
+                .or_else(|| v["error"].as_str())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| text.to_string())
 }
 
@@ -73,7 +80,12 @@ fn upstream_failure(api: Api, status: StatusCode, text: &str, kind: &str) -> Res
     match (api, serde_json::from_str::<Value>(text)) {
         (Api::Anthropic, Ok(v)) if v["type"] == "error" => (status, Json(v)).into_response(),
         (Api::OpenAi, Ok(v)) if v["error"].is_object() => (status, Json(v)).into_response(),
-        _ => api_error(api, status, kind, format!("upstream error: {text}")),
+        _ => api_error(
+            api,
+            status,
+            kind,
+            format!("upstream error: {}", error_message(text)),
+        ),
     }
 }
 
@@ -108,6 +120,8 @@ pub(super) async fn send_upstream(
     let mut headers = headers.to_vec();
     // Whether the upstream refused `safeguards` and they were left off.
     let mut refused_safeguards = false;
+    // Set once the upstream refused the credentials and gave others.
+    let mut renewed: Option<UpstreamCredentials> = None;
     let path = codec(wire).path();
     let betas = crate::ClientBetas::new(&headers);
     if let Some(reply) = t.upstream.send(path, &req, streaming, betas) {
@@ -116,13 +130,15 @@ pub(super) async fn send_upstream(
             reply_error(t.api, &e)
         });
     }
+    t.upstream.adapt_request(path, &mut req);
     let key = (wire, t.model.to_string());
     let known = t.registration.learned_fixes.locked().get(&key).cloned();
     for message in known.iter().flatten() {
         repair(wire, &mut req, message, t.explicit_effort);
     }
     for attempt in 0..5 {
-        let mut builder = upstream_request(t.st, t.upstream, t.creds, path, t.initiator);
+        let creds = renewed.as_ref().unwrap_or(t.creds);
+        let mut builder = upstream_request(t.st, t.upstream, creds, path, t.initiator);
         for (name, value) in &headers {
             builder = builder.header(*name, value.clone());
         }
@@ -142,6 +158,23 @@ pub(super) async fn send_upstream(
                 t.upstream.refused_safeguards(t.model);
             }
             return Ok(Sent::Http(resp));
+        }
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            && renewed.is_none()
+            && attempt < 4
+            && t.upstream.credentials_refused(creds).await
+        {
+            tracing::info!("upstream refused its credentials; retrying with new ones");
+            let fresh = t.upstream.credentials().await.map_err(|e| {
+                api_error(
+                    t.api,
+                    StatusCode::UNAUTHORIZED,
+                    "authentication_error",
+                    format!("{e:#}"),
+                )
+            })?;
+            renewed = Some(fresh);
+            continue;
         }
         if resp.status() != reqwest::StatusCode::BAD_REQUEST || attempt == 4 {
             return Err(relay(resp, t.model, t.api).await);
@@ -301,7 +334,7 @@ pub(super) async fn translated(
     streaming: bool,
 ) -> Response {
     let (down, up) = (codec(client), codec(wire));
-    let (request, mut ctx) = match down.decode_request(&req) {
+    let (mut request, mut ctx) = match down.decode_request(&req) {
         Ok(decoded) => decoded,
         Err(e) => {
             return api_error(
@@ -313,7 +346,19 @@ pub(super) async fn translated(
         }
     };
     ctx.model = t.requested.to_string();
+    if t.upstream.functions_only() {
+        wire::make_functions(&mut request);
+    }
     let mut body = up.encode_request(&request);
+    if client == WireApi::Responses && wire == client {
+        // What the IR has no place for, but this upstream reads.
+        if let Some(key) = req.get("prompt_cache_key") {
+            body["prompt_cache_key"] = key.clone();
+        }
+        if let Some(format) = req["text"].get("format") {
+            body["text"] = json!({"format": format});
+        }
+    }
     let mut headers = Vec::new();
     if wire == WireApi::Messages {
         sanitize_messages_request(&mut body);

@@ -8,22 +8,24 @@ use gpui_kit::component::tooltip::Tooltip;
 use super::*;
 use crate::assets::harness_icon;
 
-const PROVIDERS: [ProviderKind; 7] = [
+const PROVIDERS: [ProviderKind; 8] = [
     ProviderKind::ClaudeSubscription,
     ProviderKind::ChatGpt,
     ProviderKind::Copilot,
+    ProviderKind::Grok,
     ProviderKind::Bedrock,
     ProviderKind::OpenAiCompatible,
     ProviderKind::Ollama,
     ProviderKind::AnthropicApi,
 ];
 
-/// A column's heading: short enough for six columns side by side.
+/// A column's heading: short enough for eight columns side by side.
 fn column_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::ClaudeSubscription => "Claude",
         ProviderKind::ChatGpt => "ChatGPT",
         ProviderKind::Copilot => "Copilot",
+        ProviderKind::Grok => "Grok",
         ProviderKind::Bedrock => "Bedrock",
         ProviderKind::OpenAiCompatible => "Endpoints",
         ProviderKind::Ollama => "Ollama",
@@ -77,7 +79,9 @@ fn route_mark(route: Option<Route>) -> (Lucide, &'static str) {
     }
 }
 
-const COLUMN: f32 = 76.;
+/// Sized so every column fits the dialog at its full width.
+const COLUMN: f32 = 71.;
+const COLUMN_GAP: f32 = 4.;
 
 impl SettingsDialog {
     pub(super) fn render_harnesses(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -93,7 +97,7 @@ impl SettingsDialog {
         let header = h_flex()
             .px_3()
             .py_1p5()
-            .gap_2()
+            .gap(px(COLUMN_GAP))
             .text_xs()
             .font_medium()
             .border_b_1()
@@ -205,7 +209,7 @@ impl SettingsDialog {
                 h_flex()
                     .px_3()
                     .py_2()
-                    .gap_2()
+                    .gap(px(COLUMN_GAP))
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
@@ -282,7 +286,9 @@ impl SettingsDialog {
             .child(
                 div().id("harness-matrix").overflow_x_scroll().child(
                     v_flex()
-                        .min_w(px(150. + 5. * (COLUMN + 8.) + 24.))
+                        .min_w(px(150.
+                            + PROVIDERS.len() as f32 * (COLUMN + COLUMN_GAP)
+                            + 24.))
                         .child(header)
                         .children(rows),
                 ),

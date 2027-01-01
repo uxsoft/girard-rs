@@ -213,12 +213,14 @@ impl HarnessSpec {
 
 impl ProviderKind {
     /// The gateway can serve the provider's models (it has an HTTP API).
-    /// The subscriptions can't: their sign-in belongs to their own CLI, and
-    /// their vendors don't allow it to be used from other clients.
+    /// The Claude and ChatGPT subscriptions can't: their sign-in belongs to
+    /// their own CLI, and their vendors don't allow it to be used from other
+    /// clients.
     pub fn serves_gateway(self) -> bool {
         matches!(
             self,
             Self::Copilot
+                | Self::Grok
                 | Self::OpenAiCompatible
                 | Self::Bedrock
                 | Self::Ollama
