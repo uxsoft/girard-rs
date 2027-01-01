@@ -362,9 +362,6 @@ impl Workspace {
 
         let peers = Self::start_peers(cx);
         let remote_changes = Self::start_remote(cx);
-        if let Some(peers) = &peers {
-            Self::serve_browser_connections(peers, cx);
-        }
 
         let board_orders = Self::board_orders(&projects, &tickets, window, cx);
         let project_icons = Self::project_icons(&projects);

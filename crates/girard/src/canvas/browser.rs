@@ -3,14 +3,15 @@
 //! agents through [`proxy`] over the Chrome DevTools Protocol. Each tab can
 //! dock the page's own DevTools under it.
 //!
-//! [`hub`] owns the pages; [`cdp`], [`host`] and [`proxy`] are the DevTools
-//! side and stay free of GPUI.
+//! [`hub`] owns the pages; [`cdp`], [`host`], [`proxy`] and [`agent`], the
+//! agents' browser tools, are the DevTools side and stay free of GPUI.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::{App, NoAction};
 
+pub mod agent;
 pub mod cdp;
 pub mod devtools;
 pub mod host;
@@ -203,11 +204,6 @@ pub fn init_test_runtime(girard: PathBuf, cx: &mut App) {
         },
         cx,
     );
-}
-
-/// Node.js's `npx`, which runs the agents' browser tools.
-pub fn npx() -> Option<PathBuf> {
-    agent_core::find_tool("npx", "GIRARD_NPX_PATH")
 }
 
 /// Girard's browser files.

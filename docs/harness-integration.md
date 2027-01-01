@@ -57,9 +57,11 @@ results as simulated.
   CLI on Claude Haiku from a Copilot subscription:
   `GIRARD_LIVE_CODEX_PROVIDER=copilot GIRARD_LIVE_CODEX_MODEL=claude-haiku-4.5
   GIRARD_LIVE_COPILOT_MODEL=claude-haiku-4.5`.
-- The `browser` scenario needs `npx` and a built app binary
+- The `browser` scenario needs a built app binary
   (`cargo build -p girard --release`). The embedded browser starts once per
   test process, so run it on its own for each harness (`harness-sim.sh` does).
+  `GIRARD_TEST_PODMAN=1 GIRARD_LIVE_SANDBOX=<folder>` runs its agent in the sandbox
+  of that folder (a `Dockerfile` and `config.json`, as in `~/.girard/sandboxes`).
 - Linux only, like the other headless workspace tests. It needs Vulkan
   (lavapipe works).
 
@@ -238,7 +240,7 @@ reaches it through Girard's gateway:
 | List and save skills | `skills_tools` | `list_skills`, `save_skill` | ✅ | ✅ | ✅ | ✅ |  |
 | Schedule, list, cancel and receive a wake-up call | `wakeups` | `schedule_wakeup`, `list_wakeups`, `cancel_wakeup` → `Sender::Wakeup` | ✅ | ✅ | ✅ | ✅ |  |
 | A switched-off tool group is gone | `tool_gating` | `girard_tools.json` → `tools/list` and `tools/call` checks | ✅ | ✅ | ✅ | ✅ |  |
-| Drive the canvas browser | `browser` | chrome-devtools-mcp over Girard's CDP proxy | ✅ | ✅ | ✅ | ✅ |  |
+| Drive the canvas browser | `browser` | `browser_*` → `AgentBrowser` over Girard's CDP proxy | ✅ | ✅ | ✅ | ✅ |  |
 
 ### MCP servers
 

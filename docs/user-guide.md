@@ -155,9 +155,25 @@ Secrets reach the harnesses through the process environment or stdin, never the 
 
 ### Browser tools
 
-With **Browser** on (Settings → Girard tools), every project session also gets Google's [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) as the `browser` MCP server, connected to the canvas browser of its project. It needs Node.js: Girard runs it with `npx` (`GIRARD_NPX_PATH` overrides), and Settings shows whether the browser and `npx` were found. Agents open pages with `new_page`, which appear as canvas tabs marked with a bot icon, and inspect and drive them with the DevTools tools: snapshots, clicks and typing, scripts, console and network logs, screenshots, emulation and performance traces. An agent sees only the pages it opened, and popups those pages open; your own tabs and other sessions' stay hidden from it, and it can't close the browser. When an agent first connects, Girard reopens its saved tabs, or opens a blank one. Usage statistics and CrUX lookups are turned off.
+With **Browser** on (Settings → Girard tools), every project session gets `browser_*` tools on the `girard` MCP server that drive the canvas browser of its project. They are part of Girard and need nothing installed, inside a sandbox or outside.
 
-chrome-devtools-mcp connects to Girard through a per-session token that it only accepts on its command line, so other processes of your user can read it there. It reaches only that session's pages, and changes every time Girard starts.
+| Tool | Does |
+|---|---|
+| `browser_open`, `browser_pages`, `browser_close` | Opens a page in a canvas tab, lists the agent's pages, closes one. |
+| `browser_navigate` | Goes to a URL, back or forward, or reloads. |
+| `browser_snapshot` | Reads the page, frames included, as text with a ref for each element. |
+| `browser_screenshot` | Takes a picture of the view, the full page or one element. |
+| `browser_click`, `browser_hover`, `browser_drag` | Uses the mouse on elements by ref. |
+| `browser_fill`, `browser_press_key` | Fills fields, selects and checkboxes; presses keys and shortcuts. |
+| `browser_evaluate` | Runs a JavaScript function in the page. |
+| `browser_wait_for` | Waits for text to appear. |
+| `browser_console`, `browser_network` | Reads console messages and requests, with one request's details and body. |
+| `browser_emulate` | Sets the viewport's size, a mobile device, or dark mode. |
+| `browser_dialog` | Answers an alert, confirm or prompt. |
+
+Pages agents open appear as canvas tabs marked with a bot icon. An agent sees only the pages it opened, and popups those pages open; your own tabs and other sessions' stay hidden from it, and it can't close the browser.
+
+The browser runs on your computer, outside any sandbox. Sandboxed agents therefore can't open `file:`, `view-source:` or `chrome:` URLs with these tools, which could show files the sandbox hides; they can serve a folder on localhost instead.
 
 ### Web search
 
@@ -260,7 +276,6 @@ With **Computer Use** on (Settings → Girard tools, on by default), agents can 
 | `GIRARD_DATA_DIR` | Overrides the directory for all Girard config and app data (default: `~/.girard`). |
 | `GPUI_WEB_PRESENTER=cpu` | Draws canvas browser pages through the CPU instead of compositing them under the window (troubleshooting). |
 | `GPUI_WEB_RENDER_NODE` | The GPU (`/dev/dri/renderD…`) Chromium renders on in Linux; `none` lets Chromium pick. By default it uses the compositor's GPU, or another Mesa GPU when that one is NVIDIA's. |
-| `GIRARD_NPX_PATH` | The `npx` that runs the agents' browser tools. |
 | `GIRARD_PODMAN_PATH` / `GIRARD_KRUN_PATH` | The `podman` that runs isolated agents, and the `krun` runtime MicroVMs need. |
 | `RUST_LOG` | Log filter, e.g. `girard=debug,providers=debug,model_gateway=debug`. |
 | `GIRARD_PERF=1` | Logs a startup timeline, per-second render and work counts, timed spans and memory use under `girard::perf` (see [docs/performance.md](performance.md)). |

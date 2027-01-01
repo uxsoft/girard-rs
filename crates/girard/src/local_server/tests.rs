@@ -73,6 +73,9 @@ fn echo() -> ToolSender {
                 ToolCall::Computer(ComputerCall::Screenshot { .. }) => {
                     mcp_content(vec![png_block(b"png"), text_block("A screenshot.")])
                 }
+                ToolCall::Browser(call) => {
+                    json!({ "caller": req.caller, "browser": format!("{call:?}") })
+                }
                 ToolCall::Computer(call) => {
                     json!({ "caller": req.caller, "computer": format!("{call:?}") })
                 }
@@ -149,6 +152,23 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "open_markdown",
             "open_document",
             "read_document",
+            "browser_open",
+            "browser_pages",
+            "browser_close",
+            "browser_navigate",
+            "browser_snapshot",
+            "browser_screenshot",
+            "browser_click",
+            "browser_hover",
+            "browser_drag",
+            "browser_fill",
+            "browser_press_key",
+            "browser_evaluate",
+            "browser_wait_for",
+            "browser_console",
+            "browser_network",
+            "browser_emulate",
+            "browser_dialog",
             "web_search",
             "list_skills",
             "save_skill",
@@ -306,6 +326,23 @@ async fn leaves_out_disabled_tool_groups() {
             "open_markdown",
             "open_document",
             "read_document",
+            "browser_open",
+            "browser_pages",
+            "browser_close",
+            "browser_navigate",
+            "browser_snapshot",
+            "browser_screenshot",
+            "browser_click",
+            "browser_hover",
+            "browser_drag",
+            "browser_fill",
+            "browser_press_key",
+            "browser_evaluate",
+            "browser_wait_for",
+            "browser_console",
+            "browser_network",
+            "browser_emulate",
+            "browser_dialog",
             "web_search",
             "list_skills",
             "save_skill",
@@ -354,7 +391,8 @@ async fn leaves_out_disabled_tool_groups() {
     assert!(listed["result"].get("isError").is_none());
 
     let all_off = disabling(&[
-        "intercom", "tickets", "canvas", "search", "skills", "wakeups", "mcp", "computer",
+        "intercom", "tickets", "canvas", "browser", "search", "skills", "wakeups", "mcp",
+        "computer",
     ]);
     let list = handle_rpc(call(5, "tools/list", json!({})), "me", &tx, &all_off)
         .await
@@ -1024,81 +1062,53 @@ async fn approval_calls_wait_for_the_answer() {
     );
 }
 
-#[::core::prelude::v1::test]
-fn browser_tools_reach_their_sessions_endpoint_with_its_own_token() {
-    let server = LocalServer::start(echo(), none()).unwrap();
-    let npx = std::path::Path::new("/usr/bin/npx");
-    let first = server.browser_mcp_server("s1", npx);
-    let McpTransport::Stdio { command, args, env } = &first.transport else {
-        panic!("stdio server");
+#[tokio::test]
+async fn browser_calls_follow_the_group_and_the_agent() {
+    let tx = echo();
+    let open = || {
+        call(
+            1,
+            "tools/call",
+            json!({ "name": "browser_open", "arguments": { "url": "http://localhost:1" } }),
+        )
     };
-    assert_eq!(first.name, BROWSER_SERVER_NAME);
-    assert!(first.trusted);
-    assert_eq!(command, "/usr/bin/npx");
-    assert_eq!(args[1], CHROME_DEVTOOLS_MCP);
-    let endpoint = &args[args.iter().position(|a| a == "--wsEndpoint").unwrap() + 1];
-    assert_eq!(
-        endpoint,
-        &format!("{}/cdp/s1", server.base_url.replace("http://", "ws://"))
-    );
-    assert!(args.contains(&"--no-usage-statistics".to_string()));
-    assert!(
-        env.iter()
-            .any(|(k, _)| k == "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS")
-    );
-    let headers = |server: &McpServer| {
-        let McpTransport::Stdio { args, .. } = &server.transport else {
-            panic!()
-        };
-        args[args.iter().position(|a| a == "--wsHeaders").unwrap() + 1].clone()
-    };
-    // The same session keeps its token; another gets its own.
-    assert_eq!(
-        headers(&first),
-        headers(&server.browser_mcp_server("s1", npx))
-    );
-    assert_ne!(
-        headers(&first),
-        headers(&server.browser_mcp_server("s2", npx))
-    );
-    let token: Value = serde_json::from_str(&headers(&first)).unwrap();
-    assert!(
-        token["Authorization"]
+    let text = |reply: &Value| {
+        reply["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .starts_with("Bearer girard-cdp-")
-    );
-}
-
-#[tokio::test]
-async fn browser_connections_need_their_sessions_token() {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-    let server = LocalServer::start(echo(), none()).unwrap();
-    let npx = std::path::Path::new("npx");
-    let McpTransport::Stdio { args, .. } = server.browser_mcp_server("s1", npx).transport else {
-        panic!()
+            .to_string()
     };
-    server.browser_mcp_server("s2", npx);
-    let endpoint = format!("{}/cdp/s2", server.base_url.replace("http://", "ws://"));
-    let header: Value =
-        serde_json::from_str(&args[args.iter().position(|a| a == "--wsHeaders").unwrap() + 1])
-            .unwrap();
-    let mut request = endpoint.into_client_request().unwrap();
-    request.headers_mut().insert(
-        "Authorization",
-        header["Authorization"].as_str().unwrap().parse().unwrap(),
-    );
-    // s1's token doesn't open s2's connection.
-    let refused = tokio_tungstenite::connect_async(request).await.unwrap_err();
-    assert!(refused.to_string().contains("401"), "{refused}");
-}
+    let opened = handle_rpc(open(), "me", &tx, &none()).await.unwrap();
+    assert!(text(&opened).contains("http://localhost:1"), "{opened}");
 
-#[::core::prelude::v1::test]
-fn browser_instructions_follow_the_browser_tools() {
-    assert!(instructions(&[], true).contains("`browser` MCP tools"));
-    assert!(!instructions(&["open_markdown"], false).contains("browser"));
-    let off = BTreeSet::from([BROWSER_GROUP.to_string()]);
-    assert!(!browser_tools_on(&off));
+    let off = disabling(&[BROWSER_GROUP]);
+    let refused = handle_rpc(open(), "me", &tx, &off).await.unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+    let init = handle_rpc(call(2, "initialize", json!({})), "me", &tx, &off)
+        .await
+        .unwrap();
+    assert!(
+        !init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("browser_")
+    );
+
+    // Agents saved with the group's id have all its tools.
+    for (allowed, works) in [
+        ("browser", true),
+        ("browser_open", true),
+        ("tickets", false),
+    ] {
+        let scope = SessionScope {
+            allowed: Some(BTreeSet::from([allowed.to_string()])),
+            ..SessionScope::default()
+        };
+        let reply = handle_session_rpc(open(), "me", &tx, &none(), &scope)
+            .await
+            .unwrap();
+        assert_eq!(reply["result"]["isError"] != true, works, "{allowed}");
+    }
 }
 
 #[tokio::test]

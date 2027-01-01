@@ -9,23 +9,17 @@
 //! so a call always knows which session made it.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path as FsPath;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 use agent_core::{McpServer, McpTransport};
 use anyhow::Result;
-use axum::{
-    Router,
-    routing::{get, post},
-};
+use axum::{Router, routing::post};
 use futures::channel::{mpsc, oneshot};
 use serde_json::{Value, json};
 
-use crate::canvas::browser::host::BrowserHost;
-
 use crate::kanban::Stage;
 
-mod cdp;
+mod browser_tools;
 mod computer_tools;
 pub mod graph_tools;
 mod mcp;
@@ -33,15 +27,13 @@ mod mcp_tools;
 mod skill_server;
 mod tasks;
 mod tools;
+pub use browser_tools::{BrowserCall, ColorScheme, Destination, Viewport as BrowserViewport};
 pub use computer_tools::ComputerCall;
 pub use graph_tools::GraphCall;
+#[cfg(test)]
+use mcp::{handle_rpc, handle_session_rpc};
 pub use mcp_tools::{McpCall, McpChange};
 pub use tools::{BROWSER_GROUP, QUESTIONS_GROUP, SEARCH_GROUP, TOOL_GROUPS, ToolGroup};
-#[cfg(test)]
-use {
-    mcp::{handle_rpc, handle_session_rpc},
-    tools::instructions,
-};
 
 /// The MCP server's name, as agents see it in tool names.
 pub const SERVER_NAME: &str = "girard";
@@ -79,11 +71,6 @@ pub fn decision_timeout(patient: bool) -> std::time::Duration {
     }
 }
 
-/// The chrome-devtools-mcp release agents get.
-pub const CHROME_DEVTOOLS_MCP: &str = "chrome-devtools-mcp@1.10.1";
-/// The browser tools' server name, as agents see it in tool names.
-pub const BROWSER_SERVER_NAME: &str = "browser";
-
 /// The group ids and tool names turned off in settings, shared with the
 /// server. A tool is offered when neither it nor its group is in the set.
 pub type DisabledTools = Arc<RwLock<BTreeSet<String>>>;
@@ -105,8 +92,8 @@ fn enabled_now(disabled: &DisabledTools) -> Vec<&'static str> {
 /// Which of Girard's tools a session may use, beyond those settings turn on.
 #[derive(Clone, Debug, Default)]
 pub struct SessionScope {
-    /// What the session's agent allows: tool names, and ids of groups
-    /// without tools of their own; `None` for no agent.
+    /// What the session's agent allows: tool names, and ids of whole groups;
+    /// `None` for no agent.
     pub allowed: Option<BTreeSet<String>>,
     /// The session belongs to no project, so it can't use the project's tools.
     pub no_project: bool,
@@ -207,12 +194,6 @@ pub fn allows(
         && (home_brief || !home_only(tool))
 }
 
-/// Whether sessions get the browser tools: the group is on and Node.js's
-/// `npx` is there to run them.
-pub fn browser_tools_on(disabled: &BTreeSet<String>) -> bool {
-    !disabled.contains(BROWSER_GROUP) && crate::canvas::browser::npx().is_some()
-}
-
 /// What a session asks the workspace for.
 #[derive(Debug, PartialEq)]
 pub enum ToolCall {
@@ -297,6 +278,8 @@ pub enum ToolCall {
     Graph(GraphCall),
     /// One of the Computer Use tools.
     Computer(ComputerCall),
+    /// One of the Browser tools.
+    Browser(BrowserCall),
 }
 
 /// The key under which a tool's result carries MCP content blocks as they
@@ -335,23 +318,9 @@ pub struct ToolRequest {
 
 pub type ToolSender = mpsc::UnboundedSender<ToolRequest>;
 
-/// An agent's browser tools connecting to the canvas browser of its
-/// session's scope; answered with that browser once it runs.
-pub struct BrowserConnect {
-    pub caller: String,
-    pub reply: oneshot::Sender<Result<Arc<BrowserHost>, String>>,
-}
-
-pub type BrowserSender = mpsc::UnboundedSender<BrowserConnect>;
-
-/// The bearer token of each session's DevTools connection, by session id.
-type CdpTokens = Arc<RwLock<HashMap<String, String>>>;
-
 pub struct LocalServer {
     pub base_url: String,
     secret: String,
-    browser: Arc<OnceLock<BrowserSender>>,
-    cdp_tokens: CdpTokens,
     session_tools: SessionTools,
     _task: tokio::task::JoinHandle<()>,
 }
@@ -363,18 +332,9 @@ impl LocalServer {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let secret = format!("girard-{}", uuid::Uuid::new_v4().simple());
-        let browser = Arc::new(OnceLock::new());
-        let cdp_tokens = CdpTokens::default();
         let session_tools = SessionTools::default();
-        let app = router(
-            secret.clone(),
-            tx,
-            disabled,
-            browser.clone(),
-            cdp_tokens.clone(),
-            session_tools.clone(),
-        )
-        .merge(crate::mcp_oauth::proxy().router());
+        let app = router(secret.clone(), tx, disabled, session_tools.clone())
+            .merge(crate::mcp_oauth::proxy().router());
         crate::mcp_oauth::proxy().start(format!("http://{addr}"), secret.clone());
         let task = crate::runtime::rt().spawn(async move {
             let result = match tokio::net::TcpListener::from_std(listener) {
@@ -389,8 +349,6 @@ impl LocalServer {
         Ok(Self {
             base_url: format!("http://{addr}"),
             secret,
-            browser,
-            cdp_tokens,
             session_tools,
             _task: task,
         })
@@ -429,49 +387,6 @@ impl LocalServer {
         }
     }
 
-    /// Where agents' browser tools ask for the canvas browser.
-    pub fn set_browser(&self, tx: BrowserSender) {
-        self.browser.set(tx).ok();
-    }
-
-    /// The chrome-devtools-mcp server handed to session `session_id`'s
-    /// harness, run with `npx` and connected to the canvas browser through
-    /// this server. Its token is on that process's command line, the only
-    /// way chrome-devtools-mcp takes headers; it reaches only the
-    /// session's own pages.
-    pub fn browser_mcp_server(&self, session_id: &str, npx: &FsPath) -> McpServer {
-        let token = self
-            .cdp_tokens
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(session_id.to_string())
-            .or_insert_with(|| format!("girard-cdp-{}", uuid::Uuid::new_v4().simple()))
-            .clone();
-        let endpoint = format!(
-            "{}/cdp/{session_id}",
-            self.base_url.replacen("http://", "ws://", 1)
-        );
-        McpServer {
-            name: BROWSER_SERVER_NAME.into(),
-            transport: McpTransport::Stdio {
-                command: npx.to_string_lossy().into_owned(),
-                args: vec![
-                    "-y".into(),
-                    CHROME_DEVTOOLS_MCP.into(),
-                    "--wsEndpoint".into(),
-                    endpoint,
-                    "--wsHeaders".into(),
-                    json!({ "Authorization": format!("Bearer {token}") }).to_string(),
-                    "--no-usage-statistics".into(),
-                    "--no-performance-crux".into(),
-                ],
-                env: vec![("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS".into(), "1".into())],
-            },
-            tool_timeout_secs: None,
-            trusted: true,
-        }
-    }
-
     /// The MCP server handed to session `session_id`'s harness.
     pub fn mcp_server(&self, session_id: &str) -> McpServer {
         McpServer {
@@ -491,8 +406,6 @@ struct AppState {
     secret: String,
     tx: ToolSender,
     disabled: DisabledTools,
-    browser: Arc<OnceLock<BrowserSender>>,
-    cdp_tokens: CdpTokens,
     session_tools: SessionTools,
     tasks: tasks::TaskStore,
 }
@@ -501,8 +414,6 @@ fn router(
     secret: String,
     tx: ToolSender,
     disabled: DisabledTools,
-    browser: Arc<OnceLock<BrowserSender>>,
-    cdp_tokens: CdpTokens,
     session_tools: SessionTools,
 ) -> Router {
     Router::new()
@@ -512,13 +423,10 @@ fn router(
                 .get(mcp::not_allowed)
                 .delete(mcp::not_allowed),
         )
-        .route("/cdp/{session_id}", get(cdp::cdp_socket))
         .with_state(Arc::new(AppState {
             secret,
             tx,
             disabled,
-            browser,
-            cdp_tokens,
             session_tools,
             tasks: tasks::TaskStore::default(),
         }))

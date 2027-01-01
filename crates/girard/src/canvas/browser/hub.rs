@@ -285,6 +285,13 @@ impl BrowserHub {
         task
     }
 
+    /// Ends the browser tools' connection of `session`, which is gone.
+    pub fn forget_agent(&self, session: &str) {
+        if let Some(Ok(host)) = self.host.as_ref().and_then(|host| host.peek()) {
+            host.forget_agent(session);
+        }
+    }
+
     /// Closes a removed scope's pages and deletes its profile.
     pub fn forget(&mut self, scope: &str, cx: &mut Context<Self>) {
         let pages: Vec<_> = self

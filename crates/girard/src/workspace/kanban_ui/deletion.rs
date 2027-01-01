@@ -337,6 +337,10 @@ impl Workspace {
                 let gone = |id: &str| id == ticket.session_id || Some(id) == reviewer;
                 let active = self.active.as_ref().is_some_and(|s| gone(s.read(cx).id()));
                 self.sessions.retain(|s| !gone(s.read(cx).id()));
+                let browser = crate::canvas::browser::hub::hub(cx);
+                for id in reviewer.into_iter().chain([ticket.session_id.as_str()]) {
+                    browser.read(cx).forget_agent(id);
+                }
                 self.workflow.tickets.retain(|t| t.id != ticket.id);
                 self.workflow.pending_board_moves.remove(&ticket.id);
                 self.workflow.background_tickets.remove(&ticket.id);

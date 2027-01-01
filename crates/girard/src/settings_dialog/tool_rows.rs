@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName as Lucide;
 use super::*;
 use crate::{
     girard_tools,
-    local_server::{SEARCH_GROUP, TOOL_GROUPS, ToolGroup},
+    local_server::{BROWSER_GROUP, SEARCH_GROUP, TOOL_GROUPS, ToolGroup},
 };
 
 /// A group's icon in the grid.
@@ -23,7 +23,7 @@ fn group_icon(id: &str) -> Lucide {
     }
 }
 
-/// How many of a group's tools are on, or what it's made of.
+/// How many of a group's tools are on.
 fn tools_label(group: &ToolGroup, on: bool, cx: &App) -> String {
     if !on {
         return "Off".into();
@@ -35,7 +35,6 @@ fn tools_label(group: &ToolGroup, on: bool, cx: &App) -> String {
         .filter(|t| girard_tools::enabled(t.name, cx))
         .count();
     match (enabled, all) {
-        (_, 0) => "Chrome DevTools".into(),
         (1, 1) => "1 tool".into(),
         (on, all) if on == all => format!("{all} tools"),
         (on, all) => format!("{on} of {all} tools"),
@@ -155,8 +154,7 @@ impl SettingsDialog {
                         )
                     }),
             )
-            // The browser tools come from chrome-devtools-mcp: what they need.
-            .when(group.tools.is_empty(), |d| {
+            .when(group.id == BROWSER_GROUP, |d| {
                 d.child(
                     div()
                         .text_xs()
@@ -246,17 +244,11 @@ impl SettingsDialog {
     }
 }
 
-/// Which browser the canvas runs and whether Node.js can run the agents'
-/// browser tools.
+/// Which browser the canvas runs.
 pub(super) fn browser_status() -> SharedString {
     let browser = match gpui_web::engine_error() {
         Some(error) => format!("built-in Chromium failed to start ({error})"),
         None => format!("built-in Chromium {}", gpui_web::chromium_version()),
     };
-    let node = if crate::canvas::browser::npx().is_some() {
-        "npx found"
-    } else {
-        "npx not found, install Node.js"
-    };
-    format!("Browser: {browser} · Node.js: {node}").into()
+    format!("Browser: {browser}").into()
 }

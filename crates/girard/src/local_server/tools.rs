@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use super::{
     DEFAULT_DOCUMENT_CHARS, MAX_DESCRIPTION_CHARS, MAX_DOCUMENT_CHARS, MAX_MESSAGE_CHARS,
-    MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall, computer_tools, graph_tools, mcp_tools,
+    MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall, browser_tools, computer_tools, graph_tools,
+    mcp_tools,
 };
 use crate::kanban::Stage;
 
@@ -51,8 +52,7 @@ impl ToolGroup {
     }
 }
 
-/// The group of the agents' browser tools, which come from
-/// chrome-devtools-mcp rather than this server.
+/// The Browser group.
 pub const BROWSER_GROUP: &str = "browser";
 /// The web search group, whose settings also pick the search provider.
 pub const SEARCH_GROUP: &str = "search";
@@ -357,12 +357,10 @@ text: Girard shows them in a card and waits for the answer."
         id: BROWSER_GROUP,
         project_only: true,
         name: "Browser",
-        description: "Give agents Chrome DevTools (chrome-devtools-mcp, needs \
-Node.js) in Girard's built-in browser. Pages they open show in the canvas; they only see the tabs \
-they opened.",
-        tools: &[],
-        // Said by `instructions` when the browser tools are on.
-        instructions: |_| None,
+        description: "Let agents open, read and use web pages in Girard's built-in browser. \
+Pages they open show in the canvas; they only see the tabs they opened.",
+        tools: browser_tools::TOOLS,
+        instructions: browser_tools::instructions,
     },
     ToolGroup {
         id: SEARCH_GROUP,
@@ -690,24 +688,11 @@ pub fn tool(name: &str) -> Option<&'static Tool> {
         .find(|t| t.name == name)
 }
 
-/// The server's instructions for a session offered `tools`, and the
-/// browser tools when `browser`.
-pub(super) fn instructions(tools: &[&str], browser: bool) -> String {
+/// The server's instructions for a session offered `tools`.
+pub(super) fn instructions(tools: &[&str]) -> String {
     TOOL_GROUPS
         .iter()
         .filter_map(|group| {
-            if group.id == BROWSER_GROUP {
-                return browser.then(|| {
-                    format!(
-                        "Your `{}` MCP tools (Chrome DevTools) drive Girard's built-in \
-browser: pages you open with new_page appear in the canvas next to the conversation, where the \
-user can see and use them. You only see pages you opened. Servers you start listen on this \
-computer's localhost, even inside a sandbox, so open them with new_page at \
-http://localhost:<port>.",
-                        super::BROWSER_SERVER_NAME
-                    )
-                });
-            }
             let on: Vec<&str> = tools.iter().copied().filter(|t| group.has(t)).collect();
             (group.instructions)(&on)
         })
@@ -750,7 +735,7 @@ fn uses(tools: &[&str], uses: &[(&str, &str)]) -> Option<String> {
     })
 }
 
-fn no_arguments() -> Value {
+pub(super) fn no_arguments() -> Value {
     json!({ "type": "object", "properties": {} })
 }
 

@@ -1,5 +1,5 @@
-//! Lets an agent's DevTools client (chrome-devtools-mcp) drive Girard's
-//! browser while seeing only the pages it opened, and popups those open.
+//! Lets an agent's DevTools client ([`super::agent`]) drive Girard's browser
+//! while seeing only the pages it opened, and popups those open.
 //!
 //! Each client gets a browser session of its own (`Target.attachToBrowserTarget`):
 //! its root commands go there, so its target discovery is its own.
@@ -489,6 +489,8 @@ pub async fn run(
     let mut state = ProxyState::new(me.clone(), browser_session.clone());
     let (created_tx, mut created) = mpsc::unbounded::<()>();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
+    // `tx` keeps `from_browser` open past the browser's end.
+    let mut closed = std::pin::pin!(cdp.closed());
     let send = |actions: Vec<Action>| {
         for action in actions {
             match action {
@@ -505,6 +507,7 @@ pub async fn run(
     };
     loop {
         tokio::select! {
+            () = &mut closed => break,
             message = incoming.next() => {
                 let Some(text) = message else { break };
                 let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };

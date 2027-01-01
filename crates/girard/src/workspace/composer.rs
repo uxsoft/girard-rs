@@ -339,16 +339,6 @@ impl Workspace {
                 && crate::girard_tools::enabled(crate::local_server::QUESTIONS_GROUP, cx)
                 && crate::girard_tools::enabled("ask_user", cx);
         }
-        // Chrome DevTools in the canvas browser of the session's project.
-        if r.review_of().is_none()
-            && has_project
-            && crate::girard_tools::enabled(crate::local_server::BROWSER_GROUP, cx)
-            && crate::local_server::agent_allows(agent_tools, crate::local_server::BROWSER_GROUP)
-            && let Some(peers) = &self.peers
-            && let Some(npx) = crate::canvas::browser::npx()
-        {
-            ctx.mcp_servers.push(peers.browser_mcp_server(&r.id, &npx));
-        }
         // A ticket that merges through a pull request keeps it up to date.
         let via_pr = phase.is_some()
             && self

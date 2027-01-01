@@ -15,9 +15,9 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 use super::{
-    AppState, BROWSER_GROUP, CONTENT_KEY, DisabledTools, SERVER_NAME, SessionScope, ToolCall,
-    ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now, graph_tools, home_only,
-    needs_project, session_allows, skill_server,
+    AppState, CONTENT_KEY, DisabledTools, SERVER_NAME, SessionScope, ToolCall, ToolRequest,
+    ToolSender, agent_allows, enabled_now, graph_tools, home_only, needs_project, session_allows,
+    skill_server,
     tasks::TaskStore,
     tools::{Tool, instructions, tool},
     waits_for_user, without_native_questions,
@@ -202,11 +202,7 @@ impl Rpc<'_> {
     }
 
     fn instructions(&self) -> String {
-        instructions(
-            &self.enabled(),
-            browser_tools_on(&self.disabled.read().unwrap_or_else(|e| e.into_inner()))
-                && session_allows(self.scope, BROWSER_GROUP),
-        )
+        instructions(&self.enabled())
     }
 
     /// [`Self::instructions`] for a harness on the handshake. A session set

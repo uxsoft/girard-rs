@@ -427,14 +427,7 @@ impl Workspace {
                 tracing::warn!("Deleting session {id}: {error:#}");
                 failures.push(error);
             }
-            self.forget_wakeups(&id, cx);
-            self.end_computer_use(&id, crate::computer_use::EndReason::SessionClosed, cx);
-            self.forget_draft(&id);
-            self.sessions.retain(|s| s != &session);
-            if self.active.as_ref() == Some(&session) {
-                self.switch_chat_search(None, cx);
-                self.active = None;
-            }
+            self.forget_session(&session, &id, cx);
         }
         for ticket in self
             .workflow
@@ -865,6 +858,9 @@ impl Workspace {
         self.end_computer_use(id, crate::computer_use::EndReason::SessionClosed, cx);
         self.forget_draft(id);
         self.forget_canvas_tabs(&format!("session:{id}"), cx);
+        crate::canvas::browser::hub::hub(cx)
+            .read(cx)
+            .forget_agent(id);
         if self.settings.ui.active_session.as_deref() == Some(id) {
             self.settings.ui.active_session = None;
         }

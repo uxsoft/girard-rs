@@ -81,6 +81,7 @@ impl Workspace {
             ToolCall::Mcp(call) => self.mcp_call(&caller_session, call, patient, cx),
             ToolCall::Graph(call) => self.graph_call(&caller_session, call, patient, cx),
             ToolCall::Computer(call) => self.computer_call(&caller_session, call, patient, cx),
+            ToolCall::Browser(call) => self.browser_call(&caller_session, call, cx),
             ToolCall::AskUser { questions } => {
                 self.question_call(&caller_session, questions, patient, cx)
             }
@@ -303,6 +304,7 @@ impl Workspace {
             ToolCall::Mcp(_)
             | ToolCall::Graph(_)
             | ToolCall::Computer(_)
+            | ToolCall::Browser(_)
             | ToolCall::WebSearch { .. }
             | ToolCall::AskUser { .. }
             | ToolCall::ListTickets { .. }

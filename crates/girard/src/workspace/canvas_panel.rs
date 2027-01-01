@@ -87,6 +87,9 @@ pub(super) struct CanvasViews {
     pub(super) browsers: HashMap<String, TabView<BrowserView>>,
     /// Pages opened for browser tabs not drawn yet: their scope and page.
     pub(super) browser_targets: HashMap<String, (String, Entity<gpui_web::WebView>)>,
+    /// By session, the blank page opened for a `browser_open` that then
+    /// couldn't reach the browser: the next one uses it.
+    pub(super) spare_pages: HashMap<String, WeakEntity<gpui_web::WebView>>,
 }
 
 impl CanvasViews {
@@ -111,6 +114,7 @@ impl CanvasViews {
             subagent_selection: HashMap::new(),
             browsers: HashMap::new(),
             browser_targets: HashMap::new(),
+            spare_pages: HashMap::new(),
         }
     }
 
