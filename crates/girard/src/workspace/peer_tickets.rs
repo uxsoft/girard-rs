@@ -122,6 +122,7 @@ impl Workspace {
             | ToolCall::Graph(_)
             | ToolCall::OpenDocument { .. }
             | ToolCall::ReadDocument { .. }
+            | ToolCall::Browser(_)
             | ToolCall::Computer(_) => PeerReply::Now(Err("Not a ticket tool.".into())),
         }
     }

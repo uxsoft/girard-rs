@@ -350,6 +350,8 @@ fn agents_ui_preview() {
             window.render_frame(cx);
             window.click(edit.clone(), cx);
             window.render_frame(cx);
+            // The `browser` group its file names isn't a change.
+            assert!(!dialog.read(cx).agents().read(cx).has_changes(cx));
             // An access list is one line until it's opened.
             assert!(window.try_find("agent-all-skills").is_none());
             window.click("agent-access-skills", cx);

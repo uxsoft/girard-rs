@@ -9,7 +9,7 @@ use agent_core::Locked as _;
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{Context as _, Result};
 use futures::channel::{mpsc, oneshot};
@@ -34,7 +34,6 @@ impl CdpError {
 }
 
 /// Delivered messages: every event, and the replies to forwarded commands.
-#[cfg(test)]
 pub type Messages = mpsc::UnboundedReceiver<Arc<Value>>;
 pub type MessageSender = mpsc::UnboundedSender<Arc<Value>>;
 
@@ -122,6 +121,32 @@ impl Cdp {
         Ok(cdp)
     }
 
+    /// A client of something in this process that speaks the protocol, such
+    /// as [`super::proxy::run`]: the commands it sends, and where that puts
+    /// its replies and events. It closes once the sender is gone, and the
+    /// commands end once the client is. Runs on the tokio runtime.
+    pub fn in_process() -> (
+        Self,
+        mpsc::UnboundedReceiver<String>,
+        mpsc::UnboundedSender<String>,
+    ) {
+        let (cdp, commands) = Self::new();
+        let (tx, mut rx) = mpsc::unbounded::<String>();
+        let reader: Weak<Inner> = Arc::downgrade(&cdp.inner);
+        tokio::spawn(async move {
+            while let Some(text) = rx.next().await {
+                let Some(inner) = reader.upgrade() else {
+                    return;
+                };
+                Self { inner }.dispatch(text.as_bytes());
+            }
+            if let Some(inner) = reader.upgrade() {
+                Self { inner }.close();
+            }
+        });
+        (cdp, commands, tx)
+    }
+
     /// Connects to a browser's DevTools websocket. Runs on the tokio runtime.
     pub async fn connect_websocket(url: &str) -> Result<Self> {
         use tokio_tungstenite::tungstenite::Message;
@@ -161,7 +186,6 @@ impl Cdp {
     }
 
     /// Every message without an id (events), from now on.
-    #[cfg(test)]
     pub fn subscribe(&self) -> Messages {
         let (tx, rx) = mpsc::unbounded();
         self.subscribe_into(tx);
@@ -373,6 +397,30 @@ mod tests {
         assert_eq!(reply["result"]["m"], json!("X"));
         assert_eq!(reply["sessionId"], json!("B"));
         assert!(events.try_recv().is_err(), "replies aren't events");
+    }
+
+    #[tokio::test]
+    async fn an_in_process_client_ends_with_either_side() {
+        let (cdp, mut commands, answers) = Cdp::in_process();
+        let mut events = cdp.subscribe();
+        let call = cdp.call("Echo", json!({}), None);
+        let sent: Value = serde_json::from_str(&commands.next().await.unwrap()).unwrap();
+        assert_eq!(sent["method"], "Echo");
+        answers
+            .unbounded_send(json!({ "method": "Event" }).to_string())
+            .unwrap();
+        answers
+            .unbounded_send(json!({ "id": sent["id"], "result": 1 }).to_string())
+            .unwrap();
+        assert_eq!(call.await.unwrap(), json!(1));
+        assert_eq!(events.next().await.unwrap()["method"], "Event");
+        drop(answers);
+        cdp.closed().await;
+        assert!(cdp.is_closed());
+
+        let (cdp, mut commands, _answers) = Cdp::in_process();
+        drop(cdp);
+        assert_eq!(commands.next().await, None);
     }
 
     #[::core::prelude::v1::test]

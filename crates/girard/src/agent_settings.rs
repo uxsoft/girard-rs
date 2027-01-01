@@ -92,8 +92,6 @@ pub struct AgentSettings {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The ids of the Girard tools an agent can allow: those of project sessions,
-/// and groups without tools of their own.
 /// The tool groups an agent's list can narrow: not the Questions group, which
 /// stands in for a harness's own question tool ([`crate::local_server::agent_allows`]).
 fn listed_groups() -> impl Iterator<Item = &'static crate::local_server::ToolGroup> {
@@ -103,11 +101,18 @@ fn listed_groups() -> impl Iterator<Item = &'static crate::local_server::ToolGro
 }
 
 fn tool_ids(group: &crate::local_server::ToolGroup) -> Vec<String> {
-    if group.tools.is_empty() {
-        vec![group.id.to_string()]
-    } else {
-        group.tools.iter().map(|t| t.name.to_string()).collect()
-    }
+    group.tools.iter().map(|t| t.name.to_string()).collect()
+}
+
+/// `allowed` with the groups it names spelled out, as the list ticks them.
+fn listed_tools(allowed: BTreeSet<String>) -> BTreeSet<String> {
+    allowed
+        .into_iter()
+        .flat_map(|id| match TOOL_GROUPS.iter().find(|g| g.id == id) {
+            Some(group) => tool_ids(group),
+            None => vec![id],
+        })
+        .collect()
 }
 
 /// "All Girard tools", "No Girard tools", "1 Girard tool", "3 Girard tools".
@@ -262,7 +267,7 @@ impl AgentSettings {
                 provider: config.provider,
                 model: Some(config.model),
                 effort: config.effort,
-                girard_tools: config.girard_tools,
+                girard_tools: config.girard_tools.map(listed_tools),
                 mcp_servers: config.mcp_servers,
                 skills: config.skills,
                 icon: IconChange::Keep,
@@ -400,7 +405,12 @@ impl AgentSettings {
                     .hub
                     .read(cx)
                     .get(id)
-                    .and_then(|a| a.config.as_ref().ok().cloned());
+                    .and_then(|a| a.config.as_ref().ok().cloned())
+                    .map(|mut config| {
+                        // As the form has them.
+                        config.girard_tools = config.girard_tools.map(listed_tools);
+                        config
+                    });
                 saved != self.draft(form, cx)
             }
         }

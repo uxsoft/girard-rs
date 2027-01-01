@@ -199,7 +199,16 @@ impl LiveRig {
             )));
         }
         let temp = tempfile::tempdir().unwrap();
-        let data_dir = temp.path().join("data");
+        let data_dir = if std::env::var_os("GIRARD_LIVE_SANDBOX").is_some() {
+            if std::env::var_os(store::DATA_DIR_VAR).is_some() {
+                return Err(Outcome::Skipped("unset GIRARD_DATA_DIR".into()));
+            }
+            // Containers start on other threads, which have the process's
+            // throwaway folder.
+            std::thread::spawn(store::data_dir).join().unwrap()
+        } else {
+            temp.path().join("data")
+        };
         let data = TestDataDir::new(data_dir.clone());
         let repo = temp.path().join("repo");
         init_repo(&repo);
@@ -228,9 +237,9 @@ impl LiveRig {
         // A scenario may put the session on another provider.
         let provider = record.setup.provider.clone();
         let girard = crate::canvas::browser::test_subprocess_binary();
-        if browser && (girard.is_none() || crate::canvas::browser::npx().is_none()) {
+        if browser && girard.is_none() {
             return Err(Outcome::Skipped(
-                "the browser needs npx and a built girard binary (cargo build -p girard)".into(),
+                "the browser needs a built girard binary (cargo build -p girard)".into(),
             ));
         }
         // CEF starts once per process; a later rig's browser never would.
@@ -418,12 +427,16 @@ impl LiveRig {
     }
 
     /// Whether a turn runs, or is about to: after a restart the message waits
-    /// for the old process to end.
+    /// for the old process to end, and a new sandbox for its container.
     pub fn busy(&mut self) -> bool {
         let session = self.session.clone();
         self.cx.update(|cx| {
             let session = session.read(cx);
-            session.is_busy() || session.holds_message()
+            let preparing = matches!(
+                session.record.items.iter().next_back(),
+                Some(ChatItem::ContainerPrep { error: None, .. })
+            );
+            session.is_busy() || session.holds_message() || preparing
         })
     }
 

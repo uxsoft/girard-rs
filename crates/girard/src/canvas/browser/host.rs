@@ -2,12 +2,14 @@
 //! Chromium, who owns each page, and a way for an agent to open a page.
 
 use agent_core::Locked as _;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use futures::channel::{mpsc, oneshot};
 
+use super::agent::AgentBrowser;
 use super::cdp::Cdp;
 use super::{Owner, Owners};
 
@@ -26,6 +28,8 @@ pub struct BrowserHost {
     /// Agents connected through the proxy.
     clients: Arc<AtomicUsize>,
     open_page: mpsc::UnboundedSender<OpenPage>,
+    /// Each agent session's connection to its pages, by session id.
+    agents: Mutex<HashMap<String, Arc<AgentBrowser>>>,
 }
 
 /// Counts a connected agent while it lives.
@@ -48,7 +52,27 @@ impl BrowserHost {
             owners,
             clients: Arc::default(),
             open_page,
+            agents: Mutex::default(),
         }
+    }
+
+    /// The connection of agent `session`'s browser tools, made on first use.
+    /// Runs on the tokio runtime.
+    pub fn agent(self: &Arc<Self>, session: &str) -> Arc<AgentBrowser> {
+        let mut agents = self.agents.locked();
+        if let Some(agent) = agents.get(session)
+            && !agent.is_closed()
+        {
+            return agent.clone();
+        }
+        let agent = AgentBrowser::connect(self.clone(), session.to_string());
+        agents.insert(session.to_string(), agent.clone());
+        agent
+    }
+
+    /// Ends the connection of `session`, which is gone.
+    pub fn forget_agent(&self, session: &str) {
+        self.agents.locked().remove(session);
     }
 
     /// Opens a page at `url` for agent `session`, in a canvas tab of its

@@ -34,9 +34,8 @@ pub struct AgentConfig {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Tool names of [`crate::local_server::TOOL_GROUPS`], plus the ids of
-    /// groups without tools of their own (the browser). `None` allows every
-    /// tool, including ones added later; this applies to all three lists.
+    /// Tool names of [`crate::local_server::TOOL_GROUPS`], or ids of
+    /// its groups for all their tools. `None` allows every tool, including ones added later; this applies to all three lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub girard_tools: Option<BTreeSet<String>>,
     /// Global MCP server ids.

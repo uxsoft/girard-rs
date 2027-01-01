@@ -480,21 +480,7 @@ impl Workspace {
             return;
         };
         let session_id = session.read(cx).id().to_string();
-        self.forget_wakeups(&session_id, cx);
-        self.end_computer_use(
-            &session_id,
-            crate::computer_use::EndReason::SessionClosed,
-            cx,
-        );
-        self.forget_draft(&session_id);
-        self.forget_canvas_tabs(&format!("session:{session_id}"), cx);
-        self.sessions.retain(|s| s != &session);
-        if self.settings.ui.active_session.as_deref() == Some(&session_id) {
-            self.settings.ui.active_session = None;
-        }
-        if self.active.as_ref() == Some(&session) {
-            self.switch_chat_search(None, cx);
-            self.active = None;
+        if self.forget_session(&session, &session_id, cx) {
             match next {
                 Some(next) => self.activate(next, window, cx),
                 None => {

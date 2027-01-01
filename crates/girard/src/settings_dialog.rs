@@ -82,8 +82,8 @@ pub struct SettingsDialog {
     shortcut_search: Entity<InputState>,
     /// Girard tool groups whose tools are shown, by index in `TOOL_GROUPS`.
     tools_open: HashSet<usize>,
-    /// Which browser the canvas runs and whether `npx` is installed, looked
-    /// up once per opening rather than on every render.
+    /// Which browser the canvas runs, looked up once per opening rather than
+    /// on every render.
     browser_status: SharedString,
     terminal: terminal_rows::TerminalFontForm,
     accent: appearance_rows::AccentForm,

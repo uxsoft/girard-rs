@@ -992,21 +992,16 @@ def tool_gating(ctx):
     return Text("AVAILABLE")
 
 
-@rule(r"With the browser MCP server's tools, open a new page")
+@rule(r"With the girard MCP server's browser tools, open")
 def browser(ctx):
-    new_page, snapshot = ctx.mcp("new_page", None), ctx.mcp("take_snapshot", None)
-    if not new_page or not snapshot:
+    open_page, snapshot = ctx.mcp("browser_open"), ctx.mcp("browser_snapshot")
+    if not open_page or not snapshot:
         return Text("No browser tools.")
     n = len(ctx.steps)
     if n == 0:
-        return ctx.call(new_page, {"url": "data:text/html,<h1>LIVE-BROWSER</h1>"})
+        return ctx.call(open_page, {"url": "data:text/html,<h1>LIVE-BROWSER</h1>"})
     if n == 1:
-        args = {}
-        if "pageId" in (ctx.schema(snapshot).get("properties") or {}):
-            page = re.search(r"(\d+): data:text/html", ctx.results()[0] or "")
-            if page:
-                args["pageId"] = int(page.group(1))
-        return ctx.call(snapshot, args)
+        return ctx.call(snapshot, {})
     heading = re.search(r'heading\s+"([^"]+)"', ctx.results()[-1] or "")
     return Text("The heading: " + (heading.group(1) if heading else (ctx.results()[-1] or "")[:200]))
 

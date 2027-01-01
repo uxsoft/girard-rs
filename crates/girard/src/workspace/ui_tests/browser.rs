@@ -655,22 +655,16 @@ fn cloudflare_probe() {
     }
 }
 
-/// The real chrome-devtools-mcp, through Girard's peer server and CDP proxy,
-/// on the embedded browser: an agent sees and drives only its own pages,
-/// and the pages it opens become canvas tabs. Needs Vulkan, Node.js and the
-/// girard binary built; the first run downloads chrome-devtools-mcp.
+/// The browser tools, through Girard's MCP server, on the embedded browser:
+/// an agent sees and drives only its own pages, and the pages it opens become
+/// canvas tabs. Needs Vulkan and the girard binary built.
 #[test]
-#[ignore = "requires Vulkan, npx and a built girard binary"]
+#[ignore = "requires Vulkan and a built girard binary"]
 fn browser_agent_tools() {
     use crate::canvas::browser::Owner;
     use crate::{canvas::CanvasTool, session::Session, store};
-    use agent_core::McpTransport;
-    use serde_json::json;
 
-    let Some(npx) = crate::canvas::browser::npx() else {
-        eprintln!("no npx");
-        return;
-    };
+    let site = tools_site();
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let project = store::ProjectRecord::new("Agent browser".into(), temp.path().into());
@@ -700,41 +694,14 @@ fn browser_agent_tools() {
         w.add_browser_tab(project.id.clone(), page, "data:,".into(), None, cx);
         cx.notify();
     });
-    let server = cx.update(|cx| {
-        workspace
-            .read(cx)
-            .peers
-            .as_ref()
-            .expect("the peer server runs")
-            .browser_mcp_server(&session_id, &npx)
-    });
-    let McpTransport::Stdio { command, args, env } = server.transport else {
-        panic!("chrome-devtools-mcp runs as a process")
-    };
+    let agent = AgentTools::new(&workspace, &session_id, &mut cx);
 
     // The agent's side runs on a thread while the app runs here.
     let (done_tx, done) = std::sync::mpsc::channel::<Result<(), String>>();
     std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(move || {
-            let mut mcp = BrowserMcp::start(command, args, env);
-            mcp.tool(
-                "new_page",
-                json!({ "url": "data:text/html,<title>Agent page</title><button onclick=\"document.title='clicked'\">Press</button>" }),
-            );
-            let pages = mcp.tool("list_pages", json!({}));
-            eprintln!("{pages}");
-            assert!(pages.contains("Agent page"), "{pages}");
-            assert!(!pages.contains("User page"), "{pages}");
-            let page_id = page_id(&pages, "Agent page");
-            let snapshot = mcp.tool("take_snapshot", json!({ "pageId": page_id }));
-            let uid = button_uid(&snapshot, "Press");
-            mcp.tool("click", json!({ "uid": uid, "pageId": page_id }));
-            let title = mcp.tool(
-                "evaluate_script",
-                json!({ "function": "() => document.title", "pageId": page_id }),
-            );
-            assert!(title.contains("clicked"), "{title}");
-        });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            exercise_browser_tools(&agent, &site);
+        }));
         done_tx.send(result.map_err(panic_message)).ok();
     });
     let mut result = None;
@@ -756,30 +723,25 @@ fn browser_agent_tools() {
             .update(cx, |hub, _| hub.shutdown(Duration::from_secs(3)))
     });
     result.unwrap();
-    // The blank page the agent got on connecting, and the one it opened.
-    assert_eq!(agent_tabs, 2, "{tabs:?}");
+    // The agent opened two pages and closed one; no blank one is left over.
+    assert_eq!(agent_tabs, 1, "{tabs:?}");
 }
 
 /// Sign-in popups, the way OAuth logins (Backstage, for one) open them: a
 /// `window.open` popup that posts a message to its opener and closes. The
 /// user's popups work with or without an agent's browser tools connected,
-/// and an agent sees and drives the popups of its own pages. Needs Vulkan,
-/// Node.js and the girard binary built.
+/// and an agent sees and drives the popups of its own pages. Needs Vulkan
+/// and the girard binary built.
 #[test]
-#[ignore = "requires Vulkan, npx and a built girard binary"]
+#[ignore = "requires Vulkan and a built girard binary"]
 fn browser_popups() {
     use crate::canvas::browser::{Owner, hub::HubEvent};
     use crate::{canvas::CanvasTool, session::Session, store};
-    use agent_core::McpTransport;
     use serde_json::json;
     use std::{cell::RefCell, rc::Rc};
 
     let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
     let girard = target_dir.join("debug/girard");
-    let Some(npx) = crate::canvas::browser::npx() else {
-        eprintln!("no npx");
-        return;
-    };
     if !girard.exists() {
         eprintln!("build the girard binary first: {}", girard.display());
         return;
@@ -1041,17 +1003,7 @@ fn browser_popups() {
     });
     user_popup(&mut cx, "without an agent");
 
-    let server = cx.update(|cx| {
-        workspace
-            .read(cx)
-            .peers
-            .as_ref()
-            .expect("the peer server runs")
-            .browser_mcp_server(&session_id, &npx)
-    });
-    let McpTransport::Stdio { command, args, env } = server.transport else {
-        panic!("chrome-devtools-mcp runs as a process")
-    };
+    let agent = AgentTools::new(&workspace, &session_id, &mut cx);
     // The agent's side runs on a thread while the app runs here: it connects,
     // waits while the user logs in, then logs in on a page of its own.
     let (connected_tx, connected) = std::sync::mpsc::channel::<()>();
@@ -1060,29 +1012,28 @@ fn browser_popups() {
     let opener = format!("{site}/opener?stay");
     std::thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let mut mcp = BrowserMcp::start(command, args, env);
-            mcp.tool("list_pages", json!({}));
+            // Connected, and attached to a page of its own.
+            agent.tool("browser_open", json!({ "url": "about:blank" }));
             connected_tx.send(()).unwrap();
             go.recv().unwrap();
-            mcp.tool("new_page", json!({ "url": opener }));
-            let pages = mcp.tool("list_pages", json!({}));
-            let page_id = page_id(&pages, "Opener");
-            let snapshot = mcp.tool("take_snapshot", json!({ "pageId": page_id }));
-            let uid = button_uid(&snapshot, "Log in");
-            mcp.tool("click", json!({ "uid": uid, "pageId": page_id }));
+            agent.tool("browser_open", json!({ "url": opener }));
+            let pages = agent.tool("browser_pages", json!({}));
+            let page = page_id(&pages, "Opener");
+            let snapshot = agent.tool("browser_snapshot", json!({ "page": page }));
+            let login = element_ref(&snapshot, "button \"Log in\"");
+            agent.tool("browser_click", json!({ "ref": login }));
             let mut pages = String::new();
             for _ in 0..40 {
-                pages = mcp.tool("list_pages", json!({}));
+                pages = agent.tool("browser_pages", json!({}));
                 if pages.contains("Popup") {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
-            eprintln!("{pages}");
             assert!(pages.contains("Popup"), "the agent sees its popup: {pages}");
-            let title = mcp.tool(
-                "evaluate_script",
-                json!({ "function": "() => document.title", "pageId": page_id }),
+            let title = agent.tool(
+                "browser_evaluate",
+                json!({ "function": "() => document.title", "page": page }),
             );
             assert!(title.contains("got signed-in"), "{title}");
         }));
@@ -1116,7 +1067,6 @@ fn browser_popups() {
 /// `/opener` opens `/popup` (with its own query), which posts `signed-in`
 /// to its opener and closes, unless the query asks it to `stay`.
 fn popup_site() -> String {
-    use std::io::{Read as _, Write as _};
     const OPENER: &str = "<title>Opener</title><style>body{margin:0}</style>\
 <script>addEventListener('message', e => document.title = 'got ' + e.data)</script>\
 <button id=login style='display:block;width:200px;height:60px' \
@@ -1124,22 +1074,34 @@ onclick=\"window.open('/popup' + location.search, 'login', 'popup,width=480,heig
     const POPUP: &str = "<title>Popup</title>\
 <script>opener.postMessage('signed-in', '*');\
 if (!location.search.includes('stay')) setTimeout(() => window.close(), 500)</script>";
+    serve(|path, _| {
+        let body = if path.starts_with("/popup") {
+            POPUP
+        } else {
+            OPENER
+        };
+        body.into()
+    })
+}
+
+/// Serves the HTML `answer` gives for a path and the port on localhost;
+/// returns the site's URL.
+fn serve(answer: impl Fn(&str, u16) -> String + Send + Sync + 'static) -> String {
+    use std::io::{Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let site = format!("http://{}", listener.local_addr().unwrap());
+    let port = listener.local_addr().unwrap().port();
+    let answer = std::sync::Arc::new(answer);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
+            let answer = answer.clone();
             // Chromium opens connections ahead of requests: one thread each.
             std::thread::spawn(move || {
                 let mut request = [0; 4096];
                 let n = stream.read(&mut request).unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..n]);
                 let path = request.split_whitespace().nth(1).unwrap_or("/");
-                let body = if path.starts_with("/popup") {
-                    POPUP
-                } else {
-                    OPENER
-                };
+                let body = answer(path, port);
                 write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1149,123 +1111,410 @@ if (!location.search.includes('stay')) setTimeout(() => window.close(), 500)</sc
             });
         }
     });
-    site
+    format!("http://127.0.0.1:{port}")
 }
 
-/// chrome-devtools-mcp as an agent runs it, driven over stdio.
-struct BrowserMcp {
-    child: std::process::Child,
-    stdin: std::process::ChildStdin,
-    lines: std::sync::mpsc::Receiver<String>,
-    next: u64,
+/// A page with what the browser tools are for: fields, a dialog, a drag, a
+/// request, console output, and frames of its own site and of another.
+fn tools_site() -> String {
+    const PAGE: &str = r#"<title>Agent page</title><style>body{margin:0;padding:8px;min-height:3000px;border-right:8px solid lime;background:linear-gradient(red,blue)}
+@media (prefers-color-scheme: dark) { body { --scheme: dark } }</style>
+<button onclick="document.title='clicked'">Press</button>
+<button ondblclick="document.title='double'">Twice</button>
+<button onclick="document.title='answer '+confirm('Sure?')">Ask</button>
+<button onmouseover="document.title='hovered'">Hover</button>
+<button onclick="setTimeout(() => document.body.append('Arrived'), 700)">Later</button>
+<button disabled>Off</button>
+<input aria-label="Name" value="old" onkeydown="if (event.key==='Enter') document.title='entered '+this.value">
+<select aria-label="Color"><option value="r">Red</option><option value="g">Green</option></select>
+<input type="checkbox" aria-label="Agree">
+<input type="date" aria-label="Day">
+<div id="from" draggable="true" role="button" aria-label="Parcel" style="width:80px;height:40px"
+ ondragstart="event.dataTransfer.setData('text/plain','parcel')">Parcel</div>
+<div id="to" role="button" aria-label="Shelf" style="width:80px;height:40px" ondragover="event.preventDefault()"
+ ondrop="event.preventDefault();document.title='dropped '+event.dataTransfer.getData('text/plain')">Shelf</div>
+<iframe src="/near" width="300" height="80"></iframe>
+<iframe src="http://localhost:PORT/far" width="300" height="80"></iframe>
+<div style="height:1500px"></div><button onclick="document.title='bottom'">Bottom</button>
+<script>console.log('hello', {a: 1}); console.error('went wrong'); fetch('/data?x=1')</script>"#;
+    const FRAME: &str = r#"<button onclick="this.textContent='pressed'">WHERE button</button>
+<input aria-label="WHERE field">"#;
+    serve(|path, port| match path {
+        "/near" => FRAME.replace("WHERE", "Near"),
+        "/far" => FRAME.replace("WHERE", "Far"),
+        "/alerts" => "<title>Alerts</title>\
+<script>onload = () => setTimeout(() => alert('Welcome'), 0)</script>"
+            .into(),
+        "/next" => "<title>Next page</title><p>Second</p>".into(),
+        path if path.starts_with("/data") => "some data".into(),
+        _ => PAGE.replace("PORT", &port.to_string()),
+    })
 }
 
-impl BrowserMcp {
-    /// Starts the server and opens its MCP session.
-    fn start(command: String, args: Vec<String>, env: Vec<(String, String)>) -> Self {
-        use std::io::BufRead as _;
-        let mut child = std::process::Command::new(command)
-            .args(args)
-            .envs(env)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-            {
-                lines_tx.send(line).ok();
-            }
-        });
-        let mut mcp = Self {
-            child,
-            stdin,
-            lines,
-            next: 0,
-        };
-        mcp.call(
-            "initialize",
-            serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "girard-test", "version": "0" } }),
-        );
-        mcp.send(serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        mcp
-    }
+/// Goes through every browser tool as an agent would.
+fn exercise_browser_tools(agent: &AgentTools, site: &str) {
+    use serde_json::json;
+    let none = agent.tool("browser_pages", json!({}));
+    assert!(none.contains("no page open"), "{none}");
+    let error = agent.error("browser_snapshot", json!({}));
+    assert!(error.contains("browser_open"), "{error}");
 
-    fn send(&mut self, message: serde_json::Value) {
-        use std::io::Write as _;
-        writeln!(self.stdin, "{message}").unwrap();
-    }
+    // A URL that can't be opened leaves no tab.
+    agent.error("browser_open", json!({ "url": "no url" }));
+    let none = agent.tool("browser_pages", json!({}));
+    assert!(none.contains("no page open"), "{none}");
 
-    fn call(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
-        self.next += 1;
-        let id = serde_json::json!(self.next);
-        self.send(
-            serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
-        );
-        loop {
-            let line = self
-                .lines
-                .recv_timeout(Duration::from_secs(180))
-                .expect("chrome-devtools-mcp answers");
-            let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            if message["id"] == id {
-                return message;
-            }
+    // At the same time, each gets a page of its own.
+    std::thread::scope(|scope| {
+        for path in ["", "/next"] {
+            let url = format!("{site}{path}");
+            scope.spawn(move || agent.tool("browser_open", json!({ "url": url })));
+        }
+    });
+    let pages = agent.tool("browser_pages", json!({}));
+    assert_eq!(pages.lines().count(), 2, "{pages}");
+    let (first, other) = (page_id(&pages, "Agent page"), page_id(&pages, "Next page"));
+    agent.tool("browser_close", json!({ "page": other }));
+
+    // A page that alerts once loaded says so.
+    let alerts = agent.tool("browser_open", json!({ "url": format!("{site}/alerts") }));
+    assert!(alerts.contains("Welcome"), "{alerts}");
+    agent.tool("browser_dialog", json!({ "accept": true }));
+    // Its blank popup is left alone.
+    agent.tool(
+        "browser_evaluate",
+        json!({ "function": "() => { window.open('') }" }),
+    );
+    let mut pages = String::new();
+    for _ in 0..40 {
+        pages = agent.tool("browser_pages", json!({}));
+        if pages.contains("about:blank") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(pages.contains("about:blank"), "{pages}");
+    agent.tool("browser_open", json!({ "url": format!("{site}/next") }));
+    let pages = agent.tool("browser_pages", json!({}));
+    assert_eq!(pages.lines().count(), 4, "{pages}");
+    assert!(pages.contains("about:blank"), "{pages}");
+    for line in pages.lines() {
+        let id: u64 = line.split(':').next().unwrap().parse().unwrap();
+        if id != first {
+            agent.tool("browser_close", json!({ "page": id }));
         }
     }
+    let pages = agent.tool("browser_pages", json!({}));
+    assert_eq!(pages.lines().count(), 1, "{pages}");
+    assert!(!pages.contains("User page"), "{pages}");
 
-    /// Calls tool `name`, failing on a tool error; returns its text.
-    fn tool(&mut self, name: &str, args: serde_json::Value) -> String {
-        let reply = self.call(
-            "tools/call",
-            serde_json::json!({ "name": name, "arguments": args }),
+    let title = |want: &str| {
+        let title = agent.tool(
+            "browser_evaluate",
+            json!({ "function": "() => document.title" }),
         );
-        assert!(
-            reply["result"]["isError"] != serde_json::json!(true),
-            "{name}: {reply}"
+        assert_eq!(title, format!("\"{want}\""));
+    };
+    let snapshot = agent.tool("browser_snapshot", json!({}));
+    assert!(snapshot.contains("button \"Off\"") && snapshot.contains("disabled"));
+    let at = |what: &str| element_ref(&snapshot, what);
+    agent.tool("browser_click", json!({ "ref": at("button \"Press\"") }));
+    title("clicked");
+    agent.tool(
+        "browser_click",
+        json!({ "ref": at("button \"Twice\""), "double": true }),
+    );
+    title("double");
+    agent.tool("browser_hover", json!({ "ref": at("button \"Hover\"") }));
+    title("hovered");
+    agent.tool("browser_click", json!({ "ref": at("button \"Bottom\"") }));
+    title("bottom");
+
+    let name = at("textbox \"Name\"");
+    agent.tool("browser_fill", json!({ "ref": name, "value": "Ada é" }));
+    agent.tool("browser_press_key", json!({ "ref": name, "keys": "enter" }));
+    title("entered Ada é");
+    agent.tool("browser_fill", json!({ "ref": name, "value": "" }));
+    for keys in ["shift+1", "shift+/", "shift+a", "7"] {
+        agent.tool("browser_press_key", json!({ "ref": name, "keys": keys }));
+    }
+    agent.tool("browser_press_key", json!({ "ref": name, "keys": "enter" }));
+    title("entered !?A7");
+    agent.tool("browser_fill", json!({ "ref": name, "value": "" }));
+    agent.tool("browser_press_key", json!({ "ref": name, "keys": "enter" }));
+    title("entered");
+    let (color, agree, day) = (
+        at("combobox \"Color\""),
+        at("checkbox \"Agree\""),
+        at("\"Day\""),
+    );
+    agent.tool("browser_fill", json!({ "ref": color, "value": "Green" }));
+    agent.tool("browser_fill", json!({ "ref": agree, "value": "true" }));
+    agent.tool("browser_fill", json!({ "ref": day, "value": "2027-01-31" }));
+    let values = agent.tool(
+        "browser_evaluate",
+        json!({
+            "function": "(c, a, d) => `${c.value} ${a.checked} ${d.value}`",
+            "refs": [color, agree, day],
+        }),
+    );
+    assert_eq!(values, "\"g true 2027-01-31\"");
+    let error = agent.error("browser_fill", json!({ "ref": color, "value": "Blue" }));
+    assert!(error.contains("Red, Green"), "{error}");
+
+    agent.tool(
+        "browser_drag",
+        json!({ "from_ref": at("button \"Parcel\""), "to_ref": at("button \"Shelf\"") }),
+    );
+    title("dropped parcel");
+    // A drop that opens a dialog leaves the mouse free.
+    agent.tool(
+        "browser_evaluate",
+        json!({ "function": "() => { document.getElementById('to').addEventListener('drop', \
+() => alert('Got it'), { once: true }) }" }),
+    );
+    let dropped = agent.tool(
+        "browser_drag",
+        json!({ "from_ref": at("button \"Parcel\""), "to_ref": at("button \"Shelf\"") }),
+    );
+    assert!(dropped.contains("Got it"), "{dropped}");
+    agent.tool("browser_dialog", json!({ "accept": true }));
+    agent.tool("browser_click", json!({ "ref": at("button \"Press\"") }));
+    title("clicked");
+    agent.tool(
+        "browser_drag",
+        json!({ "from_ref": at("button \"Parcel\""), "to_ref": at("button \"Shelf\"") }),
+    );
+    title("dropped parcel");
+
+    // Frames, in this process and in one of their own.
+    for frame in ["Near", "Far"] {
+        let button = at(&format!("button \"{frame} button\""));
+        agent.tool("browser_click", json!({ "ref": button }));
+        let pressed = agent.tool("browser_snapshot", json!({ "ref": button }));
+        assert!(pressed.contains("button \"pressed\""), "{frame}: {pressed}");
+        let field = at(&format!("textbox \"{frame} field\""));
+        agent.tool("browser_fill", json!({ "ref": field, "value": frame }));
+        let value = agent.tool(
+            "browser_evaluate",
+            json!({ "function": "el => el.value", "refs": [field] }),
         );
-        reply["result"]["content"]
+        assert_eq!(value, format!("\"{frame}\""));
+    }
+
+    let asked = agent.tool("browser_click", json!({ "ref": at("button \"Ask\"") }));
+    assert!(asked.contains("Sure?"), "{asked}");
+    let error = agent.error("browser_screenshot", json!({}));
+    assert!(error.contains("browser_dialog"), "{error}");
+    agent.tool("browser_dialog", json!({ "accept": true }));
+    title("answer true");
+
+    agent.tool("browser_click", json!({ "ref": at("button \"Later\"") }));
+    agent.tool("browser_wait_for", json!({ "text": "Arrived" }));
+    let error = agent.error(
+        "browser_wait_for",
+        json!({ "text": "Never", "timeout_seconds": 1 }),
+    );
+    assert!(error.contains("within 1 seconds"), "{error}");
+
+    let console = agent.tool("browser_console", json!({}));
+    assert!(
+        console.contains("hello") && console.contains("a: 1"),
+        "{console}"
+    );
+    let errors = agent.tool("browser_console", json!({ "errors_only": true }));
+    assert!(
+        errors.contains("went wrong") && !errors.contains("hello"),
+        "{errors}"
+    );
+    let requests = agent.tool("browser_network", json!({}));
+    let data = requests
+        .lines()
+        .find(|l| l.contains("/data?x=1"))
+        .unwrap_or_else(|| panic!("{requests}"));
+    let number: u64 = data.split(':').next().unwrap().parse().unwrap();
+    let data = agent.tool("browser_network", json!({ "request": number }));
+    assert!(
+        data.contains("Status: 200") && data.contains("some data"),
+        "{data}"
+    );
+
+    agent.tool(
+        "browser_emulate",
+        json!({ "width": 390, "height": 844, "mobile": true, "color_scheme": "dark" }),
+    );
+    let shown = agent.tool(
+        "browser_evaluate",
+        json!({ "function": "() => [screen.width, matchMedia('(prefers-color-scheme: dark)').matches]" }),
+    );
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(shown, json!([390, true]));
+    let output = preview_output("browser-tools-test");
+    let shot = |name: &str, args: serde_json::Value| {
+        use base64::Engine as _;
+        let content = agent.call("browser_screenshot", args).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(content[0]["data"].as_str().unwrap())
+            .unwrap();
+        std::fs::write(output.join(name), &bytes).unwrap();
+        image::load_from_memory(&bytes).unwrap().to_rgb8()
+    };
+    // The page is red at its top, blue at its bottom and green along its right
+    // edge, so a picture that is cut off or repeats itself shows.
+    let lime = |p: &image::Rgb<u8>| p[1] > 200 && p[0] < 90 && p[2] < 90;
+    let edge_only = |shot: &image::RgbImage| {
+        let y = shot.height() / 2;
+        assert!(lime(shot.get_pixel(shot.width() - 2, y)), "no right edge");
+        let inside = (0..shot.width() * 9 / 10).any(|x| lime(shot.get_pixel(x, y)));
+        assert!(!inside, "the page repeats sideways");
+    };
+    let press = |want: &str| {
+        let clear = json!({ "function": "() => { document.title = '' }" });
+        agent.tool("browser_evaluate", clear);
+        agent.tool("browser_click", json!({ "ref": at("button \"Press\"") }));
+        title(want);
+    };
+    let phone = shot("phone.png", json!({}));
+    assert_eq!(phone.dimensions(), (390, 844));
+    edge_only(&phone);
+    press("clicked");
+
+    agent.tool(
+        "browser_emulate",
+        json!({ "width": 1280, "height": 800, "color_scheme": "auto" }),
+    );
+    let width = agent.tool(
+        "browser_evaluate",
+        json!({ "function": "() => innerWidth" }),
+    );
+    assert_eq!(width, "1280");
+    edge_only(&shot("desktop.png", json!({})));
+    press("clicked");
+
+    agent.tool("browser_emulate", json!({ "reset_viewport": true }));
+    press("clicked");
+    let view = shot("view.png", json!({}));
+    let full = shot("full.png", json!({ "full_page": true }));
+    edge_only(&full);
+    assert!(full.height() > view.height());
+    let (mut last, x) = (0, full.width() - 20);
+    for n in 0..20 {
+        let blue = full.get_pixel(x, n * (full.height() - 1) / 19)[2];
+        assert!(blue >= last, "the page repeats: {blue} after {last}");
+        last = blue;
+    }
+    assert!(last > 250, "the page's end is missing: {last}");
+    let button = shot("button.png", json!({ "ref": at("button \"Press\"") }));
+    let (width, height) = button.dimensions();
+    assert!(width > height && height < 100, "{width}x{height}");
+    // All of its frame is there.
+    let corner = button.get_pixel(width - 4, height / 2);
+    assert!(corner[0] == corner[1], "the button is cut off: {corner:?}");
+
+    // Going on leaves the old page's refs behind.
+    let next = agent.tool("browser_navigate", json!({ "url": format!("{site}/next") }));
+    assert!(next.contains("Next page"), "{next}");
+    let error = agent.error("browser_click", json!({ "ref": at("button \"Press\"") }));
+    assert!(error.contains("browser_snapshot"), "{error}");
+    let back = agent.tool("browser_navigate", json!({ "action": "back" }));
+    // Restored as it was left, with the title its last button gave it.
+    assert!(back.contains("clicked"), "{back}");
+    let again = agent.tool(
+        "browser_navigate",
+        json!({ "action": "reload", "ignore_cache": true }),
+    );
+    assert!(again.contains("Agent page"), "{again}");
+    let error = agent.error("browser_navigate", json!({ "url": "http://127.0.0.1:1" }));
+    assert!(error.contains("didn't load"), "{error}");
+
+    agent.tool("browser_open", json!({ "url": format!("{site}/next") }));
+    let pages = agent.tool("browser_pages", json!({}));
+    assert_eq!(pages.lines().count(), 2, "{pages}");
+    let second = page_id(&pages, "Next page");
+    agent.tool("browser_close", json!({ "page": second }));
+    let pages = agent.tool("browser_pages", json!({}));
+    assert_eq!(pages.lines().count(), 1, "{pages}");
+}
+
+/// An agent's side of Girard's MCP server, used from a thread of its own.
+struct AgentTools {
+    url: String,
+    headers: Vec<(String, String)>,
+}
+
+impl AgentTools {
+    fn new(workspace: &Entity<Workspace>, session_id: &str, cx: &mut HeadlessAppContext) -> Self {
+        let server = cx.update(|cx| {
+            let peers = &workspace.read(cx).peers;
+            let peers = peers.as_ref().expect("the peer server runs");
+            peers.mcp_server(session_id)
+        });
+        let agent_core::McpTransport::Http { url, headers } = server.transport else {
+            panic!("Girard's server speaks HTTP")
+        };
+        Self { url, headers }
+    }
+
+    /// Calls tool `name`; its content blocks, or its error.
+    fn call(&self, name: &str, args: serde_json::Value) -> Result<Vec<serde_json::Value>, String> {
+        let message = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args },
+        });
+        let mut request = reqwest::Client::new().post(&self.url).json(&message);
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
+        }
+        let reply: serde_json::Value = crate::runtime::rt()
+            .block_on(async { request.send().await.unwrap().json().await.unwrap() });
+        let content = reply["result"]["content"]
             .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|c| c["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
+            .unwrap_or_else(|| panic!("{name}: {reply}"))
+            .clone();
+        if reply["result"]["isError"] == true {
+            return Err(content[0]["text"].as_str().unwrap_or_default().into());
+        }
+        Ok(content)
+    }
+
+    /// The text tool `name` answers, failing on a tool error.
+    fn tool(&self, name: &str, args: serde_json::Value) -> String {
+        let content = self
+            .call(name, args.clone())
+            .unwrap_or_else(|e| panic!("{name} {args}: {e}"));
+        let text = content[0]["text"].as_str().unwrap_or_default().to_string();
+        eprintln!("{name}: {text}");
+        text
+    }
+
+    fn error(&self, name: &str, args: serde_json::Value) -> String {
+        match self.call(name, args) {
+            Err(error) => error,
+            Ok(content) => panic!("{name} worked: {content:?}"),
+        }
     }
 }
 
-impl Drop for BrowserMcp {
-    fn drop(&mut self) {
-        self.child.kill().ok();
-        self.child.wait().ok();
-    }
-}
-
-/// The id `list_pages` gives the page titled `title`.
+/// The id `browser_pages` gives the page titled `title`.
 fn page_id(pages: &str, title: &str) -> u64 {
     pages
         .lines()
         .find(|l| l.contains(title))
-        .and_then(|l| l.trim().split(':').next())
-        .and_then(|n| n.trim().parse().ok())
+        .and_then(|l| l.split(':').next())
+        .and_then(|n| n.parse().ok())
         .unwrap_or_else(|| panic!("a page id for {title} in {pages}"))
 }
 
-/// The uid of the button labelled `label` in a `take_snapshot`.
-fn button_uid(snapshot: &str, label: &str) -> String {
+/// The ref of the element a snapshot shows as `what`, such as
+/// `button "Press"`.
+fn element_ref(snapshot: &str, what: &str) -> String {
     snapshot
         .lines()
-        .find(|l| l.contains(&format!("button \"{label}\"")))
-        .and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix("uid=")))
-        .unwrap_or_else(|| panic!("a {label} button in {snapshot}"))
+        .find(|l| l.contains(what))
+        .and_then(|l| l.split("[ref=").nth(1)?.split(']').next())
+        .unwrap_or_else(|| panic!("{what} in {snapshot}"))
         .to_string()
 }
 

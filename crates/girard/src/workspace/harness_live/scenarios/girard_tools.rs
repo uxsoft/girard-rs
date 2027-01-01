@@ -11,7 +11,7 @@ use super::super::{
 };
 use crate::{
     canvas::CanvasTool,
-    store::{ChatItem, Decision, SessionRecord},
+    store::{AgentSetup, ChatItem, Decision, SessionRecord},
 };
 
 const AREA: &str = "Girard tools";
@@ -94,7 +94,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "browser",
         area: AREA,
         feature: "Drive the canvas browser",
-        mechanism: "chrome-devtools-mcp over Girard's CDP proxy",
+        mechanism: "`browser_*` → `AgentBrowser` over Girard's CDP proxy",
         expected: &[],
         run: browser,
     },
@@ -474,13 +474,43 @@ fn tool_gating(h: HarnessKind) -> Outcome {
     )
 }
 
+/// An agent that runs in a copy of the sandbox at `folder`.
+fn sandboxed_agent(folder: &std::path::Path, setup: &AgentSetup) -> String {
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let copy = crate::sandboxes::dir().join(id);
+    std::fs::create_dir_all(&copy).unwrap();
+    for file in std::fs::read_dir(folder).unwrap().flatten() {
+        if file.path().is_file() {
+            std::fs::copy(file.path(), copy.join(file.file_name())).unwrap();
+        }
+    }
+    let config = crate::agents::AgentConfig {
+        name: "Live sandboxed".into(),
+        harness: setup.harness,
+        provider: setup.provider.clone(),
+        // The rig picks the session's.
+        model: "any".into(),
+        effort: None,
+        girard_tools: None,
+        mcp_servers: None,
+        skills: None,
+        sandbox: Some(id.into()),
+    };
+    crate::agents::create(config, None).unwrap()
+}
+
+/// With `GIRARD_LIVE_SANDBOX`, the folder of a sandbox, the agent runs there.
 fn browser(h: HarnessKind) -> Outcome {
+    let sandbox = std::env::var_os("GIRARD_LIVE_SANDBOX").map(std::path::PathBuf::from);
     live(
         "browser",
         h,
         |s| {
             s.record.setup.mode = free_mode(h).into();
             s.browser = true;
+            if let Some(sandbox) = &sandbox {
+                s.record.setup.agent = Some(sandboxed_agent(sandbox, &s.record.setup));
+            }
         },
         |rig| {
             if std::env::var_os("DISPLAY").is_none()
@@ -492,7 +522,7 @@ fn browser(h: HarnessKind) -> Outcome {
             }
             call(
                 rig,
-                "With the browser MCP server's tools, open a new page at \
+                "With the girard MCP server's browser tools, open \
                  data:text/html,<h1>LIVE-BROWSER</h1> and take a snapshot of it. Reply with \
                  the heading text you saw.",
             )?;
@@ -507,11 +537,27 @@ fn browser(h: HarnessKind) -> Outcome {
                     .any(|t| t.tool == CanvasTool::Browser)
             });
             ensure!(
-                rig.tool_ok("new_page"),
-                "new_page didn't run: {:?}",
+                rig.tool_ok("browser_open"),
+                "browser_open didn't run: {:?}",
                 tool_names(rig)
             );
             ensure!(tab, "no browser tab opened in the canvas");
+            if sandbox.is_some() {
+                ensure!(
+                    rig.read_session(|s| s.in_container()),
+                    "the agent didn't run in its sandbox"
+                );
+            }
+            let notices: Vec<String> = rig
+                .items()
+                .iter()
+                .map(|item| format!("{item:?}"))
+                .filter(|item| item.contains("is unavailable"))
+                .collect();
+            ensure!(
+                notices.is_empty(),
+                "an MCP server is unavailable: {notices:?}"
+            );
             ensure!(
                 rig.last_reply().contains("LIVE-BROWSER"),
                 "the page wasn't read: {}",
