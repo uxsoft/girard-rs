@@ -158,6 +158,9 @@ impl Client {
             api: Api::Anthropic,
         };
         let up = codec(wire);
+        if upstream.functions_only() {
+            wire::make_functions(&mut req);
+        }
         let mut body = up.encode_request(&req);
         let mut headers = Vec::new();
         if wire == WireApi::Messages {

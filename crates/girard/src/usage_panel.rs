@@ -24,6 +24,7 @@ pub fn provider_icon(provider: &dyn Provider) -> Icon {
         ProviderKind::ClaudeSubscription => Icon::new(BrandIcon::Claude),
         ProviderKind::ChatGpt => Icon::new(BrandIcon::OpenAi),
         ProviderKind::Copilot => Icon::new(BrandIcon::Copilot),
+        ProviderKind::Grok => Icon::new(BrandIcon::Grok),
         ProviderKind::Bedrock => Icon::new(Lucide::Cloud),
         _ => Icon::new(Lucide::Globe),
     }

@@ -309,6 +309,29 @@ fn tool_as_function(tool: &ir::Tool) -> Option<(String, String, Value)> {
     }
 }
 
+/// Makes the custom and shell tools of `req`, and the calls already made to
+/// them, functions, for a Responses upstream that has nothing else.
+/// Encoding the answer for the client turns new calls back ([`client_call`]).
+pub(crate) fn make_functions(req: &mut ir::Request) {
+    for tool in &mut req.tools {
+        if let Some((name, description, schema)) = tool_as_function(tool) {
+            *tool = ir::Tool {
+                name,
+                description,
+                schema,
+                kind: ir::ToolKind::Function,
+            };
+        }
+    }
+    for part in req.messages.iter_mut().flat_map(|m| &mut m.parts) {
+        if let Part::ToolCall(call) = part {
+            call.kind = CallKind::Function {
+                arguments: call_arguments(&call.kind),
+            };
+        }
+    }
+}
+
 // Reasoning state crosses vendors inside the other vendor's opaque field,
 // marked so it can be told apart on its way back.
 const ANTHROPIC_MARK: &str = "girard:anthropic:";

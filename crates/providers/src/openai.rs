@@ -145,7 +145,7 @@ async fn fetch_models(
 
 /// The models in a `GET /models` response, sorted by id, each served on
 /// `endpoints`.
-fn parse_models(body: &Value, endpoints: &[String]) -> Vec<ListedModel> {
+pub(crate) fn parse_models(body: &Value, endpoints: &[String]) -> Vec<ListedModel> {
     let list = body["data"]
         .as_array()
         .or_else(|| body.as_array())
@@ -161,6 +161,7 @@ fn parse_models(body: &Value, endpoints: &[String]) -> Vec<ListedModel> {
             let levels = entry
                 .supported_reasoning_efforts
                 .or(caps.supported_reasoning_efforts)
+                .or(caps.reasoning_effort)
                 .or(match &support {
                     Some(EffortSupport::Levels(levels)) => Some(levels.clone()),
                     _ => None,
@@ -174,7 +175,10 @@ fn parse_models(body: &Value, endpoints: &[String]) -> Vec<ListedModel> {
                 multiplier: None,
                 effort: catalog_effort(
                     levels.as_deref(),
-                    entry.default_reasoning_effort.as_deref(),
+                    entry
+                        .default_reasoning_effort
+                        .or(caps.default_reasoning_effort)
+                        .as_deref(),
                     matches!(support, Some(EffortSupport::Flag(false))),
                 ),
                 context_window: entry
@@ -221,6 +225,11 @@ struct ListingEntry {
 
 #[derive(Default, Deserialize)]
 struct ListingCapabilities {
+    /// The accepted levels, as xAI lists them.
+    #[serde(default, deserialize_with = "lenient")]
+    reasoning_effort: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lenient")]
+    default_reasoning_effort: Option<String>,
     #[serde(
         default,
         deserialize_with = "lenient",

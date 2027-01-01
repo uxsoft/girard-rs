@@ -76,6 +76,8 @@ pub enum ProviderKind {
     ChatGpt,
     /// GitHub Copilot subscription.
     Copilot,
+    /// SuperGrok or X Premium+ subscription, signed in through xAI.
+    Grok,
     /// Claude models on Amazon Bedrock, reached with an AWS profile's
     /// credentials.
     Bedrock,
@@ -93,6 +95,7 @@ impl ProviderKind {
             Self::ClaudeSubscription => "Claude subscription",
             Self::ChatGpt => "ChatGPT subscription",
             Self::Copilot => "GitHub Copilot",
+            Self::Grok => "Grok subscription",
             Self::Bedrock => "AWS Bedrock",
             Self::OpenAiCompatible => "OpenAI-compatible",
             Self::Ollama => "Ollama",

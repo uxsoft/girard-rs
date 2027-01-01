@@ -372,6 +372,9 @@ impl ProviderHub {
                     &["Claude Sonnet 4.5", "GPT-5", "Gemini 2.5 Pro", "Claude Haiku 4.5", "GPT-5 mini", "o4-mini"],
                 ),
                 providers::CLAUDE_ID => ProviderStatus::SignedOut,
+                providers::GROK_ID => {
+                    connected("preview@example.invalid", &["Grok 4.7", "Grok Build 0.1"])
+                }
                 providers::CHATGPT_ID => ProviderStatus::Error(
                     "Codex not found. Install it with `npm i -g @openai/codex`, or set GIRARD_CODEX_PATH."
                         .into(),

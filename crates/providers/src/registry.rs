@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnthropicProvider, BedrockConfig, BedrockProvider, ChatGptProvider, ClaudeProvider,
-    CopilotProvider, DevProvider, OllamaProvider, OpenAiCompatibleProvider, Provider,
+    CopilotProvider, DevProvider, GrokProvider, OllamaProvider, OpenAiCompatibleProvider, Provider,
     openai::{clear_key, save_key},
 };
 
@@ -160,6 +160,7 @@ impl Registry {
             Arc::new(CopilotProvider),
             Arc::new(ClaudeProvider),
             Arc::new(ChatGptProvider),
+            Arc::new(GrokProvider),
             Arc::new(OllamaProvider::new(&self.ollama_host())),
         ];
         providers.extend(self.config.endpoints.iter().map(|c| -> Arc<dyn Provider> {
@@ -345,10 +346,11 @@ fn read_config(path: &Path) -> std::result::Result<Config, String> {
 }
 
 /// The built-in providers' ids, which user-added ones can't take.
-const BUILTIN_IDS: [&str; 5] = [
+const BUILTIN_IDS: [&str; 6] = [
     crate::CLAUDE_ID,
     crate::CHATGPT_ID,
     crate::COPILOT_ID,
+    crate::GROK_ID,
     crate::DEV_ID,
     crate::OLLAMA_ID,
 ];
@@ -403,7 +405,7 @@ mod tests {
         .unwrap();
         let reg = Registry::load(&path);
         if std::env::var("GIRARD_DEV_UPSTREAM").is_err() {
-            assert_eq!(reg.providers().len(), 5);
+            assert_eq!(reg.providers().len(), 6);
             assert_eq!(reg.get("or").unwrap().name(), "OpenRouter");
             assert!(reg.get("or").unwrap().removable());
         }

@@ -24,6 +24,7 @@ model_gateway.workspace = true
 codex_harness.workspace = true
 secrets.workspace = true
 reqwest.workspace = true
+base64 = "0.23"
 bytes = "1"
 chrono = "0.4"
 tempfile = "3"

@@ -150,6 +150,9 @@ fn too_long(e: &SendError) -> bool {
         || m.contains("context window")
         || m.contains("maximum context")
         || m.contains("too many tokens")
+        // xAI: "This model's maximum prompt length is N but the request
+        // contains M tokens."
+        || m.contains("maximum prompt length")
 }
 
 /// Streams `req`'s answer, showing it as it comes (nested under `parent`
@@ -1175,6 +1178,19 @@ fn failure_text(e: &SendError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_a_request_that_is_too_long() {
+        let error = |message: &str| SendError {
+            status: 400,
+            message: message.into(),
+        };
+        assert!(too_long(&error(
+            "upstream error: This model's maximum prompt length is 256000 but the request \
+             contains 300000 tokens."
+        )));
+        assert!(!too_long(&error("Unsupported parameter: 'top_p'")));
+    }
 
     #[test]
     fn a_compaction_request_fits_its_budget() {

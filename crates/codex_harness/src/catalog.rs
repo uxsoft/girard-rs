@@ -96,8 +96,8 @@ pub(super) fn prepare(
 
 /// Whether `model` can be offered `apply_patch`, a freeform (`custom`) tool.
 /// OpenAI's models before GPT-5 don't take those; the gateway makes it a
-/// function when it translates, but not for an upstream that speaks Responses
-/// like Codex.
+/// function when it translates, and for Grok, but not for another upstream
+/// that speaks Responses like Codex.
 fn takes_apply_patch(model: &ModelInfo) -> bool {
     let name = model.id.rsplit('/').next().unwrap_or(&model.id);
     let before_gpt_5 = ["gpt-3", "gpt-4", "chatgpt-4", "o1", "o3", "o4"]
